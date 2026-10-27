@@ -5,6 +5,16 @@ import { describe, expect, it, vi } from 'vitest';
 describe('TaskJournal', () => {
   setupTaskJournalTests();
 
+  it.each(['legacy', 'modern'] as const)('shows the same actual-time controls in the %s card', async (mode) => {
+    await renderJournal([createTask()], { settings: { taskCardWindowMode: mode } });
+    await openFirstTaskForEdit();
+    const card = await screen.findByTestId(`task-${mode}-card-window`);
+    if (mode === 'modern') fireEvent.click(within(card).getByRole('tab', { name: 'Таймер' }));
+    expect(await within(card).findByText('Таймер не запущен.')).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Запустить таймер' })).not.toHaveProperty('disabled', true);
+    expect(apiMock.getCurrentTaskTimer).toHaveBeenCalled();
+  });
+
   it.each(['legacy', 'modern'] as const)('uses the shared task chat in the %s card selected by global settings', async (mode) => {
     await renderJournal([createTask()], { settings: { taskCardWindowMode: mode } });
     await openFirstTaskForEdit();

@@ -2,6 +2,7 @@ import { taskStatusClass as statusClass } from '../../utils/taskStatusClass';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { CALENDAR_TASK_VISIBILITY_SETTINGS_HREF } from '../../utils/calendarSettingsNavigation';
 import { TaskUploadStatusPanel } from './TaskUploadStatusPanel';
+import { TaskTimerPanel } from './TaskTimerPanel';
 import { TASK_TYPE_OPTIONS as TYPE_OPTIONS } from './taskTypeOptions';
 import { submitTaskFileUpload, TaskFileUploadWaitingError } from '../../services/taskFileUpload';
 import { SystemDateInput } from '../ui/SystemDateInput';
@@ -13356,6 +13357,8 @@ function TaskModal({
                     )
                   ) : null}
                   {activeDetailsTab === 'timer' ? (
+                    <div className="space-y-3">
+                    {taskId && currentUserId ? <TaskTimerPanel key={`${currentUserId}:${taskId}:${canPostComment}`} taskId={taskId} userId={currentUserId} canStart={canPostComment} /> : <p className="text-sm text-slate-500">Учёт фактического времени доступен после сохранения задачи.</p>}
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
                         <div className="flex items-center gap-2 text-sm font-semibold text-amber-900"><TimerReset className="h-4 w-4" />Плановая длительность</div>
@@ -13366,6 +13369,7 @@ function TaskModal({
                         Длительность, минут
                         <input type="number" min={15} max={480} step={15} value={normalizeTaskDuration(form.plannedDurationMinutes)} onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))} disabled={isReadOnly} className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 outline-none focus:border-blue-400 disabled:bg-slate-100" />
                       </label>
+                    </div>
                     </div>
                   ) : null}
                   {activeDetailsTab === 'activity' ? (
@@ -14527,6 +14531,8 @@ function TaskModal({
               {resultError ? <p className="mt-1 text-xs font-semibold text-rose-600">{resultError}</p> : null}
             </Field>
           </div>
+
+          {taskId && currentUserId ? <div className="mt-3"><TaskTimerPanel key={`${currentUserId}:${taskId}:${canPostComment}`} taskId={taskId} userId={currentUserId} canStart={canPostComment} /></div> : null}
 
           {taskId ? (
             <section className="mt-5 rounded-2xl border border-blue-200 bg-white p-4">

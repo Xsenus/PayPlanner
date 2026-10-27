@@ -1,10 +1,21 @@
 ## Актуальная инвентаризация — 27 октября 2026
 
-Всего **134** места ExecuteUpdateAsync/ExecuteDeleteAsync. Новый технический UPDATE удерживает строку чата в существующей транзакции без изменения её значения; условный UPDATE меняет только личную границу истории и её версию у авторизованного участника. Публикация сообщений и собственное состояние фиксируются в соответствующих транзакциях; общие сообщения не удаляются. Проверки конкурентных сценариев ещё выполняются. Прежние разделы сохранены как история.
+Всего **145** мест ExecuteUpdateAsync/ExecuteDeleteAsync. Технический UPDATE удерживает строку чата в существующей транзакции без изменения её значения; условный UPDATE меняет только личную границу истории и её версию у авторизованного участника. Для таймера технические UPDATE блокируют задачу и сотрудника без изменения данных; условные обновления останавливают собственный интервал, закрывают активные интервалы при деактивации, удалении сотрудника, завершении или удалении задачи либо исправляют длительность с проверкой версии и записью причины в той же транзакции. При объединении учётных записей интервалы переносятся к основному сотруднику после остановки активного интервала источника. Публикация сообщений и личное состояние фиксируются в соответствующих транзакциях; общие сообщения не удаляются. Проверки конкурентных сценариев ещё выполняются. Прежние разделы сохранены как история.
 
 - `backend/Controllers/InternalChatController.cs:592`
 - `backend/Controllers/InternalChatController.cs:789`
 - `backend/Controllers/InternalChatHistoryController.cs:75`
+- `backend/Controllers/TaskTimeController.cs:94`
+- `backend/Controllers/TaskTimeController.cs:102`
+- `backend/Controllers/TaskTimeController.cs:142`
+- `backend/Controllers/TaskTimeController.cs:146`
+- `backend/Controllers/TaskTimeController.cs:206`
+- `backend/Data/PaymentContext.cs:4637`
+- `backend/Data/PaymentContext.cs:4640`
+- `backend/Data/PaymentContext.cs:4648`
+- `backend/Services/AuthService.Accounts.cs:574`
+- `backend/Services/AuthService.Accounts.cs:577`
+- `backend/Services/AuthService.Accounts.cs:580`
 - `backend/Controllers/LegalEntitiesController.cs:1010`
 - `backend/Controllers/MessengerDocumentDeliveriesController.cs:485`
 - `backend/Controllers/MessengerDocumentDeliveriesController.cs:496`
@@ -31,7 +42,7 @@
 - `backend/Controllers/V2/CasesV2Controller.cs:5740`
 - `backend/Controllers/V2/CasesV2Controller.cs:6077`
 - `backend/Services/AuthService.cs:261`
-- `backend/Services/AuthService.cs:743`
+- `backend/Services/AuthService.cs:744`
 - `backend/Services/Banking/BankStatementImportService.Native.cs:74`
 - `backend/Services/Banking/BankStatementImportService.cs:531`
 - `backend/Services/Banking/BankStatementImportService.cs:550`
@@ -212,7 +223,7 @@
 | backend/Controllers/V2/CasesV2Controller.cs:5740 | ExecuteUpdateAsync |
 | backend/Controllers/V2/CasesV2Controller.cs:6077 | ExecuteUpdateAsync |
 | backend/Services/AuthService.cs:261 | ExecuteUpdateAsync |
-| backend/Services/AuthService.cs:743 | ExecuteUpdateAsync |
+| backend/Services/AuthService.cs:744 | ExecuteUpdateAsync |
 | backend/Services/Banking/BankStatementImportService.Native.cs:74 | ExecuteUpdateAsync |
 | backend/Services/Banking/BankStatementImportService.cs:531 | ExecuteUpdateAsync |
 | backend/Services/Banking/BankStatementImportService.cs:550 | ExecuteUpdateAsync |
@@ -329,7 +340,7 @@ EF-операции `ExecuteUpdateAsync` и `ExecuteDeleteAsync` обходят 
 | `backend/Services/DatabaseRestoreManagedReplicas.cs:92` | `ExecuteUpdateAsync` | Прежние невыбранные реплики максимум 250 восстановленных поколений за пакет | Причина исключения старого адреса сохраняется в самой реплике; выбранная локальная реплика сохраняется в той же транзакции после проверки байтов и фактов снимка. | Изолированное чтение не обращается к прежним провайдерам; обновление ограничено ID текущего пакета, поколения и tombstone не изменяются. |
 | `backend/Services/DatabaseBackupService.cs:1095` | `ExecuteUpdateAsync` | Незавершённые попытки резервирования того же каталога при следующем запуске | Построчный объектный аудит не создаётся: запись технической попытки сохраняет статус `interrupted`, прежний этап, время окончания и безопасную причину. Исходные комплекты и другие каталоги не меняются. | После получения общего lease каталог не используется другим согласованным запуском резервирования. Условный переход только из `running` фиксирует прерывание без загрузки всей истории и не превращает старую попытку в подтверждённую копию. |
 | `backend/Services/AuthService.cs:261` | `ExecuteUpdateAsync` | Сводные поля входа и активности текущего пользователя | Объектное событие не создаётся; сам вход отражается в журнале авторизации и активности. | Небольшой набор технических полей присутствия обновляется атомарно без загрузки устаревшей отслеживаемой сущности. |
-| `backend/Services/AuthService.cs:743` | `ExecuteUpdateAsync` | Версия JWT и сводные поля выхода текущего пользователя | Объектное событие не создаётся; выход отражается временем и действием `logout` в самой записи пользователя. | Условное атомарное увеличение версии делает отзыв всех JWT мгновенным и не позволяет двум параллельным logout повторно изменить состояние. |
+| `backend/Services/AuthService.cs:744` | `ExecuteUpdateAsync` | Версия JWT и сводные поля выхода текущего пользователя | Объектное событие не создаётся; выход отражается временем и действием `logout` в самой записи пользователя. | Условное атомарное увеличение версии делает отзыв всех JWT мгновенным и не позволяет двум параллельным logout повторно изменить состояние. |
 | `backend/Controllers/UserActivityController.cs:418` | `ExecuteUpdateAsync` | Метаданные последней активности текущего пользователя | Объектное событие не создаётся; отдельная строка журнала активности является следом аудита. | Лёгкие поля присутствия обновляются без загрузки полного агрегата пользователя на каждый запрос. |
 | `backend/Controllers/UserActivityController.cs:540` | `ExecuteDeleteAsync` | Очистка журнала активности по запросу администратора | Построчный объектный аудит не создаётся; контроллер журналирует количество удалённых строк и возвращает результат обслуживания. | Операция намеренно пакетно очищает технический журнал активности. |
 | `backend/Controllers/LegalEntitiesController.cs:1010` | `ExecuteDeleteAsync` | Адреса юридического лица перед заменой коллекции | Построчный аудит адресов не создаётся; сохранение юридического лица фиксирует видимое изменение основной сущности. | Адреса являются заменяемыми дочерними строками формы юридического лица. |

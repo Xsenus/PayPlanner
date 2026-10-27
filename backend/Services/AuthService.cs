@@ -525,9 +525,10 @@ public partial class AuthService
         var previousRoleId = user.RoleId;
         var wasActive = user.IsActive;
         await ApplyUserChangesAsync(user, request, allowAdministrativeFields: true);
+        var deactivating = wasActive && !user.IsActive;
         await _context.SaveChangesAsync();
 
-        if (wasActive && !user.IsActive && _externalCalendarSyncCoordinator is not null)
+        if (deactivating && _externalCalendarSyncCoordinator is not null)
         {
             await _externalCalendarSyncCoordinator.HandleUserAccessRevokedAsync(user.Id, actorUserId);
         }

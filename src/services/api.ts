@@ -2901,6 +2901,20 @@ export async function extractResponseErrorMessage(response: Response): Promise<s
   return text.trim();
 }
 
+export interface TaskTimerState {
+  id: string;
+  taskId: number | null;
+  startedAtUtc: string;
+  stoppedAtUtc: string | null;
+  correctedSeconds: number | null;
+  revision: number;
+}
+
+export interface TaskTimerCursor { beforeStartedAtUtc: string; beforeId: string }
+export interface TaskTimerHistory { items: TaskTimerState[]; hasMore: boolean; nextCursor: TaskTimerCursor | null }
+export interface TaskTimerCorrection { id: string; previousSeconds: number | null; newSeconds: number; reason: string; createdAtUtc: string }
+export interface TaskTimerCorrections { items: TaskTimerCorrection[]; nextBeforeId: string | null }
+
 export class ApiService {
   private readonly taskUploadKeys = new WeakMap<File, Map<string, string>>();
   private taskJournalSettingsRequest: Promise<TaskJournalSettingsDto> | null = null;
@@ -5521,6 +5535,37 @@ export class ApiService {
     return this.request<TaskJournalItem>(`/tasks/${id}/approval`, {
       method: 'PATCH',
       body: JSON.stringify({ decision, resolution, participantId, finalAction, revisionDueAt }),
+    });
+  }
+
+  async getCurrentTaskTimer() {
+    return this.request<TaskTimerState | null>('/task-time/current');
+  }
+
+  async getTaskTimerHistory(taskId: number, cursor?: TaskTimerCursor) {
+    const query = cursor ? `?${new URLSearchParams({ beforeStartedAtUtc: cursor.beforeStartedAtUtc, beforeId: cursor.beforeId })}` : '';
+    return this.request<TaskTimerHistory>(`/task-time/task/${taskId}/history${query}`);
+  }
+
+  async getTaskTimerCorrections(taskId: number, id: string, beforeId?: string) {
+    const query = beforeId === undefined ? '' : `?beforeId=${encodeURIComponent(beforeId)}`;
+    return this.request<TaskTimerCorrections>(`/task-time/task/${taskId}/${encodeURIComponent(id)}/corrections${query}`);
+  }
+
+  async startTaskTimer(taskId: number, requestId: string) {
+    return this.request<TaskTimerState>('/task-time/start', {
+      method: 'POST',
+      body: JSON.stringify({ taskId, requestId }),
+    });
+  }
+
+  async stopTaskTimer(id: string) {
+    return this.request<TaskTimerState>(`/task-time/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+  }
+
+  async correctTaskTimer(taskId: number, id: string, expectedRevision: number, seconds: number, reason: string) {
+    return this.request<TaskTimerState>(`/task-time/task/${taskId}/${encodeURIComponent(id)}/correction`, {
+      method: 'POST', body: JSON.stringify({ expectedRevision, seconds, reason }),
     });
   }
 

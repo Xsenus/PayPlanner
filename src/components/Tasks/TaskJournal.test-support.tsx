@@ -39,6 +39,12 @@ const apiMock = vi.hoisted(() => ({
   bulkUpdateTaskJournalItems: vi.fn(),
   bulkDeleteTaskJournalItems: vi.fn(),
   updateTaskJournalApproval: vi.fn(),
+  getCurrentTaskTimer: vi.fn(),
+  getTaskTimerHistory: vi.fn(),
+  getTaskTimerCorrections: vi.fn(),
+  startTaskTimer: vi.fn(),
+  stopTaskTimer: vi.fn(),
+  correctTaskTimer: vi.fn(),
   getTaskJournalComments: vi.fn(),
   createTaskJournalComment: vi.fn(),
   createTaskJournalDeadlineChangeRequest: vi.fn(),
@@ -651,6 +657,8 @@ export function setupTaskJournalTests() {
     apiMock.bulkUpdateTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });
     apiMock.bulkDeleteTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });
     apiMock.updateTaskJournalApproval.mockResolvedValue(createTask({ status: 'approved' }));
+    apiMock.getCurrentTaskTimer.mockResolvedValue(null);
+    apiMock.getTaskTimerHistory.mockResolvedValue({ items: [], hasMore: false, nextCursor: null });
     apiMock.getTaskJournalComments.mockResolvedValue([]);
     apiMock.createTaskJournalComment.mockResolvedValue({
       id: 501,

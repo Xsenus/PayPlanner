@@ -4222,6 +4222,31 @@ public class PaymentContext : DbContext
             ConfigureAudit<User>(modelBuilder, enableSoftDelete: false);
         }
 
+        modelBuilder.Entity<TaskTimeEntry>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.UserNameSnapshot).HasMaxLength(256).IsRequired();
+            entity.HasIndex(item => item.UserId).IsUnique().HasFilter("\"StoppedAtUtc\" IS NULL AND \"UserId\" IS NOT NULL")
+                .HasDatabaseName("IX_TaskTimeEntries_OneRunningPerUser");
+            entity.HasIndex(item => new { item.TaskId, item.UserId, item.StartedAtUtc, item.Id });
+            entity.HasOne(item => item.Task).WithMany().HasForeignKey(item => item.TaskId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.User).WithMany().HasForeignKey(item => item.UserId).OnDelete(DeleteBehavior.SetNull);
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint("CK_TaskTimeEntries_OrderedInterval", "\"StoppedAtUtc\" IS NULL OR \"StoppedAtUtc\" >= \"StartedAtUtc\"");
+                table.HasCheckConstraint("CK_TaskTimeEntries_Correction", "(\"CorrectedSeconds\" IS NULL OR \"CorrectedSeconds\" >= 0) AND \"Revision\" >= 0");
+            });
+        });
+
+        modelBuilder.Entity<TaskTimeCorrection>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Reason).HasMaxLength(500).IsRequired();
+            entity.HasIndex(item => new { item.EntryId, item.Id });
+            entity.HasOne(item => item.Entry).WithMany().HasForeignKey(item => item.EntryId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(table => table.HasCheckConstraint("CK_TaskTimeCorrections_NonNegative", "\"NewSeconds\" >= 0 AND (\"PreviousSeconds\" IS NULL OR \"PreviousSeconds\" >= 0)"));
+        });
+
         modelBuilder.Entity<ActLineItem>()
             .HasQueryFilter(item => Acts.Any(parent => parent.Id == item.ActId));
         modelBuilder.Entity<CompanyBranch>()
@@ -4521,6 +4546,39 @@ public class PaymentContext : DbContext
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
+        var (closedTaskIds, deletedUserIds, revokedUserIds) = CaptureTimeTrackingTransitions();
+        using var taskTimeTransaction = (closedTaskIds.Length > 0 || deletedUserIds.Length > 0 || revokedUserIds.Length > 0) && Database.CurrentTransaction is null ? Database.BeginTransaction() : null;
+        try
+        {
+            if (deletedUserIds.Length > 0)
+            {
+                Users.Where(user => deletedUserIds.Contains(user.Id))
+                    .ExecuteUpdate(set => set.SetProperty(user => user.UpdatedAt, user => user.UpdatedAt));
+                var deletedAt = DateTime.UtcNow;
+                TaskTimeEntries.Where(entry => entry.UserId.HasValue && deletedUserIds.Contains(entry.UserId.Value) && entry.StoppedAtUtc == null)
+                    .ExecuteUpdate(set => set.SetProperty(entry => entry.StoppedAtUtc,
+                        entry => entry.StartedAtUtc > deletedAt ? entry.StartedAtUtc : deletedAt));
+            }
+            var result = SaveChangesWithPassportEncryption(acceptAllChangesOnSuccess);
+            if (closedTaskIds.Length > 0 || revokedUserIds.Length > 0)
+            {
+                var stoppedAt = DateTime.UtcNow;
+                TaskTimeEntries.Where(entry => (closedTaskIds.Contains(entry.TaskId) || (entry.UserId.HasValue && revokedUserIds.Contains(entry.UserId.Value))) && entry.StoppedAtUtc == null)
+                    .ExecuteUpdate(set => set.SetProperty(entry => entry.StoppedAtUtc,
+                        entry => entry.StartedAtUtc > stoppedAt ? entry.StartedAtUtc : stoppedAt));
+            }
+            taskTimeTransaction?.Commit();
+            return result;
+        }
+        catch
+        {
+            taskTimeTransaction?.Rollback();
+            throw;
+        }
+    }
+
+    private int SaveChangesWithPassportEncryption(bool acceptAllChangesOnSuccess)
+    {
         var encryptionWork = CapturePassportEncryptionWork();
         if (encryptionWork.Count == 0)
             return SaveChangesWithoutPassportEncryption(acceptAllChangesOnSuccess);
@@ -4568,6 +4626,40 @@ public class PaymentContext : DbContext
 
     private async Task<int> SaveChangesCoreAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken)
     {
+        var (closedTaskIds, deletedUserIds, revokedUserIds) = CaptureTimeTrackingTransitions();
+        await using var taskTimeTransaction = (closedTaskIds.Length > 0 || deletedUserIds.Length > 0 || revokedUserIds.Length > 0) && Database.CurrentTransaction is null
+            ? await Database.BeginTransactionAsync(cancellationToken) : null;
+        try
+        {
+            if (deletedUserIds.Length > 0)
+            {
+                await Users.Where(user => deletedUserIds.Contains(user.Id))
+                    .ExecuteUpdateAsync(set => set.SetProperty(user => user.UpdatedAt, user => user.UpdatedAt), cancellationToken);
+                var deletedAt = DateTime.UtcNow;
+                await TaskTimeEntries.Where(entry => entry.UserId.HasValue && deletedUserIds.Contains(entry.UserId.Value) && entry.StoppedAtUtc == null)
+                    .ExecuteUpdateAsync(set => set.SetProperty(entry => entry.StoppedAtUtc,
+                        entry => entry.StartedAtUtc > deletedAt ? entry.StartedAtUtc : deletedAt), cancellationToken);
+            }
+            var result = await SaveChangesWithPassportEncryptionAsync(acceptAllChangesOnSuccess, cancellationToken);
+            if (closedTaskIds.Length > 0 || revokedUserIds.Length > 0)
+            {
+                var stoppedAt = DateTime.UtcNow;
+                await TaskTimeEntries.Where(entry => (closedTaskIds.Contains(entry.TaskId) || (entry.UserId.HasValue && revokedUserIds.Contains(entry.UserId.Value))) && entry.StoppedAtUtc == null)
+                    .ExecuteUpdateAsync(set => set.SetProperty(entry => entry.StoppedAtUtc,
+                        entry => entry.StartedAtUtc > stoppedAt ? entry.StartedAtUtc : stoppedAt), cancellationToken);
+            }
+            if (taskTimeTransaction is not null) await taskTimeTransaction.CommitAsync(cancellationToken);
+            return result;
+        }
+        catch
+        {
+            if (taskTimeTransaction is not null) await taskTimeTransaction.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    private async Task<int> SaveChangesWithPassportEncryptionAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken)
+    {
         var encryptionWork = CapturePassportEncryptionWork();
         if (encryptionWork.Count == 0)
             return await SaveChangesWithoutPassportEncryptionAsync(acceptAllChangesOnSuccess, cancellationToken);
@@ -4607,6 +4699,30 @@ public class PaymentContext : DbContext
         var result = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         await PersistAuditEventsAsync(pendingAuditEvents, acceptAllChangesOnSuccess, cancellationToken);
         return result;
+    }
+
+    private (int[] TaskIds, int[] DeletedUserIds, int[] RevokedUserIds) CaptureTimeTrackingTransitions()
+    {
+        var tasks = new HashSet<int>();
+        var deletedUsers = new HashSet<int>();
+        var revokedUsers = new HashSet<int>();
+        foreach (var entry in ChangeTracker.Entries())
+        {
+            if (entry.Entity is User user && user.Id > 0)
+            {
+                if (entry.State == EntityState.Deleted) deletedUsers.Add(user.Id);
+                else if (entry.State == EntityState.Modified
+                         && ((!user.IsActive && entry.Property(nameof(User.IsActive)).IsModified)
+                             || (!user.IsApproved && entry.Property(nameof(User.IsApproved)).IsModified)))
+                    revokedUsers.Add(user.Id);
+            }
+            else if (entry.Entity is TaskJournalItem task && task.Id > 0 && (entry.State == EntityState.Deleted
+                     || (entry.State == EntityState.Modified && entry.Property(nameof(TaskJournalItem.Status)).IsModified
+                         && (string.Equals(task.Status, "done", StringComparison.OrdinalIgnoreCase)
+                             || string.Equals(task.Status, "cancelled", StringComparison.OrdinalIgnoreCase)))))
+                tasks.Add(task.Id);
+        }
+        return (tasks.ToArray(), deletedUsers.ToArray(), revokedUsers.ToArray());
     }
 
     private List<PassportEncryptionWorkItem> CapturePassportEncryptionWork()
@@ -5223,6 +5339,8 @@ public class PaymentContext : DbContext
     public DbSet<ObjectAuditEvent> ObjectAuditEvents { get; set; }
     public DbSet<YandexDiskCrmSyncState> YandexDiskCrmSyncStates { get; set; }
     public DbSet<TaskJournalItem> TaskJournalItems { get; set; }
+    public DbSet<TaskTimeEntry> TaskTimeEntries { get; set; }
+    public DbSet<TaskTimeCorrection> TaskTimeCorrections { get; set; }
     public DbSet<TaskJournalParticipant> TaskJournalParticipants { get; set; }
     public DbSet<TaskJournalComment> TaskJournalComments { get; set; }
     public DbSet<InternalChatThread> InternalChatThreads { get; set; }
