@@ -1,7 +1,8 @@
-import { setupTaskJournalTests, apiMock, toastMock, todayAt, toDatetimeLocalInputValue, createTask, renderJournal } from './TaskJournal.test-support';
+import { setupTaskJournalTests, apiMock, authState, toastMock, todayAt, toDatetimeLocalInputValue, createTask, renderJournal } from './TaskJournal.test-support';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
+import { TaskJournal } from './TaskJournal';
 
 describe('TaskJournal', () => {
   setupTaskJournalTests();
@@ -96,6 +97,35 @@ describe('TaskJournal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Развернуть' }));
     expect(await screen.findByTestId('task-automation-create-100')).toBeTruthy();
     expect(window.localStorage.getItem('pp.task_journal.automation_panel.v1.user:7')).toBe('expanded');
+  });
+
+  it('restores each user preference when the current user changes without unmounting the journal', async () => {
+    const view = await renderJournal();
+    fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+    expect(window.localStorage.getItem('pp.task_journal.automation_panel.v1.user:7')).toBe('collapsed');
+
+    authState.user = { id: 8, fullName: 'Другой сотрудник', email: 'other@example.com' };
+    view.rerender(<TaskJournal />);
+    expect(screen.getByRole('button', { name: 'Свернуть' })).toBeTruthy();
+    expect(window.localStorage.getItem('pp.task_journal.automation_panel.v1.user:8')).toBeNull();
+
+    authState.user = { id: 7, fullName: 'Администратор', email: 'admin@example.com' };
+    view.rerender(<TaskJournal />);
+    expect(screen.getByRole('button', { name: 'Развернуть' })).toBeTruthy();
+  });
+
+  it('keeps the critical count visible when the automation panel is collapsed', async () => {
+    apiMock.getTaskJournalCaseAutomationSummary.mockResolvedValue({
+      totalCount: 5, readyCount: 3, criticalCount: 2, waitingCount: 2, pausedCount: 0,
+    });
+    await renderJournal();
+    await screen.findByRole('button', { name: 'Критические: 2' });
+    fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+    expect(screen.getByLabelText('Критических дел: 2').textContent).toContain('Критические: 2');
+    fireEvent.click(screen.getByRole('button', { name: 'Развернуть' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Критические: 2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+    expect(screen.getAllByLabelText('Критических дел: 2')).toHaveLength(1);
   });
 
   it('refreshes the automation queue when another user creates the task first', async () => {

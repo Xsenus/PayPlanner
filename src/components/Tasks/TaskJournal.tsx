@@ -6763,6 +6763,7 @@ export function TaskJournal({
 
         {!embedded && !isApprovalsMode && canCreateTasks && canViewCases && taskSettings.caseInactivityAutomationEnabled ? (
           <TaskAutomationPanel
+            key={currentUserId ?? 'guest'}
             currentUserId={currentUserId}
             candidates={automationCandidates}
             summary={automationSummary}
@@ -7708,6 +7709,14 @@ function TaskAutomationPanel({
             <ClipboardList className="h-4 w-4" />
             {stateTotal}
           </div>
+          {collapsed && activeState !== 'critical' ? (
+            <div
+              aria-label={`Критических дел: ${effectiveSummary.criticalCount ?? 0}`}
+              className="pp-automation-critical-filter inline-flex w-fit items-center rounded-full border px-3 py-1 text-sm font-semibold"
+            >
+              Критические: {effectiveSummary.criticalCount ?? 0}
+            </div>
+          ) : null}
           {!collapsed ? (
             <>
               <button
