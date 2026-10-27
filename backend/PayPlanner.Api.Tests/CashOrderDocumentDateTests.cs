@@ -17,6 +17,42 @@ namespace PayPlanner.Api.Tests;
 public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases) : IClassFixture<PostgreSqlModelTemplate>
 {
     [Theory]
+    [InlineData(false, PaymentType.Income, CashOrderType.Incoming, "Оплата от клиента")]
+    [InlineData(true, PaymentType.Income, CashOrderType.Incoming, "Оплата от клиента")]
+    [InlineData(false, PaymentType.Expense, CashOrderType.Outgoing, "Выдача наличных")]
+    [InlineData(true, PaymentType.Expense, CashOrderType.Outgoing, "Выдача наличных")]
+    public Task CreateFromPayment_BasisMatchesDirectionAndPreview(bool postgres, PaymentType type, CashOrderType orderType, string expected)
+        => WithDatabaseAsync(postgres, async db =>
+        {
+            var (payment, userId) = await SeedAsync(db, "UTC");
+            payment.Type = type;
+            payment.Account = "  ТЕСТ-001  ";
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var before = await PaymentSnapshotAsync(db, payment.Id);
+            var controller = CreateController(db, userId);
+            var preview = Assert.IsType<ContentResult>(await controller.PrintForPayment(payment.Id, CancellationToken.None));
+            Assert.Contains(expected, preview.Content);
+            Assert.Contains("счет №ТЕСТ-001", preview.Content);
+            Assert.Empty(await db.CashOrders.ToListAsync());
+            var created = CreatedOrder(await controller.CreateFromPayment(payment.Id, CancellationToken.None));
+            Assert.Equal(orderType, created.Type);
+            Assert.StartsWith(expected, created.Basis);
+            Assert.Contains("счет №ТЕСТ-001", created.Basis);
+            Assert.Equal(payment.PaidAmount, created.Amount);
+            var savedPrint = Assert.IsType<ContentResult>(await controller.Print(created.Id, CancellationToken.None));
+            Assert.Contains(expected, savedPrint.Content);
+            Assert.Contains("счет №ТЕСТ-001", savedPrint.Content);
+            var repeated = Order(await controller.CreateFromPayment(payment.Id, CancellationToken.None));
+            Assert.Equal(created.Id, repeated.Id);
+            Assert.Equal(created.Basis, repeated.Basis);
+            Assert.Single(await db.CashOrders.ToListAsync());
+            Assert.Empty(await db.MoneyOperations.ToListAsync());
+            db.ChangeTracker.Clear();
+            Assert.Equal(before, await PaymentSnapshotAsync(db, payment.Id));
+        });
+
+    [Theory]
     [InlineData(false, "UTC")]
     [InlineData(true, "UTC")]
     [InlineData(false, "Asia/Novosibirsk")]
