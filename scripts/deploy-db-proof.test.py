@@ -411,7 +411,7 @@ class ReviewedCandidateAdmissionTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'Unreviewed migration'):
                     proof.reviewed_migration_ids('+'.join(changed))
 
-    def test_reviewed_schema_is_exact_and_portable_across_generated_fk_oids(self):
+    def schema_fixture(self):
         review = proof.reviewed_candidate()
         delta = json.loads(Path(__file__).with_name('deploy-roadmap-candidate-delta.json').read_text(encoding='utf-8'))
         self.assertEqual(hashlib.sha256(proof.canonical(delta).encode()).hexdigest(), review['schemaDeltaSha256'])
@@ -434,11 +434,69 @@ class ReviewedCandidateAdmissionTests(unittest.TestCase):
             if key == 'columns': after['schemaColumns'] = rows
             elif key == 'migrations': after['migrationRows'] = rows
             else: after['schemaObjects'][key].extend(rows)
+        return review, before, after
+
+    def test_reviewed_schema_is_exact_and_portable_across_generated_fk_oids(self):
+        review, before, after = self.schema_fixture()
         proof.compare_payment_attempt_schema(before, after, review['schemaDeltaSha256'])
         bad = copy.deepcopy(after)
         bad['schemaObjects']['triggers'][0]['constraintName'] = 'unreviewed'
         with self.assertRaisesRegex(AssertionError, 'schema or history delta'):
             proof.compare_payment_attempt_schema(before, bad, review['schemaDeltaSha256'])
+
+    def pg18_schema_fixture(self):
+        review, before, after = self.schema_fixture()
+        baseline = json.loads(Path(__file__).with_name('deployment-baseline.json').read_text(encoding='utf-8'))
+        for name in baseline['expectedProtectedTables'] + proof.CHAT_TABLES:
+            row = dict(name=name, kind='r', owner='fixture_owner')
+            before['schemaObjects']['relations'].append(row)
+            after['schemaObjects']['relations'].append(dict(row))
+        tables = {row['name'] for row in after['schemaObjects']['relations'] if row.get('kind') in ('r', 'p')}
+        constraints = []
+        for column in after['schemaColumns']:
+            if column['nullable'] or column['table'] not in tables:
+                continue
+            first, second = column['table'], column['name']
+            self.assertTrue(first.isascii() and second.isascii())
+            while len(first) + len(second) + len('not_null') + 2 > 63:
+                if len(first) > len(second):
+                    first = first[:-1]
+                else:
+                    second = second[:-1]
+            constraints.append(dict(table=column['table'], name=first+'_'+second+'_not_null',
+                                    definition='NOT NULL "'+column['name']+'"',
+                                    deferrable=False, deferred=False, validated=True))
+        self.assertEqual(len(constraints), 68)
+        after['schemaObjects']['constraints'].extend(constraints)
+        return review, before, after, constraints
+
+    def test_exact_reviewed_pg18_catalog_includes_all_68_not_null_records(self):
+        review, before, after, _ = self.pg18_schema_fixture()
+        proof.compare_payment_attempt_schema(before, after, review['schemaDeltaSha256'])
+
+    def test_pg18_alternative_is_bound_to_the_exact_pg17_candidate_pin(self):
+        review, before, after, _ = self.pg18_schema_fixture()
+        self.assertEqual(proof.CANDIDATE_PG17_SCHEMA_DELTA_SHA256, review['schemaDeltaSha256'])
+        self.assertEqual(proof.CANDIDATE_PG18_SCHEMA_DELTA_SHA256, '93bb4ff797d7a826f0b29b758382471c5328b2e735311b44dcdcaeafc6ad259f')
+        with self.assertRaisesRegex(AssertionError, 'schema or history delta'):
+            proof.compare_payment_attempt_schema(before, after, '0'*64)
+
+    def test_pg18_missing_or_modified_native_constraints_remain_rejected(self):
+        review, before, after, constraints = self.pg18_schema_fixture()
+        index = after['schemaObjects']['constraints'].index(constraints[0])
+        mutations = [lambda rows: rows.pop(index),
+                     lambda rows: rows[index].update(name='unexpected'),
+                     lambda rows: rows[index].update(definition='NOT NULL "UnexpectedColumn"'),
+                     lambda rows: rows[index].update(validated=False),
+                     lambda rows: rows[index].update(deferrable=True),
+                     lambda rows: rows[index].update(deferred=True),
+                     lambda rows: rows.append(dict(constraints[0], name='unexpected'))]
+        for mutate in mutations:
+            with self.subTest(mutation=mutate):
+                changed = copy.deepcopy(after)
+                mutate(changed['schemaObjects']['constraints'])
+                with self.assertRaisesRegex(AssertionError, 'schema or history delta'):
+                    proof.compare_payment_attempt_schema(before, changed, review['schemaDeltaSha256'])
 
 
 if __name__ == '__main__':

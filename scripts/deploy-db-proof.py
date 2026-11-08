@@ -7,6 +7,8 @@ CHAT_HISTORY_MIGRATION='20261027014154_AddPersonalChatHistory'
 PAYMENT_AND_HISTORY_MIGRATIONS=PAYMENT_ATTEMPT_MIGRATION+'+'+CHAT_HISTORY_MIGRATION
 PAYMENT_AND_HISTORY_DELTA_SHA256='1d53d5c0f92ce1c36fa84d49d0f257328ec7b30d8310db3d5af7b8ff310c2327'
 CANDIDATE_REVIEW_SHA256='b658e5982d94b6631ea1898a2ce8465651910324fe1c06a2c1a0fb81d7f81c4f'
+CANDIDATE_PG17_SCHEMA_DELTA_SHA256='c3a058180698a2b2aa99626d8a946d5b031b49fa7ccfbd138055e359c76fae05'
+CANDIDATE_PG18_SCHEMA_DELTA_SHA256='93bb4ff797d7a826f0b29b758382471c5328b2e735311b44dcdcaeafc6ad259f'
 CHAT_TABLES=['InternalChatAttachments','InternalChatMembers','InternalChatMentions','InternalChatMessages','InternalChatReactions','InternalChatThreads']
 POLICY_TABLES=['Acts','Contracts','Payments']
 POLICY_COLUMN='SellerSnapshotPolicy'
@@ -123,7 +125,12 @@ def compare_payment_attempt_schema(a,b,expected=PAYMENT_ATTEMPT_DELTA_SHA256):
     need(row['owner']==owners[0],'Unexpected migration object owner')
     row['owner']='__migration_owner__'
   change['added'].sort(key=canonical)
- need(hashlib.sha256(canonical(delta).encode()).hexdigest()==expected,'Unexpected migration schema or history delta')
+ expected_shapes={expected}
+ if expected==CANDIDATE_PG17_SCHEMA_DELTA_SHA256:
+  # PG18 records the reviewed 68 NOT NULL constraints in pg_constraint.
+  # Pin their complete native representation, including names and bindings.
+  expected_shapes.add(CANDIDATE_PG18_SCHEMA_DELTA_SHA256)
+ need(hashlib.sha256(canonical(delta).encode()).hexdigest() in expected_shapes,'Unexpected migration schema or history delta')
 
 def compare_releases(a,b,plan,phase):
  need(a['releaseSeen']==b['releaseSeen'],'Release read markers changed during read-only delivery')
