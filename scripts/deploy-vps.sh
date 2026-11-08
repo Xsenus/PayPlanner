@@ -120,7 +120,7 @@ revision_is() {
 space_at_least() { [[ "$(df --output=avail -B1 "$APP" | tail -n 1)" -ge "$1" ]]; }
 file_sha() { sha256sum -- "$1" | cut -d ' ' -f 1; }
 db_proof() {
-  if [[ "$1" == "$BACKUP/database-before.json" ]]; then
+  if [[ "$1" == "$BACKUP/database-before.json" || "$1" == "$BACKUP/database-active.json" ]]; then
     python3 "$DB_PROOF" "$1" > "$1.summary.private.json" || return "$?"
   else
     python3 "$DB_PROOF" "$1" "$BACKUP/database-before.json" > "$1.summary.private.json" || return "$?"
@@ -326,6 +326,7 @@ assert all(n.startswith('/etc/systemd/system/payplanner.service.d/') for n in s[
 assert '/opt/payplanner/shared/payplanner.env' in s['EnvironmentFiles'],'Review the effective production env-file path'
 PY
   history_check "$BACKUP/history-active.private.json"
+  db_proof "$BACKUP/database-active.json"
   systemctl stop "$SERVICE"
   STOPPED=true
   service_inactive

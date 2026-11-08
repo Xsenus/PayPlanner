@@ -207,5 +207,80 @@ assert len(proof.validate_candidate_plan(json.load(open(sys.argv[2],encoding='ut
         self.admission(1)
 
 
+class ActiveDatabasePreflightTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='pp-active-preflight-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.trace = self.root/'trace.txt'
+        self.source = (Path(__file__).parent/'deploy-vps.sh').read_text(encoding='utf-8')
+        self.bash = 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
+
+    def run_shell(self, body, **settings):
+        env = {**os.environ, 'BACKUP': self.root.as_posix(), 'TRACE': self.trace.as_posix(),
+               'DB_PROOF': 'fixture-db-proof.py', 'PLAN': 'fixture-plan.json',
+               'SERVICE': 'payplanner.service', **settings}
+        return subprocess.run([self.bash, '-c', 'set -Eeuo pipefail\n'+body],
+                              env=env, capture_output=True, text=True, timeout=15)
+
+    def test_active_and_stopped_baselines_are_captured_without_a_prior_baseline(self):
+        function = self.source.split('db_proof() {\n', 1)[1].split('\nsame_db() {', 1)[0]
+        function = 'db_proof() {\n'+function
+        stub = '''python3() {
+  if [[ "$1" == "$DB_PROOF" ]]; then
+    printf '%s\\n' "$#" "$@" >> "$TRACE"
+  fi
+}
+'''
+        for name, expected in [('database-active.json', 2), ('database-before.json', 2),
+                               ('database-after-dump.json', 3)]:
+            with self.subTest(name=name):
+                self.trace.unlink(missing_ok=True)
+                result = self.run_shell(stub+function+'\ndb_proof "$BACKUP/'+name+'"\n')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                arguments = self.trace.read_text(encoding='utf-8').splitlines()
+                self.assertEqual(int(arguments[0]), expected)
+                self.assertEqual(arguments[1:3], ['fixture-db-proof.py', (self.root/name).as_posix()])
+                if expected == 3:
+                    self.assertEqual(arguments[3], (self.root/'database-before.json').as_posix())
+
+    def run_stop_boundary(self, active_failure='false', stopped_failure='false'):
+        start = self.source.index('  history_check "$BACKUP/history-active.private.json"')
+        end_line = '  history_check "$BACKUP/history-stopped.private.json"'
+        end = self.source.index(end_line, start)+len(end_line)
+        stubs = '''history_check() { printf 'history:%s\\n' "${1##*/}" >> "$TRACE"; }
+db_proof() {
+  printf 'database:%s\\n' "${1##*/}" >> "$TRACE"
+  if [[ "$1" == "$BACKUP/database-active.json" && "$ACTIVE_FAILURE" == true ]]; then return 73; fi
+  if [[ "$1" == "$BACKUP/database-before.json" && "$STOPPED_FAILURE" == true ]]; then return 74; fi
+}
+systemctl() { printf 'service:%s\\n' "$*" >> "$TRACE"; }
+service_inactive() { printf 'inactive\\n' >> "$TRACE"; }
+preserved_tree() { printf 'preserved\\n' >> "$TRACE"; }
+'''
+        result = self.run_shell(stubs+self.source[start:end],
+                                ACTIVE_FAILURE=active_failure, STOPPED_FAILURE=stopped_failure)
+        return result, self.trace.read_text(encoding='utf-8').splitlines()
+
+    def test_active_database_rejection_leaves_the_running_service_untouched(self):
+        result, trace = self.run_stop_boundary(active_failure='true')
+        self.assertEqual(result.returncode, 73, result.stderr)
+        self.assertEqual(trace, ['history:history-active.private.json', 'database:database-active.json'])
+
+    def test_success_keeps_both_active_and_stopped_database_checks(self):
+        result, trace = self.run_stop_boundary()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace, ['history:history-active.private.json', 'database:database-active.json',
+                                'service:stop payplanner.service', 'inactive', 'preserved',
+                                'database:database-before.json', 'history:history-stopped.private.json'])
+
+    def test_state_drift_after_the_active_check_is_still_rejected_when_stopped(self):
+        result, trace = self.run_stop_boundary(stopped_failure='true')
+        self.assertEqual(result.returncode, 74, result.stderr)
+        self.assertEqual(trace, ['history:history-active.private.json', 'database:database-active.json',
+                                'service:stop payplanner.service', 'inactive', 'preserved',
+                                'database:database-before.json'])
+
+
 if __name__ == '__main__':
     unittest.main()
