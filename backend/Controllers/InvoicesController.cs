@@ -1117,6 +1117,9 @@ public class InvoicesController : ControllerBase
         if (relatedPayments.Any(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder))
             return Conflict(new { message = "Неоплаченный остаток счёта уже закрыт. Обновите расчёт." });
         var generatedPayments = relatedPayments.Where(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment).ToList();
+        if (request.CancellationScope != InvoiceCancellationScope.All && request.ExpectedContractId is int contractId
+            && relatedPayments.Any(item => !InvoiceManagedPaymentRules.BelongsToContractInvoice(item, payment, contractId)))
+            return Conflict(new { message = "У связанных платежей изменились клиент, договор или реквизиты. Перед закрытием остатка нужна сверка." });
         if (request.ExpectedInstallmentCancellationVersion is { } expectedVersion
             && !string.Equals(expectedVersion, InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, generatedPayments), StringComparison.Ordinal))
             return Conflict(new { message = "График взносов изменился. Проверьте расчёт перед отменой." });

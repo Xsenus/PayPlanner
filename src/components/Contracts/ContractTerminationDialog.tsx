@@ -242,31 +242,50 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 </table>
               </div>
             )}
-            {invoices.filter(invoice => invoice.installments?.length).map(invoice => (
-              <details key={invoice.id} className="rounded-lg border border-slate-200 p-3 text-sm">
-                <summary className="cursor-pointer font-medium">График взносов по счёту {invoice.number || `№ ${invoice.id}`}</summary>
-                <div className="mt-2 overflow-x-auto">
-                  <table className="w-full whitespace-nowrap text-right">
-                    <thead className="text-slate-600"><tr>
-                      <th scope="col" className="p-2 text-left">Дата взноса</th>
-                      <th scope="col" className="p-2">Сумма</th>
-                      <th scope="col" className="p-2">Оплачено</th>
-                      <th scope="col" className="p-2">Остаток</th>
-                      <th scope="col" className="p-2">Отменено</th>
-                    </tr></thead>
-                    <tbody>{invoice.installments?.map(installment => (
-                      <tr key={installment.id} className="border-t border-slate-100">
-                        <th scope="row" className="p-2 text-left font-normal">{toRuDate(installment.dueDate)}</th>
-                        <td className="p-2">{money(installment.amount)}</td>
-                        <td className="p-2">{money(installment.paid)}</td>
-                        <td className="p-2">{money(installment.outstanding)}</td>
-                        <td className="p-2">{money(installment.cancelledAmount)}</td>
-                      </tr>
-                    ))}</tbody>
-                  </table>
-                </div>
-              </details>
-            ))}
+            {invoices.map(invoice => {
+              const installments = invoice.installments;
+              if (!installments?.length) return null;
+              const totals = installments.reduce((sum, installment) => ({
+                amount: sum.amount + Math.round(installment.amount * 100),
+                paid: sum.paid + Math.round(installment.paid * 100),
+                outstanding: sum.outstanding + Math.round(installment.outstanding * 100),
+                cancelled: sum.cancelled + Math.round(installment.cancelledAmount * 100),
+              }), { amount: 0, paid: 0, outstanding: 0, cancelled: 0 });
+              return (
+                <details key={invoice.id} className="rounded-lg border border-slate-200 p-3 text-sm">
+                    <summary className="cursor-pointer font-medium">График взносов по счёту {invoice.number || `№ ${invoice.id}`}</summary>
+                    <div className="mt-2 overflow-x-auto">
+                      <table className="w-full whitespace-nowrap text-right">
+                        <thead className="text-slate-600"><tr>
+                          <th scope="col" className="p-2 text-left">Дата взноса</th>
+                          <th scope="col" className="p-2">Сумма</th>
+                          <th scope="col" className="p-2">Оплачено</th>
+                          <th scope="col" className="p-2">Остаток</th>
+                          <th scope="col" className="p-2">Отменено</th>
+                        </tr></thead>
+                        <tbody>{installments.map(installment => (
+                          <tr key={installment.id} className="border-t border-slate-100">
+                            <th scope="row" className="p-2 text-left font-normal">{toRuDate(installment.dueDate)}</th>
+                            <td className="p-2">{money(installment.amount)}</td>
+                            <td className="p-2">{money(installment.paid)}</td>
+                            <td className="p-2">{money(installment.outstanding)}</td>
+                            <td className="p-2">{money(installment.cancelledAmount)}</td>
+                          </tr>
+                        ))}</tbody>
+                        <tfoot className="border-t border-slate-200 font-semibold">
+                          <tr>
+                            <th scope="row" className="p-2 text-left">Итого по графику</th>
+                            <td className="p-2">{money(totals.amount / 100)}</td>
+                            <td className="p-2">{money(totals.paid / 100)}</td>
+                            <td className="p-2">{money(totals.outstanding / 100)}</td>
+                            <td className="p-2">{money(totals.cancelled / 100)}</td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                </details>
+              );
+            })}
             {cancellation && (
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
                 {cancellationConflict ? (

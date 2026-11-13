@@ -1393,6 +1393,8 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(dialog.getByText('График взносов по счёту Д-41'));
     const installment = dialog.getByRole('rowheader', { name: '01.06.2026' }).closest('tr')!;
     expect(within(installment).getAllByRole('cell').at(-1)?.textContent).toMatch(/400/);
+    const totals = dialog.getByRole('rowheader', { name: 'Итого по графику' }).closest('tr')!;
+    expect(within(totals).getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''))).toEqual(['1000₽', '600₽', '0₽', '400₽']);
     expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'UnpaidInstallmentsOnly',
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'schedule-version' });
     expect(apiService.terminateContract).not.toHaveBeenCalled();

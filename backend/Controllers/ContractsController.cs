@@ -2305,16 +2305,7 @@ public class ContractsController : ControllerBase
     private static (decimal Paid, decimal Outstanding, bool OwnershipConfirmed) GetTerminationInvoiceAmounts(Payment invoice, int contractId, DateTime now)
     {
         var payments = invoice.Invoice?.Payments;
-        var ambiguous = payments?.Any(payment =>
-            (payment.ClientId.HasValue && payment.ClientId != invoice.ClientId)
-            || (payment.LegalEntityId.HasValue && payment.LegalEntityId != invoice.LegalEntityId)
-            || (payment.ExpenseClientId.HasValue && payment.ExpenseClientId != invoice.ExpenseClientId)
-            || (payment.ExpenseLegalEntityId.HasValue && payment.ExpenseLegalEntityId != invoice.ExpenseLegalEntityId)
-            || payment.Type != invoice.Type
-            || (payment.SellerCompanyId.HasValue && payment.SellerCompanyId != invoice.SellerCompanyId)
-            || (payment.SellerBranchId.HasValue && payment.SellerBranchId != invoice.SellerBranchId)
-            || (payment.ContractId.HasValue && payment.ContractId != contractId)
-            || (payment.DocumentKind == DocumentKind.Invoice && payment.Id != invoice.Id)) == true;
+        var ambiguous = payments?.Any(payment => !InvoiceManagedPaymentRules.BelongsToContractInvoice(payment, invoice, contractId)) == true;
         var cancelled = invoice.Status == PaymentStatus.Cancelled || invoice.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled;
         if (payments is null || payments.Count == 0 || ambiguous || cancelled)
             return (InvoicePaymentStateService.ResolvePaidAmount(invoice),

@@ -1589,6 +1589,23 @@ public class InvoicesControllerCrudTests
         Assert.IsType<BadRequestObjectResult>((await controller.Cancel(invoice.Id, request, default)).Result);
         db.ChangeTracker.Clear();
         request.InstallmentAmountToClose = amountToClose;
+        var last = await db.Payments.SingleAsync(payment => payment.Id == installments[1].Id);
+        var originalClientId = last.ClientId;
+        last.ClientId = await CreateClientAsync(db, "Different installment client");
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var foreignInstallment = Assert.IsType<ConflictObjectResult>((await controller.Cancel(invoice.Id, request, default)).Result);
+        Assert.Contains("Перед закрытием остатка нужна сверка", foreignInstallment.Value?.ToString(), StringComparison.Ordinal);
+        var unchanged = await LoadInstallmentPaymentsAsync(db, invoice.InvoiceEntityId.Value, invoice.Id);
+        Assert.Equal(2, unchanged.Count);
+        Assert.Equal(12_000m, unchanged.Sum(payment => payment.Amount));
+        Assert.Equal(500m, unchanged.Sum(payment => payment.PaidAmount));
+
+        last = await db.Payments.SingleAsync(payment => payment.Id == installments[1].Id);
+        last.ClientId = originalClientId;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
         var closed = await controller.Cancel(invoice.Id, request, default);
         var result = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(closed.Result).Value);
         Assert.Equal(12_000m, result.Amount);

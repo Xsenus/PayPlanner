@@ -61,6 +61,17 @@ public static class InvoiceManagedPaymentRules
             && CanClosePartiallyPaidInstallment(invoice)
             && InvoicePaymentStateService.ResolveOutstandingAmount(invoice) > 0m;
 
+    internal static bool BelongsToContractInvoice(Payment payment, Payment invoice, int contractId)
+        => (!payment.ClientId.HasValue || payment.ClientId == invoice.ClientId)
+            && (!payment.LegalEntityId.HasValue || payment.LegalEntityId == invoice.LegalEntityId)
+            && (!payment.ExpenseClientId.HasValue || payment.ExpenseClientId == invoice.ExpenseClientId)
+            && (!payment.ExpenseLegalEntityId.HasValue || payment.ExpenseLegalEntityId == invoice.ExpenseLegalEntityId)
+            && payment.Type == invoice.Type
+            && (!payment.SellerCompanyId.HasValue || payment.SellerCompanyId == invoice.SellerCompanyId)
+            && (!payment.SellerBranchId.HasValue || payment.SellerBranchId == invoice.SellerBranchId)
+            && (!payment.ContractId.HasValue || payment.ContractId == contractId)
+            && (payment.DocumentKind != DocumentKind.Invoice || payment.Id == invoice.Id);
+
     internal static string GetInstallmentCancellationVersion(Payment invoice, IEnumerable<Payment> installments)
         => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
