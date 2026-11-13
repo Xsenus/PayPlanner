@@ -342,6 +342,9 @@ function AppContent() {
   const [selectedPaymentId, setSelectedPaymentId] = useState<number | null>(getInitialPaymentId);
   const [paymentReturnContext, setPaymentReturnContext] = useState<PaymentReturnContext | null>(null);
   const [accountingOverviewView, setAccountingOverviewView] = useState<{ scope: string; view: AccountingOverviewView } | null>(null);
+  const [overviewInvoiceJournal, setOverviewInvoiceJournal] = useState<{
+    scope: string; type: 'Income' | 'Expense'; period: { from: string; to: string };
+  } | null>(null);
   const [contractPaymentReturn, setContractPaymentReturn] = useState<Extract<PaymentReturnContext, { tab: 'contractDetail' }> | null>(null);
   const [contractDocumentReturn, setContractDocumentReturn] = useState<{ contractId: number; position: ContractDocumentListPosition } | null>(null);
   useEffect(() => {
@@ -901,6 +904,7 @@ function AppContent() {
       if (!canViewTab(tab)) {
         return;
       }
+      setOverviewInvoiceJournal(null);
 
       if (tab !== 'userDetail') {
         setSelectedUserId(null);
@@ -978,6 +982,7 @@ function AppContent() {
       setActReturnContext({ tab: 'acts' });
       setPaymentReturnContext(null);
       setAccountingOverviewView(null);
+      setOverviewInvoiceJournal(null);
       setInvoiceReturnContext(null);
       setCaseInvoiceCreateDraft(null);
       setCasePaymentCreateDraft(null);
@@ -1304,6 +1309,8 @@ function AppContent() {
   );
 
   const renderContent = () => {
+    const overviewScope = JSON.stringify([user.id, user.role?.id, isAdminRole, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts]);
+    const invoiceJournal = overviewInvoiceJournal?.scope === overviewScope ? overviewInvoiceJournal : null;
     switch (activeTab) {
       case 'workspace':
         return <WorkspaceSection />;
@@ -1771,6 +1778,9 @@ function AppContent() {
               <>
               <div hidden={Boolean(permissions.tasks.canView && taskBillingAnalysis?.ownerId === user.id && taskBillingAnalysis.open)}>
               <Accounts
+                key={invoiceJournal?.type === 'Income' ? 'overview-income' : 'income'}
+                overviewPeriod={invoiceJournal?.type === 'Income' ? invoiceJournal.period : undefined}
+                onBackToAccountingOverview={invoiceJournal?.type === 'Income' ? () => handleTabChange('accountingOverview') : undefined}
                 routeInvoiceId={selectedInvoiceId}
                 onRouteInvoiceChange={handleRouteInvoiceChange}
                 onRouteInvoicePageBack={handleBackToClientFromInvoicePage}
@@ -1804,6 +1814,9 @@ function AppContent() {
         return permissions.accounts.canView
           ? (
               <Accounts
+                key={invoiceJournal?.type === 'Expense' ? 'overview-expense' : 'expense'}
+                overviewPeriod={invoiceJournal?.type === 'Expense' ? invoiceJournal.period : undefined}
+                onBackToAccountingOverview={invoiceJournal?.type === 'Expense' ? () => handleTabChange('accountingOverview') : undefined}
                 routeInvoiceId={selectedInvoiceId}
                 onRouteInvoiceChange={handleRouteInvoiceChange}
                 onRouteInvoicePageBack={handleBackToClientFromInvoicePage}
@@ -2024,18 +2037,25 @@ function AppContent() {
           : renderNoAccess('Раздел денег недоступен для вашей роли.');
 
       case 'accountingOverview': {
-        const scope = JSON.stringify([user.id, user.role?.id, isAdminRole, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts]);
         return canAccessTab('accountingOverview', permissions)
           ? <AccountingOverview
-              key={scope}
-              view={accountingOverviewView?.scope === scope ? accountingOverviewView.view : undefined}
-              onViewChange={view => setAccountingOverviewView({ scope, view })}
+              key={overviewScope}
+              view={accountingOverviewView?.scope === overviewScope ? accountingOverviewView.view : undefined}
+              onViewChange={view => setAccountingOverviewView({ scope: overviewScope, view })}
               canViewMoney={permissions.payments.canView}
               canViewAccounts={permissions.accounts.canView}
               canViewActs={permissions.acts.canView}
               canViewContracts={permissions.contracts.canView}
               canViewTaxRegister={isAdminRole}
               onNavigate={handleTabChange}
+              onOpenInvoiceJournal={(type, period) => {
+                if (!permissions.accounts.canView) return;
+                handleTabChange(type === 'Income' ? 'accountsIncome' : 'accountsExpense');
+                setSelectedInvoiceId(null);
+                setInvoiceReturnContext(null);
+                setTaskBillingAnalysis(null);
+                setOverviewInvoiceJournal({ scope: overviewScope, type, period });
+              }}
               onOpenInvoice={(id, type) => openInvoicePage(id, { type, returnTo: { tab: 'accountingOverview' } })}
               onOpenPayment={permissions.payments.canView ? (id, type) => {
                 void openPaymentPage(id, type, { returnTo: { tab: 'accountingOverview' } });

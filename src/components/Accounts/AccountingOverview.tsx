@@ -31,6 +31,7 @@ type OverviewProps = {
   canViewContracts: boolean;
   canViewTaxRegister: boolean;
   onNavigate: (tab: Tab) => void;
+  onOpenInvoiceJournal?: (type: Invoice['type'], period: Period) => void;
   onOpenContracts: (filters: ContractJournalFilters) => void;
   onOpenInvoice: (id: number, type: Invoice['type']) => void;
   onOpenPayment?: (id: number, type: Invoice['type']) => void;
@@ -618,7 +619,7 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
 }
 
 export default function AccountingOverview({
-  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenContracts, onOpenInvoice, onOpenPayment,
+  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenInvoiceJournal, onOpenContracts, onOpenInvoice, onOpenPayment,
   view, onViewChange,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
@@ -680,8 +681,8 @@ export default function AccountingOverview({
   const actLabels = getDocumentStatusLabels(statusSettings, 'act', DEFAULT_ACT_WORKFLOW_STATUS_LABELS);
   const taxCompanies = useOverviewData(canViewTaxRegister, taxCompaniesRetry, loadTaxCompanies);
 
-  const open = (tab: Tab, label: string) => (
-    <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline" onClick={() => onNavigate(tab)}>
+  const open = (tab: Tab, label: string, action = () => onNavigate(tab)) => (
+    <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline" onClick={action}>
       {label}
     </button>
   );
@@ -780,7 +781,7 @@ export default function AccountingOverview({
                   ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
                 ]} />
                 <WorkflowCounts title="Статусы доходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels} />
-                {open('accountsIncome', 'Открыть доходные счета')}
+                {open('accountsIncome', 'Открыть доходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Income', { from, to })))}
               </>
             )}</Panel>
             <Panel title="Расходные счета за период" result={expenseInvoices} footer={(
@@ -795,7 +796,7 @@ export default function AccountingOverview({
                   ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
                 ]} />
                 <WorkflowCounts title="Статусы расходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels} />
-                {open('accountsExpense', 'Открыть расходные счета')}
+                {open('accountsExpense', 'Открыть расходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Expense', { from, to })))}
               </>
             )}</Panel>
           </>

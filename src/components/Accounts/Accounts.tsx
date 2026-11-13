@@ -82,6 +82,8 @@ import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
 interface AccountsProps {
   defaultType?: PaymentKind;
   lockType?: boolean;
+  overviewPeriod?: { from: string; to: string };
+  onBackToAccountingOverview?: () => void;
   routeInvoiceId?: number | null;
   onRouteInvoiceChange?: (invoiceId: number | null) => void;
   onRouteInvoicePageBack?: () => void;
@@ -548,6 +550,8 @@ export function Accounts({
   defaultType,
   lockType = false,
   routeInvoiceId,
+  overviewPeriod,
+  onBackToAccountingOverview,
   onRouteInvoiceChange,
   onRouteInvoicePageBack,
   initialCreateDraft,
@@ -594,11 +598,12 @@ export function Accounts({
     [defaultType, lockType, storagePrefix],
   );
   const savedViewState = useMemo(
-    () => readSessionViewState<Partial<AccountsViewState> | null>(viewStateKey, null),
-    [viewStateKey],
+    () => overviewPeriod ? null : readSessionViewState<Partial<AccountsViewState> | null>(viewStateKey, null),
+    [overviewPeriod, viewStateKey],
   );
   const savedPeriod = useMemo(() => safeRead<unknown>(`${storagePrefix}.period`, null), [storagePrefix]);
-  const [period, setPeriod] = useState<PeriodFilter>(() => normalizeAccountsPeriod(savedPeriod, defaultPeriod));
+  const [period, setPeriod] = useState<PeriodFilter>(() => overviewPeriod
+    ? { mode: 'custom', ...overviewPeriod } : normalizeAccountsPeriod(savedPeriod, defaultPeriod));
   const periodRange = useMemo(() => resolvePeriod(period), [period]);
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>(() => savedViewState?.statusFilter ?? 'all');
   const [typeFilter, setTypeFilter] = useState<FilterType>(() => (
@@ -831,8 +836,8 @@ export function Accounts({
   }, [baseTypeFilter, lockType]);
 
   useEffect(() => {
-    setPeriod(normalizeAccountsPeriod(savedPeriod, defaultPeriod));
-  }, [defaultPeriod, savedPeriod]);
+    if (!overviewPeriod) setPeriod(normalizeAccountsPeriod(savedPeriod, defaultPeriod));
+  }, [defaultPeriod, overviewPeriod, savedPeriod]);
 
   useEffect(() => {
     if (!payablesDashboardOpen || typeof window === 'undefined') {
@@ -850,10 +855,11 @@ export function Accounts({
   }, [payablesDashboardOpen]);
 
   useEffect(() => {
-    safeWrite(`${storagePrefix}.period`, period);
-  }, [period, storagePrefix]);
+    if (!overviewPeriod) safeWrite(`${storagePrefix}.period`, period);
+  }, [overviewPeriod, period, storagePrefix]);
 
   useEffect(() => {
+    if (overviewPeriod) return;
     const counterparty = effectiveSelectedCounterparty
       ? {
         kind: effectiveSelectedCounterparty.kind,
@@ -878,6 +884,7 @@ export function Accounts({
   }, [
     clientRoleFilter,
     expandedAccounts,
+    overviewPeriod,
     page,
     payablesOnly,
     search,
@@ -2653,6 +2660,12 @@ export function Accounts({
       <div className="mx-auto w-full max-w-[calc(100vw-2rem)] px-4 py-8 sm:px-6 lg:px-8">
         <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
           <div className="flex flex-col gap-2">
+            {onBackToAccountingOverview && (
+              <button type="button" onClick={onBackToAccountingOverview}
+                className="self-start text-sm font-medium text-indigo-700 hover:underline">
+                Вернуться в обзор бухгалтерии
+              </button>
+            )}
             <h1 className="text-2xl font-bold text-gray-900">{headingTitle}</h1>
             <p className="text-sm text-gray-500">{headingDescription}</p>
           </div>

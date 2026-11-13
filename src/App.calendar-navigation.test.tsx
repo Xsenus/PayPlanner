@@ -275,11 +275,16 @@ vi.mock('./components/Clients/Clients', () => ({
 }));
 
 vi.mock('./components/Accounts/Accounts', () => ({
-  Accounts: ({ routeInvoiceId, onOpenTaskBilling, initialCreateDraft, onRouteInvoicePageBack }: { routeInvoiceId?: number | null; onOpenTaskBilling?: () => void; initialCreateDraft?: { draft: { billingTaskIds?: number[] } } | null; onRouteInvoicePageBack?: () => void }) => (
+  Accounts: ({ routeInvoiceId, onOpenTaskBilling, initialCreateDraft, onRouteInvoicePageBack, overviewPeriod, onBackToAccountingOverview }: {
+    routeInvoiceId?: number | null; onOpenTaskBilling?: () => void; initialCreateDraft?: { draft: { billingTaskIds?: number[] } } | null;
+    onRouteInvoicePageBack?: () => void; overviewPeriod?: { from: string; to: string }; onBackToAccountingOverview?: () => void;
+  }) => (
     <>
     <section data-testid="accounts-view">invoice {routeInvoiceId ?? 'none'}
       {onOpenTaskBilling && <button onClick={onOpenTaskBilling}>open billing analysis</button>}
       {initialCreateDraft && <span>draft tasks {initialCreateDraft.draft.billingTaskIds?.join(',')}</span>}
+      {overviewPeriod && <span data-testid="invoice-journal-period">{overviewPeriod.from} {overviewPeriod.to}</span>}
+      {onBackToAccountingOverview && <button onClick={onBackToAccountingOverview}>back to accounting overview</button>}
     </section>
     {routeInvoiceId && <button onClick={onRouteInvoicePageBack}>back from invoice {routeInvoiceId}</button>}
     </>
@@ -328,12 +333,18 @@ vi.mock('./components/Contracts/ContractDetailPage', () => ({
 }));
 
 vi.mock('./components/Accounts/AccountingOverview', () => ({
-  default: ({ onOpenContracts }: {
+  default: ({ onOpenContracts, onOpenInvoiceJournal }: {
     onOpenContracts: (filters: { from: string; to: string; status: 'Concluded' }) => void;
+    onOpenInvoiceJournal: (type: 'Income' | 'Expense', period: { from: string; to: string }) => void;
   }) => (
+    <>
     <button type="button" onClick={() => onOpenContracts({ from: '2026-06-01', to: '2026-06-30', status: 'Concluded' })}>
       open filtered contracts
     </button>
+    <button type="button" onClick={() => onOpenInvoiceJournal('Expense', { from: '2026-06-01', to: '2026-06-30' })}>
+      open filtered expense invoices
+    </button>
+    </>
   ),
 }));
 
@@ -901,6 +912,17 @@ describe('App calendar client navigation', () => {
     expect(await screen.findByTestId('contract-detail')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'back from contract' }));
     expect((await screen.findByTestId('contract-journal-filters')).textContent).toBe(filters);
+  });
+
+  it('opens an invoice journal with the accounting period and returns to the overview', async () => {
+    window.history.replaceState({}, '', '/?ppTab=accountingOverview');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open filtered expense invoices' }));
+    expect((await screen.findByTestId('invoice-journal-period')).textContent).toBe('2026-06-01 2026-06-30');
+    expect(screen.getByTestId('navigation').textContent).toBe('accountsExpense');
+    fireEvent.click(screen.getByRole('button', { name: 'back to accounting overview' }));
+    expect(await screen.findByRole('button', { name: 'open filtered expense invoices' })).toBeTruthy();
+    expect(screen.queryByTestId('invoice-journal-period')).toBeNull();
   });
 
   it('opens a payment from a contract and returns to the same contract', async () => {

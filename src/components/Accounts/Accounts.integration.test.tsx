@@ -808,6 +808,30 @@ describe('Accounts integration', () => {
       expect.objectContaining({ search: 'Lookup Client', type: 'Expense', from: undefined, to: undefined })));
   });
 
+  it('opens the overview period with clean filters and preserves the regular journal preferences', () => {
+    const periodKey = 'pp.accounts.7.period';
+    const viewKey = 'pp.accounts.7.viewState.Income.v1';
+    const storedPeriod = JSON.stringify({ mode: 'custom', from: '2026-04-10', to: '2026-04-12' });
+    const storedView = JSON.stringify({ statusFilter: 'paid', search: 'Другой клиент' });
+    window.localStorage.setItem(periodKey, storedPeriod);
+    window.sessionStorage.setItem(viewKey, storedView);
+    const back = vi.fn();
+    const { unmount } = render(<Accounts defaultType="Income" lockType
+      overviewPeriod={{ from: '2026-06-01', to: '2026-06-30' }} onBackToAccountingOverview={back} />);
+    expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      from: '2026-06-01', to: '2026-06-30', type: 'Income', search: undefined, status: 'all',
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор бухгалтерии' }));
+    expect(back).toHaveBeenCalledOnce();
+    expect(window.localStorage.getItem(periodKey)).toBe(storedPeriod);
+    expect(window.sessionStorage.getItem(viewKey)).toBe(storedView);
+    unmount();
+    render(<Accounts defaultType="Income" lockType />);
+    expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      from: '2026-04-10', to: '2026-04-12', type: 'Income', search: 'Другой клиент', status: 'paid',
+    }));
+  });
+
   it('resets the type filter back to all accounts', async () => {
     render(<Accounts />);
 
