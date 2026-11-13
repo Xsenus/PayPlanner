@@ -2229,14 +2229,14 @@ public class ContractsController : ControllerBase
             .Select(payment =>
             {
                 var (paid, outstanding, confirmed) = GetTerminationInvoiceAmounts(payment, contract.Id, now);
-                var cancellable = confirmed && outstanding > 0m ? GetCancellableInstallmentAmount(payment) : 0m;
+                var (cancellable, closable) = confirmed && outstanding > 0m ? GetCancellableInstallmentAmounts(payment) : (0m, 0m);
                 return new ContractTerminationInvoiceDto(payment.Id, payment.Invoice?.Number ?? payment.Account,
                     payment.Type.ToString(), payment.Amount, paid, outstanding, confirmed, cancellable,
                     confirmed ? GetTerminationInstallments(payment) : [],
-                    cancellable > 0m && payment.Invoice is not null
+                    (cancellable > 0m || closable > 0m) && payment.Invoice is not null
                         ? InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, payment.Invoice.Payments
                             .Where(item => item.Id != payment.Id && InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)))
-                        : null);
+                        : null, closable);
             })
             .ToList();
         var unpaidInvoices = invoices.Where(invoice => invoice.Outstanding > 0m).ToList();
@@ -2267,17 +2267,21 @@ public class ContractsController : ControllerBase
         };
     }
 
-    private static decimal GetCancellableInstallmentAmount(Payment invoice)
+    private static (decimal Unpaid, decimal Closable) GetCancellableInstallmentAmounts(Payment invoice)
     {
-        if (invoice.DocumentKind != DocumentKind.Invoice || invoice.Invoice is null) return 0m;
+        if (invoice.DocumentKind != DocumentKind.Invoice || invoice.Invoice is null) return (0m, 0m);
         var payments = invoice.Invoice.Payments
             .Where(payment => payment.Id != invoice.Id && payment.Status != PaymentStatus.Cancelled)
             .ToList();
         if (payments.Any(payment => payment.DocumentKind != DocumentKind.Payment
                 || !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment))
-            || !payments.Any(InvoiceManagedPaymentRules.HasReceivedMoney)) return 0m;
-        return payments.Where(payment => !InvoiceManagedPaymentRules.HasReceivedMoney(payment))
+            || !payments.Any(InvoiceManagedPaymentRules.HasReceivedMoney)) return (0m, 0m);
+        var unpaid = payments.Where(payment => !InvoiceManagedPaymentRules.HasReceivedMoney(payment))
             .Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
+        var partial = payments.Where(payment => InvoiceManagedPaymentRules.HasReceivedMoney(payment)
+            && InvoicePaymentStateService.ResolveOutstandingAmount(payment) > 0m).ToList();
+        return (unpaid, partial.Count > 0 && partial.All(InvoiceManagedPaymentRules.CanClosePartiallyPaidInstallment)
+            ? unpaid + partial.Sum(InvoicePaymentStateService.ResolveOutstandingAmount) : 0m);
     }
 
     private static IReadOnlyList<ContractTerminationInstallmentDto> GetTerminationInstallments(Payment invoice)

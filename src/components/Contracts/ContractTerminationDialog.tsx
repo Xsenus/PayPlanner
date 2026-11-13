@@ -41,7 +41,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [submitError, setSubmitError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [cancellation, setCancellation] = useState<{ id: number; number: string; amount: number; version: string } | null>(null);
+  const [cancellation, setCancellation] = useState<{ id: number; number: string; amount: number; version: string; closeRemainders: boolean } | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -91,10 +91,13 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     setSubmitError('');
     setNotice('');
     try {
-      await apiService.cancelInvoice(cancellation.id, reason, 'Reject', null, null, null, 'UnpaidInstallmentsOnly',
+      await apiService.cancelInvoice(cancellation.id, reason, 'Reject', null, null, null,
+        cancellation.closeRemainders ? 'InstallmentRemainders' : 'UnpaidInstallmentsOnly',
         { expectedUnpaidInstallmentAmount: cancellation.amount, expectedContractId: contractId,
           expectedInstallmentCancellationVersion: cancellation.version });
-      if (owner.isCurrent()) setNotice(`Неоплаченные взносы по счёту ${cancellation.number} отменены.`);
+      if (owner.isCurrent()) setNotice(cancellation.closeRemainders
+        ? `Неоплаченные остатки по счёту ${cancellation.number} закрыты.`
+        : `Неоплаченные взносы по счёту ${cancellation.number} отменены.`);
     } catch (error) {
       if (owner.isCurrent()) setSubmitError(extractDisplayErrorMessage(error, 'Не удалось подтвердить отмену взносов.'));
     } finally {
@@ -182,17 +185,18 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       <td className="px-3 py-2">{money(invoice.paid)}</td>
                       <td className="px-3 py-2">{money(invoice.outstanding)}</td>
                       {canCancelInstallments && <td className="px-3 py-2">
-                        {(invoice.cancellableInstallmentAmount ?? 0) > 0 && invoice.installmentCancellationVersion && (
+                        {(invoice.closableInstallmentOutstanding || invoice.cancellableInstallmentAmount || 0) > 0 && invoice.installmentCancellationVersion && (
                           <button type="button" disabled={cancellation !== null} className="text-indigo-700 underline disabled:opacity-50"
                             onClick={() => {
                               const version = invoice.installmentCancellationVersion;
                               if (!version) return;
+                              const remainder = invoice.closableInstallmentOutstanding ?? 0;
                               setCancellation({ id: invoice.id, number: invoice.number || `№ ${invoice.id}`,
-                                amount: invoice.cancellableInstallmentAmount ?? 0, version });
+                                amount: remainder || invoice.cancellableInstallmentAmount || 0, version, closeRemainders: remainder > 0 });
                               setCancellationReason(reason);
                               setSubmitError('');
                               setNotice('');
-                            }}>Отменить взносы</button>
+                            }}>{invoice.closableInstallmentOutstanding ? 'Закрыть остатки взносов' : 'Отменить взносы'}</button>
                         )}
                       </td>}
                     </tr>
@@ -227,7 +231,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             ))}
             {cancellation && (
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
-                <p>По счёту {cancellation.number} будут отменены взносы без оплат на {money(cancellation.amount)}. Внесённые оплаты сохранятся. Отмена применяется сразу.</p>
+                <p>По счёту {cancellation.number} {cancellation.closeRemainders ? 'будут закрыты неоплаченные остатки взносов' : 'будут отменены взносы без оплат'} на {money(cancellation.amount)}. Внесённые оплаты сохранятся. Отмена применяется сразу.</p>
                 <label className="grid gap-1">Причина отмены взносов
                   <textarea rows={2} maxLength={1000} value={cancellationReason}
                     onChange={event => setCancellationReason(event.target.value)} className={inputClass} />

@@ -14,7 +14,8 @@ public enum InvoiceCancellationMoneyAction
 public enum InvoiceCancellationScope
 {
     All,
-    UnpaidInstallmentsOnly
+    UnpaidInstallmentsOnly,
+    InstallmentRemainders
 }
 
 public class CancelInvoiceRequest

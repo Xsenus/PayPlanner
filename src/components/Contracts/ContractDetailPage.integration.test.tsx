@@ -1399,6 +1399,28 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'Соглашение сторон');
   });
 
+  it('offers to close a partially paid installment remainder after showing the exact amount', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
+      invoices: [{ id: 41, number: 'Д-41', direction: 'Income', amount: 1000, paid: 600, outstanding: 400,
+        ownershipConfirmed: true, installmentCancellationVersion: 'reviewed', closableInstallmentOutstanding: 400 }],
+    });
+    vi.mocked(apiService.cancelInvoice).mockReset().mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Закрыть остатки взносов' }));
+    expect(dialog.getByText(/будут закрыты неоплаченные остатки взносов на 400 ₽/)).toBeTruthy();
+    expect(apiService.cancelInvoice).not.toHaveBeenCalled();
+    fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить отмену взносов' }));
+    expect(await dialog.findByText('Неоплаченные остатки по счёту Д-41 закрыты.')).toBeTruthy();
+    expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'InstallmentRemainders',
+      { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed' });
+  });
+
   it('aborts the invoice check when the termination dialog closes', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck).mockReturnValueOnce(new Promise(() => {}));

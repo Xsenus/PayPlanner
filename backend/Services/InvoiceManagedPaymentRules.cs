@@ -7,6 +7,7 @@ namespace PayPlanner.Api.Services;
 public static class InvoiceManagedPaymentRules
 {
     public const string InstallmentPaymentMarker = "[pp:installment-payment]";
+    public const string CancelledInstallmentRemainderMarker = "[pp:cancelled-installment-remainder]";
     public const string UpdateBlockedMessage = "Платежи счета и график рассрочки редактируются только через раздел \"Счета\".";
     public const string DeleteBlockedMessage = "Счет и график рассрочки удаляются только через раздел \"Счета\".";
 
@@ -42,6 +43,10 @@ public static class InvoiceManagedPaymentRules
         => payment.PaidAmount > 0m || payment.IsPaid || payment.PaidDate.HasValue
             || payment.LastPaymentDate.HasValue || payment.Status == PaymentStatus.Completed;
 
+    internal static bool CanClosePartiallyPaidInstallment(Payment payment)
+        => payment.PaidAmount > 0m && payment.PaidAmount == InvoicePaymentStateService.ResolvePaidAmount(payment)
+            && (payment.PaidDate.HasValue || payment.LastPaymentDate.HasValue);
+
     internal static string GetInstallmentCancellationVersion(Payment invoice, IEnumerable<Payment> installments)
         => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -58,6 +63,8 @@ public static class InvoiceManagedPaymentRules
                 payment.Amount,
                 payment.PaidAmount,
                 payment.Status,
+                payment.PaidDate,
+                payment.LastPaymentDate,
                 ReceivedMoney = HasReceivedMoney(payment),
             }),
         })));

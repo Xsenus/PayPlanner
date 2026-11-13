@@ -1356,8 +1356,10 @@ public class InvoicesControllerCrudTests
         Assert.Equal(generatedPayment.Amount, balance);
     }
 
-    [Fact]
-    public async Task Cancel_UnpaidInstallmentsOnly_PreservesPaidGeneratedPayment()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cancel_UnpaidInstallmentsOnly_PreservesPaidGeneratedPayment(bool closePartialRemainder)
     {
         await using var db = await CreateContextAsync();
         await ConfigureInvoiceRulesAsync(db, maxClientCases: 2, maxActs: 2);
@@ -1408,9 +1410,11 @@ public class InvoicesControllerCrudTests
             .OrderBy(payment => payment.Date)
             .ToListAsync();
         var paidInstallment = generatedPayments[0];
-        paidInstallment.Status = PaymentStatus.Completed;
-        paidInstallment.PaidAmount = paidInstallment.Amount;
-        paidInstallment.IsPaid = true;
+        var amountPaid = closePartialRemainder ? 500m : paidInstallment.Amount;
+        var partialRemainder = paidInstallment.Amount - amountPaid;
+        paidInstallment.Status = closePartialRemainder ? PaymentStatus.Processing : PaymentStatus.Completed;
+        paidInstallment.PaidAmount = amountPaid;
+        paidInstallment.IsPaid = !closePartialRemainder;
         paidInstallment.PaidDate = paidInstallment.Date;
         paidInstallment.LastPaymentDate = paidInstallment.Date;
         await db.SaveChangesAsync();
@@ -1438,16 +1442,16 @@ public class InvoicesControllerCrudTests
         {
             ControllerContext = controller.ControllerContext,
         };
-        async Task<string> ReadVersionAsync()
+        async Task<ContractTerminationInvoiceDto> ReadScheduleAsync()
         {
             db.ChangeTracker.Clear();
             var read = await contracts.GetTerminationCheck(contractId, CancellationToken.None);
             var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(read.Result).Value);
-            var version = Assert.IsType<string>(Assert.Single(check.Invoices).InstallmentCancellationVersion);
+            var row = Assert.Single(check.Invoices);
             db.ChangeTracker.Clear();
-            return version;
+            return row;
         }
-        var versionBeforeDateChange = await ReadVersionAsync();
+        var versionBeforeDateChange = Assert.IsType<string>((await ReadScheduleAsync()).InstallmentCancellationVersion);
         var unpaid = await db.Payments.SingleAsync(payment => payment.Id == generatedPayments[1].Id);
         unpaid.PlannedDate = unpaid.PlannedDate.AddDays(3);
         await db.SaveChangesAsync();
@@ -1463,16 +1467,19 @@ public class InvoicesControllerCrudTests
         Assert.IsType<ConflictObjectResult>(sameAmountChangedSchedule.Result);
         Assert.NotEqual(PaymentStatus.Cancelled,
             (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == unpaid.Id)).Status);
-        var currentVersion = await ReadVersionAsync();
+        var schedule = await ReadScheduleAsync();
+        var currentVersion = Assert.IsType<string>(schedule.InstallmentCancellationVersion);
         Assert.NotEqual(versionBeforeDateChange, currentVersion);
+        Assert.Equal(closePartialRemainder ? generatedPayments[1].Amount + partialRemainder : 0m,
+            schedule.ClosableInstallmentOutstanding);
 
         var cancelAction = await controller.Cancel(
             createdDto.Id,
             new CancelInvoiceRequest
             {
                 Reason = "Оставить оплаченную часть",
-                CancellationScope = InvoiceCancellationScope.UnpaidInstallmentsOnly,
-                ExpectedUnpaidInstallmentAmount = generatedPayments[1].Amount,
+                CancellationScope = closePartialRemainder ? InvoiceCancellationScope.InstallmentRemainders : InvoiceCancellationScope.UnpaidInstallmentsOnly,
+                ExpectedUnpaidInstallmentAmount = generatedPayments[1].Amount + partialRemainder,
                 ExpectedContractId = contractId,
                 ExpectedInstallmentCancellationVersion = currentVersion,
             },
@@ -1482,7 +1489,7 @@ public class InvoicesControllerCrudTests
         var dto = Assert.IsType<InvoiceDto>(ok.Value);
         Assert.Equal(PaymentStatus.Processing, dto.Status);
         Assert.Equal(InvoiceWorkflowStatus.Draft, dto.WorkflowStatus);
-        Assert.Equal(paidInstallment.Amount, dto.PaidAmount);
+        Assert.Equal(amountPaid, dto.PaidAmount);
         Assert.Equal(0m, dto.OutstandingAmount);
         Assert.Null(dto.CancelledAt);
         Assert.Null(dto.CancelledReason);
@@ -1493,26 +1500,40 @@ public class InvoicesControllerCrudTests
         var storedUpdatedParent = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == createdDto.Id);
         Assert.Equal(PaymentStatus.Processing, storedUpdatedParent.Status);
         Assert.Equal(InvoiceWorkflowStatus.Draft, storedUpdatedParent.InvoiceWorkflowStatus);
-        Assert.Equal(paidInstallment.Amount, storedUpdatedParent.PaidAmount);
+        Assert.Equal(amountPaid, storedUpdatedParent.PaidAmount);
+        Assert.Equal(12_000m, storedUpdatedParent.Amount);
         Assert.Null(storedUpdatedParent.InvoiceCancelledAt);
-        Assert.Contains("Оплаченные платежи сохранены", storedUpdatedParent.SystemNotes, StringComparison.Ordinal);
+        Assert.Contains(closePartialRemainder ? "Закрыты остатки графика" : "Оплаченные платежи сохранены",
+            storedUpdatedParent.SystemNotes, StringComparison.Ordinal);
 
         var installments = await LoadInstallmentPaymentsAsync(db, storedUpdatedParent.InvoiceId!.Value, storedUpdatedParent.Id);
-        Assert.Equal(2, installments.Count);
-        Assert.Equal(PaymentStatus.Completed, installments[0].Status);
-        Assert.True(installments[0].IsPaid);
-        Assert.Equal(installments[0].Amount, installments[0].PaidAmount);
-        Assert.Equal(PaymentStatus.Cancelled, installments[1].Status);
-        Assert.False(installments[1].IsPaid);
-        Assert.Equal(0m, installments[1].PaidAmount);
-        Assert.Contains("Неоплаченный платёж рассрочки отменён", installments[1].SystemNotes, StringComparison.Ordinal);
+        Assert.Equal(closePartialRemainder ? 3 : 2, installments.Count);
+        var storedPaid = Assert.Single(installments, item => item.Id == paidInstallment.Id);
+        Assert.Equal(PaymentStatus.Completed, storedPaid.Status);
+        Assert.True(storedPaid.IsPaid);
+        Assert.Equal(amountPaid, storedPaid.Amount);
+        Assert.Equal(amountPaid, storedPaid.PaidAmount);
+        Assert.Equal(paidInstallment.PaidDate, storedPaid.PaidDate);
+        var storedUnpaid = Assert.Single(installments, item => item.Id == unpaid.Id);
+        Assert.Equal(PaymentStatus.Cancelled, storedUnpaid.Status);
+        Assert.False(storedUnpaid.IsPaid);
+        Assert.Equal(0m, storedUnpaid.PaidAmount);
+        Assert.Contains("Неоплаченный платёж рассрочки отменён", storedUnpaid.SystemNotes, StringComparison.Ordinal);
+        if (closePartialRemainder)
+        {
+            var closed = Assert.Single(installments, item => item.Id != paidInstallment.Id && item.Id != unpaid.Id);
+            Assert.Equal(PaymentStatus.Cancelled, closed.Status);
+            Assert.Equal(partialRemainder, closed.Amount);
+            Assert.Equal(0m, closed.PaidAmount);
+        }
 
         Assert.Empty(await db.ClientBalanceTransactions.AsNoTracking().ToListAsync());
         Assert.Empty(await db.MoneyOperations.AsNoTracking().ToListAsync());
 
         var clientCase = await db.ClientCases.AsNoTracking().SingleAsync(item => item.Id == caseId);
         Assert.Contains("INV-CANCEL-UNPAID-INST", clientCase.EventHistory, StringComparison.Ordinal);
-        Assert.Contains("отменены только неоплаченные платежи", clientCase.EventHistory, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(closePartialRemainder ? "закрыты неоплаченные остатки" : "отменены только неоплаченные платежи",
+            clientCase.EventHistory, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Оставить оплаченную часть", clientCase.EventHistory, StringComparison.Ordinal);
     }
 

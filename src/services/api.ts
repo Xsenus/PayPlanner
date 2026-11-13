@@ -4839,7 +4839,7 @@ export class ApiService {
     targetPaymentId?: number | null,
     refundSource?: 'Bank' | 'Cash' | 'Card' | 'EMoney' | null,
     refundDate?: string | null,
-    cancellationScope: 'All' | 'UnpaidInstallmentsOnly' = 'All',
+    cancellationScope: 'All' | 'UnpaidInstallmentsOnly' | 'InstallmentRemainders' = 'All',
     expected?: { expectedUnpaidInstallmentAmount: number; expectedContractId: number; expectedInstallmentCancellationVersion?: string },
   ) {
     return this.request<Invoice>(`/invoices/${id}/cancel`, {

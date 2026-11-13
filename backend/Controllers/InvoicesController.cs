@@ -1072,8 +1072,13 @@ public class InvoicesController : ControllerBase
         }
         var hasExpectedSchedule = request.ExpectedUnpaidInstallmentAmount.HasValue || request.ExpectedContractId.HasValue
             || request.ExpectedInstallmentCancellationVersion is not null;
-        if (hasExpectedSchedule && request.CancellationScope != InvoiceCancellationScope.UnpaidInstallmentsOnly)
+        var closeRemainders = request.CancellationScope == InvoiceCancellationScope.InstallmentRemainders;
+        if (hasExpectedSchedule && request.CancellationScope == InvoiceCancellationScope.All)
             return BadRequest("Проверка суммы взносов доступна только при отмене неоплаченной части графика.");
+        if (closeRemainders && (request.ExpectedContractId is not > 0 || request.ExpectedUnpaidInstallmentAmount is not > 0
+            || string.IsNullOrWhiteSpace(request.ExpectedInstallmentCancellationVersion)
+            || request.ReceivedMoneyAction != InvoiceCancellationMoneyAction.Reject))
+            return BadRequest("Подтвердите актуальный график и сумму закрываемого остатка в карточке договора.");
 
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
         if (hasExpectedSchedule)
@@ -1104,6 +1109,26 @@ public class InvoicesController : ControllerBase
         if (request.ExpectedInstallmentCancellationVersion is { } expectedVersion
             && !string.Equals(expectedVersion, InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, generatedPayments), StringComparison.Ordinal))
             return Conflict(new { message = "График взносов изменился. Проверьте расчёт перед отменой." });
+        if (closeRemainders && relatedPayments.Any(item => item.Status != PaymentStatus.Cancelled
+            && (item.DocumentKind != DocumentKind.Payment || !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item))))
+            return BadRequest("По счёту есть платежи вне графика. Перед закрытием остатков нужна сверка.");
+        if (closeRemainders && !visibility.SeesAll
+            && await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility)
+                .CountAsync(item => item.InvoiceId == invoiceEntityId && item.Id != payment.Id, ct) != relatedPayments.Count)
+            return Forbid();
+        if (closeRemainders)
+        {
+            if (!await _db.HasUserSectionPermissionAsync(User, RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct))
+                return Forbid();
+            var contractVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
+            if (contractVisibility is not null && _db.Database.IsNpgsql())
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT \"Id\" FROM \"Contracts\" WHERE \"Id\" = {request.ExpectedContractId} FOR UPDATE NOWAIT", ct);
+            if (contractVisibility is null || !await _db.Contracts.AsNoTracking().ApplyContractVisibility(contractVisibility)
+                .AnyAsync(contract => contract.Id == request.ExpectedContractId
+                    && contract.Status != ContractStatus.Cancelled && contract.Status != ContractStatus.Terminated, ct))
+                return Conflict(new { message = "Договор уже закрыт или недоступен. Обновите расчёт." });
+        }
         if (relatedPayments.Any(item => item.Status != PaymentStatus.Cancelled
             && ((item.DocumentKind != DocumentKind.Payment && !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item))
                 || (InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item) && item.Type != payment.Type))))
@@ -1113,7 +1138,7 @@ public class InvoicesController : ControllerBase
         var actorId = GetUserId(User);
         var invoiceTimeZone = await ResolveInvoiceTimeZoneAsync(ct);
 
-        if (request.CancellationScope == InvoiceCancellationScope.UnpaidInstallmentsOnly)
+        if (request.CancellationScope != InvoiceCancellationScope.All)
         {
             using var remainingCredit = new PaymentCreditInvariantScope(_db);
             var unpaidInstallmentCancelError = CancelUnpaidGeneratedInstallmentPayments(
@@ -1122,7 +1147,8 @@ public class InvoicesController : ControllerBase
                 reason,
                 now,
                 invoiceTimeZone,
-                request.ExpectedUnpaidInstallmentAmount);
+                request.ExpectedUnpaidInstallmentAmount,
+                closeRemainders);
             if (unpaidInstallmentCancelError is not null)
             {
                 return unpaidInstallmentCancelError;
@@ -1130,7 +1156,7 @@ public class InvoicesController : ControllerBase
 
             await AppendInvoiceCancellationCaseEventsAsync(
                 payment,
-                $"По счёту {BuildInvoicePaymentReference(payment)} отменены только неоплаченные платежи графика рассрочки. Оплаченная часть сохранена. Причина: {reason}. Инициатор: {actor}.",
+                $"По счёту {BuildInvoicePaymentReference(payment)} {(closeRemainders ? "закрыты неоплаченные остатки графика рассрочки" : "отменены только неоплаченные платежи графика рассрочки")}. Оплаченная часть сохранена. Причина: {reason}. Инициатор: {actor}.",
                 now,
                 invoiceTimeZone,
                 ct);
@@ -5210,6 +5236,10 @@ public class InvoicesController : ControllerBase
                 && payment.Id != invoicePayment.Id)
             .ToListAsync(ct);
 
+        if (ShouldReplaceInstallmentPlan(request) && existingPaymentRows.Any(payment =>
+                payment.SystemNotes?.Contains(InvoiceManagedPaymentRules.CancelledInstallmentRemainderMarker, StringComparison.Ordinal) == true))
+            return BadRequest("График с отменённым остатком нельзя пересоздать.");
+
         var existingInstallmentPayments = existingPaymentRows
             .Select(payment => new
             {
@@ -5514,6 +5544,9 @@ public class InvoicesController : ControllerBase
         CancellationToken ct)
         => _db.Payments
             .Include(payment => payment.PaymentSource)
+            .Include(payment => payment.Responsibles)
+            .Include(payment => payment.InvoiceClientCases)
+            .AsSplitQuery()
             .Where(payment =>
                 payment.InvoiceId == invoiceEntityId
                 && payment.Id != representativePaymentId)
@@ -5527,7 +5560,8 @@ public class InvoicesController : ControllerBase
         string reason,
         DateTime now,
         TimeZoneInfo invoiceTimeZone,
-        decimal? expectedAmount)
+        decimal? expectedAmount,
+        bool closeRemainders)
     {
         if (generatedPayments.Count == 0)
         {
@@ -5549,9 +5583,15 @@ public class InvoicesController : ControllerBase
         var unpaidGeneratedPayments = activeGeneratedPayments
             .Where(payment => !InvoiceManagedPaymentRules.HasReceivedMoney(payment))
             .ToList();
-        if (expectedAmount.HasValue && expectedAmount.Value != unpaidGeneratedPayments.Sum(InvoicePaymentStateService.ResolveOutstandingAmount))
+        var partialPayments = closeRemainders
+            ? paidGeneratedPayments.Where(payment => InvoicePaymentStateService.ResolveOutstandingAmount(payment) > 0m).ToList()
+            : [];
+        if (partialPayments.Any(payment => !InvoiceManagedPaymentRules.CanClosePartiallyPaidInstallment(payment)))
+            return BadRequest("У частично оплаченного взноса нужно сверить сумму и дату фактической оплаты.");
+        var totalToClose = unpaidGeneratedPayments.Concat(partialPayments).Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
+        if (expectedAmount.HasValue && expectedAmount.Value != totalToClose)
             return Conflict(new { message = "Сумма неоплаченных взносов изменилась. Проверьте расчёт перед отменой." });
-        if (unpaidGeneratedPayments.Count == 0)
+        if (totalToClose <= 0m)
         {
             return BadRequest("Не найдено неоплаченных платежей графика для отмены.");
         }
@@ -5567,10 +5607,53 @@ public class InvoicesController : ControllerBase
             PaymentDomainService.Normalize(payment);
         }
 
+        foreach (var payment in partialPayments)
+        {
+            var remainder = InvoicePaymentStateService.ResolveOutstandingAmount(payment);
+            var closed = new Payment
+            {
+                InvoiceId = payment.InvoiceId,
+                Account = payment.Account,
+                AccountDate = payment.AccountDate,
+                ContractId = payment.ContractId,
+                ClientId = payment.ClientId,
+                LegalEntityId = payment.LegalEntityId,
+                ExpenseClientId = payment.ExpenseClientId,
+                ExpenseLegalEntityId = payment.ExpenseLegalEntityId,
+                SellerCompanyId = payment.SellerCompanyId,
+                SellerBranchId = payment.SellerBranchId,
+                ClientCaseId = payment.ClientCaseId,
+                ClientCaseReference = payment.ClientCaseReference,
+                Type = payment.Type,
+                DocumentKind = DocumentKind.Payment,
+                Status = PaymentStatus.Cancelled,
+                Amount = remainder,
+                Date = payment.Date,
+                PlannedDate = payment.PlannedDate,
+                PaymentSourceId = payment.PaymentSourceId,
+                CreatedAt = now,
+                Description = $"Отменённый остаток взноса № {payment.Id}",
+                SystemNotes = $"{InstallmentPaymentMarker}\n{InvoiceManagedPaymentRules.CancelledInstallmentRemainderMarker}",
+            };
+            SyncPaymentResponsibles(closed, payment.Responsibles.Select(link => link.UserId).ToArray());
+            SyncInvoiceClientCasesFromInvoice(closed, payment);
+            closed.ClientCaseId = payment.ClientCaseId;
+            PaymentDomainService.AppendSystemNote(closed, $"Остаток взноса отменён. Причина: {reason}", now, actor, invoiceTimeZone);
+            _db.Payments.Add(closed);
+            PaymentDomainService.AppendSystemNote(payment,
+                $"Из взноса на {payment.Amount:N2} отменён остаток {remainder:N2}. Причина: {reason}", now, actor, invoiceTimeZone);
+            payment.Amount = payment.PaidAmount;
+            payment.Status = PaymentStatus.Completed;
+            payment.IsPaid = true;
+            PaymentDomainService.Normalize(payment);
+        }
+
         RefreshInvoiceRepresentativeFromGeneratedPayments(invoicePayment, generatedPayments, now);
         PaymentDomainService.AppendSystemNote(
             invoicePayment,
-            $"Отменены только неоплаченные платежи графика рассрочки ({unpaidGeneratedPayments.Count}). Оплаченные платежи сохранены: {paidGeneratedPayments.Count}. Причина: {reason}",
+            closeRemainders
+                ? $"Закрыты остатки графика рассрочки на {totalToClose:N2}. Причина: {reason}"
+                : $"Отменены только неоплаченные платежи графика рассрочки ({unpaidGeneratedPayments.Count}). Оплаченные платежи сохранены: {paidGeneratedPayments.Count}. Причина: {reason}",
             now,
             actor,
             invoiceTimeZone);
@@ -7307,7 +7390,8 @@ public class InvoicesController : ControllerBase
             .Where(item =>
                 item.Id != payment.Id
                 && !string.IsNullOrWhiteSpace(item.SystemNotes)
-                && item.SystemNotes.Contains(InstallmentPaymentMarker, StringComparison.Ordinal))
+                && item.SystemNotes.Contains(InstallmentPaymentMarker, StringComparison.Ordinal)
+                && !item.SystemNotes.Contains(InvoiceManagedPaymentRules.CancelledInstallmentRemainderMarker, StringComparison.Ordinal))
             .ToList();
 
         var items = new List<InstallmentScheduleItem>();
