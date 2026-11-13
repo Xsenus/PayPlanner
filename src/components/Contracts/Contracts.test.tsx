@@ -154,6 +154,7 @@ const concludedContract: Contract = {
   createdAt: '2026-06-17T08:00:00Z',
   updatedAt: '2026-06-17T09:00:00Z',
   invoiceAmountTotal: 0,
+  activeIncomeInvoiceAmountTotal: 0,
   actAmountTotal: 0,
   paymentAmountTotal: 0,
   clients: [
@@ -209,7 +210,8 @@ describe('Contracts', () => {
 
   it('describes full invoicing in the journal separately from the contract status', async () => {
     vi.mocked(apiService.getContracts).mockResolvedValue({
-      items: [{ ...concludedContract, invoiceAmountTotal: 21000 }], page: 1, pageSize: 20, total: 1,
+      items: [{ ...concludedContract, invoiceAmountTotal: 31000, activeIncomeInvoiceAmountTotal: 21000 }],
+      page: 1, pageSize: 20, total: 1,
     });
     render(<Contracts />);
     expect(await screen.findByText(/Выставлена вся сумма/)).toBeTruthy();

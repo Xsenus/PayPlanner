@@ -3971,6 +3971,7 @@ export interface Contract {
   auditDeletedByUserId?: number | null;
   auditDeletedByUserName?: string | null;
   invoiceAmountTotal: number;
+  activeIncomeInvoiceAmountTotal?: number;
   actAmountTotal: number;
   paymentAmountTotal: number;
   clients: ContractClient[];

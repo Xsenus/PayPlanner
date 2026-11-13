@@ -2128,6 +2128,7 @@ public class ContractsControllerTests
         var dto = Assert.IsType<ContractDto>(created.Value);
         Assert.Equal([invoicePayment.Id], dto.InvoiceIds.OrderBy(id => id).ToArray());
         Assert.Equal(8_000m, dto.InvoiceAmountTotal);
+        Assert.Equal(8_000m, dto.ActiveIncomeInvoiceAmountTotal);
 
         var storedPayment = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoicePayment.Id);
         Assert.Equal(dto.Id, storedPayment.ContractId);
@@ -2251,6 +2252,58 @@ public class ContractsControllerTests
         Assert.Equal(5_500m, dto.PaymentAmountTotal);
         Assert.Equal([invoicePayment.Id], dto.InvoiceIds.OrderBy(id => id).ToArray());
         Assert.Equal([payment.Id], dto.PaymentIds.OrderBy(id => id).ToArray());
+    }
+
+    [Fact]
+    public async Task GetAndGetById_CountOnlyActiveIncomeInvoicesForInvoicingProgress()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var date = new DateTime(2026, 4, 14);
+        var contract = new Contract
+        {
+            Number = "CT-INVOICING",
+            Date = date,
+            BillingMode = ContractBillingMode.Fixed,
+            Amount = 20_000m,
+            ClientContracts = { new ClientContract { ClientId = client.Id } },
+        };
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+
+        var active = await CreateInvoicePaymentAsync(db, "INV-PROGRESS-ACTIVE", date, 5_000m);
+        active.ContractId = contract.Id;
+        var legacy = await CreateInvoicePaymentAsync(db, "INV-PROGRESS-LEGACY", date, 2_000m);
+        db.ContractInvoices.AddRange(
+            new ContractInvoice { ContractId = contract.Id, InvoiceId = active.Id },
+            new ContractInvoice { ContractId = contract.Id, InvoiceId = legacy.Id });
+
+        var expense = await CreateInvoicePaymentAsync(db, "INV-PROGRESS-EXPENSE", date, 3_000m);
+        expense.ContractId = contract.Id;
+        expense.Type = PaymentType.Expense;
+        var cancelled = await CreateInvoicePaymentAsync(db, "INV-PROGRESS-CANCELLED", date, 4_000m);
+        cancelled.ContractId = contract.Id;
+        cancelled.Status = PaymentStatus.Cancelled;
+        var cancelledWorkflow = await CreateInvoicePaymentAsync(db, "INV-PROGRESS-WORKFLOW", date, 6_000m);
+        cancelledWorkflow.ContractId = contract.Id;
+        cancelledWorkflow.InvoiceWorkflowStatus = InvoiceWorkflowStatus.Cancelled;
+        await db.SaveChangesAsync();
+
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var detail = await controller.GetById(contract.Id, CancellationToken.None);
+        var detailDto = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(detail.Result).Value);
+        var list = await controller.Get(
+            from: null, to: null, clientId: client.Id, search: null, sortBy: null, sortDir: null,
+            page: 1, pageSize: 20, ct: CancellationToken.None);
+        var listDto = Assert.Single(GetAnonymousProperty<IEnumerable<ContractDto>>(
+            Assert.IsType<OkObjectResult>(list).Value!, "items"));
+
+        foreach (var dto in new[] { detailDto, listDto })
+        {
+            Assert.Equal(7_000m, dto.ActiveIncomeInvoiceAmountTotal);
+            Assert.Equal(20_000m, dto.InvoiceAmountTotal);
+            Assert.Equal(5, dto.InvoiceIds.Count);
+        }
     }
 
     [Fact]

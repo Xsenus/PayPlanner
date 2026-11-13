@@ -38,7 +38,7 @@ export function getContractEffectiveAmount(contract: Pick<Contract, 'billingMode
   return contract.amount ?? null;
 }
 
-export function getContractInvoicingMetrics(contract: Pick<Contract, 'billingMode' | 'amount' | 'invoiceAmountTotal'>): {
+export function getContractInvoicingMetrics(contract: Pick<Contract, 'billingMode' | 'amount' | 'activeIncomeInvoiceAmountTotal'>): {
   label: string;
   percent: number | null;
   delta: number | null;
@@ -52,14 +52,17 @@ export function getContractInvoicingMetrics(contract: Pick<Contract, 'billingMod
   }
 
   const target = contract.amount ?? 0;
-  const used = contract.invoiceAmountTotal ?? 0;
-
   if (target <= 0) {
     return {
       label: 'Сумма договора не задана',
       percent: null,
       delta: null,
     };
+  }
+
+  const used = contract.activeIncomeInvoiceAmountTotal;
+  if (used == null) {
+    return { label: 'Сумма выставленных счетов недоступна', percent: null, delta: null };
   }
 
   const percent = Math.round((used / target) * 1000) / 10;

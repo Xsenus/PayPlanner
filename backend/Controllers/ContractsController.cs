@@ -1912,6 +1912,9 @@ public class ContractsController : ControllerBase
                 link.ContractId,
                 DocumentId = link.InvoiceId,
                 link.Invoice.Amount,
+                link.Invoice.Type,
+                link.Invoice.Status,
+                link.Invoice.InvoiceWorkflowStatus,
             })
             .Concat(_db.Payments
                 .AsNoTracking()
@@ -1925,6 +1928,9 @@ public class ContractsController : ControllerBase
                     ContractId = payment.ContractId!.Value,
                     DocumentId = payment.Id,
                     payment.Amount,
+                    payment.Type,
+                    payment.Status,
+                    payment.InvoiceWorkflowStatus,
                 }))
             .ToArrayAsync(ct);
 
@@ -2045,6 +2051,9 @@ public class ContractsController : ControllerBase
             var payments = paymentsByContract.GetValueOrDefault(contract.Id) ?? [];
             contract.InvoiceIds = invoices.Select(row => row.DocumentId).ToList();
             contract.InvoiceAmountTotal = invoices.Sum(row => row.Amount);
+            contract.ActiveIncomeInvoiceAmountTotal = invoices
+                .Where(row => IsActiveIncomeInvoice(row.Type, row.Status, row.InvoiceWorkflowStatus))
+                .Sum(row => row.Amount);
             contract.ActIds = acts.Where(row => row.IsDirect).Select(row => row.DocumentId).ToList();
             contract.ActAmountTotal = acts.Sum(row => row.Amount);
             contract.PaymentIds = payments.Select(row => row.DocumentId).ToList();
@@ -2384,6 +2393,11 @@ public class ContractsController : ControllerBase
             - payments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(payment => payment.Amount)), true);
     }
 
+    private static bool IsActiveIncomeInvoice(PaymentType type, PaymentStatus status, string? workflowStatus)
+        => type == PaymentType.Income
+            && status != PaymentStatus.Cancelled
+            && InvoiceWorkflowStatus.Normalize(workflowStatus) != InvoiceWorkflowStatus.Cancelled;
+
     private static List<Payment> GetContractInvoicePayments(Contract contract)
     {
         var legacyInvoices = contract.ContractInvoices
@@ -2576,13 +2590,7 @@ public class ContractsController : ControllerBase
             .GroupBy(act => act.Id)
             .Select(group => group.First())
             .ToList();
-        var contractInvoicePayments = contract.ContractInvoices
-            .Where(link => link.Invoice != null)
-            .Select(link => link.Invoice)
-            .Concat(canonicalInvoicePayments)
-            .GroupBy(payment => payment.Id)
-            .Select(group => group.First())
-            .ToList();
+        var contractInvoicePayments = GetContractInvoicePayments(contract);
         var contractInvoiceEntityIds = contractInvoicePayments
             .Select(payment => payment.InvoiceId ?? payment.Invoice?.Id)
             .Where(id => id.HasValue && id.Value > 0)
@@ -2663,6 +2671,9 @@ public class ContractsController : ControllerBase
             AuditDeletedByUserId = entry.Property<int?>("DeletedByUserId").CurrentValue,
             AuditDeletedByUserName = entry.Property<string?>("DeletedByUserName").CurrentValue,
             InvoiceAmountTotal = legacyInvoiceAmount + canonicalInvoiceAmount,
+            ActiveIncomeInvoiceAmountTotal = contractInvoicePayments
+                .Where(payment => IsActiveIncomeInvoice(payment.Type, payment.Status, payment.InvoiceWorkflowStatus))
+                .Sum(payment => payment.Amount),
             ActAmountTotal = legacyActAmount + invoiceLinkedActs.Sum(act => act.Amount),
             PaymentAmountTotal = legacyPaymentAmount + canonicalPaymentAmount + invoiceLinkedPaymentAmount,
             Clients = contract.ClientContracts

@@ -1589,6 +1589,7 @@ export function ContractDetailPage({
             </div>
             {invoicing.percent !== null && (
               <>
+                <p className="mt-1 text-sm text-slate-600">Действующие доходные счета</p>
                 <progress aria-labelledby="contract-invoicing-heading"
                   aria-valuetext={`${invoicing.percent}% от суммы договора`}
                   className="mt-2 h-2 w-full accent-emerald-600" max={100} value={Math.min(invoicing.percent, 100)} />

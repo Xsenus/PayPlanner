@@ -42,6 +42,7 @@ public class ContractDto
     public int? AuditDeletedByUserId { get; set; }
     public string? AuditDeletedByUserName { get; set; }
     public decimal InvoiceAmountTotal { get; set; }
+    public decimal ActiveIncomeInvoiceAmountTotal { get; set; }
     public decimal ActAmountTotal { get; set; }
     public decimal PaymentAmountTotal { get; set; }
     public IReadOnlyCollection<ContractClientDto> Clients { get; set; } = Array.Empty<ContractClientDto>();

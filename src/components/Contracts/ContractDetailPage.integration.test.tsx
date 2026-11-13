@@ -166,6 +166,7 @@ const contractFixture = {
   validUntil: null,
   terminationDate: null,
   invoiceAmountTotal: 62_500,
+  activeIncomeInvoiceAmountTotal: 62_500,
   actAmountTotal: 31_000,
   paymentAmountTotal: 0,
   invoiceIds: [101],
@@ -734,9 +735,10 @@ describe('ContractDetailPage integration', () => {
   it.each([
     ['Fixed', null, 5000, null],
     ['Actual', 10000, 5000, null],
+    ['Fixed', 10000, undefined, null],
     ['Fixed', 10000, 12000, '120% от суммы договора'],
-  ] as const)('shows invoicing progress for %s amount %s and invoices %s only with a target', async (billingMode, amount, invoiceAmountTotal, progress) => {
-    vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, billingMode, amount, invoiceAmountTotal });
+  ] as const)('shows invoicing progress for %s amount %s and active invoices %s when available', async (billingMode, amount, activeIncomeInvoiceAmountTotal, progress) => {
+    vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, billingMode, amount, activeIncomeInvoiceAmountTotal });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const overview = within(await screen.findByRole('region', { name: 'Обзор договора' }));
     const bar = overview.queryByRole('progressbar', { name: 'Выставлено по договору' });
@@ -746,6 +748,9 @@ describe('ContractDetailPage integration', () => {
       expect(overview.getByText('Выставлено сверх суммы')).toBeTruthy();
     } else {
       expect(bar).toBeNull();
+      if (activeIncomeInvoiceAmountTotal === undefined) {
+        expect(overview.getByText('Сумма выставленных счетов недоступна')).toBeTruthy();
+      }
     }
   });
 
@@ -808,7 +813,8 @@ describe('ContractDetailPage integration', () => {
   it('opens on the overview with amounts and settlement terms, then switches to the working lists', async () => {
     vi.mocked(apiService.getContract).mockResolvedValue({
       ...contractFixture, status: 'Terminated', terminationDate: '2026-11-12',
-      invoiceAmountTotal: 50_000, terminationFinancialTerms: 'Возврат по соглашению сторон',
+      invoiceAmountTotal: 70_000, activeIncomeInvoiceAmountTotal: 50_000,
+      terminationFinancialTerms: 'Возврат по соглашению сторон',
     });
     const baseline = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockClear();
