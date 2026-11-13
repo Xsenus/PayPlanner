@@ -118,7 +118,7 @@ public partial class MoneyOperationsController
             if (invoiceIds.Length < 2) return BadRequest("Сторно доступно для распределения по нескольким счетам.");
             if (!await CanReverseInvoicePaymentsAsync(operation, invoiceIds, ct)) return Forbid();
             var allocations = await MoneyOperationInvoiceAllocationService.RestoreDistributedPaymentsAsync(_db, operation, ct);
-            var now = DateTime.UtcNow;
+            var now = NextInvoiceReconciliationTime(operation.UpdatedAt);
             receipt = new MoneyOperationInvoiceReversal
             {
                 RequestId = request.RequestId,
@@ -151,6 +151,27 @@ public partial class MoneyOperationsController
 
     private static InvoiceReversalResult ToInvoiceReversalResult(MoneyOperationInvoiceReversal receipt)
         => new(receipt.MoneyOperationId, receipt.RequestId, DateTime.SpecifyKind(receipt.ReversedAtUtc, DateTimeKind.Utc));
+
+    private const string InvoiceReversalVersionConflict =
+        "Распределение было отменено после открытия операции. Откройте карточку заново для новой сверки.";
+
+    private async Task<bool> PredatesLastInvoiceReversalAsync(int id, DateTime? expectedVersion, CancellationToken ct)
+    {
+        var receipts = _db.MoneyOperationInvoiceReversals.AsNoTracking().Where(receipt => receipt.MoneyOperationId == id);
+        if (expectedVersion is DateTime version) receipts = receipts.Where(receipt => receipt.ReversedAtUtc > version);
+        return await receipts.AnyAsync(ct);
+    }
+
+    private static DateTime NextInvoiceReconciliationTime(DateTime? previous)
+    {
+        // Use the precision common to both providers and always advance the version.
+        const long precision = TimeSpan.TicksPerMicrosecond;
+        var ticks = DateTime.UtcNow.Ticks;
+        var nextTicks = ticks - ticks % precision;
+        if (previous is DateTime version && nextTicks <= version.Ticks)
+            nextTicks = version.Ticks - version.Ticks % precision + precision;
+        return new DateTime(nextTicks, DateTimeKind.Utc);
+    }
 
     private async Task<bool> CanReverseInvoicePaymentsAsync(MoneyOperation operation,
         int[] invoiceIds, CancellationToken ct)

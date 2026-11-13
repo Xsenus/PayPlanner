@@ -48,6 +48,9 @@ public partial class MoneyOperationsController
                 return BadRequest("Для распределения нужна фактическая банковская операция в рублях без аванса или внутреннего перевода.");
             if (!await CanDistributeToInvoicesAsync(operation, invoiceIds, ct)) return Forbid();
 
+            if (await PredatesLastInvoiceReversalAsync(id, request.ExpectedUpdatedAt, ct))
+                return Conflict(InvoiceReversalVersionConflict);
+
             if (IsAppliedToInvoice(operation))
             {
                 var saved = await _db.MoneyOperationInvoiceAllocations.AsNoTracking()
@@ -72,7 +75,7 @@ public partial class MoneyOperationsController
             operation.PaidInvoiceNumber = null;
             operation.PaidAccountName = null;
             operation.MatchStatus = MoneyOperationMatchStatus.Matched;
-            operation.MatchedAt = operation.UpdatedAt = DateTime.UtcNow;
+            operation.MatchedAt = operation.UpdatedAt = NextInvoiceReconciliationTime(operation.UpdatedAt);
             operation.MatchComment = "Денежная операция распределена по нескольким счетам.";
             await _db.SaveChangesAsync(ct);
             if (await RefreshMoneyMutationAccessAsync(lease.Accounts.Values, static permission => permission.CanEdit, ct) is { } finalAccess)

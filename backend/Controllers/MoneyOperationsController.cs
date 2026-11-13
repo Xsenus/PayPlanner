@@ -1286,6 +1286,8 @@ public partial class MoneyOperationsController : ControllerBase
             if (operation.InternalTransferId.HasValue)
                 return BadRequest("Внутренний перевод не участвует в сверке со счетами.");
             if (!await CanAccessMoneyInvoiceAsync(operation, request.InvoiceId, forWrite: true, ct)) return Forbid();
+            if (await PredatesLastInvoiceReversalAsync(id, request.ExpectedUpdatedAt, ct))
+                return Conflict(InvoiceReversalVersionConflict);
 
             if (IsAppliedToInvoice(operation))
             {
@@ -1297,6 +1299,8 @@ public partial class MoneyOperationsController : ControllerBase
                     : BadRequest("Связанную со счётом денежную операцию нельзя перенести на другой счёт без операции сторно.");
             }
 
+            if (request.ExpectedUpdatedAt.HasValue && operation.UpdatedAt != request.ExpectedUpdatedAt)
+                return Conflict("Операция изменилась после открытия. Откройте её заново.");
             var validation = await ValidateInvoiceLinkAsync(operation, request.InvoiceId, ct);
             if (validation.Error is not null)
             {
@@ -1308,12 +1312,10 @@ public partial class MoneyOperationsController : ControllerBase
             operation.PaidInvoiceNumber = invoice.Number;
             operation.PaidAccountName = invoice.Number;
             operation.MatchStatus = MoneyOperationMatchStatus.Matched;
-            operation.MatchedAt = DateTime.UtcNow;
+            operation.MatchedAt = operation.UpdatedAt = NextInvoiceReconciliationTime(operation.UpdatedAt);
             operation.MatchComment = string.IsNullOrWhiteSpace(request.Comment)
                 ? $"Денежная операция сверена со счётом {invoice.Number}."
                 : request.Comment.Trim();
-            operation.UpdatedAt = DateTime.UtcNow;
-
             await ApplyMoneyOperationToInvoicePaymentAsync(operation, invoice.Id, ct);
             await _db.SaveChangesAsync(ct);
             if (await RefreshMoneyMutationAccessAsync(lease.Accounts.Values, static permission => permission.CanEdit, ct) is { } finalAccess)
@@ -2206,6 +2208,9 @@ public partial class MoneyOperationsController : ControllerBase
             var preserveInvoiceLink = originalLinkedInvoiceId.HasValue && model.MatchStatus == originalMatchStatus
                 && (model.LinkedInvoiceId == originalLinkedInvoiceId
                     || model.LinkedInvoiceId is null && !await CanAccessMoneyInvoiceAsync(entity, originalLinkedInvoiceId.Value, forWrite: false, ct));
+            if (!preserveInvoiceLink && model.LinkedInvoiceId.HasValue
+                && await PredatesLastInvoiceReversalAsync(id, checkVersion ? model.UpdatedAt : null, ct))
+                return Conflict(InvoiceReversalVersionConflict);
             if (originalLinkedInvoiceId.HasValue)
             {
                 if (model.LinkedInvoiceId != originalLinkedInvoiceId && !preserveInvoiceLink)
@@ -2325,7 +2330,7 @@ public partial class MoneyOperationsController : ControllerBase
                 };
             }
             ApplyAdvanceReviewHint(entity);
-            entity.UpdatedAt = DateTime.UtcNow;
+            entity.UpdatedAt = NextInvoiceReconciliationTime(entity.UpdatedAt);
 
             await _db.SaveChangesAsync(ct);
             await SyncCashOrderAsync(entity, lease.Accounts[entity.MoneyAccountId!.Value], ct);
@@ -3177,6 +3182,7 @@ public partial class MoneyOperationsController : ControllerBase
     {
         public int InvoiceId { get; init; }
         public string? Comment { get; init; }
+        public DateTime? ExpectedUpdatedAt { get; init; }
     }
 
 

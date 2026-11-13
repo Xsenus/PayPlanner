@@ -268,10 +268,7 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
 
     internal static async Task VerifyDistributionReversalAsync(PaymentContext db)
     {
-        var fixture = await SeedAsync(db, amount: 100m);
-        var second = await InvoiceReconciliationBoundaryTests.AddGraphAsync(db, fixture.Payment);
-        foreach (var payment in await db.Payments.Where(row => row.InvoiceId == second.InvoiceId).ToArrayAsync())
-            payment.SellerCompanyId = fixture.CompanyId;
+        var (fixture, second, distribution) = await SeedDistributionAsync(db);
         (await db.RolePermissions.SingleAsync(row => row.Section == "payments")).CanDelete = true;
         await db.SaveChangesAsync();
 
@@ -279,9 +276,6 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         MoneyOperationsController CurrentController() => Controller(db, fixture.Payment.ActorId);
         Task<IActionResult> Reverse(MoneyOperationsController.InvoiceReversalRequest input)
             => CurrentController().ReverseInvoiceDistribution(fixture.OperationId, input, default);
-        var distribution = new MoneyOperationsController.InvoiceDistributionRequest(null,
-            [new(fixture.Payment.InvoiceId, 40m, 100m), new(second.InvoiceId, 60m, 75m)]);
-
         var original = await Operation();
         Assert.IsType<OkObjectResult>(await CurrentController().DistributeInvoices(fixture.OperationId, distribution, default));
         var distributed = await Operation();
@@ -317,7 +311,8 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         Assert.Empty(await db.MoneyOperationInvoiceAllocations.AsNoTracking().ToArrayAsync());
         Assert.IsType<NotFoundResult>(await CurrentController().GetInvoiceAllocations(fixture.OperationId, default));
         var journal = await CurrentController().GetPaged(null, null, null, null, null, linkedInvoiceId: second.InvoiceId);
-        Assert.Empty(Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(journal.Result).Value).Items);
+        var journalPage = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(journal.Result).Value);
+        Assert.DoesNotContain(journalPage.Items, item => item.Id == fixture.OperationId && !item.IsReadonly);
         var receipt = await db.MoneyOperationInvoiceReversals.AsNoTracking().SingleAsync();
         Assert.Equal(fixture.Payment.ActorId, receipt.ActorUserId);
         Assert.Equal(request.Reason, receipt.Reason);
@@ -345,12 +340,53 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         Assert.IsType<ConflictObjectResult>(await Reverse(request with { Reason = "Другая причина" }));
         Assert.IsType<ConflictObjectResult>(await Reverse(request with { RequestId = Guid.NewGuid() }));
 
-        Assert.IsType<OkObjectResult>(await CurrentController().DistributeInvoices(fixture.OperationId,
-            distribution with { ExpectedUpdatedAt = reversed.UpdatedAt }, default));
+        async Task RejectStaleRequests()
+        {
+            var before = await SnapshotAsync(db);
+            var response = Assert.IsType<ConflictObjectResult>(await CurrentController().DistributeInvoices(fixture.OperationId, distribution, default));
+            Assert.Contains("Распределение было отменено", Assert.IsType<string>(response.Value));
+            Assert.IsType<ConflictObjectResult>(await CurrentController().DistributeInvoices(fixture.OperationId,
+                distribution with { ExpectedUpdatedAt = distributed.UpdatedAt }, default));
+            Assert.IsType<ConflictObjectResult>(await CurrentController().LinkInvoice(fixture.OperationId,
+                new() { InvoiceId = fixture.Payment.InvoiceId, ExpectedUpdatedAt = distributed.UpdatedAt }, default));
+            Assert.IsType<ConflictObjectResult>(await LinkAsync(db, fixture));
+            var legacyUpdate = await Operation();
+            legacyUpdate.LinkedInvoiceId = legacyUpdate.LinkedInvoiceId.HasValue ? second.InvoiceId : fixture.Payment.InvoiceId;
+            legacyUpdate.MatchStatus = MoneyOperationMatchStatus.Matched;
+            Assert.IsType<ConflictObjectResult>(await CurrentController().Update(fixture.OperationId, legacyUpdate));
+            Assert.Equal(before, await SnapshotAsync(db));
+        }
+
+        await RejectStaleRequests();
+        var redistribution = distribution with { ExpectedUpdatedAt = reversed.UpdatedAt };
+        Assert.IsType<OkObjectResult>(await CurrentController().DistributeInvoices(fixture.OperationId, redistribution, default));
+        await RejectStaleRequests();
+        Assert.IsType<OkObjectResult>(await CurrentController().DistributeInvoices(fixture.OperationId, redistribution, default));
         var latest = await SnapshotAsync(db);
         Assert.Equal(result, Assert.IsType<OkObjectResult>(await Reverse(request)).Value);
         Assert.Equal(latest, await SnapshotAsync(db));
         Assert.Equal(1, await db.MoneyOperationInvoiceReversals.CountAsync());
+
+        var newVersion = (await Operation()).UpdatedAt;
+        Assert.IsType<OkObjectResult>(await Reverse(new(Guid.NewGuid(), newVersion, "Сверка с одним счётом")));
+        var ready = await Operation();
+        Assert.IsType<OkObjectResult>(await CurrentController().LinkInvoice(fixture.OperationId,
+            new() { InvoiceId = fixture.Payment.InvoiceId, ExpectedUpdatedAt = ready.UpdatedAt }, default));
+        var single = Assert.Single(await db.MoneyOperationInvoiceAllocations.AsNoTracking().ToArrayAsync());
+        Assert.Equal(fixture.Payment.InvoiceId, single.InvoiceId);
+        Assert.Equal(10000L, single.AmountInKopecks);
+    }
+
+    internal static async Task<(Fixture Operation, InvoiceReconciliationBoundaryTests.Fixture Second,
+        MoneyOperationsController.InvoiceDistributionRequest Request)> SeedDistributionAsync(PaymentContext db)
+    {
+        var fixture = await SeedAsync(db, amount: 100m);
+        var second = await InvoiceReconciliationBoundaryTests.AddGraphAsync(db, fixture.Payment);
+        foreach (var payment in await db.Payments.Where(row => row.InvoiceId == second.InvoiceId).ToArrayAsync())
+            payment.SellerCompanyId = fixture.CompanyId;
+        await db.SaveChangesAsync();
+        return (fixture, second, new(null,
+            [new(fixture.Payment.InvoiceId, 40m, 100m), new(second.InvoiceId, 60m, 75m)]));
     }
 
     internal static async Task VerifyDistributionRouteAsync(PaymentContext db)

@@ -79,6 +79,50 @@ public sealed class MoneyInvoiceAllocationPostgresTests(PostgreSqlModelTemplate 
     }
 
     [Fact]
+    public async Task ReversalRejectsConcurrentWritesAndRemainsIdempotentAfterLostCommitResponse()
+    {
+        await using var database = await template.CreateDatabaseAsync();
+        await using var db = Open(database.ConnectionString);
+        var (fixture, _, distribution) = await MoneyInvoiceAllocationBoundaryTests.SeedDistributionAsync(db);
+        MoneyOperationsController Controller(PaymentContext context) => MoneyInvoiceAllocationBoundaryTests.Controller(context, fixture.Payment.ActorId);
+        Assert.IsType<OkObjectResult>(await Controller(db).DistributeInvoices(fixture.OperationId, distribution, default));
+        var version = await db.MoneyOperations.AsNoTracking().Where(row => row.Id == fixture.OperationId)
+            .Select(row => row.UpdatedAt).SingleAsync();
+        var request = new MoneyOperationsController.InvoiceReversalRequest(Guid.NewGuid(), version, "Ошибка распределения");
+        var barrier = new HoldSave(false);
+        await using var first = Open(database.ConnectionString, barrier, new LostAck());
+        var pending = Controller(first).ReverseInvoiceDistribution(fixture.OperationId, request, default);
+        try
+        {
+            await barrier.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            await using var competing = Open(database.ConnectionString);
+            Assert.IsType<ConflictObjectResult>(await Controller(competing)
+                .ReverseInvoiceDistribution(fixture.OperationId, request with { RequestId = Guid.NewGuid() }, default)
+                .WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.IsType<ConflictObjectResult>(await Controller(competing)
+                .DistributeInvoices(fixture.OperationId, distribution, default)
+                .WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            barrier.Release.TrySetResult();
+        }
+
+        await Assert.ThrowsAsync<IOException>(() => pending.WaitAsync(TimeSpan.FromSeconds(20)));
+        await using var retry = Open(database.ConnectionString);
+        var receipt = await retry.MoneyOperationInvoiceReversals.AsNoTracking().SingleAsync();
+        var reversed = await MoneyInvoiceAllocationBoundaryTests.SnapshotAsync(retry);
+        var result = Assert.IsType<MoneyOperationsController.InvoiceReversalResult>(Assert.IsType<OkObjectResult>(
+            await Controller(retry).ReverseInvoiceDistribution(fixture.OperationId, request, default)).Value);
+        Assert.Equal(receipt.RequestId, result.RequestId);
+        Assert.Equal(receipt.ReversedAtUtc, result.ReversedAtUtc);
+        Assert.IsType<ConflictObjectResult>(await Controller(retry).DistributeInvoices(fixture.OperationId, distribution, default));
+        Assert.Equal(reversed, await MoneyInvoiceAllocationBoundaryTests.SnapshotAsync(retry));
+        Assert.Empty(await retry.MoneyOperationInvoiceAllocations.AsNoTracking().ToArrayAsync());
+        Assert.Equal(1, await retry.MoneyOperationInvoiceReversals.CountAsync());
+    }
+
+    [Fact]
     public async Task DistributionRollsBackAcrossBothInvoicesWhenRemainderChanges()
     {
         await using var database = await template.CreateDatabaseAsync();
@@ -141,9 +185,11 @@ public sealed class MoneyInvoiceAllocationPostgresTests(PostgreSqlModelTemplate 
     {
         var target = new BalanceApplicationIdempotencyTests.Fixture(f.Payment.ActorId, f.Payment.Legal, f.Payment.OwnerId, f.Payment.ChildId); return BalanceApplicationIdempotencyTests.ApplyAsync(db, target, BalanceApplicationIdempotencyTests.Request(target));
     }
-    private static PostgreSqlPaymentContext Open(string connection, IInterceptor? interceptor = null)
+    private static PostgreSqlPaymentContext Open(string connection, params IInterceptor[] interceptors)
     {
-        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(connection); if (interceptor is not null) options.AddInterceptors(interceptor); return new(options.Options);
+        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(connection);
+        if (interceptors.Length > 0) options.AddInterceptors(interceptors);
+        return new(options.Options);
     }
     private sealed class HoldSave(bool balance) : SaveChangesInterceptor
     {

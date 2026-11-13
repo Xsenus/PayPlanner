@@ -9805,7 +9805,7 @@ export class ApiService {
     return this.request<MoneyOperation>(`/money-operations/${id}/ignore`, { method: 'POST' });
   }
 
-  async linkMoneyOperationInvoice(id: number, payload: { invoiceId: number; comment?: string | null }) {
+  async linkMoneyOperationInvoice(id: number, payload: { invoiceId: number; comment?: string | null; expectedUpdatedAt?: string | null }) {
     return this.request<MoneyOperation>(`/money-operations/${id}/link-invoice`, {
       method: 'POST',
       body: JSON.stringify(payload),
