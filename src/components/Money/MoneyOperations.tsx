@@ -93,6 +93,9 @@ type BankStatementImportScope = {
   target: { companyId: number; moneyAccountId: number } | null;
 };
 
+type BankImportView = Pick<BankStatementImportBatchDetail,
+  'rowsPage' | 'rowsSearch' | 'rowsPendingReconciliationOnly' | 'rowsNeedingAttentionOnly'>;
+
 type BankImportOperationEditor = {
   scope: BankStatementImportScope;
   operationId: number;
@@ -3049,6 +3052,7 @@ export function MoneyOperations({
   const bankImportInFlightRef = useRef(false);
   const bankImportDetailRequestRef = useRef(0);
   const bankImportDetailAbortRef = useRef<AbortController | null>(null);
+  const bankImportViewsRef = useRef(new Map<number, BankImportView>());
   const bankImportOperationEditorRef = useRef<BankImportOperationEditor | null>(null);
   const bankImportDialogRef = useRef<HTMLDivElement>(null);
   const bankImportCloseRef = useRef<HTMLButtonElement>(null);
@@ -3394,6 +3398,7 @@ export function MoneyOperations({
   // Keep each selection generation distinct, including A -> B -> A while a picker/request is open.
   if (bankImportScopeRef.current.key !== bankImportScopeKey) {
     bankImportScopeRef.current = { key: bankImportScopeKey, canImport: canImportBankStatements, target: bankImportTarget };
+    bankImportViewsRef.current.clear();
   }
   const requireBankImportScope = () => {
     const scope = bankImportScopeRef.current;
@@ -3413,6 +3418,13 @@ export function MoneyOperations({
   const activeTransferPair = transferPair?.scope === bankImportScopeRef.current ? transferPair : null;
   const activeImportReconciliationResult = importReconciliationResult?.scope === bankImportScopeRef.current ? importReconciliationResult : null;
   const closeBankImportDetail = () => {
+    if (selectedBankImport) {
+      const views = bankImportViewsRef.current;
+      const { id, rowsPage, rowsSearch, rowsPendingReconciliationOnly, rowsNeedingAttentionOnly } = selectedBankImport;
+      views.delete(id);
+      views.set(id, { rowsPage, rowsSearch, rowsPendingReconciliationOnly, rowsNeedingAttentionOnly });
+      if (views.size > 5) views.delete(views.keys().next().value!);
+    }
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
     setSelectedBankImport(null);
@@ -4631,7 +4643,6 @@ export function MoneyOperations({
     const abort = new AbortController();
     bankImportDetailAbortRef.current = abort;
     setBankImportOpeningOperationId(null);
-    if (selectedBankImport?.id !== batchId) setBankImportRowSearch('');
     setBankImportDetailsLoading(true);
     try {
       const term = search.trim();
@@ -4649,10 +4660,14 @@ export function MoneyOperations({
       if (term && (detail.rowsSearch !== term || !Number.isInteger(detail.rowsMatched) || detail.rowsMatched! < 0)) {
         throw new Error('Сервер не подтвердил поиск по выписке. Обновите приложение и повторите действие.');
       }
-      if ((pendingOnly || needingAttentionOnly) && detail.rowsPageSize && page > Math.max(1, Math.ceil(detail.rowsMatched! / detail.rowsPageSize))) {
-        await handleOpenBankImport(batchId, scope, Math.max(1, Math.ceil(detail.rowsMatched! / detail.rowsPageSize)), term, pendingOnly, needingAttentionOnly);
+      const total = detail.rowsMatched ?? detail.rowsTotal;
+      const lastPage = total !== undefined && detail.rowsPageSize
+        ? Math.max(1, Math.ceil(total / detail.rowsPageSize)) : page;
+      if (page > lastPage) {
+        await handleOpenBankImport(batchId, scope, lastPage, term, pendingOnly, needingAttentionOnly);
         return;
       }
+      if (selectedBankImport?.id !== batchId) setBankImportRowSearch(term);
       setSelectedBankImport(detail);
     } catch (openError) {
       const message = extractDisplayErrorMessage(openError, 'Не удалось открыть импорт выписки.');
@@ -4661,6 +4676,12 @@ export function MoneyOperations({
       if (bankImportDetailAbortRef.current === abort) bankImportDetailAbortRef.current = null;
       if (request === bankImportDetailRequestRef.current && isCurrentBankImportScope(scope)) setBankImportDetailsLoading(false);
     }
+  };
+
+  const reopenBankImport = (batchId: number) => {
+    const view = bankImportViewsRef.current.get(batchId);
+    return handleOpenBankImport(batchId, bankImportScopeRef.current, view?.rowsPage, view?.rowsSearch ?? '',
+      view?.rowsPendingReconciliationOnly, view?.rowsNeedingAttentionOnly);
   };
 
   const handleRollbackBankImport = async (batchId: number) => {
@@ -5975,7 +5996,7 @@ export function MoneyOperations({
             {bankStatementImportResult.batchId && (
               <button
                 type="button"
-                onClick={() => void handleOpenBankImport(bankStatementImportResult.batchId!)}
+                onClick={() => void reopenBankImport(bankStatementImportResult.batchId!)}
                 aria-label={`Открыть импорт выписки ${bankStatementImportResult.fileName || `#${bankStatementImportResult.batchId}`}`}
                 className="rounded-md border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50">
                 Открыть импорт
@@ -6121,7 +6142,7 @@ export function MoneyOperations({
                         <div className="flex justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => void handleOpenBankImport(batch.id)}
+                            onClick={() => void reopenBankImport(batch.id)}
                             aria-label={`Открыть импорт выписки ${batch.fileName || `#${batch.id}`}`}
                             className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                             disabled={bankImportDetailsLoading}>

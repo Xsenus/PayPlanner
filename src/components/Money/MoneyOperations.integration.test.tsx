@@ -4768,13 +4768,15 @@ describe('MoneyOperations integration', () => {
     it('filters problem rows before paging and keeps the filter while searching and clearing the search', async () => {
       const user = userEvent.setup();
       prepare();
+      let attentionCount = 51;
       const original = getBankStatementImportMock.getMockImplementation()!;
       getBankStatementImportMock.mockImplementation(async (id: number, page = 1, search?: string, signal?: AbortSignal,
         pendingOnly = false, attentionOnly = false) => {
         const detail = await original(id, page, search, signal, pendingOnly);
         if (!attentionOnly) return detail;
-        return { ...detail, rowsNeedingAttentionOnly: true, rowsMatched: search ? 0 : 51,
-          rows: search ? [] : [{ ...detail.rows[0], moneyOperationId: null, status: 'Pending',
+        const count = search === 'договор' ? 0 : attentionCount;
+        return { ...detail, rowsNeedingAttentionOnly: true, rowsMatched: count,
+          rows: (page - 1) * 50 >= count ? [] : [{ ...detail.rows[0], moneyOperationId: null, status: 'Pending',
             message: 'Операция ещё не проведена банком.' }] };
       });
       const { dialog } = await openBatch(user);
@@ -4797,7 +4799,24 @@ describe('MoneyOperations integration', () => {
       await user.click(controls.getByRole('button', { name: 'Сбросить поиск' }));
       await controls.findByText('Требуют внимания: 51 из 130 строк.');
       expect(attention).toHaveProperty('checked', true);
-    }, 15000);
+      fireEvent.change(controls.getByRole('searchbox'), { target: { value: 'банк' } });
+      await user.click(controls.getByRole('button', { name: 'Найти' }));
+      await controls.findByText('Поиск: «банк». Найдено: 51 из 130.');
+      await user.click(controls.getByRole('button', { name: 'Далее' }));
+      await controls.findByText(/Страница 2 из 2/);
+      fireEvent.change(controls.getByRole('searchbox'), { target: { value: 'черновик' } });
+      await user.click(controls.getByRole('button', { name: 'Закрыть импорт' }));
+      attentionCount = 50;
+      getBankStatementImportMock.mockClear();
+      await user.click(screen.getByRole('button', { name: 'Открыть импорт выписки statement.csv' }));
+      const reopened = within(await screen.findByRole('dialog', { name: 'statement.csv' }));
+      expect(reopened.getByRole('searchbox')).toHaveProperty('value', 'банк');
+      expect(reopened.getByRole('checkbox', { name: 'Только проблемные строки без операции' })).toHaveProperty('checked', true);
+      expect(reopened.getByText('Поиск: «банк». Найдено: 50 из 130.')).toBeTruthy();
+      expect(reopened.getByText('Ожидает проведения банком')).toBeTruthy();
+      expect(getBankStatementImportMock).toHaveBeenNthCalledWith(1, 1, 2, 'банк', expect.any(AbortSignal), false, true);
+      expect(getBankStatementImportMock).toHaveBeenNthCalledWith(2, 1, 1, 'банк', expect.any(AbortSignal), false, true);
+    }, 20000);
 
     it.each([false, true])('opens the saved reconciliation result without requiring edit permission (protected %s)', async (isProtected) => {
       const user = userEvent.setup();
