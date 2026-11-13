@@ -173,7 +173,9 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [items, setItems] = useState<SalesRequestItem[]>([]);
   const [total, setTotal] = useState(0);
   const [filters, setFilters] = useState({ statusId: '', source: '', responsibleUserId: '', q: '', closed: false, overdueOnly: false, page: 1 });
-  const [listStatus, setListStatus] = useState<{ filters: typeof filters; actorId: number | null; error?: string } | null>(null);
+  const [listStatus, setListStatus] = useState<{
+    filters: typeof filters; actorId: number | null; revision: number; error?: string;
+  } | null>(null);
   const [assignees, setAssignees] = useState<TaskJournalAssignee[]>([]);
   const [detail, setDetail] = useState<SalesRequestDetail | null>(null);
   const [creating, setCreating] = useState(false);
@@ -204,7 +206,8 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   canEditRequest.current = allowEdit;
 
   const statusById = useMemo(() => new Map(statuses.map((item) => [item.id, item])), [statuses]);
-  const currentListStatus = listStatus?.filters === filters && listStatus.actorId === currentUserId ? listStatus : null;
+  const currentListStatus = listStatus?.filters === filters && listStatus.actorId === currentUserId
+    && listStatus.revision === revision ? listStatus : null;
   const stageQuery = useMemo(() => ({
     statusId: filters.statusId ? Number(filters.statusId) : undefined,
     source: filters.source || undefined,
@@ -252,17 +255,22 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         page: filters.page,
       });
       if (sequence !== listSequence.current) return;
+      const lastPage = Math.max(1, Math.ceil(page.total / listPageSize));
+      if (filters.page > lastPage) {
+        setFilters(current => current === filters ? { ...current, page: lastPage } : current);
+        return;
+      }
       setItems(page.items);
       setTotal(page.total);
-      setListStatus({ filters, actorId: currentUserId });
+      setListStatus({ filters, actorId: currentUserId, revision });
     } catch (error) {
       if (sequence === listSequence.current) {
         const message = extractDisplayErrorMessage(error, 'Не удалось загрузить заявки.');
-        setListStatus({ filters, actorId: currentUserId, error: message });
+        setListStatus({ filters, actorId: currentUserId, revision, error: message });
         toast.error(message, 'Заявки');
       }
     }
-  }, [currentUserId, filters, stageQuery, toast]);
+  }, [currentUserId, filters, revision, stageQuery, toast]);
 
   useEffect(() => {
     const sequence = detailSequence;
@@ -299,7 +307,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     if (view === 'list') void loadList();
     const sequence = listSequence;
     return () => { sequence.current++; };
-  }, [loadList, revision, view]);
+  }, [loadList, view]);
 
   useEffect(() => {
     if (view !== 'board') return;
@@ -621,6 +629,10 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           <button type="button" aria-pressed={view === 'board'} onClick={() => setView('board')}
             className="rounded border px-2 py-1 aria-pressed:bg-slate-100">Доска</button>
         </div>
+        <button type="button" disabled={busy || !(view === 'board' ? currentBoard : currentListStatus)}
+          onClick={() => setRevision(value => value + 1)} className="rounded border px-2 py-1 disabled:opacity-50">
+          Обновить заявки
+        </button>
       </div>
 
       {view === 'board' ? (

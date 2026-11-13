@@ -6748,12 +6748,12 @@ export class ApiService {
   }
 
   async getSalesRequests(params: { statusId?: number; source?: string; responsibleUserId?: number; q?: string; closed?: boolean; overdueOnly?: boolean; page?: number; pageSize?: number }, options?: { signal?: AbortSignal }) {
-    return this.request<SalesRequestPage>(`/requests${buildQuery(params)}`, options);
+    return this.request<SalesRequestPage>(`/requests${buildQuery(params)}`, { signal: options?.signal, cache: 'no-store' });
   }
 
   async getSalesRequestStageCounts(params: { statusId?: number; source?: string; responsibleUserId?: number; q?: string; closed?: boolean; overdueOnly?: boolean }, signal?: AbortSignal) {
     const query = buildQuery({ ...params, includeStageCounts: true });
-    return this.request<{ total: number; stageCounts: { statusId: number; total: number }[] }>(`/requests${query}`, { signal });
+    return this.request<{ total: number; stageCounts: { statusId: number; total: number }[] }>(`/requests${query}`, { signal, cache: 'no-store' });
   }
 
   async getSalesRequest(id: number) {

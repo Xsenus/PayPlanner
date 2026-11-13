@@ -191,6 +191,61 @@ describe('SalesRequestsPage', () => {
     await waitFor(() => expect(apiService.getSalesRequests).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, source: 'Call' })));
   });
 
+  it('refreshes the filtered list and returns to the last available page if the total shrinks', async () => {
+    let total = 51;
+    vi.mocked(apiService.getSalesRequests).mockImplementation(async query => ({
+      total, page: query.page ?? 1, pageSize: 50,
+      items: query.page === 2 && total <= 50 ? [] : [request({
+        clientName: total <= 50 ? 'Обновлённый клиент' : 'Прежний клиент',
+      })],
+    }));
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics={false} />);
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Источник' }), 'Call');
+    await userEvent.click(await screen.findByRole('button', { name: 'Следующие заявки' }));
+    await screen.findByText('Страница 2 из 2');
+    const callsBeforeRefresh = vi.mocked(apiService.getSalesRequests).mock.calls.length;
+
+    total = 50;
+    await userEvent.click(screen.getByRole('button', { name: 'Обновить заявки' }));
+
+    expect(await screen.findByText('Обновлённый клиент')).toBeTruthy();
+    expect(screen.queryByText('Прежний клиент')).toBeNull();
+    expect(screen.getByText('Всего: 50')).toBeTruthy();
+    expect(vi.mocked(apiService.getSalesRequests).mock.calls.slice(callsBeforeRefresh)).toEqual([
+      [expect.objectContaining({ source: 'Call', page: 2 })],
+      [expect.objectContaining({ source: 'Call', page: 1 })],
+    ]);
+  });
+
+  it('refreshes board counts and cards with the current filters and stage page', async () => {
+    let total = 12;
+    vi.mocked(apiService.getSalesRequestStageCounts).mockImplementation(async () => ({
+      total, stageCounts: [{ statusId: 1, total }],
+    }));
+    vi.mocked(apiService.getSalesRequests).mockImplementation(async query => ({
+      total, page: query.page ?? 1, pageSize: query.pageSize ?? 10,
+      items: [request({ summary: total === 12 ? 'До обновления' : 'После обновления' })],
+    }));
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics={false} />);
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Источник' }), 'Call');
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const stage = () => within(screen.getByRole('region', { name: 'Новая' }));
+    await screen.findByRole('button', { name: /До обновления/ });
+    await userEvent.click(stage().getByRole('button', { name: 'Далее' }));
+    await stage().findByRole('button', { name: /До обновления/ });
+
+    total = 11;
+    await userEvent.click(screen.getByRole('button', { name: 'Обновить заявки' }));
+
+    expect(await screen.findByRole('button', { name: /После обновления/ })).toBeTruthy();
+    expect(stage().getByLabelText('Заявок на этапе: 11')).toBeTruthy();
+    expect(stage().getByText('Страница 2')).toBeTruthy();
+    expect(apiService.getSalesRequestStageCounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: 'Call' }), expect.any(AbortSignal));
+    expect(apiService.getSalesRequests).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: 'Call', statusId: 1, page: 2 }), expect.anything());
+  });
+
   it('applies the overdue filter to list pages, stage counts and board cards', async () => {
     vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({
       total: 1, stageCounts: [{ statusId: 1, total: 1 }],
