@@ -248,7 +248,7 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
             {offset > 0 && <button type="button" className="text-indigo-700" onClick={() => navigate(relativePath, Math.max(0, offset - Math.max(1, page.pageSize)))}>Назад</button>}
             {page.nextOffset !== null && <button type="button" className="text-indigo-700" onClick={() => navigate(relativePath, page.nextOffset ?? 0)}>Далее</button>}
           </div>}
-          {canEdit && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
+          {canEdit && binding.version && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
             <label className="grid min-w-0 max-w-full gap-1">Документ из карточки дела
               <select value={documentId} disabled={busy} onChange={event => setDocumentId(event.target.value)}
                 className="max-w-full rounded-md border border-slate-300 px-2 py-1.5">
@@ -258,7 +258,9 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
             </label>
             <button type="button" disabled={busy || !documents.some(document => String(document.id) === documentId)}
               className="rounded-md border px-3 py-1.5 disabled:opacity-50" onClick={() => void run(async current => {
-                const result = await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId));
+                const version = binding.version;
+                if (!version) return;
+                const result = await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version);
                 if (!current()) return;
                 if (!result.success) throw new Error('Яндекс.Диск не подтвердил отправку документа.');
                 onCopied?.(Number(documentId));

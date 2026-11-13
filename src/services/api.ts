@@ -3437,9 +3437,9 @@ export class ApiService {
     return this.request<CaseDiskFolderPage>(`/yandex-disk/crm/cases/${caseId}/folder/files${query}`, { signal, cache: 'no-store' });
   }
 
-  async uploadCaseDocumentToBoundDiskFolder(caseId: number, documentId: number, signal?: AbortSignal) {
+  async uploadCaseDocumentToBoundDiskFolder(caseId: number, documentId: number, version: string, signal?: AbortSignal) {
     return this.request<YandexDiskOperationResultDto>(`/yandex-disk/crm/cases/${caseId}/folder/documents/${documentId}`, {
-      method: 'POST', signal,
+      method: 'POST', signal, headers: { 'If-Match': version },
     });
   }
 

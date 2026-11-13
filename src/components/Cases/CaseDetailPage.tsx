@@ -61,7 +61,7 @@ import {
   X,
 } from 'lucide-react';
 
-import { apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
+import { ApiHttpFailure, apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentDeliveryOwner, type DocumentDeliveryOperation, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { captureAuthSessionIdentity } from '../../services/authService';
@@ -1820,9 +1820,10 @@ function CaseDetailScreen({
   const [caseDiskBindingStatus, setCaseDiskBindingStatus] = useState<CaseDiskBindingStatus>({ kind: 'loading' });
   const caseDiskFolder = caseDiskBindingStatus.kind === 'ready' ? caseDiskBindingStatus.folder : null;
   const caseDiskFolderLinked = caseDiskFolder?.linked === true;
+  const diskCopyVersion = caseDiskFolderLinked ? caseDiskFolder.version : null;
   const [copyUploadedDocumentToDisk, setCopyUploadedDocumentToDisk] = useState(false);
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
-  const [pendingDiskCopies, setPendingDiskCopies] = useState<{ id: number; fileName: string; error: string }[]>([]);
+  const [pendingDiskCopies, setPendingDiskCopies] = useState<{ id: number; fileName: string; error: string; version: string }[]>([]);
   const handleCaseDiskBindingStatus = useCallback((status: CaseDiskBindingStatus) => {
     setCaseDiskBindingStatus(status);
     setCopyUploadedDocumentToDisk(false);
@@ -3087,8 +3088,8 @@ function CaseDetailScreen({
       }
       setActiveTab('documents');
       setDocumentReloadToken((value) => value + 1);
-      if (caseDiskFolderLinked && copyUploadedDocumentToDisk) {
-        await copyDocumentToBoundFolder(caseItem.id, uploaded.id, fileName, operation.isCurrent);
+      if (diskCopyVersion && copyUploadedDocumentToDisk) {
+        await copyDocumentToBoundFolder(caseItem.id, uploaded.id, fileName, diskCopyVersion, operation.isCurrent);
       } else {
         setNotice(`Документ «${fileName}» загружен.`);
       }
@@ -3103,9 +3104,9 @@ function CaseDetailScreen({
     }
   };
 
-  const copyDocumentToBoundFolder = async (id: number, documentId: number, fileName: string, isCurrent: () => boolean) => {
+  const copyDocumentToBoundFolder = async (id: number, documentId: number, fileName: string, version: string, isCurrent: () => boolean) => {
     try {
-      const result = await awaitOwnedUiResult(() => apiService.uploadCaseDocumentToBoundDiskFolder(id, documentId), isCurrent);
+      const result = await awaitOwnedUiResult(() => apiService.uploadCaseDocumentToBoundDiskFolder(id, documentId, version), isCurrent);
       if (!result.success) throw new Error('не удалось подтвердить выгрузку.');
       setDiskFolderRevision(value => value + 1);
       clearPendingDiskCopy(documentId);
@@ -3113,19 +3114,22 @@ function CaseDetailScreen({
     } catch (err) {
       if (!isCurrent() || err instanceof StaleUiOperationError) return;
       const error = extractDisplayErrorMessage(err, 'не удалось подтвердить выгрузку.');
-      setPendingDiskCopies(copies => [...copies.filter(copy => copy.id !== documentId), { id: documentId, fileName, error }]);
+      if (err instanceof ApiHttpFailure && err.status === 412) {
+        handleCaseDiskBindingStatus({ kind: 'unavailable', message: error });
+      }
+      setPendingDiskCopies(copies => [...copies.filter(copy => copy.id !== documentId), { id: documentId, fileName, error, version }]);
       setDiskFolderRevision(value => value + 1);
     }
   };
 
   const retryDiskCopy = async (id: number) => {
     const copy = pendingDiskCopies.find(item => item.id === id);
-    if (!caseItem || !canManageDocuments || !caseDiskFolderLinked || !copy) return;
+    if (!caseItem || !canManageDocuments || !diskCopyVersion || !copy) return;
     const operation = childCaseOwner.begin('document:retryDiskCopy');
     if (!operation) return;
     setNotice(null);
     try {
-      await copyDocumentToBoundFolder(caseItem.id, copy.id, copy.fileName, operation.isCurrent);
+      await copyDocumentToBoundFolder(caseItem.id, copy.id, copy.fileName, diskCopyVersion, operation.isCurrent);
     } finally {
       operation.finish();
     }
@@ -5382,7 +5386,7 @@ function CaseDetailScreen({
                     {caseDiskFolderLinked ? (
                       <>
                         <label className="flex items-center gap-2">
-                          <input type="checkbox" checked={copyUploadedDocumentToDisk} disabled={uploadingDocument}
+                          <input type="checkbox" checked={copyUploadedDocumentToDisk} disabled={uploadingDocument || !diskCopyVersion}
                             onChange={event => setCopyUploadedDocumentToDisk(event.target.checked)} />
                           Сохранить копию в папку дела на Яндекс.Диске
                         </label>
@@ -5403,10 +5407,12 @@ function CaseDetailScreen({
               {canManageDocuments && pendingDiskCopies.map(copy => (
                 <div key={copy.id} className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
                   <p role="alert">Документ «{copy.fileName}» сохранён в CRM. Яндекс.Диск: {copy.error}</p>
-                  {caseDiskFolderLinked ? (
+                  {diskCopyVersion ? (
                     <button type="button" disabled={childCaseOwner.busy} onClick={() => void retryDiskCopy(copy.id)}
-                      aria-label={`Повторить отправку на Яндекс.Диск: ${copy.fileName}`}
-                      className="font-semibold underline disabled:opacity-50">Повторить отправку на Яндекс.Диск</button>
+                      aria-label={`${diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}: ${copy.fileName}`}
+                      className="font-semibold underline disabled:opacity-50">
+                      {diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}
+                    </button>
                   ) : <p>
                     {caseDiskBindingStatus.kind === 'loading' && 'Проверяем привязку папки перед повторной отправкой.'}
                     {caseDiskBindingStatus.kind === 'unavailable' && 'Повторите проверку привязки в блоке папки ниже.'}

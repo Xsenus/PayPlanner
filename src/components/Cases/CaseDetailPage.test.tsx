@@ -4825,11 +4825,13 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Документ «claim.pdf» загружен.')).toBeTruthy();
   });
 
-  it.each(['success', 'error', 'unconfirmed'] as const)('keeps the CRM upload when the bound folder copy returns %s', async outcome => {
-    vi.mocked(apiService.getCaseDiskFolder).mockResolvedValueOnce({ linked: true, connectionId: null, path: null });
+  it.each(['success', 'error', 'unconfirmed', 'changed'] as const)('keeps the CRM upload when the bound folder copy returns %s', async outcome => {
+    const binding = vi.mocked(apiService.getCaseDiskFolder);
+    binding.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"original"' });
     const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
     copy.mockReset();
     if (outcome === 'error') copy.mockRejectedValueOnce(new Error('Диск недоступен'));
+    else if (outcome === 'changed') copy.mockRejectedValueOnce(new ApiHttpFailure(412, 'Папка изменилась.'));
     else copy.mockResolvedValueOnce({ success: outcome === 'success', path: 'claim.pdf' });
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
@@ -4844,14 +4846,26 @@ describe('CaseDetailPage', () => {
     if (outcome === 'success') {
       expect(await screen.findByText(success)).toBeTruthy();
     } else {
-      const message = outcome === 'error' ? 'Диск недоступен' : 'не удалось подтвердить выгрузку.';
+      const message = outcome === 'error' ? 'Диск недоступен' : outcome === 'changed' ? 'Папка изменилась.' : 'не удалось подтвердить выгрузку.';
       expect(await screen.findByText(`Документ «claim.pdf» сохранён в CRM. Яндекс.Диск: ${message}`)).toBeTruthy();
       copy.mockResolvedValueOnce({ success: true, path: 'claim.pdf' });
-      fireEvent.click(screen.getByRole('button', { name: 'Повторить отправку на Яндекс.Диск: claim.pdf' }));
+      if (outcome === 'changed') {
+        binding.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"replacement"' });
+        expect(screen.queryByRole('button', { name: /Повторить отправку на Яндекс.Диск/ })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку привязки' }));
+        const send = await screen.findByRole('button', { name: 'Отправить в текущую папку на Яндекс.Диске: claim.pdf' });
+        expect(copy).toHaveBeenCalledTimes(1);
+        fireEvent.click(send);
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Повторить отправку на Яндекс.Диск: claim.pdf' }));
+      }
       expect(await screen.findByText(success)).toBeTruthy();
       expect(screen.queryByRole('button', { name: /Повторить отправку на Яндекс.Диск/ })).toBeNull();
     }
-    expect(copy.mock.calls).toEqual(outcome === 'success' ? [[15, 9]] : [[15, 9], [15, 9]]);
+    expect(copy.mock.calls).toEqual(outcome === 'success'
+      ? [[15, 9, '"original"']]
+      : [[15, 9, '"original"'], [15, 9, outcome === 'changed' ? '"replacement"' : '"original"']]);
     expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
   });
 
@@ -4860,7 +4874,7 @@ describe('CaseDetailPage', () => {
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockClear();
     binding.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectBinding = reject; }))
-      .mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Клиенты/Дело 15' });
+      .mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Клиенты/Дело 15', version: '"ready"' });
     if (canConfigureCaseDiskFolder) vi.mocked(apiService.getYandexDiskConnections).mockResolvedValueOnce({ connections: [] });
     const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
     copy.mockResolvedValueOnce({ success: true, path: 'claim.pdf' });
@@ -4887,7 +4901,7 @@ describe('CaseDetailPage', () => {
     fireEvent.click(upload);
     expect(await screen.findByText('Документ «claim.pdf» сохранён в CRM и в папке дела на Яндекс.Диске.')).toBeTruthy();
     expect(apiService.uploadCaseDocument).toHaveBeenCalledWith(15, file, expect.any(Object));
-    expect(copy).toHaveBeenCalledWith(15, 9);
+    expect(copy).toHaveBeenCalledWith(15, 9, '"ready"');
   });
 
   it.each(['document', 'version'] as const)('refreshes only documents without restarting pending reads after %s upload', async kind => {

@@ -467,9 +467,9 @@ public sealed class YandexDiskControllerTests
         Assert.True(state.Linked);
         Assert.Null(state.ConnectionId);
         Assert.Null(state.Path);
-        Assert.Null(state.Version);
+        Assert.Equal(bound.Version, state.Version);
         Assert.IsType<NotFoundResult>((await employee.GetCaseFolder(hidden.Id, ct)).Result);
-        Assert.IsType<NotFoundResult>((await employee.UploadBoundCaseDocument(visible.Id, 123, ct)).Result);
+        Assert.IsType<NotFoundResult>((await employee.UploadBoundCaseDocument(visible.Id, 123, state.Version, ct)).Result);
         Assert.IsType<BadRequestObjectResult>((await employee.ListCaseFolder(visible.Id, "../Other", 0, ct)).Result);
         Assert.Equal("report.pdf", Assert.Single((await employee.ListCaseFolder(visible.Id, null, 0, ct)).Value!.Items).Name);
         Assert.IsType<BadRequestObjectResult>(await employee.DownloadCaseFolderFile(visible.Id, "/report.pdf", ct));
@@ -525,16 +525,20 @@ public sealed class YandexDiskControllerTests
         var bound = (await controller.SetCaseFolder(clientCase.Id, new("test-disk", "Clients/Case", originalVersion), ct)).Value!;
         Assert.True(bound.Linked);
 
-        var unavailable = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct);
+        var stale = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, originalVersion, ct);
+        Assert.Equal(412, Assert.IsType<ObjectResult>(stale.Result).StatusCode);
+        Assert.Null(service.BoundUploadContent);
+
+        var unavailable = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct);
         Assert.Equal(503, Assert.IsType<ObjectResult>(unavailable.Result).StatusCode);
         Assert.Null(service.BoundUploadContent);
 
         reader.Status = ProductStorageReadStatus.Deleted;
-        Assert.IsType<NotFoundResult>((await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct)).Result);
+        Assert.IsType<NotFoundResult>((await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct)).Result);
         Assert.Null(service.BoundUploadContent);
 
         reader.Status = ProductStorageReadStatus.Available;
-        var copied = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct);
+        var copied = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct);
         Assert.True(copied.Value!.Success);
         Assert.Equal("report.pdf", copied.Value.Path);
         Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
@@ -544,7 +548,8 @@ public sealed class YandexDiskControllerTests
         {
             Assert.False((await controller.UnbindCaseFolder(clientCase.Id, bound.Version, ct)).Value!.Linked);
         };
-        Assert.IsType<NotFoundResult>((await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct)).Result);
+        var unboundDuringRead = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct);
+        Assert.Equal(412, Assert.IsType<ObjectResult>(unboundDuringRead.Result).StatusCode);
         Assert.Equal(1, service.BoundUploadCount);
         Assert.False(reader.Stream!.CanRead);
     }

@@ -1005,7 +1005,7 @@ public sealed class YandexDiskController : ControllerBase
         var admin = await _db.IsApprovedUserAdminAsync(User, ct);
         Response.Headers.CacheControl = "no-store";
         return new CaseDiskFolderState(folder is not null, admin ? folder?.ConnectionId : null, admin ? folder?.RelativePath : null,
-            admin ? CaseFolderVersion(stored) : null);
+            admin || folder is not null ? CaseFolderVersion(stored) : null);
     }
 
     [HttpGet("crm/cases/{caseId:int}/folder/choices")]
@@ -1213,10 +1213,14 @@ public sealed class YandexDiskController : ControllerBase
     }
 
     [HttpPost("crm/cases/{caseId:int}/folder/documents/{documentId:int}")]
-    public async Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundCaseDocument(int caseId, int documentId, CancellationToken ct)
+    public async Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundCaseDocument(int caseId, int documentId,
+        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct)
     {
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
-        if (clientCase is null || await FindCaseFolderAsync(clientCase, ct) is not { } binding) return NotFound();
+        if (clientCase is null) return NotFound();
+        var stored = await ReadCaseFolderValueAsync(caseId, ct);
+        if (version != CaseFolderVersion(stored) || ReadBindingForCase(stored, clientCase) is not { } binding)
+            return CaseFolderChanged();
         var document = await _db.ClientCaseDocuments.AsNoTracking()
             .SingleOrDefaultAsync(item => item.ClientCaseId == caseId && item.Id == documentId, ct);
         if (document is null) return NotFound();
@@ -1228,17 +1232,16 @@ public sealed class YandexDiskController : ControllerBase
         if (read.Status == ProductStorageReadStatus.Deleted) return NotFound();
         if (read.Status != ProductStorageReadStatus.Legacy && (read.Status != ProductStorageReadStatus.Available || verifiedFile is null))
             return UnavailableCaseDocumentCopy();
-        if (verifiedFile is not null)
-        {
-            // Reading and verifying a remote replica can take time. The same folder must still be authorized.
-            var currentCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
-            if (currentCase is null || await FindCaseFolderAsync(currentCase, ct) != binding) return NotFound();
-            if (!await IsCurrentCaseDocumentAsync(document, ct)) return NotFound();
-        }
-
         await using var localFile = OpenLegacyCaseDocumentForDisk(document, read.Status);
         var stream = read.Status == ProductStorageReadStatus.Legacy ? localFile : verifiedFile?.Content;
         if (stream is null) return NotFound();
+        if (!await IsCurrentCaseDocumentAsync(document, ct)) return NotFound();
+        // Access and destination may change while the document is prepared, including during a replica read.
+        var currentCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
+        if (currentCase is null) return NotFound();
+        var currentValue = await ReadCaseFolderValueAsync(caseId, ct);
+        if (!string.Equals(stored, currentValue, StringComparison.Ordinal) || ReadBindingForCase(currentValue, currentCase) is null)
+            return CaseFolderChanged();
         try
         {
             var result = await _service.UploadToExistingFolderAsync(binding.ConnectionId, binding.Folder,
