@@ -240,7 +240,8 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getMoneyOperationInvoiceAllocations).mockResolvedValue({
       invoiceId: 19, canReverse: true, items: [
         { invoiceId: 19, invoiceNumber: 'Р-19', paymentId: 41, amount: 400.25, currency: 'RUB', plannedDate: base.date, createdAtUtc: base.date },
-        { invoiceId: 20, invoiceNumber: 'Р-20', paymentId: 42, amount: 499.75, currency: 'RUB', plannedDate: base.date, createdAtUtc: base.date },
+        { invoiceId: 20, invoiceNumber: 'Р-20', paymentId: 42, amount: 300.75, currency: 'RUB', plannedDate: base.date, createdAtUtc: base.date },
+        { invoiceId: 20, invoiceNumber: 'Р-20', paymentId: 43, amount: 199, currency: 'RUB', plannedDate: base.date, createdAtUtc: base.date },
       ],
     });
     const onOpenPayment = vi.fn();
@@ -260,9 +261,10 @@ describe('AccountingOverview', () => {
       expect(history.getByText(/Счёт Р-20.*Платёж №42/)).toBeTruthy();
       expect(history.queryByRole('button', { name: 'Отменить распределение' })).toBeNull();
       expect(apiService.getMoneyOperationInvoiceAllocations).toHaveBeenCalledExactlyOnceWith(15, expect.any(AbortSignal));
-      fireEvent.click(dialog.getByRole('button', { name: 'Открыть связанный счёт' }));
+      expect(history.getByRole('button', { name: 'Открыть счёт Р-19' })).toBeTruthy();
+      fireEvent.click(history.getByRole('button', { name: 'Открыть счёт Р-20' }));
       expect(vi.mocked(apiService.getMoneyOperationInvoiceAllocations).mock.calls[0][1].aborted).toBe(true);
-      expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(19, 'Expense');
+      expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(20, 'Expense');
       fireEvent.click(screen.getByRole('button', { name: 'Исходное назначение' }));
       await within(screen.getByRole('dialog', { name: 'Денежная операция' })).findByText('Уточнённое назначение');
     }

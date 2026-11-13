@@ -356,13 +356,16 @@ function RecentOperationDetail({ id, onClose, onOpenInvoice }: {
                   ['Контрагент', result.data.counterpartyName || '—'],
                   ['Назначение', result.data.purpose || '—'],
                 ]} />
-                {onOpenInvoice && invoiceId && invoiceId > 0 && (invoiceType === 'Income' || invoiceType === 'Expense') && (
+                {!canViewAllocation && onOpenInvoice && invoiceId && invoiceId > 0 && (invoiceType === 'Income' || invoiceType === 'Expense') && (
                   <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline"
                     onClick={() => { onClose(); onOpenInvoice(invoiceId, invoiceType); }}>
                     Открыть связанный счёт
                   </button>
                 )}
-                {canViewAllocation && <InvoiceAllocationHistory operationId={id} invoiceId={invoiceId} timeZoneId={timeZoneId} />}
+                {canViewAllocation && (
+                  <InvoiceAllocationHistory operationId={id} invoiceId={invoiceId} timeZoneId={timeZoneId}
+                    onOpenInvoice={allocatedInvoiceId => { onClose(); onOpenInvoice(allocatedInvoiceId, invoiceType); }} />
+                )}
               </div>}
       </div>
     </div>, document.body,

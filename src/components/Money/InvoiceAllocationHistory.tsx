@@ -8,13 +8,14 @@ import { formatMoneyOperationDate as formatDate } from './moneyOperationFormatte
 
 const formatMoney = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format;
 
-export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, reverseAllowed = false, reversalDisabled = false, onReverse }: {
+export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, reverseAllowed = false, reversalDisabled = false, onReverse, onOpenInvoice }: {
   operationId: number;
   invoiceId: number;
   timeZoneId?: string | null;
   reverseAllowed?: boolean;
   reversalDisabled?: boolean;
   onReverse?: (reason: string, requestId: string) => Promise<void>;
+  onOpenInvoice?: (invoiceId: number) => void;
 }) {
   const [history, setHistory] = useState<MoneyOperationInvoiceAllocationHistory | null>(null);
   const [failed, setFailed] = useState(false);
@@ -22,6 +23,7 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
   const [reversalError, setReversalError] = useState<string | null>(null);
   const attempt = useRef<{ reason: string; requestId: string } | null>(null);
   const pending = useRef(false);
+  const invoicesWithAction = new Set<number>();
 
   useEffect(() => {
     const request = new AbortController();
@@ -65,18 +67,34 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
       {history && history.items.length > 0 && (
         <>
           <ul className="mt-2 max-h-56 divide-y divide-slate-100 overflow-auto">
-            {history.items.map(item => (
-              <li key={item.paymentId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
-                <span>{item.invoiceNumber && <>Счёт {item.invoiceNumber} · </>}Платёж №{item.paymentId} · по плану {formatDate(item.plannedDate)}</span>
-                <span>Зачтено {formatDate(item.createdAtUtc, timeZoneId)}</span>
-                <span className="font-medium">{formatMoney(item.amount)} {moneyBalanceCurrencyLabel(item.currency)}</span>
-              </li>
-            ))}
+            {history.items.map(item => {
+              const id = item.invoiceId;
+              const openInvoice = onOpenInvoice && typeof id === 'number' && Number.isSafeInteger(id)
+                && id > 0 && !invoicesWithAction.has(id) ? () => onOpenInvoice(id) : undefined;
+              if (openInvoice && id !== undefined) invoicesWithAction.add(id);
+              return (
+                <li key={item.paymentId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
+                  <span>{item.invoiceNumber && <>Счёт {item.invoiceNumber} · </>}Платёж №{item.paymentId} · по плану {formatDate(item.plannedDate)}</span>
+                  <span>Зачтено {formatDate(item.createdAtUtc, timeZoneId)}</span>
+                  <span className="font-medium">{formatMoney(item.amount)} {moneyBalanceCurrencyLabel(item.currency)}</span>
+                  {openInvoice && (
+                    <button type="button" onClick={openInvoice} className="font-medium text-indigo-700 hover:underline">
+                      Открыть счёт {item.invoiceNumber?.trim() || `№${id}`}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {history.overpayment != null && history.overpayment > 0 && (
             <p className="mt-2 font-medium">Зачислено на баланс клиента как переплата {formatMoney(history.overpayment)} ₽</p>
           )}
         </>
+      )}
+      {onOpenInvoice && (failed || history) && !invoicesWithAction.has(invoiceId) && (
+        <button type="button" className="mt-2 font-medium text-indigo-700 hover:underline" onClick={() => onOpenInvoice(invoiceId)}>
+          Открыть связанный счёт
+        </button>
       )}
       {history?.canReverse && reverseAllowed && onReverse && (reason === null ? (
         <button type="button" disabled={reversalDisabled} onClick={() => setReason('')}
