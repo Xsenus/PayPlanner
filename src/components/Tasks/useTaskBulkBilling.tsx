@@ -18,7 +18,11 @@ type Params = {
   onApplied: (result: TaskBillingBulkResult) => void;
 };
 
-type ActiveSnapshot = BillingSnapshot & { identityKey: string; operationId: number };
+type ActiveSnapshot = BillingSnapshot & {
+  identityKey: string;
+  operationId: number;
+  originalTasks?: TaskJournalItem[];
+};
 type ContractPolicy = { operationId: number; authorityRevision: number; status: 'loading' | 'ready' | 'failed'; mode: ContractTaskBillingMode; error: string };
 
 /** The controller survives hiding its dialog and changing the visible page. No financial draft is persisted to storage. */
@@ -131,7 +135,12 @@ export function useTaskBulkBilling(params: Params) {
     const selected = new Set(ids);
     const tasks = snapshot.tasks.filter(task => selected.has(task.id));
     if (!tasks.length || tasks.length !== selected.size || tasks.length === snapshot.tasks.length) return;
-    setSnapshot({ ...snapshot, tasks });
+    setSnapshot({ ...snapshot, tasks, originalTasks: snapshot.originalTasks ?? snapshot.tasks });
+    setError('');
+  };
+  const restoreSelection = () => {
+    if (saving.current || !snapshot?.originalTasks || attempted || refreshRequired || !currentScope()) return;
+    setSnapshot({ ...snapshot, tasks: snapshot.originalTasks, originalTasks: undefined });
     setError('');
   };
   const apply = async () => {
@@ -164,6 +173,7 @@ export function useTaskBulkBilling(params: Params) {
         setError('Включение договорных задач отключено в настройках. Запрос не отправлен; выбор и параметры сохранены.'); return;
       }
       setAttempted(true);
+      if (owner.originalTasks) setSnapshot({ ...owner, originalTasks: undefined });
       const result = checkedBillingResult(await apiService.bulkUpdateTaskJournalItems(billingPayload(fixed, fixedTarget, fixedCompleted, fixedAllowContracts)), fixed.map((task) => task.id));
       if (!mounted.current) return;
       const merged = new Map(outcomes.map((item) => [item.id, item]));
@@ -251,7 +261,8 @@ export function useTaskBulkBilling(params: Params) {
       }}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
       onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
-      onReplace={() => void replace()} onNarrowSelection={narrowSelection} onClose={() => {
+      onReplace={() => void replace()} onNarrowSelection={narrowSelection}
+      originalSelectionSize={snapshot.originalTasks?.length} onRestoreSelection={restoreSelection} onClose={() => {
         if (saving.current) return;
         policyRequest.current += 1; setPolicy(null); setOpen(false);
         if (params.resetOnClose) setSnapshot(null);

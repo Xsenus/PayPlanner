@@ -98,6 +98,38 @@ describe('shared safe bulk billing dialog', () => {
     expect(screen.queryByRole('button', { name: /Оставить только показанные/ })).toBeNull();
   });
 
+  it('restores the original draft and versions after cancelling confirmation for a contract', async () => {
+    const original = [
+      { ...rows[0], billingContractId: 12, billingMode: 'Actual' as const },
+      { ...rows[1], billingContractId: 13, billingMode: 'Actual' as const },
+    ];
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.confirm.mockResolvedValueOnce(false);
+    const { rerender } = render(<Harness tasks={original} />);
+    await open();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
+    fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Оставить только показанные задачи (1)' }));
+    submit();
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    const restore = screen.getByRole('button', { name: 'Вернуть исходный выбор (2)' });
+    await waitFor(() => expect(restore).toHaveProperty('disabled', false));
+    expect(mocks.bulk).not.toHaveBeenCalled();
+
+    rerender(<Harness tasks={[{ ...original[0], updatedAt: '2026-10-25T00:00:00Z' }]} />);
+    fireEvent.click(restore);
+    expect(screen.getByText(/^Зафиксировано: 2\./)).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ })).toHaveProperty('checked', true);
+    submit();
+    await waitFor(() => expect(mocks.applied).toHaveBeenCalledOnce());
+    expect(mocks.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Изменить учёт выбранных задач (2)?' }));
+    expect(mocks.bulk).toHaveBeenCalledExactlyOnceWith({
+      ids: [1, 2], billingClassification: 'internal', includeCompleted: false, allowContractClassification: true,
+      expectedUpdatedAtById: { '1': rows[0].updatedAt, '2': null },
+    });
+    expect(screen.queryByRole('button', { name: /Вернуть исходный выбор/ })).toBeNull();
+  });
+
   it('refuses conflicting versions of one selected task before opening or sending', () => {
     const conflicting = [rows[0], { ...rows[0], updatedAt: null as unknown as string }];
     render(<Harness tasks={conflicting} />);

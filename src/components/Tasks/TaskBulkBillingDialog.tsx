@@ -12,7 +12,7 @@ const PREVIEW_GROUPS = [
 ] as const;
 type PreviewGroup = typeof PREVIEW_GROUPS[number][0];
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, excludedRetryIds, onRetrySelection, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onNarrowSelection, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, excludedRetryIds, onRetrySelection, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   internalOnly?: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
@@ -22,6 +22,8 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
   onNarrowSelection: (ids: number[]) => void;
+  originalSelectionSize?: number;
+  onRestoreSelection: () => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
@@ -89,6 +91,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
       <h3 className="text-lg font-bold">{title}</h3>
       {snapshot ? <>
         <p className="text-sm">Зафиксировано: {snapshot.tasks.length}. {snapshot.scopeLabel}. Изменение текущих фильтров не добавляет задачи в этот набор.</p>
+        {scopeCurrent && !attempted && !refreshRequired && originalSelectionSize !== undefined && (
+          <button type="button" disabled={busy} onClick={onRestoreSelection}
+            className="rounded border border-blue-200 px-2 py-1 text-sm font-medium text-blue-700 disabled:opacity-50">
+            Вернуть исходный выбор ({originalSelectionSize})
+          </button>
+        )}
         {!internalOnly && <label className="block text-sm">Новый тип учёта<SystemSelect aria-label="Новый тип учёта выбранных задач" value={target} disabled={busy || attempted} onChange={(event) => onTarget(event.target.value as BillingTarget)}>
           <option value="internal">Неоплачиваемая / внутренняя</option><option value="billable">Платная</option>
         </SystemSelect></label>}
