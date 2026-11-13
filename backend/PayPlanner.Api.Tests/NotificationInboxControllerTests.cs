@@ -147,7 +147,7 @@ public class NotificationInboxControllerTests
         task.Status = "done";
         db.TaskJournalItems.Add(task);
         await db.SaveChangesAsync();
-        var notification = CreateNotification(user.Id, "task:1:completed", UserNotificationTypes.TaskCompleted);
+        var notification = CreateNotification(user.Id, $"task:{task.Id}:completed", UserNotificationTypes.TaskCompleted);
         notification.TaskJournalItemId = task.Id;
         notification.ObjectType = "task";
         notification.ObjectId = task.Id;
@@ -169,6 +169,72 @@ public class NotificationInboxControllerTests
         var item = Assert.Single(page.Items);
         Assert.Equal(!disableModal, item.ForcedModalEnabled);
         Assert.Equal(disableModal, item.ToastEnabled);
+    }
+
+    [Theory]
+    [InlineData("reopened")]
+    [InlineData("recompleted")]
+    [InlineData("reassigned-author")]
+    public async Task GetNotifications_ExcludesStaleCompletionFromActionsAndKeepsHistory(string change)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateUserAsync(db, "stale-completion@example.test");
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = author.RoleId, Section = RolePermissionCatalog.Tasks, CanView = true, ViewScope = DataVisibilityScope.All,
+        });
+        var task = CreateTask(author.Id, "Проверить договор");
+        task.Status = "done";
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+
+        async Task<UserNotification> AddCompletionAsync()
+        {
+            var key = $"task:{task.Id}:status:{Guid.NewGuid():N}";
+            db.TaskStatusNotificationOutboxes.Add(new TaskStatusNotificationOutbox
+            {
+                TaskJournalItemId = task.Id, EventKey = key, EventType = "completion", StatusTransitionToken = task.StatusTransitionToken,
+            });
+            var item = CreateNotification(author.Id, key, UserNotificationTypes.TaskCompleted);
+            item.TaskJournalItemId = task.Id;
+            item.ObjectType = "task";
+            item.ObjectId = task.Id;
+            db.UserNotifications.Add(item);
+            await db.SaveChangesAsync();
+            return item;
+        }
+
+        var old = await AddCompletionAsync();
+        var controller = CreateController(db, author.Id);
+        var before = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null, requiresAction: true);
+        Assert.Equal(old.Id, Assert.Single(Assert.IsType<PagedResponse<UserNotificationDto>>(
+            Assert.IsType<OkObjectResult>(before.Result).Value).Items).Id);
+
+        UserNotification? current = null;
+        if (change == "reassigned-author")
+        {
+            task.AuthorUserId = null;
+            await db.SaveChangesAsync();
+        }
+        else
+        {
+            task.Status = "inProgress";
+            await db.SaveChangesAsync();
+            if (change == "recompleted")
+            {
+                task.Status = "done";
+                await db.SaveChangesAsync();
+                current = await AddCompletionAsync();
+            }
+        }
+
+        var after = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null, requiresAction: true);
+        var actions = Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(after.Result).Value);
+        if (current is null) Assert.Empty(actions.Items);
+        else Assert.Equal(current.Id, Assert.Single(actions.Items).Id);
+        var inbox = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null);
+        Assert.Contains(Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(inbox.Result).Value).Items,
+            item => item.Id == old.Id);
     }
 
     [Fact]

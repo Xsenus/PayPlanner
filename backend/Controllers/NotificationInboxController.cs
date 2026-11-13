@@ -628,6 +628,16 @@ public class NotificationInboxController : ControllerBase
         var requiresActionTypes = UserNotificationTypes.RequiresActionTypes;
         return query.Where(item =>
             requiresActionTypes.Contains(item.Type)
+            && (item.Type != UserNotificationTypes.TaskCompleted
+                || context.TaskJournalItems.Any(task => task.Id == item.TaskJournalItemId
+                    && task.AuthorUserId == userId && task.Status.Trim().ToLower() == "done"
+                    && ((item.EventKey == "task:" + task.Id.ToString() + ":completed"
+                            && !context.TaskStatusNotificationOutboxes.Any(completion => completion.TaskJournalItemId == task.Id
+                                && completion.EventType == "completion"))
+                        || context.TaskStatusNotificationOutboxes.Any(completion => completion.EventKey == item.EventKey
+                            && completion.TaskJournalItemId == task.Id && completion.EventType == "completion"
+                            && completion.StatusTransitionToken == task.StatusTransitionToken
+                            && !context.TaskStatusNotificationOutboxes.Any(later => later.TaskJournalItemId == task.Id && later.Id > completion.Id)))))
             && (item.Type != UserNotificationTypes.TaskApprovalRequested
                 || (item.TaskJournalItemId.HasValue
                     && context.TaskJournalParticipants.Any(participant =>

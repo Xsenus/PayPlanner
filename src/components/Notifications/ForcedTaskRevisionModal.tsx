@@ -511,6 +511,17 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const current = currentItem?.notification ?? null;
   useEffect(() => { setSnoozeError(null); }, [current?.id]);
   const decisionKind = currentItem?.decisionKind ?? null;
+  useEffect(() => {
+    if (decisionKind !== 'completion') return;
+
+    const refresh = () => { void loadItems(); };
+    window.addEventListener(TASK_JOURNAL_REALTIME_EVENT, refresh);
+    window.addEventListener(TASK_JOURNAL_EVENT, refresh);
+    return () => {
+      window.removeEventListener(TASK_JOURNAL_REALTIME_EVENT, refresh);
+      window.removeEventListener(TASK_JOURNAL_EVENT, refresh);
+    };
+  }, [decisionKind, loadItems]);
   const decisionText = useMemo(() => current && decisionKind ? getDecisionText(current, decisionKind) : '', [current, decisionKind]);
   const approvalLatestFiles = useMemo(() => getLatestTaskFiles(approvalFiles), [approvalFiles]);
   const currentMetadata = useMemo(() => current ? getNotificationMetadata(current) : {}, [current]);

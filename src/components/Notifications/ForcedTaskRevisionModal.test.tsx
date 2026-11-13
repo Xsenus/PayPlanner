@@ -685,6 +685,19 @@ describe('ForcedTaskRevisionModal', () => {
     }
   });
 
+  it('closes a completion window removed from the action queue after a task update', async () => {
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
+    mockNotificationPages([], [], [], [], [], [completion]);
+    render(<ForcedTaskRevisionModal />);
+    await screen.findByRole('dialog', { name: 'Задача выполнена' });
+
+    mockNotificationPages([], [], [], [], [], []);
+    fireEvent(window, new CustomEvent(TASK_JOURNAL_REALTIME_EVENT));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Задача выполнена' })).toBeNull());
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+  });
+
   it('shows a read error in the completion window and opens the task after retry', async () => {
     const onOpenTask = vi.fn();
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
