@@ -1931,6 +1931,11 @@ public partial class TasksControllerTests : IDisposable
         invoicedTask.ClientBillingClassification = TaskClientBillingClassification.Billable;
         invoicedTask.BillingModeSnapshot = ContractBillingMode.Actual;
         invoicedTask.BillingInvoiceId = invoice.Id;
+        var completedInvoiced = await CreateTaskAsync(db, admin.Id, null, admin.Id, status: "done");
+        completedInvoiced.ClientBillingClassification = TaskClientBillingClassification.Billable;
+        completedInvoiced.BillingInvoiceId = invoice.Id;
+        var completedInternal = await CreateTaskAsync(db, admin.Id, null, admin.Id, status: "done");
+        completedInternal.ClientBillingClassification = TaskClientBillingClassification.Internal;
         var legacyTask = await CreateTaskAsync(db, admin.Id, null, admin.Id);
         legacyTask.DueAt = now.AddMinutes(55);
         legacyTask.ClientBillingClassification = TaskClientBillingClassification.Legacy;
@@ -1957,9 +1962,24 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal(2, summary.Unbilled);
         Assert.Equal(1, summary.InvoicesToPrepare);
         Assert.Equal(1, summary.Fixed);
-        Assert.Equal(1, summary.Invoiced);
-        Assert.Equal(1, summary.NonBillable);
+        Assert.Equal(2, summary.Invoiced);
+        Assert.Equal(2, summary.NonBillable);
         Assert.Equal(1, summary.Unclassified);
+
+        var activeSummary = await controller.GetTaskListSummary(
+            search: null, status: "active", type: null, assigneeUserId: null, from: null, to: null);
+        var activeMetrics = Assert.IsType<TaskJournalListSummaryDto>(Assert.IsType<OkObjectResult>(activeSummary.Result).Value);
+        Assert.Equal(2, activeMetrics.Invoiced);
+        Assert.Equal(2, activeMetrics.NonBillable);
+
+        foreach (var (billingStatus, completedId) in new[] { ("invoiced", completedInvoiced.Id), ("internal", completedInternal.Id) })
+        {
+            var list = await controller.GetTasks(search: null, status: "all", type: null, assigneeUserId: null,
+                from: null, to: null, billingStatus: billingStatus);
+            var page = Assert.IsType<PagedResponse<TaskJournalItemDto>>(Assert.IsType<OkObjectResult>(list.Result).Value);
+            Assert.Equal(2, page.Total);
+            Assert.Contains(page.Items, item => item.Id == completedId);
+        }
     }
 
     [Fact]

@@ -362,6 +362,21 @@ describe('TaskJournal', () => {
     expect(within(analysis).getByText(/Категория открыта в таблице ниже/i)).toBeTruthy();
   });
 
+  it('keeps completed reconciled tasks visible in their billing categories', async () => {
+    const linked = createTask({ id: 340, title: 'Завершённая задача со счётом', status: 'done', billingStatus: 'invoiced' });
+    const internal = createTask({ id: 341, title: 'Завершённая внутренняя задача', status: 'done', billingStatus: 'internal' });
+    await renderJournal([linked, internal], { billingAnalysisMode: true, waitForTitle: null });
+    const analysis = within(await screen.findByTestId('task-unbilled-reminder'));
+    fireEvent.click(analysis.getByRole('button', { name: 'Уже включены в счёт: 1' }));
+    expect(await screen.findByText(linked.title)).toBeTruthy();
+    expect(screen.queryByText(internal.title)).toBeNull();
+    expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ billingStatus: 'invoiced', status: 'all' }), expect.anything());
+    fireEvent.click(analysis.getByRole('button', { name: 'Неоплачиваемые: 1' }));
+    expect(await screen.findByText(internal.title)).toBeTruthy();
+    expect(screen.queryByText(linked.title)).toBeNull();
+  });
+
   it('opens reconciliation for a counterparty selected in the search without selecting a task', async () => {
     const task = createTask({ id: 340, title: 'Работа по делу Иванова', billingStatus: 'unbilled', status: 'done' });
     apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });

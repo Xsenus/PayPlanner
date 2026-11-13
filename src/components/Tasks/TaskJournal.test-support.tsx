@@ -342,7 +342,7 @@ function filterTaskJournalMockItems(tasks: TaskJournalItem[], params: Record<str
       .some((value) => value?.toLocaleLowerCase('ru').includes(search));
     const billingMatches = typeof params.billingStatus !== 'string'
       || (task.billingStatus === params.billingStatus
-        && (params.billingStatus === 'unbilled' ? task.status !== 'cancelled' : active));
+        && (params.billingStatus === 'fixed' || params.billingStatus === 'legacy' ? active : task.status !== 'cancelled'));
     const untriagedMatches = params.untriaged !== true
       || (task.clientId == null && task.legalEntityId == null
         && task.assigneeUserId == null && !task.assigneeName?.trim());
@@ -411,8 +411,8 @@ async function renderJournal(
   });
   apiMock.getTaskJournalSummary.mockReset();
   apiMock.getTaskJournalSummary.mockImplementation(async (params: Record<string, unknown> = {}) => {
-    const filtered = filterTaskJournalMockItems(tasks, params);
-    const billingFiltered = filterTaskJournalMockItems(tasks, { ...params, status: 'all' });
+    const filtered = filterTaskJournalMockItems(tasks, { ...params, billingStatus: undefined });
+    const billingFiltered = filterTaskJournalMockItems(tasks, { ...params, billingStatus: undefined, status: 'all' });
     const active = filtered.filter((task) => task.status !== 'done' && task.status !== 'cancelled');
     const unbilled = billingFiltered.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'unbilled');
     return {
@@ -423,8 +423,8 @@ async function renderJournal(
       unbilled: unbilled.length,
       invoicesToPrepare: new Set(unbilled.map((task) => task.clientId ? `client:${task.clientId}` : task.legalEntityId ? `legal:${task.legalEntityId}` : `task:${task.id}`)).size,
       fixed: active.filter((task) => task.billingStatus === 'fixed').length,
-      invoiced: active.filter((task) => task.billingStatus === 'invoiced').length,
-      nonBillable: active.filter((task) => task.billingStatus === 'internal').length,
+      invoiced: billingFiltered.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'invoiced').length,
+      nonBillable: billingFiltered.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'internal').length,
       unclassified: active.filter((task) => task.billingStatus === 'legacy').length,
     };
   });

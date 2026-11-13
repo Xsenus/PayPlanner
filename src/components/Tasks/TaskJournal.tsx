@@ -5026,8 +5026,8 @@ export function TaskJournal({
       unbilled: unbilledTasks.length,
       invoicesToPrepare: invoiceOwners.size,
       fixed: activeTasks.filter((task) => task.billingStatus === 'fixed').length,
-      invoiced: activeTasks.filter((task) => task.billingStatus === 'invoiced').length,
-      nonBillable: activeTasks.filter((task) => task.billingStatus === 'internal').length,
+      invoiced: tasks.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'invoiced').length,
+      nonBillable: tasks.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'internal').length,
       unclassified: activeTasks.filter((task) => task.billingStatus === 'legacy').length,
     };
   }, [taskListSummary, tasks, viewMode]);
@@ -5166,7 +5166,7 @@ export function TaskJournal({
     setViewMode('list');
     clearBulkSelection();
     if (resolvedFilter) {
-      setStatusFilter(resolvedFilter === 'unbilled' ? 'all' : 'active');
+      setStatusFilter(resolvedFilter === 'fixed' || resolvedFilter === 'legacy' ? 'active' : 'all');
       setMetricFilter('none');
       setPeriodMode('all');
       setDateFromFilter('');

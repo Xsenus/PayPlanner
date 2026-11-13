@@ -819,7 +819,7 @@ public class TasksController : ControllerBase
             metric: null,
             todayFrom: normalizedTodayFrom,
             todayTo: normalizedTodayTo);
-        var unbilledQuery = BuildTaskJournalListQuery(
+        var billingQuery = BuildTaskJournalListQuery(
             access,
             search,
             status: null,
@@ -837,8 +837,7 @@ public class TasksController : ControllerBase
             approvalScope,
             metric: null,
             todayFrom: normalizedTodayFrom,
-            todayTo: normalizedTodayTo,
-            billingStatus: "unbilled");
+            todayTo: normalizedTodayTo);
 
         var aggregate = await query
             .GroupBy(_ => 1)
@@ -871,15 +870,6 @@ public class TasksController : ControllerBase
                     task.BillingModeSnapshot.ToLower() == ContractBillingMode.Fixed.ToLower() &&
                     (task.Status == null || task.Status.ToLower() != "done") &&
                     (task.Status == null || task.Status.ToLower() != "cancelled")),
-                Invoiced = group.Count(task =>
-                    task.ClientBillingClassification == TaskClientBillingClassification.Billable &&
-                    task.BillingInvoiceId.HasValue &&
-                    (task.Status == null || task.Status.ToLower() != "done") &&
-                    (task.Status == null || task.Status.ToLower() != "cancelled")),
-                NonBillable = group.Count(task =>
-                    task.ClientBillingClassification == TaskClientBillingClassification.Internal &&
-                    (task.Status == null || task.Status.ToLower() != "done") &&
-                    (task.Status == null || task.Status.ToLower() != "cancelled")),
                 Unclassified = group.Count(task =>
                     task.ClientBillingClassification == TaskClientBillingClassification.Legacy &&
                     (task.Status == null || task.Status.ToLower() != "done") &&
@@ -887,12 +877,19 @@ public class TasksController : ControllerBase
             })
             .SingleOrDefaultAsync(ct);
 
-        var unbilledOwnerCounts = await unbilledQuery
+        var billingOwnerCounts = await billingQuery
+            .Where(task => task.Status != "cancelled" && (task.ClientBillingClassification == TaskClientBillingClassification.Internal
+                || task.ClientBillingClassification == TaskClientBillingClassification.Billable
+                    && (task.BillingInvoiceId.HasValue || task.BillingModeSnapshot == null
+                        || task.BillingModeSnapshot.ToLower() != ContractBillingMode.Fixed.ToLower())))
             .GroupBy(task => new { task.ClientId, task.LegalEntityId })
-            .Select(group => group.Count())
+            .Select(group => new
+            {
+                Unbilled = group.Count(task => task.ClientBillingClassification == TaskClientBillingClassification.Billable && !task.BillingInvoiceId.HasValue),
+                Invoiced = group.Count(task => task.ClientBillingClassification == TaskClientBillingClassification.Billable && task.BillingInvoiceId.HasValue),
+                NonBillable = group.Count(task => task.ClientBillingClassification == TaskClientBillingClassification.Internal),
+            })
             .ToListAsync(ct);
-        var unbilledCount = unbilledOwnerCounts.Sum();
-        var invoicesToPrepare = unbilledOwnerCounts.Count;
 
         return Ok(new TaskJournalListSummaryDto
         {
@@ -902,11 +899,11 @@ public class TasksController : ControllerBase
             Overdue = aggregate?.Overdue ?? 0,
             Today = aggregate?.Today ?? 0,
             HighPriority = aggregate?.HighPriority ?? 0,
-            Unbilled = unbilledCount,
-            InvoicesToPrepare = invoicesToPrepare,
+            Unbilled = billingOwnerCounts.Sum(group => group.Unbilled),
+            InvoicesToPrepare = billingOwnerCounts.Count(group => group.Unbilled > 0),
             Fixed = aggregate?.Fixed ?? 0,
-            Invoiced = aggregate?.Invoiced ?? 0,
-            NonBillable = aggregate?.NonBillable ?? 0,
+            Invoiced = billingOwnerCounts.Sum(group => group.Invoiced),
+            NonBillable = billingOwnerCounts.Sum(group => group.NonBillable),
             Unclassified = aggregate?.Unclassified ?? 0,
         });
     }
@@ -5933,10 +5930,10 @@ public class TasksController : ControllerBase
                 task.BillingModeSnapshot != null &&
                 task.BillingModeSnapshot.ToLower() == ContractBillingMode.Fixed.ToLower()),
             "invoiced" => query.Where(task =>
-                task.Status != "done" && task.Status != "cancelled" &&
+                task.Status != "cancelled" &&
                 task.ClientBillingClassification == TaskClientBillingClassification.Billable && task.BillingInvoiceId.HasValue),
             "internal" => query.Where(task =>
-                task.Status != "done" && task.Status != "cancelled" &&
+                task.Status != "cancelled" &&
                 task.ClientBillingClassification == TaskClientBillingClassification.Internal),
             "legacy" => query.Where(task =>
                 task.Status != "done" && task.Status != "cancelled" &&
