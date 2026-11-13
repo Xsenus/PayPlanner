@@ -99,6 +99,7 @@ type BankImportOperationEditor = {
   batchId: number | null;
   page: number;
   search: string;
+  reconcileInvoices: boolean;
 };
 
 type BankStatementAutoImportSettings = {
@@ -1887,6 +1888,7 @@ function MoneyOperationModal({
   onSave,
   isSaving,
   preserveBankFact = false,
+  reconcileImportedInvoices = false,
 }: {
   source: MoneyOperationSource;
   initialData?: MoneyOperation | null;
@@ -1899,6 +1901,7 @@ function MoneyOperationModal({
   onSave: (payload: MoneyOperationDraft) => Promise<void>;
   isSaving: boolean;
   preserveBankFact?: boolean;
+  reconcileImportedInvoices?: boolean;
 }) {
   const timeZoneId = useUserTimeZone();
   const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData));
@@ -1918,10 +1921,12 @@ function MoneyOperationModal({
   const [invoiceCandidatePageShown, setInvoiceCandidatePageShown] = useState<(InvoiceCandidatePagePosition & { hasMore: boolean; nextCursor: string | null }) | null>(null);
   const operationDialogRef = useRef<HTMLDivElement>(null);
   const operationCloseRef = useRef<HTMLButtonElement>(null);
+  const invoiceReconciliationHeadingRef = useRef<HTMLHeadingElement>(null);
   const [reversalSaving, setReversalSaving] = useState(false);
-  const reconciliationSaving = reversalSaving || (isSaving && distribution !== null);
+  const reconciliationSaving = reversalSaving || (isSaving && (distribution !== null || reconcileImportedInvoices));
   const closeOperation = () => { if (!reconciliationSaving) onClose(); };
-  const handleOperationKeyDown = useModalFocusTrap(operationDialogRef, open, closeOperation, operationCloseRef);
+  const handleOperationKeyDown = useModalFocusTrap(operationDialogRef, open, closeOperation,
+    reconcileImportedInvoices ? invoiceReconciliationHeadingRef : operationCloseRef);
   const editorSession = useRef<{ source: MoneyOperationSource; initialData?: MoneyOperation | null } | null>(null);
   const activeMoneyAccounts = useMemo(
     () => (moneyAccounts ?? []).filter(canUseMoneyAccountForNewOperation),
@@ -1963,6 +1968,7 @@ function MoneyOperationModal({
     });
   const needsInvoicePreview = Boolean(initialData && form.linkedInvoiceId != null
     && form.linkedInvoiceId !== initialData.linkedInvoiceId && !selectedInvoiceCandidate);
+  const requiresInvoiceSelection = reconcileImportedInvoices && !selectedInvoiceCandidate;
   const validInvoiceId = Number.isInteger(form.linkedInvoiceId) && (form.linkedInvoiceId ?? 0) > 0
     && (form.linkedInvoiceId ?? 0) <= 2147483647;
   const transferTargetAccounts = useMemo(
@@ -2183,7 +2189,7 @@ function MoneyOperationModal({
       }
       return;
     }
-    if (needsInvoicePreview || selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation) return;
+    if (requiresInvoiceSelection || needsInvoicePreview || selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation) return;
     setError(null);
     if (historicalReadOnly) {
       setError('Историческая операция доступна только для просмотра. Её счёт и принадлежность сохраняются.');
@@ -2252,7 +2258,7 @@ function MoneyOperationModal({
     }));
   };
 
-  const title = initialData
+  const title = reconcileImportedInvoices ? 'Сверка операции из выписки' : initialData
     ? `Редактировать операцию по ${SOURCE_MODAL_LABELS[source]}`
     : `Добавить операцию по ${SOURCE_MODAL_LABELS[source]}`;
   const isAccountableAdvance = form.direction === 'Expense' && form.isAdvancePayment;
@@ -2273,7 +2279,9 @@ function MoneyOperationModal({
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 p-3">
           <div>
             <h2 className="text-xl font-semibold text-slate-900">{title}</h2>
-            <p className="text-sm text-slate-500">Заполните основные параметры операции.</p>
+            <p className="text-sm text-slate-500">{reconcileImportedInvoices
+              ? 'Выберите счёт и проверьте сумму перед подтверждением.'
+              : 'Заполните основные параметры операции.'}</p>
           </div>
           <button
             type="button"
@@ -2544,10 +2552,11 @@ function MoneyOperationModal({
             </label>
             {(form.direction === 'Income' || form.direction === 'Expense') && (
               <div className="md:col-span-2 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
-                <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-blue-900">
-                  <Link2 className="h-4 w-4" />
+                <h3 ref={invoiceReconciliationHeadingRef} tabIndex={-1}
+                  className="mb-3 flex items-center gap-2 text-sm font-semibold text-blue-900">
+                  <Link2 className="h-4 w-4" aria-hidden="true" />
                   {form.direction === 'Expense' ? 'Сверка с расходным счётом' : 'Сверка с выставленным счётом'}
-                </div>
+                </h3>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-[180px_1fr_180px]">
                   <label className="flex flex-col gap-1 text-sm text-slate-600">
                     ID счёта
@@ -2831,9 +2840,10 @@ function MoneyOperationModal({
             type="button"
             onClick={handleSubmit}
             disabled={isSaving || historicalReadOnly || (distributionActive ? !distributionValid
-              : needsInvoicePreview || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation))}
+              : requiresInvoiceSelection || needsInvoicePreview || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation))}
             className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
-            {isSaving ? 'Сохранение...' : distributionActive ? 'Подтвердить распределение' : 'Сохранить'}
+            {isSaving ? 'Сохранение...' : distributionActive ? 'Подтвердить распределение'
+              : reconcileImportedInvoices ? 'Подтвердить сверку' : 'Сохранить'}
           </button>
           <button
             type="button"
@@ -4452,7 +4462,7 @@ export function MoneyOperations({
   };
 
   const handleOpenImportedOperation = async (
-    operationId: number, batch?: BankStatementImportBatchDetail, action: 'edit' | 'transfer' = 'edit',
+    operationId: number, batch?: BankStatementImportBatchDetail, action: 'edit' | 'transfer' | 'invoice' = 'edit',
   ) => {
     if (!permissions.payments.canView || !canEditMoneyOperations || operationId <= 0) return;
     const scope = bankImportScopeRef.current;
@@ -4471,6 +4481,16 @@ export function MoneyOperations({
       if (batch?.moneyAccountId != null && operation.moneyAccountId !== batch.moneyAccountId) {
         throw new Error('Счёт операции изменился. Обновите карточку выписки перед уточнением.');
       }
+      if (action === 'invoice' && (operation.isInternalTransfer || operation.accountingType !== 'Fact'
+        || (operation.direction !== 'Income' && operation.direction !== 'Expense'))) {
+        throw new Error('Для сверки со счётом выберите фактическое поступление или списание.');
+      }
+      if (action === 'invoice' && (isAppliedToInvoice(operation) || operation.isInvoiceLinkProtected)) {
+        throw new Error('Операция уже сверена. Чтобы посмотреть привязку, нажмите «Открыть операцию».');
+      }
+      if (action === 'invoice' && operation.currency?.trim().toUpperCase() !== 'RUB') {
+        throw new Error('Для сверки со счётом нужна подтверждённая валюта RUB.');
+      }
       if (action === 'transfer' || operation.isInternalTransfer) {
         if (!canReviewTransferPair(operation)) {
           throw new Error('Для подтверждения перевода нужна фактическая операция с денежным счётом. Сверенные счета и авансы разбираются отдельно.');
@@ -4482,7 +4502,7 @@ export function MoneyOperations({
         throw new Error('Операция недоступна для уточнения. Обновите карточку выписки.');
       }
       bankImportOperationEditorRef.current = { scope, operationId, batchId: batch?.id ?? null,
-        page: batch?.rowsPage ?? 1, search: batch?.rowsSearch ?? '' };
+        page: batch?.rowsPage ?? 1, search: batch?.rowsSearch ?? '', reconcileInvoices: action === 'invoice' };
       setEditingOperation(operation);
       setModalOpen(true);
     } catch (error) {
@@ -4785,14 +4805,18 @@ export function MoneyOperations({
         if (!isCurrentImportEditor()) return;
         toast.success('Операция распределена по счетам.', 'Деньги');
       } else if (editingOperation) {
-        await apiService.updateMoneyOperation(editingOperation.id, {
+        const result = await apiService.updateMoneyOperation(editingOperation.id, {
           ...prepared,
           updatedAt: editingOperation.updatedAt ?? null,
         });
         if (!isCurrentImportEditor()) return;
+        if (importEditor?.reconcileInvoices && (result?.id !== editingOperation.id
+          || result.linkedInvoiceId !== prepared.linkedInvoiceId || result.matchStatus !== 'Matched')) {
+          throw new Error('Сервер не подтвердил сверку. Откройте операцию заново, чтобы проверить привязку.');
+        }
         await reload();
         if (!isCurrentImportEditor()) return;
-        toast.success('Операция обновлена.', 'Деньги');
+        toast.success(importEditor?.reconcileInvoices ? 'Операция сверена со счётом.' : 'Операция обновлена.', 'Деньги');
       } else if (prepared.direction === 'Transfer') {
         await apiService.createMoneyOperationTransfer({
           sourceMoneyAccountId: prepared.moneyAccountId ?? 0,
@@ -5857,6 +5881,14 @@ export function MoneyOperations({
                             disabled={!canEditMoneyOperations || bankImportOpeningOperationId !== null}
                             onClick={() => void handleOpenImportedOperation(operation.id, undefined, 'transfer')}>
                             Сверить перевод
+                          </button>
+                        )}
+                        {operation.matchStatus !== 'Matched' && (
+                          <button type="button" className="ml-2 rounded-md border border-blue-200 px-2 py-1 text-xs font-medium text-blue-700 disabled:opacity-50"
+                            aria-label={`Сверить со счётом операцию импорта ${operation.id}`}
+                            disabled={!canEditMoneyOperations || bankImportOpeningOperationId !== null}
+                            onClick={() => void handleOpenImportedOperation(operation.id, undefined, 'invoice')}>
+                            Сверить со счётом
                           </button>
                         )}
                       </td>
@@ -6927,6 +6959,10 @@ export function MoneyOperations({
                                 disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
                                 onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'transfer')}
                                 className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Сверить перевод</button>
+                              <button type="button" aria-label={`Сверить со счётом строку ${row.rowNumber}`}
+                                disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
+                                onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'invoice')}
+                                className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Сверить со счётом</button>
                             </div>
                           ) : <span className="text-xs text-slate-400">Операция не создана</span>}
                         </td>
@@ -6989,6 +7025,7 @@ export function MoneyOperations({
         onSave={handleSave}
         isSaving={saving}
         preserveBankFact={bankImportOperationEditorRef.current !== null}
+        reconcileImportedInvoices={bankImportOperationEditorRef.current?.reconcileInvoices}
       />
       <ConfirmDialog
         open={Boolean(confirmDelete)}

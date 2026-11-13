@@ -4627,6 +4627,35 @@ describe('MoneyOperations integration', () => {
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
     });
 
+    it.each(['Income', 'Expense'] as const)('reconciles a %s statement row and returns to the filtered page', async (direction) => {
+      const user = userEvent.setup();
+      const operation = { ...prepare(), direction, updatedAt: '2026-04-30T10:00:00Z' };
+      getMoneyOperationMock.mockResolvedValue(operation);
+      getMoneyOperationInvoiceCandidatePageMock.mockResolvedValue(candidatePage());
+      updateMoneyOperationMock.mockResolvedValue({ ...operation, linkedInvoiceId: 201, matchStatus: 'Matched' });
+      const { dialog } = await openBatch(user);
+      await filteredSecondPage(user, dialog);
+      await user.click(within(dialog).getByRole('button', { name: 'Сверить со счётом строку 51' }));
+      const editor = await screen.findByRole('dialog', { name: 'Сверка операции из выписки' });
+      const section = within(editor).getByRole('heading', { name: direction === 'Expense'
+        ? 'Сверка с расходным счётом' : 'Сверка с выставленным счётом' });
+      expect(document.activeElement).toBe(section);
+      const confirm = within(editor).getByRole('button', { name: 'Подтвердить сверку' });
+      expect(confirm).toHaveProperty('disabled', true);
+      await user.click(await within(editor).findByRole('button', { name: /Счёт 201/ }));
+      expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+      await user.click(confirm);
+      await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(44, expect.objectContaining({
+        linkedInvoiceId: 201, expectedInvoiceOutstanding: 25000, updatedAt: operation.updatedAt, matchStatus: 'Matched',
+      })));
+      const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+      expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
+      expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
+      expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 2, 'ёжик', expect.any(AbortSignal));
+      expect(toastSuccessMock).toHaveBeenCalledWith('Операция сверена со счётом.', 'Деньги');
+      expect(createMoneyOperationMock).not.toHaveBeenCalled();
+    });
+
     it('pages invoice candidates forward and back without applying a draft search or selecting a document', async () => {
       const user = userEvent.setup();
       prepare();
@@ -4651,6 +4680,21 @@ describe('MoneyOperations integration', () => {
       expect(within(editor).getByRole('group', { name: 'Страницы счетов для сверки' }).textContent).toContain('Страница 1');
       expect(updateMoneyOperationMock).not.toHaveBeenCalled();
       expect(createMoneyOperationMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps statement reconciliation open when the saved invoice is not confirmed', async () => {
+      const user = userEvent.setup();
+      const operation = prepare();
+      getMoneyOperationInvoiceCandidatePageMock.mockResolvedValue(candidatePage());
+      updateMoneyOperationMock.mockResolvedValue(operation);
+      const { dialog } = await openBatch(user);
+      await user.click(within(dialog).getByRole('button', { name: 'Сверить со счётом строку 1' }));
+      const editor = await screen.findByRole('dialog', { name: 'Сверка операции из выписки' });
+      await user.click(await within(editor).findByRole('button', { name: /Счёт 201/ }));
+      await user.click(within(editor).getByRole('button', { name: 'Подтвердить сверку' }));
+      expect(await within(editor).findByText(/Сервер не подтвердил сверку/)).toBeTruthy();
+      expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
+      expect(toastSuccessMock).not.toHaveBeenCalledWith('Операция сверена со счётом.', 'Деньги');
     });
 
     it('retains the visible invoice page on a failed next request and retries that cursor', async () => {
@@ -4972,7 +5016,7 @@ describe('MoneyOperations integration', () => {
       await user.click(within(dialog).getByRole('button', { name: 'Открыть денежную операцию строки 1' }));
       const editor = await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' });
       expect(within(editor).getByLabelText('Сумма, RUB')).toHaveProperty('disabled', true);
-      expect(within(editor).getByLabelText('Дата')).toHaveProperty('disabled', true);
+      expect(within(editor).getByLabelText('Дата движения денег')).toHaveProperty('disabled', true);
       expect(within(editor).getByLabelText('Номер ПП')).toHaveProperty('disabled', true);
       expect(within(editor).getByRole('combobox', { name: /^Банковский счёт\./ })).toHaveProperty('disabled', true);
       expect(within(editor).getByRole('combobox', { name: /^Тип учёта денежной операции\./ })).toHaveProperty('disabled', true);
