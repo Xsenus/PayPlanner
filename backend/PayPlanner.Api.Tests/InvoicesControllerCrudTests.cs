@@ -322,6 +322,32 @@ public class InvoicesControllerCrudTests
             .SingleAsync(item => item.Id == task.Id);
         Assert.Equal(dto.Id, linkedTask.BillingInvoiceId);
         Assert.Contains(linkedTask.Comments, comment => comment.Kind == "history" && comment.Text.Contains("INV-TASK-1"));
+
+        var remainingTask = new TaskJournalItem
+        {
+            ClientId = clientId,
+            ClientCaseId = caseId,
+            ObjectName = "Billing Case",
+            Title = "Review legal opinion",
+            AuthorUserId = actorUserId,
+            AuthorName = "Billing Admin",
+            DueAt = DateTime.UtcNow,
+            ClientBillingClassification = TaskClientBillingClassification.Billable,
+            BillingModeSnapshot = ContractBillingMode.Actual,
+        };
+        db.TaskJournalItems.Add(remainingTask);
+        await db.SaveChangesAsync();
+
+        var secondRequest = CreateRequest("INV-TASK-2", clientId, new DateTime(2026, 7, 16), 100m);
+        secondRequest.ClientCaseIds = [caseId];
+        secondRequest.BillingTaskIds = [task.Id, remainingTask.Id];
+        var rejected = Assert.IsType<BadRequestObjectResult>((await controller.Create(secondRequest, CancellationToken.None)).Result);
+        var message = JsonSerializer.SerializeToElement(rejected.Value).GetProperty("message").GetString();
+        Assert.Contains("уже включена в счёт", message);
+        var billingLinks = await db.TaskJournalItems.AsNoTracking().ToDictionaryAsync(item => item.Id, item => item.BillingInvoiceId);
+        Assert.Equal(dto.Id, billingLinks[task.Id]);
+        Assert.Null(billingLinks[remainingTask.Id]);
+        Assert.Equal(1, await db.Invoices.CountAsync());
     }
 
     [Theory]

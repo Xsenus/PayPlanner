@@ -1773,10 +1773,14 @@ public class InvoicesController : ControllerBase
             return BadRequest(new { message = "Среди выбранных задач есть отменённые. Исключите их и повторите сохранение счёта." });
         }
 
+        if (billingTasks.Any(task => task.BillingInvoiceId.HasValue))
+        {
+            return BadRequest(new { message = "Часть выбранных задач уже включена в счёт. Вернитесь в «Анализ оплаты задач», обновите список и подготовьте счёт по оставшимся работам." });
+        }
+
         if (billingTasks.Any(task =>
                 task.ClientBillingClassification != TaskClientBillingClassification.Billable
-                || task.BillingModeSnapshot == ContractBillingMode.Fixed
-                || task.BillingInvoiceId.HasValue))
+                || task.BillingModeSnapshot == ContractBillingMode.Fixed))
         {
             return BadRequest(new { message = "В счёт можно добавить только ещё не выставленные платные задачи по фактической оплате." });
         }

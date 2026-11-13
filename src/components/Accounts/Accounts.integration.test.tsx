@@ -727,8 +727,9 @@ describe('Accounts integration', () => {
   });
 
   it.each([true, false])('refreshes the task queue only after invoice creation succeeds: %s', async (success) => {
+    const alreadyBilled = 'Часть выбранных задач уже включена в счёт. Вернитесь в «Анализ оплаты задач», обновите список и подготовьте счёт по оставшимся работам.';
     if (success) createInvoiceMock.mockResolvedValue(createInvoice());
-    else createInvoiceMock.mockRejectedValue(new Error('Не удалось сохранить'));
+    else createInvoiceMock.mockRejectedValue(new Error(`HTTP 400 - ${JSON.stringify({ message: alreadyBilled })}`));
     const draft = { mode: 'create', presentation: 'modal', pageViewMode: false, billingTaskIds: [42],
       form: { type: 'Income' }, lineItems: [], selectedActs: [], selectedClientCaseIds: [] } as unknown as InvoiceEditorDraftState;
     const events: CustomEvent[] = [];
@@ -750,7 +751,7 @@ describe('Accounts integration', () => {
         expect(routeChange).toHaveBeenCalledWith(createInvoice().id);
         expect(getInvoiceMock).not.toHaveBeenCalled();
       } else {
-        expect(invoiceModalPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'create', open: true }));
+        expect(invoiceModalPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'create', open: true, errorMessage: alreadyBilled, resumeDraft: draft }));
         expect(routeChange).not.toHaveBeenCalled();
       }
     } finally {
