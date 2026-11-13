@@ -16,6 +16,7 @@ import { DEFAULT_CONTRACT_STATUS_LABELS, type ContractJournalFilters } from '../
 import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 
 type Period = { from: string; to: string };
+export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
 type QuickPeriod = 'today' | 'current_week' | 'current_month';
 export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
@@ -32,6 +33,7 @@ type OverviewProps = {
   canViewTaxRegister: boolean;
   onNavigate: (tab: Tab) => void;
   onOpenInvoiceJournal?: (type: Invoice['type'], period: Period) => void;
+  onOpenMoneyJournal?: (tab: AccountingMoneyTab, period: Period) => void;
   onOpenContracts: (filters: ContractJournalFilters) => void;
   onOpenInvoice: (id: number, type: Invoice['type']) => void;
   onOpenPayment?: (id: number, type: Invoice['type']) => void;
@@ -276,7 +278,7 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
 
 function BalancesBySource({ rows, onNavigate }: {
   rows: MoneyOperationAccountSummary[];
-  onNavigate: OverviewProps['onNavigate'];
+  onNavigate: (tab: AccountingMoneyTab) => void;
 }) {
   const grouped = new Map<MoneyOperationSource, Map<string, number>>();
   let excluded = false;
@@ -619,7 +621,7 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
 }
 
 export default function AccountingOverview({
-  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenInvoiceJournal, onOpenContracts, onOpenInvoice, onOpenPayment,
+  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenInvoiceJournal, onOpenMoneyJournal, onOpenContracts, onOpenInvoice, onOpenPayment,
   view, onViewChange,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
@@ -686,6 +688,10 @@ export default function AccountingOverview({
       {label}
     </button>
   );
+  const openMoney = (tab: AccountingMoneyTab) => {
+    if (onOpenMoneyJournal) onOpenMoneyJournal(tab, { from, to });
+    else onNavigate(tab);
+  };
   return (
     <div className="mx-auto max-w-7xl space-y-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -743,7 +749,7 @@ export default function AccountingOverview({
             );
           }}</Panel>
           <Panel title="Остатки по источникам" result={accountBalances}>
-            {rows => <BalancesBySource rows={rows} onNavigate={onNavigate} />}
+            {rows => <BalancesBySource rows={rows} onNavigate={openMoney} />}
           </Panel>
           <Panel title="Динамика операций" result={movements} controls={(
             <label className="flex items-center gap-2 text-sm">
@@ -761,7 +767,7 @@ export default function AccountingOverview({
           <Panel title="Последние операции" result={moneyResult}>{({ items }) => (
             <>
               <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
-              {open('moneyTotal', 'Открыть журнал операций')}
+              {open('moneyTotal', 'Открыть журнал операций', () => openMoney('moneyTotal'))}
             </>
           )}</Panel>
         </div>

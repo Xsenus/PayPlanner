@@ -2916,9 +2916,13 @@ function MoneyOperationModal({
 export function MoneyOperations({
   source,
   onOpenInvoice,
+  overviewPeriod,
+  onBackToAccountingOverview,
 }: {
   source: MoneyTab;
   onOpenInvoice?: (invoiceId: number, type?: 'Income' | 'Expense') => void;
+  overviewPeriod?: { from: string; to: string };
+  onBackToAccountingOverview?: () => void;
 }) {
   const { user } = useAuth();
   const profileTimeZoneId = useUserTimeZone();
@@ -2941,7 +2945,7 @@ export function MoneyOperations({
   const [search, setSearch] = useState('');
   const [manualSearchTerm, setManualSearchTerm] = useState<string | null>(null);
   const [directionFilter, setDirectionFilter] = useState<'all' | MoneyOperationDirection>('all');
-  const [accountingTypeFilter, setAccountingTypeFilter] = useState<'all' | MoneyOperationAccountingType>('all');
+  const [accountingTypeFilter, setAccountingTypeFilter] = useState<'all' | MoneyOperationAccountingType>(overviewPeriod ? 'Fact' : 'all');
   const [totalSourceFilter, setTotalSourceFilter] = useState<'all' | MoneyOperationSource>('all');
   const [moneyAccountId, setMoneyAccountId] = useState<number | ''>('');
   const [moneyAccounts, setMoneyAccounts] = useState<MoneyAccount[]>([]);
@@ -3058,8 +3062,8 @@ export function MoneyOperations({
   }, []);
 
   const currentYear = new Date().getFullYear();
-  const [from, setFrom] = useState(`${currentYear}-01-01`);
-  const [to, setTo] = useState(`${currentYear}-12-31`);
+  const [from, setFrom] = useState(overviewPeriod?.from ?? `${currentYear}-01-01`);
+  const [to, setTo] = useState(overviewPeriod?.to ?? `${currentYear}-12-31`);
   const reconciliationScopeRef = useRef({ key: '' });
   const reconciliationScopeKey = JSON.stringify([user?.id, source, from, to, moneyAccountId, accountName, canViewFullMoneyBalance, canEditMoneyOperations]);
   if (reconciliationScopeRef.current.key !== reconciliationScopeKey) {
@@ -5100,6 +5104,12 @@ export function MoneyOperations({
 
   return (
     <div className="px-6 py-6">
+      {onBackToAccountingOverview && (
+        <button type="button" onClick={onBackToAccountingOverview}
+          className="mb-3 text-sm font-medium text-indigo-700 hover:underline">
+          Вернуться в обзор бухгалтерии
+        </button>
+      )}
       {source === 'Total' ? (
         <div className="space-y-4">
           <div className="flex items-center gap-6 border-b border-slate-200">

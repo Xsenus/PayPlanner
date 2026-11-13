@@ -332,10 +332,22 @@ vi.mock('./components/Contracts/ContractDetailPage', () => ({
   ),
 }));
 
+vi.mock('./components/Money/MoneyOperations', () => ({
+  MoneyOperations: ({ source, overviewPeriod, onBackToAccountingOverview }: {
+    source: string; overviewPeriod?: { from: string; to: string }; onBackToAccountingOverview?: () => void;
+  }) => (
+    <section data-testid="money-view">
+      <span>{source} {overviewPeriod?.from} {overviewPeriod?.to}</span>
+      {onBackToAccountingOverview && <button type="button" onClick={onBackToAccountingOverview}>back from money journal</button>}
+    </section>
+  ),
+}));
+
 vi.mock('./components/Accounts/AccountingOverview', () => ({
-  default: ({ onOpenContracts, onOpenInvoiceJournal }: {
+  default: ({ onOpenContracts, onOpenInvoiceJournal, onOpenMoneyJournal }: {
     onOpenContracts: (filters: { from: string; to: string; status: 'Concluded' }) => void;
     onOpenInvoiceJournal: (type: 'Income' | 'Expense', period: { from: string; to: string }) => void;
+    onOpenMoneyJournal: (tab: 'moneyCash', period: { from: string; to: string }) => void;
   }) => (
     <>
     <button type="button" onClick={() => onOpenContracts({ from: '2026-06-01', to: '2026-06-30', status: 'Concluded' })}>
@@ -343,6 +355,9 @@ vi.mock('./components/Accounts/AccountingOverview', () => ({
     </button>
     <button type="button" onClick={() => onOpenInvoiceJournal('Expense', { from: '2026-06-01', to: '2026-06-30' })}>
       open filtered expense invoices
+    </button>
+    <button type="button" onClick={() => onOpenMoneyJournal('moneyCash', { from: '2026-06-01', to: '2026-06-30' })}>
+      open filtered cash journal
     </button>
     </>
   ),
@@ -923,6 +938,17 @@ describe('App calendar client navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'back to accounting overview' }));
     expect(await screen.findByRole('button', { name: 'open filtered expense invoices' })).toBeTruthy();
     expect(screen.queryByTestId('invoice-journal-period')).toBeNull();
+  });
+
+  it('opens the source money journal with the accounting period and returns to the overview', async () => {
+    window.history.replaceState({}, '', '/?ppTab=accountingOverview');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open filtered cash journal' }));
+    expect((await screen.findByTestId('money-view')).textContent).toContain('Cash 2026-06-01 2026-06-30');
+    expect(screen.getByTestId('navigation').textContent).toBe('moneyCash');
+    fireEvent.click(screen.getByRole('button', { name: 'back from money journal' }));
+    expect(await screen.findByRole('button', { name: 'open filtered cash journal' })).toBeTruthy();
+    expect(screen.queryByTestId('money-view')).toBeNull();
   });
 
   it('opens a payment from a contract and returns to the same contract', async () => {

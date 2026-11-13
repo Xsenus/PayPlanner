@@ -21,7 +21,7 @@ import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
-import type { AccountingOverviewView } from './components/Accounts/AccountingOverview';
+import type { AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
@@ -344,6 +344,9 @@ function AppContent() {
   const [accountingOverviewView, setAccountingOverviewView] = useState<{ scope: string; view: AccountingOverviewView } | null>(null);
   const [overviewInvoiceJournal, setOverviewInvoiceJournal] = useState<{
     scope: string; type: 'Income' | 'Expense'; period: { from: string; to: string };
+  } | null>(null);
+  const [overviewMoneyJournal, setOverviewMoneyJournal] = useState<{
+    scope: string; tab: AccountingMoneyTab; period: { from: string; to: string };
   } | null>(null);
   const [contractPaymentReturn, setContractPaymentReturn] = useState<Extract<PaymentReturnContext, { tab: 'contractDetail' }> | null>(null);
   const [contractDocumentReturn, setContractDocumentReturn] = useState<{ contractId: number; position: ContractDocumentListPosition } | null>(null);
@@ -905,6 +908,7 @@ function AppContent() {
         return;
       }
       setOverviewInvoiceJournal(null);
+      setOverviewMoneyJournal(null);
 
       if (tab !== 'userDetail') {
         setSelectedUserId(null);
@@ -983,6 +987,7 @@ function AppContent() {
       setPaymentReturnContext(null);
       setAccountingOverviewView(null);
       setOverviewInvoiceJournal(null);
+      setOverviewMoneyJournal(null);
       setInvoiceReturnContext(null);
       setCaseInvoiceCreateDraft(null);
       setCasePaymentCreateDraft(null);
@@ -1989,52 +1994,23 @@ function AppContent() {
           : renderNoAccess('Журнал платежей недоступен для вашей роли.');
 
       case 'moneyBank':
-        return permissions.payments.canView
-          ? (
-              <MoneyOperations
-                source="Bank"
-                onOpenInvoice={(id, type) =>
-                  openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyBank' } })
-                }
-              />
-            )
-          : renderNoAccess('Раздел денег недоступен для вашей роли.');
-
       case 'moneyCash':
-        return permissions.payments.canView
-          ? (
-              <MoneyOperations
-                source="Cash"
-                onOpenInvoice={(id, type) =>
-                  openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyCash' } })
-                }
-              />
-            )
-          : renderNoAccess('Раздел денег недоступен для вашей роли.');
-
       case 'moneyCards':
-        return permissions.payments.canView
-          ? (
-              <MoneyOperations
-                source="Card"
-                onOpenInvoice={(id, type) =>
-                  openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyCards' } })
-                }
-              />
-            )
-          : renderNoAccess('Раздел денег недоступен для вашей роли.');
-
       case 'moneyEMoney':
-        return permissions.payments.canView
-          ? (
-              <MoneyOperations
-                source="EMoney"
-                onOpenInvoice={(id, type) =>
-                  openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyEMoney' } })
-                }
-              />
-            )
-          : renderNoAccess('Раздел денег недоступен для вашей роли.');
+      case 'moneyTotal': {
+        if (!permissions.payments.canView) return renderNoAccess('Раздел денег недоступен для вашей роли.');
+        const tab = activeTab;
+        const sources = { moneyBank: 'Bank', moneyCash: 'Cash', moneyCards: 'Card', moneyEMoney: 'EMoney', moneyTotal: 'Total' } as const;
+        const period = overviewMoneyJournal?.scope === overviewScope && overviewMoneyJournal.tab === tab
+          ? overviewMoneyJournal.period : undefined;
+        return <MoneyOperations
+          key={period ? `overview-${tab}-${period.from}-${period.to}` : undefined}
+          source={sources[tab]}
+          overviewPeriod={period}
+          onBackToAccountingOverview={period ? () => handleTabChange('accountingOverview') : undefined}
+          onOpenInvoice={(id, type) => openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab } })}
+        />;
+      }
 
       case 'accountingOverview': {
         return canAccessTab('accountingOverview', permissions)
@@ -2048,6 +2024,11 @@ function AppContent() {
               canViewContracts={permissions.contracts.canView}
               canViewTaxRegister={isAdminRole}
               onNavigate={handleTabChange}
+              onOpenMoneyJournal={(tab, period) => {
+                if (!permissions.payments.canView) return;
+                handleTabChange(tab);
+                setOverviewMoneyJournal({ scope: overviewScope, tab, period });
+              }}
               onOpenInvoiceJournal={(type, period) => {
                 if (!permissions.accounts.canView) return;
                 handleTabChange(type === 'Income' ? 'accountsIncome' : 'accountsExpense');
@@ -2068,18 +2049,6 @@ function AppContent() {
             />
           : renderNoAccess('Обзор бухгалтерии недоступен для вашей роли.');
       }
-
-      case 'moneyTotal':
-        return permissions.payments.canView
-          ? (
-              <MoneyOperations
-                source="Total"
-                onOpenInvoice={(id, type) =>
-                  openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyTotal' } })
-                }
-              />
-            )
-          : renderNoAccess('Раздел денег недоступен для вашей роли.');
 
       case 'contracts':
         return permissions.contracts.canView

@@ -1670,6 +1670,25 @@ describe('MoneyOperations integration', () => {
     expect(toastSuccessMock).toHaveBeenCalledWith('Журнал экспортирован в Excel.', 'Журнал денег');
   }, 15000);
 
+  it('opens actual operations for the period selected in accounting', async () => {
+    const user = userEvent.setup();
+    const onBack = vi.fn();
+    const { unmount } = render(<MoneyOperations source="Bank" overviewPeriod={{ from: '2026-06-01', to: '2026-06-30' }}
+      onBackToAccountingOverview={onBack} />);
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenCalled());
+    expect(getMoneyOperationsPagedMock.mock.calls[0][0]).toEqual(expect.objectContaining({
+      source: 'Bank', from: '2026-06-01', to: '2026-06-30', accountingType: 'Fact',
+    }));
+    await user.click(screen.getByRole('button', { name: 'Вернуться в обзор бухгалтерии' }));
+    expect(onBack).toHaveBeenCalledOnce();
+    unmount();
+    render(<MoneyOperations source="Bank" />);
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: 'Bank', from: expect.stringMatching(/-01-01$/), to: expect.stringMatching(/-12-31$/), accountingType: undefined }),
+      expectAbortOptions(),
+    ));
+  });
+
   it('applies the money journal search immediately from the find button', async () => {
     const user = userEvent.setup();
 
