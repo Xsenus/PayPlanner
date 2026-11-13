@@ -687,6 +687,8 @@ public sealed class MaxOutboxProcessor(
                                         tasks, taskId, message.RecipientUserId.Value, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct),
                                     UserNotificationTypes.TaskCompleted => await ReadCurrentCompletionTitleAsync(tasks, taskId,
                                         message.RecipientUserId.Value, sourceEventKey, ct),
+                                    UserNotificationTypes.TaskAssigned => await ReadCurrentAssignmentTitleAsync(tasks, taskId,
+                                        message.RecipientUserId.Value, sourceEventKey, ct),
                                     _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
                                 };
                             }
@@ -696,6 +698,7 @@ public sealed class MaxOutboxProcessor(
                                 {
                                     UserNotificationTypes.TaskReminder => "task-reminder-no-longer-current",
                                     UserNotificationTypes.TaskCompleted => "task-completion-no-longer-current",
+                                    UserNotificationTypes.TaskAssigned => "task-assignment-no-longer-current",
                                     _ => "task-access-revoked",
                                 }, ct);
                                 continue;
@@ -787,6 +790,27 @@ public sealed class MaxOutboxProcessor(
             await db.SaveChangesAsync(ct);
         }
         return messages.Count;
+    }
+
+    private static Task<string?> ReadCurrentAssignmentTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,
+        int recipientId, string eventKey, CancellationToken ct)
+    {
+        var tasks = visibleTasks.Where(task => task.Id == taskId);
+        if (eventKey.StartsWith("task:", StringComparison.Ordinal)
+            && eventKey.Contains(":reassigned-to:", StringComparison.Ordinal))
+        {
+            var expectedPrefix = FormattableString.Invariant($"task:{taskId}:reassigned-to:{recipientId}:");
+            if (!eventKey.StartsWith(expectedPrefix, StringComparison.Ordinal)) return Task.FromResult<string?>(null);
+            tasks = tasks.ForCurrentAssignee(recipientId);
+        }
+        else
+        {
+            // Initial assignment also informs the author and participants.
+            tasks = tasks.WhereOpenForTaskNotification().Where(task => task.AuthorUserId == recipientId
+                || task.AssigneeUserId == recipientId
+                || task.Participants.Any(participant => participant.UserId == recipientId));
+        }
+        return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
     }
 
     private Task<string?> ReadCurrentCompletionTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,

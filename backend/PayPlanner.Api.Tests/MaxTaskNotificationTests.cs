@@ -301,6 +301,49 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("initial", "author", "new", true)]
+    [InlineData("initial", "observer", "new", true)]
+    [InlineData("initial", "unrelated", "new", false)]
+    [InlineData("reassigned", "author", "new", false)]
+    [InlineData("reassigned", "observer", "new", false)]
+    [InlineData("reassigned", "assignee", "new", true)]
+    [InlineData("reassigned", "co-assignee", "new", true)]
+    [InlineData("reassigned", "assignee", "done", false)]
+    [InlineData("initial", "assignee", " CANCELLED ", false)]
+    [InlineData("wrong-recipient-key", "assignee", "new", false)]
+    public async Task TaskAssignmentNotification_RequiresCurrentRoleAndOpenTask(
+        string assignment, string role, string status, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        var request = TaskRequest(fixture, task) with
+        {
+            EventKey = assignment == "initial" ? $"task:{task.Id}:assigned"
+                : $"task:{task.Id}:reassigned-to:{(assignment == "wrong-recipient-key" ? fixture.UserId + 1 : fixture.UserId)}:20261114043000000",
+        };
+        var queued = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
+        task.Status = status;
+        task.AssigneeUserId = role == "assignee" ? fixture.UserId : null;
+        task.AuthorUserId = role == "author" ? fixture.UserId : null;
+        if (role is "observer" or "co-assignee")
+            task.Participants.Add(new TaskJournalParticipant
+            {
+                UserId = fixture.UserId,
+                Role = role == "observer" ? "observer" : "assignee",
+                DisplayName = "Сотрудник",
+            });
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal(shouldSend ? null : "task-assignment-no-longer-current", queued.LastErrorCode);
+    }
+
+    [Theory]
     [InlineData("permission")]
     [InlineData("participant")]
     [InlineData("active")]
