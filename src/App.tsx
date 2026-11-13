@@ -362,6 +362,7 @@ function AppContent() {
   const [overdueTaskFilterSignal, setOverdueTaskFilterSignal] = useState(0);
   const [taskReturnTab, setTaskReturnTab] = useState<Tab | null>(null);
   const [selectedLegalEntityId, setSelectedLegalEntityId] = useState<number | null>(getInitialLegalEntityId);
+  const [contractOrganization, setContractOrganization] = useState<{ scope: string; entityId: number } | null>(null);
   const [caseNavigation, setCaseNavigation] = useState<{ caseId: number; view: CaseDetailNavigation } | null>(() => {
     const caseId = getPathCaseId();
     const caseTab = getInitialCaseDetailTab();
@@ -376,6 +377,13 @@ function AppContent() {
   const [initialClientSection, setInitialClientSection] = useState<'payments' | 'accounts' | 'acts' | undefined>(undefined);
   const [authView, setAuthView] = useState<AuthView>('login');
   const [selectedContractId, setSelectedContractId] = useState<number | null>(getInitialContractId);
+  const contractPartiesScope = JSON.stringify([user?.id, user?.role?.id, selectedContractId, permissions.contracts, permissions.legalEntities]);
+  const closeContractOrganization = useCallback(() => setContractOrganization(null), []);
+  useEffect(() => {
+    if (contractOrganization && (activeTab !== 'contractDetail' || contractOrganization.scope !== contractPartiesScope)) {
+      closeContractOrganization();
+    }
+  }, [activeTab, contractOrganization, contractPartiesScope, closeContractOrganization]);
   const [selectedActId, setSelectedActId] = useState<number | null>(getInitialActId);
   const [actReturnTab, setActReturnTab] = useState<ActListTab>(getInitialActReturnTab() ?? 'acts');
   const [actReturnContext, setActReturnContext] = useState<ActReturnContext>(() => ({ tab: getInitialActReturnTab() ?? 'acts' }));
@@ -909,6 +917,7 @@ function AppContent() {
       }
       setOverviewInvoiceJournal(null);
       setOverviewMoneyJournal(null);
+      setContractOrganization(null);
 
       if (tab !== 'userDetail') {
         setSelectedUserId(null);
@@ -973,6 +982,7 @@ function AppContent() {
       setSelectedPaymentId(null);
       setSelectedTaskId(null);
       setSelectedLegalEntityId(null);
+      setContractOrganization(null);
       setSelectedCaseId(null);
       setCaseNavigation(null);
       setSelectedContractId(null);
@@ -2068,20 +2078,27 @@ function AppContent() {
           ? <ContractCreatePage onBack={() => setActiveTab('contracts')} onCreated={() => setActiveTab('contracts')} />
           : renderNoAccess('Создание договоров недоступно для вашей роли.');
 
-      case 'contractDetail':
+      case 'contractDetail': {
+        const organizationId = permissions.legalEntities.canView && contractOrganization?.scope === contractPartiesScope
+          ? contractOrganization.entityId : null;
         return permissions.contracts.canView && selectedContractId
           ? (
+              <>
+              <div hidden={organizationId !== null}>
               <ContractDetailPage
                 contractId={selectedContractId}
                 initialPaymentListPosition={contractPaymentReturn?.contractId === selectedContractId ? contractPaymentReturn.position : undefined}
                 initialDocumentListPosition={contractDocumentReturn?.contractId === selectedContractId ? contractDocumentReturn.position : undefined}
                 onBack={() => {
+                  closeContractOrganization();
                   setActiveTab(contractReturnTab ?? 'contracts');
                   setContractReturnTab(null);
                 }}
                 onOpenClient={(id) =>
                   handleOpenClient(id, undefined, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } })
                 }
+                onOpenLegalEntity={permissions.legalEntities.canView ? (entityId) =>
+                  setContractOrganization({ scope: contractPartiesScope, entityId }) : undefined}
                 onOpenInvoiceEditor={(id, position) =>
                   openInvoicePage(id, { returnTo: { tab: 'contractDetail', contractId: selectedContractId, position } })
                 }
@@ -2092,8 +2109,15 @@ function AppContent() {
                 onOpenTask={permissions.tasks.canView ? (id) => openTaskDetail(id, { returnTo: 'contractDetail' }) : undefined}
                 onOpenCaseDocuments={permissions.cases.canView ? (id) => openCaseDetailSection(id, 'documents') : undefined}
               />
+              </div>
+              {organizationId !== null && (
+                <LegalEntities key={contractPartiesScope} initialLegalEntityId={organizationId} detailOnly
+                  onDetailClose={closeContractOrganization} />
+              )}
+              </>
             )
           : renderNoAccess('Раздел договоров недоступен для вашей роли.');
+      }
 
       case 'companyProfile':
         return isAdminRole || permissions.companyProfile?.canView === true

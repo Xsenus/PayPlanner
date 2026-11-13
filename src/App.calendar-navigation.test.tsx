@@ -308,7 +308,7 @@ vi.mock('./components/Acts/ActDetailPage', () => ({
 
 vi.mock('./components/Contracts/ContractDetailPage', () => ({
   ContractDetailPage: ({ contractId, onBack, onOpenMoneyEditor, onOpenCaseDocuments, initialPaymentListPosition,
-    onOpenActEditor, onOpenInvoiceEditor, initialDocumentListPosition }: {
+    onOpenActEditor, onOpenInvoiceEditor, initialDocumentListPosition, onOpenLegalEntity }: {
     contractId: number;
     onBack: () => void;
     onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense', position: { scope: string; page: number; type: 'Income' }) => void;
@@ -317,10 +317,12 @@ vi.mock('./components/Contracts/ContractDetailPage', () => ({
     onOpenActEditor?: (id: number, position: ContractDocumentListPosition) => void;
     onOpenInvoiceEditor?: (id: number, position: ContractDocumentListPosition) => void;
     initialDocumentListPosition?: ContractDocumentListPosition;
+    onOpenLegalEntity?: (id: number) => void;
   }) => (
     <section data-testid="contract-detail">
       contract {contractId}
       <button type="button" onClick={onBack}>back from contract</button>
+      {onOpenLegalEntity && <button type="button" onClick={() => onOpenLegalEntity(42)}>open contract organization</button>}
       <button type="button" onClick={() => onOpenMoneyEditor?.(146, 'Income', { scope: 'test', page: 2, type: 'Income' })}>open contract payment</button>
       {initialPaymentListPosition && <span>{initialPaymentListPosition.type} page {initialPaymentListPosition.page}</span>}
       <button type="button" onClick={() => onOpenActEditor?.(201, { tab: 'acts', scope: 'test', page: 2, relatedScope: 'clients' })}>open contract act</button>
@@ -949,6 +951,26 @@ describe('App calendar client navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'back from money journal' }));
     expect(await screen.findByRole('button', { name: 'open filtered cash journal' })).toBeTruthy();
     expect(screen.queryByTestId('money-view')).toBeNull();
+  });
+
+  it('returns from an organization to the mounted contract and closes the organization on access loss', async () => {
+    window.history.replaceState({}, '', '/contracts/77');
+    const view = render(<App />);
+    const contract = await screen.findByTestId('contract-detail');
+    fireEvent.click(screen.getByRole('button', { name: 'open contract organization' }));
+    expect((await screen.findByTestId('legal-entities-view')).textContent).toContain('legal entity 42');
+    expect(screen.queryByRole('button', { name: 'back from contract' })).toBeNull();
+    expect(window.location.pathname).toBe('/contracts/77');
+    fireEvent.click(screen.getByRole('button', { name: 'close organization' }));
+    expect(screen.getByTestId('contract-detail')).toBe(contract);
+    fireEvent.click(screen.getByRole('button', { name: 'open contract organization' }));
+    permissionsState.legalEntitiesCanView = false;
+    view.rerender(<App />);
+    expect(screen.queryByTestId('legal-entities-view')).toBeNull();
+    expect(screen.getByRole('button', { name: 'back from contract' })).toBeTruthy();
+    permissionsState.legalEntitiesCanView = true;
+    view.rerender(<App />);
+    expect(screen.queryByTestId('legal-entities-view')).toBeNull();
   });
 
   it('opens a payment from a contract and returns to the same contract', async () => {

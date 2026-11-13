@@ -317,17 +317,22 @@ describe('ContractDetailPage integration', () => {
       legalEntities: [{ id: 10, shortName: 'ООО Контрагент', inn: '5400000000' }],
     });
     const onOpenClient = vi.fn();
-    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenClient={onOpenClient} />);
+    const onOpenLegalEntity = vi.fn();
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenClient={onOpenClient} onOpenLegalEntity={onOpenLegalEntity} />);
     const parties = within(await screen.findByRole('region', { name: 'Стороны договора' }));
     expect(await parties.findByText('ООО Исполнитель', { exact: false })).toBeTruthy();
     expect(parties.getByText('ООО Контрагент')).toBeTruthy();
     expect(parties.getByText('ИНН 5400000000')).toBeTruthy();
+    fireEvent.click(parties.getByRole('button', { name: 'ООО Контрагент' }));
+    expect(onOpenLegalEntity).toHaveBeenCalledExactlyOnceWith(10);
     fireEvent.click(parties.getByRole('button', { name: 'Клиент 1' }));
     expect(onOpenClient).toHaveBeenCalledExactlyOnceWith(10);
     rolePermissionsResult.clients.canView = false;
-    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenClient={onOpenClient} />);
+    rolePermissionsResult.legalEntities.canView = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenClient={onOpenClient} onOpenLegalEntity={onOpenLegalEntity} />);
     const restricted = within(await screen.findByRole('region', { name: 'Стороны договора' }));
     expect(restricted.queryByRole('button', { name: 'Клиент 1' })).toBeNull();
+    expect(restricted.queryByRole('button', { name: 'ООО Контрагент' })).toBeNull();
     fireEvent.click(restricted.getByRole('button', { name: 'Открыть список контрагентов' }));
     expect(await screen.findByRole('heading', { name: 'Контрагенты договора' })).toBeTruthy();
   });

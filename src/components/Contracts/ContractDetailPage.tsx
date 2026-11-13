@@ -49,6 +49,7 @@ interface Props {
   contractId: number;
   onBack: () => void;
   onOpenClient?: (clientId: number) => void;
+  onOpenLegalEntity?: (id: number) => void;
   onOpenInvoiceEditor?: (invoiceId: number, position: ContractDocumentListPosition) => void;
   onOpenActEditor?: (actId: number, position: ContractDocumentListPosition) => void;
   onOpenMoneyEditor?: (paymentId: number, type: Payment['type'], position: ContractPaymentListPosition) => void;
@@ -193,6 +194,7 @@ export function ContractDetailPage({
   contractId,
   onBack,
   onOpenClient,
+  onOpenLegalEntity,
   onOpenInvoiceEditor,
   onOpenActEditor,
   onOpenMoneyEditor,
@@ -1616,7 +1618,12 @@ export function ContractDetailPage({
                   ))}
                   {contract.legalEntities?.map(entity => (
                     <li key={`entity:${entity.id}`} className="break-words py-1">
-                      <span className="font-medium text-slate-900">{entity.shortName || entity.fullName || `Юрлицо №${entity.id}`}</span>
+                        {canViewLegalEntities && onOpenLegalEntity ? (
+                          <button type="button" className="text-left font-medium text-blue-700 hover:underline"
+                            onClick={() => onOpenLegalEntity(entity.id)}>
+                            {entity.shortName || entity.fullName || `Юрлицо №${entity.id}`}
+                          </button>
+                        ) : <span className="font-medium text-slate-900">{entity.shortName || entity.fullName || `Юрлицо №${entity.id}`}</span>}
                       {entity.inn && <p className="text-slate-600">ИНН {entity.inn}</p>}
                     </li>
                   ))}
@@ -1973,7 +1980,12 @@ export function ContractDetailPage({
                         className="max-w-0 overflow-hidden px-3 py-2 align-top"
                       >
                         {column.key === 'name' ? (
-                          <span className="font-medium text-slate-700">{entity.shortName || entity.fullName || `Юрлицо #${entity.id}`}</span>
+                          canViewLegalEntities && onOpenLegalEntity ? (
+                            <button type="button" className="text-left font-medium text-blue-700 hover:underline"
+                              onClick={() => onOpenLegalEntity(entity.id)}>
+                              {entity.shortName || entity.fullName || `Юрлицо #${entity.id}`}
+                            </button>
+                          ) : <span className="font-medium text-slate-700">{entity.shortName || entity.fullName || `Юрлицо #${entity.id}`}</span>
                         ) : column.key === 'company' ? (
                           [entity.inn ? `ИНН ${entity.inn}` : '', entity.kpp ? `КПП ${entity.kpp}` : ''].filter(Boolean).join(', ') || entity.fullName || '—'
                         ) : (
