@@ -581,6 +581,28 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getActs).not.toHaveBeenCalled();
   });
 
+  it('opens only permitted contract accounting lists from documents', async () => {
+    rolePermissionsResult.contracts.canExport = false;
+    rolePermissionsResult.acts.canView = false;
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const documents = await openContractDocuments();
+    const group = within(documents.getByRole('group', { name: 'Связанные бухгалтерские документы' }));
+    expect(group.queryByRole('button', { name: 'Акты договора' })).toBeNull();
+    fireEvent.click(group.getByRole('button', { name: 'Счета договора' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Счета в договоре' }));
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1 }));
+    expect(apiService.getActs).not.toHaveBeenCalled();
+
+    rolePermissionsResult.accounts.canView = false;
+    rolePermissionsResult.acts.canView = true;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const updatedDocuments = await openContractDocuments();
+    expect(updatedDocuments.queryByRole('button', { name: 'Счета договора' })).toBeNull();
+    fireEvent.click(updatedDocuments.getByRole('button', { name: 'Акты договора' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Акты в договоре' }));
+    expect(apiService.getActs).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1 }));
+  });
+
   it('shows the three newest contract attachments and opens the complete list with the same export rights', async () => {
     rolePermissionsResult.contracts.canExport = false;
     const items = [4, 3, 2, 1].map(id => ({

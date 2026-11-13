@@ -2683,6 +2683,22 @@ export function ContractDetailPage({
       {activeTab === 'documents' && (
         <section aria-labelledby="contract-documents-heading" className="space-y-3 rounded border bg-white p-3">
           <h2 id="contract-documents-heading" className="font-semibold">Документы договора</h2>
+          {(canViewInvoices || canViewActs) && (
+            <div role="group" aria-label="Связанные бухгалтерские документы" className="flex flex-wrap gap-2">
+              {canViewInvoices && (
+                <button type="button" onClick={() => openFinancialList('invoices')}
+                  className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
+                  Счета договора
+                </button>
+              )}
+              {canViewActs && (
+                <button type="button" onClick={() => openFinancialList('acts')}
+                  className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
+                  Акты договора
+                </button>
+              )}
+            </div>
+          )}
           {!canExport && <p className="text-sm text-slate-600">Для печати, скачивания и отправки требуется право на экспорт договоров.</p>}
           <div>
             <h3 className="mb-2 text-sm font-medium">Договор</h3>
