@@ -4,6 +4,12 @@ export type ContractActivityDate = 'signed' | 'terminated';
 export type ContractCounterpartyFilter = ContractCounterpartyRole | 'Unspecified';
 export type ContractJournalFilters = { from: string; to: string; status?: ContractStatus; dateBasis?: ContractActivityDate; counterpartyRole?: ContractCounterpartyFilter };
 
+export const CONTRACT_COUNTERPARTY_ROLE_LABELS: Record<ContractCounterpartyFilter, string> = {
+  Client: 'Клиент',
+  Supplier: 'Поставщик',
+  Unspecified: 'Не указана',
+};
+
 export const DEFAULT_CONTRACT_STATUS_LABELS: Record<ContractStatus, string> = {
   Draft: 'Черновик',
   NotSigned: 'Не подписан',

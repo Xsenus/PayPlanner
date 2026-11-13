@@ -1,4 +1,5 @@
 import type { ContractCounterpartyRole } from '../../types';
+import { CONTRACT_COUNTERPARTY_ROLE_LABELS } from '../../utils/contracts';
 import { SystemSelect } from '../ui/SystemSelect';
 
 export function ContractCounterpartyRoleField({ value, onChange, disabled }: {
@@ -13,9 +14,9 @@ export function ContractCounterpartyRoleField({ value, onChange, disabled }: {
         const role = event.target.value;
         onChange(role === 'Client' || role === 'Supplier' ? role : null);
       }}>
-      <option value="">Не указана</option>
-      <option value="Client">Клиент</option>
-      <option value="Supplier">Поставщик</option>
+      <option value="">{CONTRACT_COUNTERPARTY_ROLE_LABELS.Unspecified}</option>
+      <option value="Client">{CONTRACT_COUNTERPARTY_ROLE_LABELS.Client}</option>
+      <option value="Supplier">{CONTRACT_COUNTERPARTY_ROLE_LABELS.Supplier}</option>
     </SystemSelect>
   </label>;
 }

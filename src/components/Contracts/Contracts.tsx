@@ -25,7 +25,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
 import type { Client, Contract, ContractStatus } from '../../types';
-import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractInvoicingMetrics, type ContractActivityDate, type ContractCounterpartyFilter, type ContractJournalFilters } from '../../utils/contracts';
+import { CONTRACT_COUNTERPARTY_ROLE_LABELS, DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractInvoicingMetrics, type ContractActivityDate, type ContractCounterpartyFilter, type ContractJournalFilters } from '../../utils/contracts';
 import { toRuDate, toDateInputValue } from '../../utils/dateUtils';
 import { formatDateInTimeZone } from '../../utils/timeZoneDate';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
@@ -60,6 +60,7 @@ const CONTRACT_COLUMNS = [
   { key: 'terminationDate', label: 'Дата расторжения', defaultVisible: false, defaultWidth: 180, sortKey: undefined },
   { key: 'amount', label: 'Сумма', defaultVisible: true, defaultWidth: 150, sortKey: 'amount' as const },
   { key: 'status', label: 'Статус', defaultVisible: true, defaultWidth: 160, sortKey: undefined },
+  { key: 'counterpartyRole', label: 'Роль контрагента', defaultVisible: true, defaultWidth: 180, sortKey: undefined },
   { key: 'description', label: 'Описание', defaultVisible: true, defaultWidth: 280, sortKey: undefined },
   { key: 'clients', label: 'Клиенты', defaultVisible: true, defaultWidth: 320, sortKey: undefined },
   { key: 'createdAt', label: 'Создан', defaultVisible: false, defaultWidth: 150, sortKey: 'createdAt' as const },
@@ -204,6 +205,12 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
     () => Math.max(1, Math.ceil((pagination.total || 0) / (pagination.pageSize || pageSize || 1))),
     [pageSize, pagination.pageSize, pagination.total],
   );
+  const pageIsOutOfRange = !loading && !refreshing && !error
+    && pagination.page === currentPage && contracts.length === 0 && currentPage > totalPages;
+  useEffect(() => {
+    if (pageIsOutOfRange) setPage(totalPages);
+  }, [pageIsOutOfRange, totalPages]);
+
   const clientOptions = useMemo(
     () => buildClientLookupOptions(clients),
     [clients],
@@ -438,6 +445,8 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
           )
         );
       }
+      case 'counterpartyRole':
+        return CONTRACT_COUNTERPARTY_ROLE_LABELS[contract.counterpartyRole ?? 'Unspecified'];
       case 'description':
         return contract.description?.trim() ? (
           <div className="truncate text-slate-700" title={contract.description}>
@@ -596,9 +605,9 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
                   setCounterpartyRole(role === 'Client' || role === 'Supplier' || role === 'Unspecified' ? role : undefined);
                 }}>
                 <option value="">Все роли</option>
-                <option value="Client">Клиент</option>
-                <option value="Supplier">Поставщик</option>
-                <option value="Unspecified">Не указана</option>
+                <option value="Client">{CONTRACT_COUNTERPARTY_ROLE_LABELS.Client}</option>
+                <option value="Supplier">{CONTRACT_COUNTERPARTY_ROLE_LABELS.Supplier}</option>
+                <option value="Unspecified">{CONTRACT_COUNTERPARTY_ROLE_LABELS.Unspecified}</option>
               </SystemSelect>
             </label>
             {canViewLinkedClients ? (
@@ -784,7 +793,7 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {loading ? (
+                {loading || pageIsOutOfRange ? (
                   <tr>
                     <td colSpan={visibleColumnsOrdered.length + (dateBasis ? 2 : 1)} className="px-4 py-12 text-center text-slate-500">
                       <div className="inline-flex items-center gap-2">
@@ -870,7 +879,7 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
           </div>
 
           <TablePagination
-            page={page}
+            page={currentPage}
             totalPages={totalPages}
             totalItems={pagination.total || 0}
             pageSize={pageSize}

@@ -120,10 +120,6 @@ vi.mock('../ui/TableColumnSettings', () => ({
   TableColumnSettings: () => <div data-testid="table-column-settings" />,
 }));
 
-vi.mock('../ui/TablePagination', () => ({
-  TablePagination: () => <div data-testid="table-pagination" />,
-}));
-
 vi.mock('../ui/StatusChangeModal', () => ({
   StatusChangeModal: () => null,
 }));
@@ -206,6 +202,55 @@ describe('Contracts', () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(vi.mocked(apiService.getContracts).mock.calls.every(([request]) => request?.status === 'Concluded')).toBe(true);
+  });
+
+  it('shows the counterparty role for each contract and sends the missing-role filter', async () => {
+    vi.mocked(apiService.getContracts).mockResolvedValueOnce({
+      items: [
+        { ...concludedContract, counterpartyRole: 'Client' },
+        { ...concludedContract, id: 18, number: 'DOG-18', counterpartyRole: 'Supplier' },
+        { ...concludedContract, id: 19, number: 'DOG-19', counterpartyRole: null },
+        { ...concludedContract, id: 20, number: 'DOG-20' },
+      ],
+      total: 4, page: 1, pageSize: 20,
+    }).mockResolvedValueOnce({
+      items: [{ ...concludedContract, id: 19, number: 'DOG-19', counterpartyRole: null }],
+      total: 1, page: 1, pageSize: 20,
+    });
+
+    render(<Contracts />);
+
+    expect(await screen.findByRole('cell', { name: 'Поставщик' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: /Роль контрагента/ })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: 'Клиент' })).toBeTruthy();
+    expect(screen.getAllByRole('cell', { name: 'Не указана' })).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText('Роль контрагента'), { target: { value: 'Unspecified' } });
+
+    expect(await screen.findByText('DOG-19')).toBeTruthy();
+    expect(screen.queryByText('DOG-18')).toBeNull();
+    expect(apiService.getContracts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ counterpartyRole: 'Unspecified', page: 1 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it('returns to the last available page when a contract leaves the restored role filter', async () => {
+    vi.mocked(apiService.getContracts).mockResolvedValueOnce({
+      items: [], total: 39, page: 3, pageSize: 20,
+    }).mockResolvedValueOnce({
+      items: [concludedContract], total: 39, page: 2, pageSize: 20,
+    });
+    const open = vi.fn();
+    render(<Contracts initialPosition={{
+      from: '2026-06-01', to: '2026-06-30', counterpartyRole: 'Unspecified',
+      search: '', clientFilter: 'all', sort: { key: 'date', direction: 'desc' }, page: 3, pageSize: 20,
+    }} onBackToAccountingOverview={() => undefined} onOpenContract={open} />);
+
+    fireEvent.click(await screen.findByText('DOG-17'));
+    expect(screen.getByText('2 / 2')).toBeTruthy();
+    expect(vi.mocked(apiService.getContracts).mock.calls.map(([request]) => [request?.page, request?.counterpartyRole]))
+      .toEqual([[3, 'Unspecified'], [2, 'Unspecified']]);
+    expect(open).toHaveBeenCalledWith(17, expect.objectContaining({ page: 2, counterpartyRole: 'Unspecified' }));
   });
 
   it('shows and sorts by the event date supplied by the overview and can switch to contract dates', async () => {
