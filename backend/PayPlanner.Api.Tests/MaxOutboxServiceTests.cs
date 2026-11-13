@@ -573,17 +573,19 @@ public sealed partial class MaxOutboxServiceTests
         }
     }
 
-    private sealed class RecordingApiClient(bool transientFailure = false) : IMaxApiClient
+    private sealed class RecordingApiClient(bool transientFailure = false, string failureCode = "rate-limited",
+        Func<CancellationToken, Task>? afterRequest = null) : IMaxApiClient
     {
         public List<(long UserId, string Text, Uri? Url)> Messages { get; } = [];
         public Task<MaxApiResult> CheckHealthAsync(string botToken, CancellationToken cancellationToken = default) => Task.FromResult(new MaxApiResult(true));
         public Task<MaxUploadSlotResult> CreateUploadSlotAsync(string mediaType, string botToken, CancellationToken cancellationToken = default) => Task.FromResult(new MaxUploadSlotResult(false));
-        public Task<MaxApiResult> SendTextAsync(long userId, string text, string botToken, string? actionText = null, Uri? actionUrl = null, CancellationToken cancellationToken = default)
+        public async Task<MaxApiResult> SendTextAsync(long userId, string text, string botToken, string? actionText = null, Uri? actionUrl = null, CancellationToken cancellationToken = default)
         {
             Messages.Add((userId, text, actionUrl));
-            return Task.FromResult(transientFailure
-                ? new MaxApiResult(false, ErrorCode: "rate-limited", IsTransient: true)
-                : new MaxApiResult(true, "max-message-1"));
+            if (afterRequest is not null) await afterRequest(cancellationToken);
+            return transientFailure
+                ? new MaxApiResult(false, ErrorCode: failureCode, IsTransient: true)
+                : new MaxApiResult(true, "max-message-1");
         }
     }
 

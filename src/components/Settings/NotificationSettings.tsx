@@ -2601,7 +2601,11 @@ function MaxDiagnosticsPanel({
               <span>{formatDeliveryDate(item.createdAt)}</span>
               <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
               <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
-              {item.lastErrorCode ? <span className="text-rose-600">{item.lastErrorCode}</span> : null}
+              {item.status === 'failed' && item.lastErrorCode === 'delivery-outcome-unknown' ? (
+                <span className="text-amber-700">MAX не подтвердил доставку</span>
+              ) : item.status !== 'processing' && item.lastErrorCode ? (
+                <span className="text-rose-600">{item.lastErrorCode}</span>
+              ) : null}
               {item.status === 'failed' && item.attemptCount < item.maxAttempts && canEdit ? (
                 <button type="button" disabled={retryingId === item.publicId} onClick={() => void retryDelivery(item)} className="ml-auto rounded-lg border border-violet-200 px-2 py-1 font-semibold text-violet-700 disabled:opacity-60">
                   {retryingId === item.publicId ? 'Повторяем…' : 'Повторить'}

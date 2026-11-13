@@ -138,6 +138,8 @@ public sealed class MaxOutboxService(
     TimeProvider timeProvider) : IMaxOutboxService
 {
     internal const string ProtectorPurpose = "PayPlanner.Notifications.Max.Outbox.v1";
+    internal const string UnknownDeliveryError = "delivery-outcome-unknown";
+    internal const string TaskDeliveryNotStarted = "task-delivery-not-started";
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector(ProtectorPurpose);
 
     public async Task<MaxOutboxMessage> QueueAsync(MaxQueueRequest request, CancellationToken ct)
@@ -252,19 +254,27 @@ public sealed class MaxOutboxService(
     public async Task<bool> RetryAsync(Guid publicId, int? actorUserId, string actorName, CancellationToken ct)
     {
         var message = await db.MaxOutboxMessages
+            .AsNoTracking()
             .Include(item => item.RecipientLink)
             .FirstOrDefaultAsync(item => item.PublicId == publicId, ct);
         if (message is null) return false;
         if (message.Status != MaxOutboxStatuses.Failed || message.AttemptCount >= message.MaxAttempts)
             throw new InvalidOperationException("Повтор доступен только для неокончательной ошибки MAX с оставшимися попытками.");
+        if (HasAmbiguousProviderError(message.LastErrorCode) && IsTaskDelivery(message, _protector))
+            throw new InvalidOperationException("MAX мог доставить сообщение. Повтор может создать дубликат.");
         if (message.RecipientLink.Status != MaxRecipientLinkStatuses.Verified || !message.RecipientLink.MaxUserId.HasValue)
             throw new InvalidOperationException("Получатель MAX больше не привязан.");
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        message.Status = MaxOutboxStatuses.Queued;
-        message.NextAttemptAt = now;
-        message.LastErrorCode = null;
-        message.UpdatedAt = now;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var updated = await db.MaxOutboxMessages.Where(item => item.Id == message.Id
+                && item.Status == MaxOutboxStatuses.Failed && item.AttemptCount == message.AttemptCount
+                && item.UpdatedAt == message.UpdatedAt && item.LastErrorCode == message.LastErrorCode)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.Status, MaxOutboxStatuses.Queued)
+                .SetProperty(item => item.NextAttemptAt, now).SetProperty(item => item.LastErrorCode, (string?)null)
+                .SetProperty(item => item.UpdatedAt, now), ct);
+        if (updated == 0)
+            throw new InvalidOperationException("Состояние доставки MAX уже изменилось. Обновите список доставок.");
         db.ObjectAuditEvents.Add(new ObjectAuditEvent
         {
             ObjectType = "max-outbox-message",
@@ -283,6 +293,10 @@ public sealed class MaxOutboxService(
             CreatedAt = now
         });
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        var tracked = db.MaxOutboxMessages.Local.FirstOrDefault(item => item.Id == message.Id);
+        if (tracked is not null)
+            await db.Entry(tracked).ReloadAsync(ct);
         return true;
     }
 
@@ -294,6 +308,24 @@ public sealed class MaxOutboxService(
         MaxMessengerScenarios.Confirmations => settings.ConfirmationsEnabled,
         _ => false
     };
+
+    internal static bool HasAmbiguousProviderError(string? code) => code is UnknownDeliveryError
+        or "provider-timeout" or "invalid-response" or "provider-error" or "service-unavailable";
+
+    internal static bool IsTaskDelivery(MaxOutboxMessage message, IDataProtector protector)
+    {
+        if (message.Scenario != MaxMessengerScenarios.Notifications) return false;
+        if (message.EventKey.StartsWith("task:", StringComparison.Ordinal)) return true;
+        try
+        {
+            var type = MaxMessageTemplateCatalog.ResolveNotificationType(protector.Unprotect(message.ProtectedText), null);
+            return UserNotificationDomains.Resolve(type) == UserNotificationDomains.Task;
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+    }
 
     internal static string NormalizeEventKey(string? value)
     {
@@ -357,7 +389,6 @@ public sealed class MaxOutboxProcessor(
     ILogger<MaxOutboxProcessor> logger,
     IConfiguration? configuration = null) : IMaxOutboxProcessor
 {
-    private const string UnknownDeliveryError = "delivery-outcome-unknown";
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector(MaxOutboxService.ProtectorPurpose);
 
     public async Task<int> ProcessBatchAsync(CancellationToken ct)
@@ -413,28 +444,49 @@ public sealed class MaxOutboxProcessor(
             var dayEndUtc = TimeZoneInfo.ConvertTimeToUtc(localDayStart.AddDays(1), timeZone);
             var linkIds = messages.Select(message => message.RecipientLinkId).Distinct().ToArray();
             var leasedIds = messages.Select(message => message.Id).ToArray();
+            var uncertainTaskIds = messages.Where(message =>
+                    (message.Status == MaxOutboxStatuses.Processing || MaxOutboxService.HasAmbiguousProviderError(message.LastErrorCode))
+                    && message.LastErrorCode != MaxOutboxService.TaskDeliveryNotStarted
+                    && MaxOutboxService.IsTaskDelivery(message, _protector))
+                .Select(message => message.Id).ToHashSet();
+            var uncertainQuotaIds = uncertainTaskIds.ToArray();
             // Одна агрегатная выборка на порцию. Processing резервирует место до
             // ответа провайдера, включая отправки другого worker через полночь.
-            // Последние прерванные попытки резервируются до обработки всей порции.
+            // Попытки с неизвестным исходом резервируются до обработки всей порции.
             var dailyUsage = quietHoursActive || linkIds.Length == 0
                 ? new Dictionary<int, int>()
                 : await db.MaxOutboxMessages.AsNoTracking()
                     .Where(item => linkIds.Contains(item.RecipientLinkId)
                         && ((item.SentAt >= dayStartUtc && item.SentAt < dayEndUtc)
                             || (item.Status == MaxOutboxStatuses.Processing
-                                && (!leasedIds.Contains(item.Id) || item.AttemptCount >= item.MaxAttempts))
-                            || (item.Status == MaxOutboxStatuses.Failed && item.LastErrorCode == UnknownDeliveryError
+                                && (!leasedIds.Contains(item.Id) || (item.AttemptCount >= item.MaxAttempts
+                                    && item.LastErrorCode != MaxOutboxService.TaskDeliveryNotStarted)))
+                            || uncertainQuotaIds.Contains(item.Id)
+                            || (item.Status == MaxOutboxStatuses.Failed && item.LastErrorCode == MaxOutboxService.UnknownDeliveryError
                                 && item.UpdatedAt >= dayStartUtc && item.UpdatedAt < dayEndUtc)))
                     .GroupBy(item => item.RecipientLinkId)
                     .Select(group => new { LinkId = group.Key, Count = group.Count() })
                     .ToDictionaryAsync(item => item.LinkId, item => item.Count, ct);
             foreach (var message in messages)
             {
+                if (uncertainTaskIds.Contains(message.Id))
+                {
+                    MarkFailed(message, MaxOutboxService.UnknownDeliveryError, false, now);
+                    message.UpdatedAt = now;
+                    continue;
+                }
+
+                if (message.Status == MaxOutboxStatuses.Processing && message.LastErrorCode == MaxOutboxService.TaskDeliveryNotStarted)
+                {
+                    message.AttemptCount = Math.Max(0, message.AttemptCount - 1);
+                    message.LastErrorCode = null;
+                }
+
                 if (message.Status == MaxOutboxStatuses.Processing && message.AttemptCount >= message.MaxAttempts)
                 {
                     // Последняя попытка могла дойти до провайдера до обрыва worker.
                     // Не повторяем её и сохраняем резерв только на сутки восстановления.
-                    MarkFailed(message, UnknownDeliveryError, false, now);
+                    MarkFailed(message, MaxOutboxService.UnknownDeliveryError, false, now);
                     message.UpdatedAt = now;
                     continue;
                 }
@@ -485,9 +537,9 @@ public sealed class MaxOutboxProcessor(
                         }
                         sourceEventKey = originalSourceKey ?? message.EventKey;
                         if (CaseCourtLegacyKey.IsCandidate(sourceEventKey) && (message.Status == MaxOutboxStatuses.Processing
-                            || message.LastErrorCode is UnknownDeliveryError or "provider-timeout"))
+                            || message.LastErrorCode is MaxOutboxService.UnknownDeliveryError or "provider-timeout"))
                         {
-                            MarkFailed(message, UnknownDeliveryError, false, now);
+                            MarkFailed(message, MaxOutboxService.UnknownDeliveryError, false, now);
                             message.UpdatedAt = now;
                             continue;
                         }
@@ -530,6 +582,8 @@ public sealed class MaxOutboxProcessor(
                 }
                 dailyUsage[message.RecipientLinkId] = used + 1;
                 message.Status = MaxOutboxStatuses.Processing;
+                if (UserNotificationDomains.Resolve(resolvedNotificationType) == UserNotificationDomains.Task)
+                    message.LastErrorCode = MaxOutboxService.TaskDeliveryNotStarted;
                 message.AttemptCount++;
                 message.UpdatedAt = now;
                 processableMessages.Add((message, recipientId, resolvedNotificationType, sourceEventKey));
@@ -551,6 +605,7 @@ public sealed class MaxOutboxProcessor(
 
         foreach (var (message, recipientId, notificationType, sourceEventKey) in processableMessages)
         {
+            var taskDeliveryStarted = false;
             try
             {
                 if (lastSendByRecipient.TryGetValue(recipientId, out var lastSend))
@@ -645,6 +700,26 @@ public sealed class MaxOutboxProcessor(
                     await CancelAsync(message, "message-too-long", ct);
                     continue;
                 }
+                if (UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task)
+                {
+                    // Отдельно фиксируем начало запроса. Ожидавшие своей очереди записи можно восстановить.
+                    var startedAt = timeProvider.GetUtcNow().UtcDateTime;
+                    var updated = await db.MaxOutboxMessages.Where(item => item.Id == message.Id
+                            && item.Status == MaxOutboxStatuses.Processing && item.AttemptCount == message.AttemptCount
+                            && item.UpdatedAt == message.UpdatedAt && item.LastErrorCode == MaxOutboxService.TaskDeliveryNotStarted)
+                        .ExecuteUpdateAsync(set => set
+                            .SetProperty(item => item.LastErrorCode, MaxOutboxService.UnknownDeliveryError)
+                            .SetProperty(item => item.UpdatedAt, startedAt), ct);
+                    if (updated == 0) continue;
+                    var entry = db.Entry(message);
+                    var updatedAt = entry.Property(item => item.UpdatedAt);
+                    updatedAt.OriginalValue = updatedAt.CurrentValue = startedAt;
+                    updatedAt.IsModified = false;
+                    var errorCode = entry.Property(item => item.LastErrorCode);
+                    errorCode.OriginalValue = errorCode.CurrentValue = MaxOutboxService.UnknownDeliveryError;
+                    errorCode.IsModified = false;
+                    taskDeliveryStarted = true;
+                }
                 var result = await apiClient.SendTextAsync(
                     recipientId, text, settings.BotToken, message.ActionText, actionUrl, ct);
                 lastSendByRecipient[recipientId] = timeProvider.GetUtcNow().UtcDateTime;
@@ -657,8 +732,17 @@ public sealed class MaxOutboxProcessor(
                 }
                 else
                 {
-                    MarkFailed(message, result.ErrorCode ?? "provider-error", result.IsTransient, now);
+                    var code = result.ErrorCode ?? "provider-error";
+                    if (taskDeliveryStarted && MaxOutboxService.HasAmbiguousProviderError(code))
+                        MarkFailed(message, MaxOutboxService.UnknownDeliveryError, false, now);
+                    else
+                        MarkFailed(message, code, result.IsTransient, now);
                 }
+            }
+            catch (Exception error) when (taskDeliveryStarted && !ct.IsCancellationRequested
+                && error is OperationCanceledException or HttpRequestException or IOException)
+            {
+                MarkFailed(message, MaxOutboxService.UnknownDeliveryError, false, now);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
