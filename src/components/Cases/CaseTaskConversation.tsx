@@ -4,6 +4,10 @@ import { internalChatApi } from '../../services/internalChatApi';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import type { CaseConversationFeedPage, CaseTaskConversationMessage, ClientCaseConversationAttachment } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
+import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
+
+const CHAT_NOTIFICATION_TYPES = new Set(['chatMessage', 'chatMention', 'chatReply']);
+const CONVERSATION_REFRESH_INTERVAL = 30_000;
 
 type TaskConversationRequest = {
   before?: string | number;
@@ -26,7 +30,10 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState<string | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
+  const [refreshAvailable, setRefreshAvailable] = useState(false);
   const { capture, begin, busy } = useDocumentDeliveryOwner(`case-task-conversation:${caseId}`);
+  const allSources = includeCaseMessages && !request.task;
+  const before = allSources && request.publication !== publication ? undefined : request.before;
 
   useEffect(() => {
     const owner = capture();
@@ -35,8 +42,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     const current = () => !controller.signal.aborted && owner.isCurrent();
     setLoading(true);
     setReadError(null);
-    const allSources = includeCaseMessages && !request.task;
-    const before = allSources && request.publication !== publication ? undefined : request.before;
+    if (!before) setRefreshAvailable(false);
     const options = { search: request.search, signal: controller.signal };
     const load = allSources
       ? apiService.getCaseConversationFeed(caseId, {
@@ -64,13 +70,54 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       })
       .finally(() => { if (current()) setLoading(false); });
     return () => controller.abort();
-  }, [caseId, capture, includeCaseMessages, publication, request]);
+  }, [allSources, before, caseId, capture, publication, request]);
+
+  useEffect(() => {
+    let pending: number | undefined;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine || !capture()) return;
+      if (before) {
+        setRefreshAvailable(true);
+        return;
+      }
+      setRequest({ search: request.search, task: request.task });
+    };
+    const schedule = () => {
+      if (loading || pending !== undefined) return;
+      pending = window.setTimeout(() => {
+        pending = undefined;
+        refresh();
+      }, 300);
+    };
+    const onNotification = (event: Event) => {
+      const detail = (event as CustomEvent<UserNotificationsChangedDetail>).detail;
+      if (detail?.source !== 'realtime') return;
+      if (detail.reason === 'reconnected' || (
+        detail.taskJournalItemId && CHAT_NOTIFICATION_TYPES.has(detail.notificationType ?? '')
+        && (!request.task || request.task.taskId === detail.taskJournalItemId)
+      )) schedule();
+    };
+    const interval = window.setInterval(() => {
+      if (!before) schedule();
+    }, CONVERSATION_REFRESH_INTERVAL);
+    window.addEventListener(USER_NOTIFICATIONS_EVENT, onNotification);
+    window.addEventListener('online', schedule);
+    document.addEventListener('visibilitychange', schedule);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(pending);
+      window.removeEventListener(USER_NOTIFICATIONS_EVENT, onNotification);
+      window.removeEventListener('online', schedule);
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [before, capture, loading, request]);
 
   const loadFirstPage = (filters: Omit<TaskConversationRequest, 'before'>) => {
     setMessages([]);
     setNextBefore(null);
     setLoading(true);
     setReadError(null);
+    setRefreshAvailable(false);
     setRequest({ search: filters.search, task: filters.task });
   };
 
@@ -104,6 +151,10 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
         {request.search ? <button type="button" className="px-2 text-sm text-blue-700 hover:underline"
           onClick={() => { setSearchInput(''); loadFirstPage({ task: request.task }); }}>Сбросить поиск</button> : null}
       </form>
+      <button type="button" disabled={loading} onClick={() => loadFirstPage(request)}
+        className="text-sm font-medium text-blue-700 hover:underline disabled:opacity-50">
+        {refreshAvailable ? 'Проверить новые сообщения' : 'Обновить переписку'}
+      </button>
       {request.task ? <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">{request.task.taskTitle}</span>
         <button type="button" className="text-blue-700 hover:underline"
