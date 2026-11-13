@@ -1,8 +1,8 @@
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
-import { AlertTriangle, ArrowLeft, Ban, Check, Download, FileText, FileX, GripVertical, Loader2, Mail, Pencil, Plus, Printer, Save, Send, Settings2, UploadCloud, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowLeft, Ban, Check, ChevronDown, Download, FileText, FileX, GripVertical, Loader2, Mail, Pencil, Plus, Printer, Save, Send, Settings2, UploadCloud, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { useDialog } from '../../hooks/useDialog';
@@ -22,6 +22,7 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { useToast } from '../../hooks/useToast';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
 import { TablePagination } from '../ui/TablePagination';
+import { TableContextMenu, type TableContextMenuPosition } from '../ui/TableContextMenu';
 import { ObjectAuditLauncher } from '../ui/ObjectAuditModal';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
 import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDeliveryModal';
@@ -389,6 +390,59 @@ export function ContractDetailPage({
   const [actPage, setActPage] = useState(1);
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
   const [actScope, setActScope] = useState<RelatedDocumentsScope>('contract');
+
+  const accountingTrigger = useRef<HTMLButtonElement>(null);
+  const accountingMenuId = useId();
+  const accountingOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canViewInvoices, canViewActs, editMode]));
+  const [accountingMenu, setAccountingMenu] = useState<{
+    owner: DocumentDeliveryRead;
+    position: TableContextMenuPosition;
+    initialFocus: 'first' | 'last';
+  } | null>(null);
+  const currentAccountingMenu = accountingMenu?.owner.isCurrent() ? accountingMenu : null;
+  const closeAccountingMenu = useCallback(() => setAccountingMenu(null), []);
+
+  useEffect(() => {
+    if (!currentAccountingMenu) return;
+    window.addEventListener('resize', closeAccountingMenu);
+    window.addEventListener('scroll', closeAccountingMenu, true);
+    return () => {
+      window.removeEventListener('resize', closeAccountingMenu);
+      window.removeEventListener('scroll', closeAccountingMenu, true);
+    };
+  }, [closeAccountingMenu, currentAccountingMenu]);
+
+  const openAccountingMenu = (initialFocus: 'first' | 'last') => {
+    const owner = accountingOwner.capture();
+    const bounds = accountingTrigger.current?.getBoundingClientRect();
+    if (!owner || !bounds) return;
+    setAccountingMenu({ owner, position: { x: Math.max(12, bounds.left), y: bounds.bottom + 4 }, initialFocus });
+  };
+
+  const accountingActions = visibleTabs.flatMap(tab => {
+    if (tab !== 'invoices' && tab !== 'acts') return [];
+    return [{
+      key: tab,
+      label: tabLabels[tab],
+      onSelect: () => {
+        if (!currentAccountingMenu?.owner.isCurrent()) return;
+        if (tab === 'invoices') {
+          if (invoiceScope !== 'contract' || invoicePage !== 1) {
+            setInvoiceState({ ...createTabListState<Invoice>(), loading: true });
+          }
+          setInvoiceScope('contract');
+          setInvoicePage(1);
+        } else {
+          if (actScope !== 'contract' || actPage !== 1) {
+            setActState({ ...createTabListState<Act>(), loading: true });
+          }
+          setActScope('contract');
+          setActPage(1);
+        }
+        setActiveTab(tab);
+      },
+    }];
+  });
 
   const [paymentPage, setPaymentPage] = useState(1);
   const [paymentState, setPaymentState] = useState<TabListState<Payment>>(() => createTabListState());
@@ -1066,7 +1120,7 @@ export function ContractDetailPage({
   return (
     <div className="p-3 lg:p-4">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <button onClick={() => { printOwner.invalidate(); delivery.invalidate(); editOwner.invalidate(); terminationOwner.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2">
+        <button onClick={() => { printOwner.invalidate(); delivery.invalidate(); editOwner.invalidate(); terminationOwner.invalidate(); accountingOwner.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2">
           <ArrowLeft className="h-4 w-4" />
           Назад
         </button>
@@ -1505,17 +1559,49 @@ export function ContractDetailPage({
         </div>
       ) : null}
 
-      <div className="mb-3 flex flex-wrap gap-2">
-        {visibleTabs.map((tab) => (
+      <nav aria-label="Разделы договора" className="mb-3 flex flex-wrap items-center gap-2">
+        {visibleTabs.filter(tab => tab !== 'invoices' && tab !== 'acts').map((tab) => (
           <button
             key={tab}
+            type="button"
+            aria-current={activeTab === tab ? 'true' : undefined}
             onClick={() => setActiveTab(tab)}
             className={`rounded px-3 py-1 ${activeTab === tab ? 'bg-emerald-600 text-white' : 'border'}`}
           >
             {tabLabels[tab]}
           </button>
         ))}
-      </div>
+        {accountingActions.length > 0 && (
+          <button
+            ref={accountingTrigger}
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={Boolean(currentAccountingMenu)}
+            aria-controls={currentAccountingMenu ? accountingMenuId : undefined}
+            aria-current={activeTab === 'invoices' || activeTab === 'acts' ? 'true' : undefined}
+            onClick={() => currentAccountingMenu ? closeAccountingMenu() : openAccountingMenu('first')}
+            onKeyDown={event => {
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+              event.preventDefault();
+              openAccountingMenu(event.key === 'ArrowUp' ? 'last' : 'first');
+            }}
+            className={`inline-flex items-center gap-2 rounded px-3 py-1 ${activeTab === 'invoices' || activeTab === 'acts' ? 'bg-emerald-600 text-white' : 'border'}`}
+          >
+            Бух. документы <ChevronDown className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
+        <TableContextMenu
+          open={Boolean(currentAccountingMenu)}
+          position={currentAccountingMenu?.position ?? null}
+          actions={accountingActions}
+          onClose={closeAccountingMenu}
+          keyboardNavigation
+          initialFocus={currentAccountingMenu?.initialFocus}
+          returnFocusRef={accountingTrigger}
+          menuId={accountingMenuId}
+          ariaLabel="Бухгалтерские документы договора"
+        />
+      </nav>
 
       {activeTab === 'clients' && (
         <div className="rounded border bg-white">

@@ -283,7 +283,9 @@ describe('ContractDetailPage integration', () => {
       expect(apiService.getContract).toHaveBeenCalledWith(77);
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Счета' }));
+    const accounting = await screen.findByRole('button', { name: 'Бух. документы' });
+    fireEvent.click(accounting);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Счета' }));
 
     await waitFor(() => {
       expect(apiService.getInvoices).toHaveBeenLastCalledWith({
@@ -311,7 +313,8 @@ describe('ContractDetailPage integration', () => {
 
     expect(screen.getByText('Счета клиентов договора')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Только в договоре' }));
+    fireEvent.click(accounting);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Счета' }));
 
     await waitFor(() => {
       expect(apiService.getInvoices).toHaveBeenLastCalledWith({
@@ -336,7 +339,8 @@ describe('ContractDetailPage integration', () => {
       expect(apiService.getContract).toHaveBeenCalledWith(77);
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Акты' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Бух. документы' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Акты' }));
 
     await waitFor(() => {
       expect(apiService.getActs).toHaveBeenLastCalledWith({
@@ -421,14 +425,35 @@ describe('ContractDetailPage integration', () => {
       expect(apiService.getContract).toHaveBeenCalledWith(77);
     });
 
-    expect(screen.queryByRole('button', { name: 'Счета' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Акты' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Бух. документы' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Деньги' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Задачи' })).toBeNull();
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getActs).not.toHaveBeenCalled();
     expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
     expect(apiService.getTaskJournalItems).not.toHaveBeenCalled();
+  });
+
+  it('offers only allowed accounting documents and closes the menu if access changes', async () => {
+    rolePermissionsResult.acts.canView = false;
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const accounting = await screen.findByRole('button', { name: 'Бух. документы' });
+    accounting.focus();
+    fireEvent.keyDown(accounting, { key: 'ArrowDown' });
+    const invoices = await screen.findByRole('menuitem', { name: 'Счета' });
+    expect(document.activeElement).toBe(invoices);
+    expect(screen.queryByRole('menuitem', { name: 'Акты' })).toBeNull();
+    fireEvent.keyDown(invoices, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(accounting);
+    fireEvent.click(accounting);
+
+    rolePermissionsResult.accounts.canView = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Бух. документы' })).toBeNull();
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+    expect(apiService.getActs).not.toHaveBeenCalled();
   });
 
   it('opens contract tasks on demand and uses the existing task navigation', async () => {
