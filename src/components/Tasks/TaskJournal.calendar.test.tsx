@@ -448,6 +448,43 @@ describe('TaskJournal', () => {
     expect(apiMock.getCaseCalendarEvents.mock.lastCall?.[0]).not.toHaveProperty('responsibleUserIds');
   });
 
+  it('restores a selected department in the same browser and ignores it after losing calendar access', async () => {
+    permissionsState.calendarViewScope = 'own';
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
+      { id: 9, name: 'Борис', email: 'boris@example.com', departmentId: 2, department: 'Юристы' },
+    ];
+    const rows = assignees.map(assignee => createTask({
+      id: 100 + assignee.id, title: 'Задача ' + assignee.name, assigneeUserId: assignee.id,
+      authorUserId: assignee.id, assigneeName: assignee.name, dueAt: todayAt(11), participants: [],
+    }));
+    const options = { initialView: 'calendar' as const, assignees, waitForTitle: null };
+    const first = await renderJournal(rows, options);
+    const filterLabel = 'Календарь сотрудника или отдела';
+    const filter = await screen.findByLabelText(filterLabel);
+    await within(filter).findByText('Офис (отдел)');
+    fireEvent.change(filter, { target: { value: 'department:1' } });
+    expect(filter).toHaveProperty('value', 'department:1');
+    first.unmount();
+
+    const restored = await renderJournal(rows, options);
+    await waitFor(() => expect(screen.getByLabelText(filterLabel)).toHaveProperty('value', 'department:1'));
+    expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserIds: [7, 8] }), { signal: expect.any(AbortSignal) }));
+    restored.unmount();
+
+    authState.isAdmin = false;
+    await renderJournal(rows, options);
+    expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
+    expect(screen.getByLabelText(filterLabel)).toHaveProperty('value', 'all');
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserId: 7 }), { signal: expect.any(AbortSignal) }));
+  });
+
   it('discards an ICS download after switching from a department to an employee', async () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },

@@ -265,6 +265,7 @@ type TaskJournalFilterPreferences = {
   counterpartyFilter: string;
   caseFilter: string;
   assigneeFilter: string;
+  calendarDepartment?: { scope: string; value: string } | null;
   typeFilter: TaskJournalType | 'all';
   priorityFilter: TaskJournalPriority | 'all';
   periodMode: PeriodMode;
@@ -687,6 +688,9 @@ function normalizeTaskJournalFilterPreferences(
       ? parsed.caseFilter
       : defaults.caseFilter,
     assigneeFilter: typeof parsed?.assigneeFilter === 'string' && parsed.assigneeFilter ? parsed.assigneeFilter : defaults.assigneeFilter,
+    calendarDepartment: typeof parsed?.calendarDepartment?.scope === 'string'
+      && typeof parsed.calendarDepartment.value === 'string' && parsed.calendarDepartment.value.trim()
+      ? parsed.calendarDepartment : null,
     typeFilter: isTypeFilter(parsed?.typeFilter) ? parsed.typeFilter : defaults.typeFilter,
     priorityFilter: isPriorityFilter(parsed?.priorityFilter) ? parsed.priorityFilter : defaults.priorityFilter,
     periodMode: isPeriodMode(parsed?.periodMode) ? parsed.periodMode : defaults.periodMode,
@@ -2611,6 +2615,7 @@ export function TaskJournal({
         counterpartyFilter: 'all',
         caseFilter: 'all',
         assigneeFilter: 'all',
+        calendarDepartment: null,
         typeFilter: 'all' as const,
         priorityFilter: 'all' as const,
         periodMode: 'all' as const,
@@ -2692,7 +2697,7 @@ export function TaskJournal({
   const [dateToFilter, setDateToFilter] = useState(initialPreferences.dateTo);
   const [viewMode, setViewMode] = useState<ViewMode>(initialPreferences.viewMode);
   const calendarLayout = viewMode === 'calendar' || viewMode === 'timeline';
-  const [calendarDepartment, setCalendarDepartment] = useState<{ scope: string; value: string } | null>(null);
+  const [calendarDepartment, setCalendarDepartment] = useState(initialPreferences.calendarDepartment ?? null);
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
   const shouldUseCalendarVisibility = viewMode === 'calendar' || initialView === 'calendar';
   const keepsCompletedInCalendar = completedTaskCalendarAction === 'color'
@@ -2905,6 +2910,7 @@ export function TaskJournal({
     setCounterpartyFilter('all');
     setCaseFilter('all');
     setAssigneeFilter('all');
+    setCalendarDepartment(null);
     setTypeFilter('all');
     setPriorityFilter('all');
     setBillingFilter(undefined);
@@ -2945,7 +2951,7 @@ export function TaskJournal({
     setCounterpartyFilter(nextPreferences.counterpartyFilter);
     setCaseFilter(nextPreferences.caseFilter);
     setAssigneeFilter(nextPreferences.assigneeFilter);
-    setCalendarDepartment(null);
+    setCalendarDepartment(nextPreferences.calendarDepartment ?? null);
     setTypeFilter(nextPreferences.typeFilter);
     setPriorityFilter(nextPreferences.priorityFilter);
     setPeriodMode(nextPreferences.periodMode);
@@ -2985,13 +2991,14 @@ export function TaskJournal({
       counterpartyFilter,
       caseFilter,
       assigneeFilter,
+      calendarDepartment,
       typeFilter,
       priorityFilter,
       periodMode,
       sortBy,
       sortDir,
     }, preferenceMode);
-  }, [assigneeFilter, calendarColorMode, calendarConflictPolicy, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, search, sortBy, sortDir, statusFilter, typeFilter, viewMode]);
+  }, [assigneeFilter, calendarColorMode, calendarConflictPolicy, calendarDepartment, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, search, sortBy, sortDir, statusFilter, typeFilter, viewMode]);
 
   const captureSavedViewFilters = (): TaskJournalFilterPreferences => ({
     viewMode,
@@ -3008,6 +3015,7 @@ export function TaskJournal({
     counterpartyFilter,
     caseFilter,
     assigneeFilter,
+    calendarDepartment,
     typeFilter,
     priorityFilter,
     periodMode,
@@ -3030,7 +3038,7 @@ export function TaskJournal({
     setCounterpartyFilter(filters.counterpartyFilter);
     setCaseFilter(filters.caseFilter);
     setAssigneeFilter(filters.assigneeFilter);
-    setCalendarDepartment(null);
+    setCalendarDepartment(filters.calendarDepartment ?? null);
     setTypeFilter(filters.typeFilter);
     setPriorityFilter(filters.priorityFilter);
     setPeriodMode(filters.periodMode);
@@ -5201,6 +5209,7 @@ export function TaskJournal({
       setViewMode('list');
       setPeriodMode('all');
       setAssigneeFilter('all');
+      setCalendarDepartment(null);
       setCounterpartyFilter('all');
       setCaseFilter('all');
       setBillingFilter(undefined);
