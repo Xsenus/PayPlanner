@@ -465,7 +465,7 @@ public class SalesRequestsController : ControllerBase
     public async Task<ActionResult<object>> Journal(
         [FromQuery] string? kind, [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default,
-        [FromQuery] bool useProfileDates = false)
+        [FromQuery] bool useProfileDates = false, [FromQuery] int? requestId = null)
     {
         if (await AccessAsync(ct) is not { } access || !Allowed(access, p => p.CanView && p.CanViewAnalytics))
         {
@@ -476,11 +476,14 @@ public class SalesRequestsController : ControllerBase
         pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
         if ((long)(page - 1) * pageSize > int.MaxValue || to?.Date == DateTime.MaxValue.Date || (from.HasValue && to.HasValue && from.Value.Date > to.Value.Date))
             return BadRequest(new { message = "Укажите корректный период и страницу." });
+        if (requestId is <= 0)
+            return BadRequest(new { message = "Укажите положительный номер заявки." });
         var timeZone = useProfileDates
             ? await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, access.Visibility.UserId, ct)
             : TimeZoneInfo.Utc;
         var visibleRequests = _db.SalesRequests.AsNoTracking().ApplySalesRequestVisibility(access.Visibility).Select(item => item.Id);
         var query = _db.SalesRequestEvents.AsNoTracking().Where(item => visibleRequests.Contains(item.SalesRequestId));
+        if (requestId is int id) query = query.Where(item => item.SalesRequestId == id);
         if (!string.IsNullOrWhiteSpace(kind)) query = query.Where(item => item.Kind == kind);
         if (from.HasValue)
         {

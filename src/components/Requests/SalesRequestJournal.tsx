@@ -6,7 +6,7 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 
 const pageSize = 50;
-const initialFilters = { kind: '', from: '', to: '' };
+const initialFilters = { requestNumber: '', kind: '', from: '', to: '' };
 
 export function SalesRequestJournal({ labels, statusName, userName, onOpenRequest }: {
   labels: Record<string, string>;
@@ -19,10 +19,14 @@ export function SalesRequestJournal({ labels, statusName, userName, onOpenReques
   const [result, setResult] = useState<{ query: typeof query; data?: SalesRequestJournalPage; error?: string }>();
   const current = result?.query === query ? result : null;
   const invalidPeriod = Boolean(filters.from && filters.to && filters.from > filters.to);
+  const requestNumber = filters.requestNumber.trim();
+  const invalidRequestNumber = requestNumber !== ''
+    && (!/^\d+$/.test(requestNumber) || Number(requestNumber) < 1 || Number(requestNumber) > 2_147_483_647);
 
   useEffect(() => {
     const controller = new AbortController();
     void apiService.getSalesRequestJournal({
+      requestId: query.requestNumber ? Number(query.requestNumber) : undefined,
       kind: query.kind || undefined, from: query.from || undefined, to: query.to || undefined, page: query.page, pageSize,
     }, controller.signal).then(data => {
       if (controller.signal.aborted) return;
@@ -45,8 +49,13 @@ export function SalesRequestJournal({ labels, statusName, userName, onOpenReques
   return <section aria-label="Журнал заявок" className="space-y-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
     <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
       event.preventDefault();
-      if (!invalidPeriod) setQuery({ ...filters, page: 1 });
+      if (!invalidPeriod && !invalidRequestNumber) setQuery({ ...filters, requestNumber, page: 1 });
     }}>
+      <label className="grid gap-1">Номер заявки
+        <input type="text" inputMode="numeric" value={filters.requestNumber} aria-invalid={invalidRequestNumber}
+          onChange={event => setFilters(previous => ({ ...previous, requestNumber: event.target.value }))}
+          className="w-32 rounded border border-slate-300 px-2 py-1" />
+      </label>
       <label className="grid gap-1">Событие
         <select value={filters.kind} onChange={event => setFilters(previous => ({ ...previous, kind: event.target.value }))}
           className="rounded border border-slate-300 px-2 py-1">
@@ -62,10 +71,16 @@ export function SalesRequestJournal({ labels, statusName, userName, onOpenReques
         <input type="date" max="9999-12-30" value={filters.to} onChange={event => setFilters(previous => ({ ...previous, to: event.target.value }))}
           className="rounded border border-slate-300 px-2 py-1" />
       </label>
-      <button type="submit" disabled={invalidPeriod} className="rounded border border-slate-300 px-2 py-1 disabled:opacity-50">Применить фильтры журнала</button>
+      <button type="submit" disabled={invalidPeriod || invalidRequestNumber}
+        className="rounded border border-slate-300 px-2 py-1 disabled:opacity-50">Применить фильтры журнала</button>
+      <button type="button" className="rounded border border-slate-300 px-2 py-1" onClick={() => {
+        setFilters(initialFilters);
+        setQuery({ ...initialFilters, page: 1 });
+      }}>Сбросить фильтры журнала</button>
     </form>
     {data && <p className="text-slate-500">Часовой пояс журнала: {journalTimeZone}</p>}
     {invalidPeriod && <p className="text-rose-700">Дата окончания должна быть не раньше даты начала.</p>}
+    {invalidRequestNumber && <p className="text-rose-700">Введите номер заявки цифрами, от 1 до 2147483647.</p>}
     {!current && <p role="status">Загрузка журнала…</p>}
     {current?.error && <div className="flex flex-wrap items-center gap-2">
       <p role="alert" className="text-rose-700">{current.error}</p>

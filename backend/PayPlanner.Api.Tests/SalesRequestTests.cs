@@ -1161,6 +1161,22 @@ public class SalesRequestTests
         var item = Assert.Single(result.GetProperty("items").EnumerateArray());
         Assert.Equal(mine.Id, item.GetProperty("SalesRequestId").GetInt32());
         Assert.Equal(first.Id, item.GetProperty("Id").GetInt32());
+
+        var another = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        db.SalesRequestEvents.Add(new SalesRequestEvent { SalesRequestId = another.Id, Kind = kind, CreatedAt = day });
+        await db.SaveChangesAsync();
+        var controller = ControllerFor(db, f.Manager);
+        var matching = await controller.Journal(kind, day, day, requestId: mine.Id);
+        var matchingJson = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(matching.Result).Value);
+        Assert.Equal(2, matchingJson.GetProperty("total").GetInt32());
+        Assert.All(matchingJson.GetProperty("items").EnumerateArray(),
+            row => Assert.Equal(mine.Id, row.GetProperty("SalesRequestId").GetInt32()));
+
+        var hidden = await controller.Journal(kind, day, day, requestId: foreign.Id);
+        var missing = await controller.Journal(kind, day, day, requestId: int.MaxValue);
+        Assert.Equal(JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(missing.Result).Value),
+            JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(hidden.Result).Value));
+        Assert.IsType<BadRequestObjectResult>((await controller.Journal(kind, day, day, requestId: 0)).Result);
     }
 
     [Fact]

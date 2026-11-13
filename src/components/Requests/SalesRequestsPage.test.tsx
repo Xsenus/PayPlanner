@@ -431,14 +431,25 @@ describe('SalesRequestsPage', () => {
     expect(getJournal).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, pageSize: 50 }), expect.any(AbortSignal));
 
     await userEvent.selectOptions(journal.getByLabelText('Событие'), 'StatusChanged');
+    const numberInput = journal.getByLabelText('Номер заявки');
+    await userEvent.type(numberInput, '2147483648');
+    const apply = journal.getByRole('button', { name: 'Применить фильтры журнала' });
+    expect(apply.hasAttribute('disabled')).toBe(true);
+    await userEvent.clear(numberInput);
+    await userEvent.type(numberInput, '7');
     fireEvent.change(journal.getByLabelText('С даты'), { target: { value: '2025-10-11' } });
     fireEvent.change(journal.getByLabelText('По дату'), { target: { value: '2025-10-11' } });
-    await userEvent.click(journal.getByRole('button', { name: 'Применить фильтры журнала' }));
+    await userEvent.click(apply);
     expect(getJournal).toHaveBeenLastCalledWith({
-      kind: 'StatusChanged', from: '2025-10-11', to: '2025-10-11', page: 1, pageSize: 50,
+      requestId: 7, kind: 'StatusChanged', from: '2025-10-11', to: '2025-10-11', page: 1, pageSize: 50,
     }, expect.any(AbortSignal));
     await userEvent.click(await journal.findByRole('button', { name: 'Заявка №7' }));
     expect(apiService.getSalesRequest).toHaveBeenCalledWith(7);
+    await userEvent.click(journal.getByRole('button', { name: 'Сбросить фильтры журнала' }));
+    expect((numberInput as HTMLInputElement).value).toBe('');
+    expect(getJournal).toHaveBeenLastCalledWith({
+      requestId: undefined, kind: undefined, from: undefined, to: undefined, page: 1, pageSize: 50,
+    }, expect.any(AbortSignal));
   });
 
   it('retries the applied journal query and aborts it when analytics permission is removed', async () => {
