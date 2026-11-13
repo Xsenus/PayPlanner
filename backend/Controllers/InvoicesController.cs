@@ -1755,14 +1755,22 @@ public class InvoicesController : ControllerBase
                 .ToListAsync(ct);
         }
 
-        var billingTasks = billingTaskIds.Count == 0
-            ? []
-            : await _db.TaskJournalItems
+        var taskAccess = billingTaskIds.Count > 0
+            ? await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true)
+            : null;
+        var billingTasks = taskAccess is { Permission.CanView: true }
+            ? await _db.TaskJournalItems.ApplyTaskVisibility(taskAccess.Visibility, _db)
                 .Where(task => billingTaskIds.Contains(task.Id))
-                .ToListAsync(ct);
+                .ToListAsync(ct)
+            : [];
         if (billingTasks.Count != billingTaskIds.Count)
         {
-            return BadRequest(new { message = "Одна или несколько платных задач не найдены." });
+            return BadRequest(new { message = "Одна или несколько платных задач недоступны. Обновите список задач для счёта." });
+        }
+
+        if (billingTasks.Any(task => string.Equals(task.Status, "cancelled", StringComparison.OrdinalIgnoreCase)))
+        {
+            return BadRequest(new { message = "Среди выбранных задач есть отменённые. Исключите их и повторите сохранение счёта." });
         }
 
         if (billingTasks.Any(task =>

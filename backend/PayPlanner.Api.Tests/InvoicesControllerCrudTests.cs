@@ -324,6 +324,57 @@ public class InvoicesControllerCrudTests
         Assert.Contains(linkedTask.Comments, comment => comment.Kind == "history" && comment.Text.Contains("INV-TASK-1"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Create_RejectsWholeInvoiceWhenSelectedTaskIsHiddenOrCancelled(bool cancelled)
+    {
+        await using var db = await CreateContextAsync();
+        var actorId = await CreateUserAsync(db, "Invoice creator");
+        var otherId = await CreateUserAsync(db, "Other task owner");
+        var roleId = await db.Users.Where(user => user.Id == actorId).Select(user => user.RoleId).SingleAsync();
+        db.RolePermissions.AddRange(
+            new RolePermission { RoleId = roleId, Section = RolePermissionCatalog.Accounts, CanView = true, CanCreate = true },
+            new RolePermission { RoleId = roleId, Section = RolePermissionCatalog.Tasks, CanView = true });
+        var clientId = await CreateClientAsync(db, "Billing Client");
+        var caseId = await CreateClientCaseAsync(db, clientId, "Billing Case");
+        var tasks = new[] { actorId, cancelled ? actorId : otherId }.Select((authorId, index) => new TaskJournalItem
+        {
+            ClientId = clientId,
+            ClientCaseId = caseId,
+            ObjectName = "Billing Case",
+            Title = $"Work {index + 1}",
+            AuthorUserId = authorId,
+            AuthorName = "Task author",
+            DueAt = DateTime.UtcNow,
+            Status = cancelled && index == 1 ? "cancelled" : "done",
+            ClientBillingClassification = TaskClientBillingClassification.Billable,
+            BillingModeSnapshot = ContractBillingMode.Actual,
+        }).ToArray();
+        db.TaskJournalItems.AddRange(tasks);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = CreateController(db, isAdmin: false, userId: actorId);
+        var request = CreateRequest("INV-TASK-RECHECK", clientId, new DateTime(2026, 7, 15), 1_000m);
+        request.ClientCaseIds = [caseId];
+        request.BillingTaskIds = tasks.Select(task => task.Id).ToList();
+
+        var rejected = Assert.IsType<BadRequestObjectResult>((await controller.Create(request, CancellationToken.None)).Result);
+        var error = JsonSerializer.SerializeToElement(rejected.Value).GetProperty("message").GetString();
+        Assert.Contains(cancelled ? "есть отменённые" : "задач недоступны", error);
+        Assert.Empty(await db.Payments.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.Invoices.AsNoTracking().ToListAsync());
+        Assert.All(await db.TaskJournalItems.AsNoTracking().ToListAsync(), task => Assert.Null(task.BillingInvoiceId));
+
+        request.BillingTaskIds = [tasks[0].Id];
+        var created = Assert.IsType<CreatedResult>((await controller.Create(request, CancellationToken.None)).Result);
+        var invoice = Assert.IsType<InvoiceDto>(created.Value);
+        var links = await db.TaskJournalItems.AsNoTracking().ToDictionaryAsync(task => task.Id, task => task.BillingInvoiceId);
+        Assert.Equal(invoice.Id, links[tasks[0].Id]);
+        Assert.Null(links[tasks[1].Id]);
+    }
+
     [Fact]
     public async Task Update_RejectsChangingInvoiceOwnerOrCaseWhileTaskIsLinked()
     {
