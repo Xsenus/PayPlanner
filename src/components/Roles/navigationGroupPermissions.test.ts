@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { defaultRolePermissions } from '../../types/permissions';
+import { canAccessTab } from '../../appRouting';
 import { navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
 
 it('resolves shared and administrative menu entries and refuses unknown items', () => {
@@ -35,4 +36,19 @@ it('revokes every management permission while preserving independent accounting 
   for (const section of ['accounts', 'payments', 'acts', 'contracts'] as const) {
     expect(result[section], section).toEqual(input[section]);
   }
+});
+
+it('closes the standard accounting group including the overview and preserves access to clients', () => {
+  const { sections, unsupported } = navigationGroupSections({
+    id: 'group-accounting', name: 'Бухгалтерия',
+    itemIds: ['accountingOverview', 'accounts', 'acts', 'contracts', 'money', 'payments'],
+  });
+  expect(unsupported).toEqual([]);
+  const result = revokeNavigationGroup(defaultRolePermissions, sections);
+  expect(canAccessTab('accountingOverview', defaultRolePermissions)).toBe(true);
+  expect(canAccessTab('accountingOverview', result)).toBe(false);
+  for (const tab of ['accounts', 'acts', 'contracts', 'moneyBank', 'payments'] as const) {
+    expect(canAccessTab(tab, result), tab).toBe(false);
+  }
+  expect(canAccessTab('clients', result)).toBe(true);
 });

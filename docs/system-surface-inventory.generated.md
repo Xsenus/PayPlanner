@@ -42,7 +42,7 @@
 | contactsLegal | (permissions) => permissions.legalEntities.canView | да | docs/full-project-audit-2026-06-10.md |
 | contactsExternal | (permissions) => permissions.clients.canView | да | docs/full-project-audit-2026-06-10.md |
 | clientDetail | (permissions) => permissions.clients.canView | да | docs/full-project-audit-2026-06-10.md |
-| accountingOverview | (permissions) => permissions.payments.canView \|\| permissions.accounts.canView \|\| permissions.contracts.canView \|\| permissions.acts.canView | да | нет |
+| accountingOverview | (permissions) => ACCOUNTING_OVERVIEW_SECTIONS.some(section => permissions[section].canView) | да | нет |
 | accounts | (permissions) => permissions.accounts.canView | да | docs/full-project-audit-2026-06-10.md, docs/money-invoice-allocation-boundary-checkpoint-2026-10-31.md, docs/payplanner-roadmap-coverage-2026-10-14.md |
 | accountsIncome | (permissions) => permissions.accounts.canView | да | docs/full-project-audit-2026-06-10.md |
 | accountsExpense | (permissions) => permissions.accounts.canView | да | docs/full-project-audit-2026-06-10.md |

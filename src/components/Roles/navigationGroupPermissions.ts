@@ -1,11 +1,13 @@
 import type { NavigationGroupDto } from '../../services/api';
 import type { MenuSectionKey, RolePermissions } from '../../types/permissions';
+import { ACCOUNTING_OVERVIEW_SECTIONS } from '../../appRouting';
 
 // Several menu entries share a permission; changes apply wherever that permission is used.
 const SECTION_BY_ITEM: Record<string, MenuSectionKey[]> = {
   calendar: ['calendar'], tasks: ['tasks'], notes: ['notes'], reports: ['reports'],
   calculator: ['calculator'], legalEntities: ['legalEntities'], clients: ['clients'],
   cases: ['cases'], courtCases: ['cases'], contacts: ['clients', 'legalEntities'],
+  accountingOverview: [...ACCOUNTING_OVERVIEW_SECTIONS],
   accounts: ['accounts'], installments: ['accounts'], money: ['payments'], payments: ['payments'],
   acts: ['acts'], contracts: ['contracts'], dictionaries: ['dictionaries'], roles: ['roles'],
   audit: ['audit'], settings: ['audit', 'notifications', 'integrations', 'yandexDisk', 's3Storage'],

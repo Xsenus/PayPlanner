@@ -18,7 +18,7 @@ vi.mock('../../services/api', () => ({
   apiService: {
     getRoleCalendarVisibleUserOptions: vi.fn().mockResolvedValue([]),
     getNavigationSettings: vi.fn().mockResolvedValue({ groups: [
-      { id: 'accounting', name: 'Бухгалтерия', itemIds: ['accounts', 'acts', 'contracts', 'payments'] },
+      { id: 'group-accounting', name: 'Бухгалтерия', itemIds: ['accountingOverview', 'accounts', 'acts', 'contracts', 'money', 'payments'] },
       { id: 'management', name: 'Управление', itemIds: ['users', 'roles', 'dictionaries', 'settings'] },
       { id: 'unsupported', name: 'Рабочая', itemIds: ['workspace'] },
     ] }),
