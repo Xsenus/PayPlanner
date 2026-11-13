@@ -4180,7 +4180,9 @@ public class InvoicesController : ControllerBase
                 : query.OrderBy(x => x.Payment.CreatedAt),
             _ => desc
                 ? query.OrderByDescending(x => x.Payment.Invoice != null ? x.Payment.Invoice.Date : (x.Payment.AccountDate ?? x.Payment.Date))
-                : query.OrderBy(x => x.Payment.Invoice != null ? x.Payment.Invoice.Date : (x.Payment.AccountDate ?? x.Payment.Date)),
+                    .ThenByDescending(x => x.Payment.Id)
+                : query.OrderBy(x => x.Payment.Invoice != null ? x.Payment.Invoice.Date : (x.Payment.AccountDate ?? x.Payment.Date))
+                    .ThenBy(x => x.Payment.Id),
         };
     }
 
@@ -4214,8 +4216,8 @@ public class InvoicesController : ControllerBase
                 ? items.OrderByDescending(x => x.CreatedAt)
                 : items.OrderBy(x => x.CreatedAt),
             _ => desc
-                ? items.OrderByDescending(x => x.Date)
-                : items.OrderBy(x => x.Date),
+                ? items.OrderByDescending(x => x.Date).ThenByDescending(x => x.Id)
+                : items.OrderBy(x => x.Date).ThenBy(x => x.Id),
         };
     }
 

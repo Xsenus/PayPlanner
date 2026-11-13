@@ -250,6 +250,30 @@ public partial class InvoicesControllerListTests
         Assert.Equal(cancelledWorkflow.Id, Assert.Single(ExtractInvoiceItems(await GetPage(false))).Id);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Get_DateSortKeepsSameDateInvoicesInStablePages(bool activeOnly)
+    {
+        await using var db = await CreateContextAsync();
+        var day = new DateTime(2026, 4, 8);
+        var first = await CreateInvoiceDocumentAsync(db, "DATE-PAGE-1", day, 100m);
+        var second = await CreateInvoiceDocumentAsync(db, "DATE-PAGE-2", day, 200m);
+        var controller = CreateController(db);
+
+        async Task<int> GetId(int page)
+        {
+            var result = await controller.Get(
+                from: day, to: day, status: null, clientId: null, clientIds: null, contractId: null, caseId: null,
+                responsibleId: null, search: null, type: PaymentType.Income, sortBy: "date", sortDir: "desc",
+                page: page, pageSize: 1, activeOnly: activeOnly);
+            return Assert.Single(ExtractInvoiceItems(Assert.IsType<OkObjectResult>(result))).Id;
+        }
+
+        Assert.Equal(second.Id, await GetId(1));
+        Assert.Equal(first.Id, await GetId(2));
+    }
+
     [Fact]
     public async Task Get_FiltersByActIdAndPaymentId()
     {

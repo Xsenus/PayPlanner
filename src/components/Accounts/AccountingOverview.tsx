@@ -23,6 +23,7 @@ export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
   annualMovements: boolean;
   expandedInvoices: Partial<Record<Invoice['type'], boolean>>;
+  invoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   expandedDebtDocuments?: Partial<Record<Invoice['type'], string[]>>;
   expenseCurrency?: string;
   expandedExpenseCategories?: boolean;
@@ -105,8 +106,8 @@ const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
 const recentInvoiceLimit = 5;
 const upcomingPaymentPageSize = 5;
 const debtPageSize = 5;
-const loadRecentInvoices = ({ from, to, type }: Period & { type: Invoice['type'] }, signal: AbortSignal) =>
-  apiService.getInvoices({ from, to, type, page: 1, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc' }, { signal });
+const loadRecentInvoices = ({ from, to, type, page }: Period & { type: Invoice['type']; page: number }, signal: AbortSignal) =>
+  apiService.getInvoices({ from, to, type, page, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc' }, { signal });
 const loadPayables = ({ includeOutstandingPayments }: { includeOutstandingPayments: boolean }, signal: AbortSignal) =>
   apiService.getPayablesDashboard(includeOutstandingPayments ? { includeOutstandingPayments: true } : undefined, { signal });
 const loadUpcomingPaymentsPage = ({ page }: { page: number }, signal: AbortSignal) =>
@@ -226,17 +227,21 @@ function WorkflowCounts<T extends string>({ title, rows, labels }: {
   );
 }
 
-function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, onExpandedChange }: {
+function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, onExpandedChange, page, onPageChange }: {
   type: Invoice['type'];
   period: Period;
   refreshCount: number;
   onOpenInvoice: OverviewProps['onOpenInvoice'];
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
+  page: number;
+  onPageChange: (page: number) => void;
 }) {
   const { from, to } = period;
-  const key = useMemo(() => ({ from, to, type, refreshCount }), [from, to, type, refreshCount]);
+  const [retry, setRetry] = useState(0);
+  const key = useMemo(() => ({ from, to, type, page, refreshCount, retry }), [from, to, type, page, refreshCount, retry]);
   const result = useOverviewData(expanded, key, loadRecentInvoices);
+  const data = result && 'data' in result ? result.data : null;
   return (
     <details className="mt-3 text-sm" open={expanded} onToggle={event => {
       if (event.currentTarget.open !== expanded) onExpandedChange(event.currentTarget.open);
@@ -247,7 +252,10 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
       {expanded && (
         <div className="mt-2">
           {result === null ? <p role="status" className="text-slate-600">Загрузка счетов…</p>
-            : 'error' in result ? <p role="alert" className="text-red-700">{result.error}</p>
+            : 'error' in result ? <div role="alert" className="text-red-700">
+              <p>{result.error}</p>
+              <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Повторить загрузку счетов</button>
+            </div>
               : result.data.items.length === 0 ? <p className="text-slate-600">За выбранный период счетов нет.</p>
                 : <>
                   <ul className="divide-y divide-slate-100">
@@ -278,6 +286,9 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
                     <p className="mt-1 text-xs text-slate-600">Показано {result.data.items.length} из {result.data.total} счетов.</p>
                   )}
                 </>}
+          <OverviewPagination label={type === 'Income' ? 'Страницы доходных счетов' : 'Страницы расходных счетов'}
+            page={page} displayedPage={data?.page} total={data?.total ?? 0}
+            pageSize={data?.pageSize ?? recentInvoiceLimit} onPageChange={onPageChange} />
         </div>
       )}
     </details>
@@ -526,7 +537,7 @@ function DebtDocuments({ label, rows, total, onOpen, expanded, onToggle, page, o
             ))}
           </ul>
           {displayedTotal > displayedRows.length && <p className="mt-1 text-xs text-slate-600">Показано {displayedRows.length} из {displayedTotal}.</p>}
-          {page != null && onPageChange && <DebtPagination label={`Страницы документов: ${label}`}
+          {page != null && onPageChange && <OverviewPagination label={`Страницы документов: ${label}`}
             page={requestedPage} displayedPage={loaded?.page} total={displayedTotal} onPageChange={onPageChange} />}
         </>}
       </div>
@@ -534,20 +545,21 @@ function DebtDocuments({ label, rows, total, onOpen, expanded, onToggle, page, o
   );
 }
 
-function DebtPagination({ label, page, displayedPage, total, onPageChange }: {
+function OverviewPagination({ label, page, displayedPage, total, pageSize = debtPageSize, onPageChange }: {
   label: string;
   page: number;
   displayedPage?: number | null;
   total: number;
+  pageSize?: number;
   onPageChange: (page: number) => void;
 }) {
   const current = displayedPage ?? page;
-  if (page <= 1 && current * debtPageSize >= total) return null;
+  if (page <= 1 && current * pageSize >= total) return null;
   return <nav aria-label={label} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
     <button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={page <= 1}
       onClick={() => onPageChange(Math.max(1, current - 1))}>Предыдущая страница</button>
     <span>Страница {current}</span>
-    <button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={current * debtPageSize >= total}
+    <button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={current * pageSize >= total}
       onClick={() => onPageChange(current + 1)}>Следующая страница</button>
   </nav>;
 }
@@ -802,6 +814,12 @@ export default function AccountingOverview({
   const presetPeriod = quickPeriods.find(quickPeriod => quickPeriod.preset === activePreset);
   const from = presetPeriod?.from ?? selection?.from ?? monthStart;
   const to = presetPeriod?.to ?? selection?.to ?? today;
+  const savedInvoicePages = currentView.invoicePages;
+  const invoicePages = savedInvoicePages?.from === from && savedInvoicePages.to === to ? savedInvoicePages.pages : undefined;
+  const setInvoicePage = (type: Invoice['type'], page: number) =>
+    setView({ invoicePages: { from, to, pages: { ...invoicePages, [type]: page } } });
+  const selectPeriod = (selection: NonNullable<AccountingOverviewView['selection']>) =>
+    setView({ selection, invoicePages: undefined });
   const period = useMemo(() => ({ from, to, refreshCount }), [from, to, refreshCount]);
   const annualMovementPeriod = useMemo(
     () => ({ from: monthOffset(today, -11), to: today, refreshCount }),
@@ -870,7 +888,7 @@ export default function AccountingOverview({
                     ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
                     : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}
                   onClick={() => {
-                    if (!active) setView({ selection: { from: quickPeriod.from, to: quickPeriod.to, preset: quickPeriod.preset } });
+                    if (!active) selectPeriod({ from: quickPeriod.from, to: quickPeriod.to, preset: quickPeriod.preset });
                   }}>
                   {quickPeriod.label}
                 </button>
@@ -880,10 +898,10 @@ export default function AccountingOverview({
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="grid gap-1 text-sm text-slate-700">Начало периода
-            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={from} onChange={event => setView({ selection: { from: event.target.value, to } })} />
+            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={from} onChange={event => selectPeriod({ from: event.target.value, to })} />
           </label>
           <label className="grid gap-1 text-sm text-slate-700">Конец периода
-            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={to} onChange={event => setView({ selection: { from, to: event.target.value } })} />
+            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={to} onChange={event => selectPeriod({ from, to: event.target.value })} />
           </label>
           <button type="button" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium" onClick={() => {
             setRefreshCount(count => count + 1);
@@ -945,6 +963,7 @@ export default function AccountingOverview({
           <>
             <Panel title="Доходные счета за период" result={incomeInvoices} footer={(
               <RecentInvoices type="Income" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
+                page={invoicePages?.Income ?? 1} onPageChange={page => setInvoicePage('Income', page)}
                 expanded={expandedInvoices.Income === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Income: expanded } })} />
             )}>{summary => (
               <>
@@ -960,6 +979,7 @@ export default function AccountingOverview({
             )}</Panel>
             <Panel title="Расходные счета за период" result={expenseInvoices} footer={(
               <RecentInvoices type="Expense" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
+                page={invoicePages?.Expense ?? 1} onPageChange={page => setInvoicePage('Expense', page)}
                 expanded={expandedInvoices.Expense === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Expense: expanded } })} />
             )}>{summary => (
               <>
@@ -1041,7 +1061,7 @@ export default function AccountingOverview({
         )}
         {canViewAccounts && (
           <Panel title="Мы должны" result={supplierResult} footer={
-            <DebtPagination label="Страницы поставщиков" page={supplierPage} displayedPage={supplierSummary?.supplierPage}
+            <OverviewPagination label="Страницы поставщиков" page={supplierPage} displayedPage={supplierSummary?.supplierPage}
               total={supplierSummary?.supplierGroupCount ?? 0}
               onPageChange={page => setView({ supplierPage: page })} />
           }>{summary => (
@@ -1062,7 +1082,7 @@ export default function AccountingOverview({
         )}
         {canViewAccounts && (
           <Panel title="Нам должны" result={receivables} footer={
-            <DebtPagination label="Страницы должников" page={debtorPage} displayedPage={debtorSummary?.debtorPage}
+            <OverviewPagination label="Страницы должников" page={debtorPage} displayedPage={debtorSummary?.debtorPage}
               total={debtorSummary?.debtorPage == null ? 0 : debtorSummary.counterpartyCount}
               onPageChange={page => setView({ debtorPage: page })} />
           }>{summary => (
