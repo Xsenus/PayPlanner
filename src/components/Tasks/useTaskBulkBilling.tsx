@@ -259,6 +259,19 @@ export function useTaskBulkBilling(params: Params) {
           return next;
         });
       }}
+      onNarrowRetry={(ids) => {
+        if (saving.current || !currentScope() || refreshRequired || !retryIds) return;
+        const selected = new Set(ids);
+        if (!selected.size || selected.size >= candidates.length || ids.some(id => !retryIds.has(id)
+          || settled.has(id) || excludedRetryIds.has(id))) return;
+        setExcludedRetryIds(previous => {
+          const next = new Set(previous);
+          for (const task of candidates) {
+            if (!selected.has(task.id)) next.add(task.id);
+          }
+          return next;
+        });
+      }}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
       onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
       onReplace={() => void replace()} onNarrowSelection={narrowSelection}

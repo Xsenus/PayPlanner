@@ -12,13 +12,14 @@ const PREVIEW_GROUPS = [
 ] as const;
 type PreviewGroup = typeof PREVIEW_GROUPS[number][0];
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, excludedRetryIds, onRetrySelection, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, excludedRetryIds, onRetrySelection, onNarrowRetry, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   internalOnly?: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
   busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; refreshedTaskIds: ReadonlySet<number> | null; readErrors: Record<number, string>; canReplace: boolean;
   excludedRetryIds: ReadonlySet<number>; onRetrySelection: (id: number, selected: boolean) => void;
+  onNarrowRetry: (ids: number[]) => void;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
   onNarrowSelection: (ids: number[]) => void;
@@ -63,9 +64,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     : activeResultFilter ? unresolved.filter(task => byId.get(task.id)?.reason === activeResultFilter)
     : isFiltered ? unresolved : tasks;
   const contractGroups = new Map<string, { label: string; count: number }>();
+  const isRefreshed = (id: number) =>
+    scopeCurrent && !refreshRequired && !readErrors[id] && refreshedTaskIds?.has(id) === true;
   const getContractGroup = (task: typeof tasks[number]) => {
     const reason = byId.get(task.id)?.reason;
-    if (reason === 'notAvailable' || reason === 'forbidden' || reason === 'versionConflict' || readErrors[task.id])
+    if (!isRefreshed(task.id)
+      && (reason === 'notAvailable' || reason === 'forbidden' || reason === 'versionConflict' || readErrors[task.id]))
       return { key: 'unconfirmed', label: 'Договор требует проверки' };
     if (task.billingContractId != null && task.billingContractId > 0)
       return { key: String(task.billingContractId), label: `Договор №${task.billingContractNumber?.trim() || task.billingContractId}` };
@@ -83,6 +87,9 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const activeContract = scopeCurrent && contractFilter?.snapshot === snapshot && contractGroups.has(contractFilter.key)
     ? contractFilter.key : '';
   const visibleTasks = activeContract ? tasksForReview.filter(task => getContractGroup(task).key === activeContract) : tasksForReview;
+  const visibleRetryIds = activeContract && activeContract !== 'unconfirmed'
+    ? visibleTasks.filter(task => isRefreshed(task.id) && !excludedRetryIds.has(task.id)).map(task => task.id)
+    : [];
   const protectedPreviewIds = new Set(previewGroups.protected.map(task => task.id));
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
   return <div className="fixed inset-0 z-[2300] flex items-center justify-center bg-slate-950/50 p-3">
@@ -171,6 +178,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
                   Оставить только показанные задачи ({visibleTasks.length})
                 </button>
               )}
+            {visibleRetryIds.length > 0 && visibleRetryIds.length < readyCount && (
+              <button type="button" disabled={busy} onClick={() => onNarrowRetry(visibleRetryIds)}
+                className="rounded border border-blue-200 px-2 py-1 text-sm font-medium text-blue-700 disabled:opacity-50">
+                Оставить для повтора только показанные задачи ({visibleRetryIds.length})
+              </button>
+            )}
           </div>
         ) : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
@@ -178,7 +191,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         <ul aria-label="Построчный итог смены учёта" className="max-h-64 space-y-2 overflow-y-auto text-sm">
           {visibleTasks.map((task) => {
             const item = byId.get(task.id);
-            const refreshed = scopeCurrent && !refreshRequired && !readErrors[task.id] && refreshedTaskIds?.has(task.id) === true;
+            const refreshed = isRefreshed(task.id);
             const preview = !item || refreshed ? billingPreview(task, target, includeCompleted, previewContractMode) : null;
             const invoiceId = task.billingInvoiceId;
             const hasInvoiceId = typeof invoiceId === 'number' && Number.isSafeInteger(invoiceId) && invoiceId > 0;
