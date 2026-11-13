@@ -4441,6 +4441,15 @@ export interface PayablesSupplierGroup {
   nearestDueDate?: string | null;
   paymentCount: number;
   caseCount: number;
+  outstandingPayments?: UpcomingPayable[];
+}
+
+export interface UpcomingPayable {
+  id: number;
+  supplierName: string;
+  accountNumber?: string | null;
+  dueDate: string;
+  outstandingAmount: number;
 }
 
 export interface PayablesDashboard {
@@ -4448,13 +4457,7 @@ export interface PayablesDashboard {
   overdueOutstanding: number;
   upcomingOutstanding: number;
   upcomingPaymentCount?: number;
-  upcomingPayments?: {
-    id: number;
-    supplierName: string;
-    accountNumber?: string | null;
-    dueDate: string;
-    outstandingAmount: number;
-  }[];
+  upcomingPayments?: UpcomingPayable[];
   supplierCount: number;
   paymentCount: number;
   dueBuckets: PayablesDueBucket[];

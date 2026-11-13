@@ -49,4 +49,6 @@ public class PayablesSupplierGroupDto
     public int PaymentCount { get; set; }
 
     public int CaseCount { get; set; }
+
+    public IReadOnlyList<UpcomingPayableDto> OutstandingPayments { get; set; } = [];
 }

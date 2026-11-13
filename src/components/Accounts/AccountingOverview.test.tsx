@@ -411,7 +411,8 @@ describe('AccountingOverview', () => {
     });
     vi.mocked(apiService.getInvoiceReceivables).mockResolvedValue({
       totalOutstanding: 5200, invoiceCount: 4, counterpartyCount: 3,
-      debtors: [{ name: 'Клиент по договору', outstanding: 1400, invoiceCount: 2 }],
+      debtors: [{ name: 'Клиент по договору', outstanding: 1400, invoiceCount: 2,
+        invoices: [{ id: 71, number: 'Д-71', date: '2026-11-01', outstandingAmount: 900 }] }],
     });
     render(<AccountingOverview {...props} canViewAccounts />);
     const panel = within((await screen.findByRole('heading', { name: 'Нам должны' })).closest('section')!);
@@ -419,9 +420,37 @@ describe('AccountingOverview', () => {
     expect(panel.getByText('Клиент по договору')).toBeTruthy();
     expect(panel.getByText(/^1 400 ₽$/)).toBeTruthy();
     expect(panel.getByText('Показано 1 из 3 позиций.')).toBeTruthy();
+    fireEvent.click(panel.getByText('Счета с остатком'));
+    fireEvent.click(panel.getByRole('button', { name: 'Счёт № Д-71' }));
+    expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(71, 'Income');
+    expect(panel.getByText('Показано 1 из 2.')).toBeTruthy();
     expect(apiService.getInvoiceReceivables).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
     fireEvent.click(panel.getByRole('button', { name: 'Перейти к доходным счетам' }));
     expect(props.onNavigate).toHaveBeenCalledWith('accountsIncome');
+  });
+
+  it('opens an outstanding supplier payment and drops the details when payment access is removed', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 3000, overdueOutstanding: 3000, upcomingOutstanding: 0,
+      supplierCount: 1, paymentCount: 1, dueBuckets: [],
+      suppliers: [{ supplierId: 12, supplierName: 'Поставщик', totalOutstanding: 3000,
+        overdueOutstanding: 3000, paymentCount: 1, caseCount: 0,
+        outstandingPayments: [{ id: 78, supplierName: 'Поставщик', accountNumber: 'Р-78',
+          dueDate: '2026-11-01', outstandingAmount: 3000 }] }],
+    });
+    const onOpenPayment = vi.fn();
+    const { rerender } = render(<AccountingOverview {...props} canViewAccounts onOpenPayment={onOpenPayment} />);
+    const panel = within((await screen.findByRole('heading', { name: 'Мы должны' })).closest('section')!);
+    fireEvent.click(await panel.findByText('Платежи поставщику'));
+    fireEvent.click(panel.getByRole('button', { name: 'Платёж по счёту № Р-78' }));
+    expect(onOpenPayment).toHaveBeenCalledExactlyOnceWith(78, 'Expense');
+    expect(apiService.getPayablesDashboard).toHaveBeenCalledWith({ includeOutstandingPayments: true }, { signal: expect.any(AbortSignal) });
+    rerender(<AccountingOverview {...props} canViewAccounts />);
+    expect(panel.queryByText('Платежи поставщику')).toBeNull();
+    expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith(undefined, { signal: expect.any(AbortSignal) });
+    await panel.findByText('Поставщик');
   });
 
   it('shows invoice and act workflow counts with labels used in the document cards', async () => {

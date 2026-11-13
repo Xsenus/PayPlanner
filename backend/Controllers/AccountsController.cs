@@ -555,6 +555,7 @@ public class AccountsController : ControllerBase
         [FromQuery] int? legalEntityId = null,
         [FromQuery] string? clientIds = null,
         [FromQuery] string? clientRole = null,
+        [FromQuery] bool includeOutstandingPayments = false,
         CancellationToken ct = default)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
@@ -671,6 +672,8 @@ public class AccountsController : ControllerBase
             .ToList();
 
         var upcomingRows = rows.Where(row => row.DueDate >= today && row.DueDate <= upcomingLimit).ToList();
+        static UpcomingPayableDto ToPayable(PayablesDashboardPaymentRow row)
+            => new(row.Id, row.SupplierName, row.AccountNumber, DateOnly.FromDateTime(row.DueDate), row.OutstandingAmount);
         var response = new PayablesDashboardDto
         {
             TotalOutstanding = rows.Sum(row => row.OutstandingAmount),
@@ -678,7 +681,7 @@ public class AccountsController : ControllerBase
             UpcomingOutstanding = upcomingRows.Sum(row => row.OutstandingAmount),
             UpcomingPaymentCount = upcomingRows.Count,
             UpcomingPayments = upcomingRows.OrderBy(row => row.DueDate).ThenBy(row => row.Id).Take(5)
-                .Select(row => new UpcomingPayableDto(row.Id, row.SupplierName, row.AccountNumber, DateOnly.FromDateTime(row.DueDate), row.OutstandingAmount))
+                .Select(ToPayable)
                 .ToList(),
             SupplierCount = rows.Select(row => row.SupplierId).Distinct().Count(),
             PaymentCount = rows.Count,
@@ -705,6 +708,27 @@ public class AccountsController : ControllerBase
                 .ToList(),
         };
 
+        if (includeOutstandingPayments
+            && await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct) is { } paymentVisibility)
+        {
+            var paymentsBySupplier = rows.ToLookup(row => (row.SupplierId, row.SupplierName));
+            var candidates = response.Suppliers.Take(5).Select(supplier => new
+            {
+                Supplier = supplier,
+                Rows = paymentsBySupplier[(supplier.SupplierId, supplier.SupplierName)]
+                    .OrderBy(row => row.DueDate).ThenBy(row => row.Id).Take(5).ToArray(),
+            }).ToArray();
+            var candidateIds = candidates.SelectMany(group => group.Rows).Select(row => row.Id).ToArray();
+            if (candidateIds.Length > 0)
+            {
+                var allowedIds = (await _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentVisibility)
+                    .Where(payment => candidateIds.Contains(payment.Id)).Select(payment => payment.Id).ToListAsync(ct)).ToHashSet();
+                foreach (var candidate in candidates)
+                    candidate.Supplier.OutstandingPayments = candidate.Rows.Where(row => allowedIds.Contains(row.Id)).Select(ToPayable).ToList();
+            }
+        }
+
+        if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
         return Ok(response);
     }
 

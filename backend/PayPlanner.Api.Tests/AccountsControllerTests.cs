@@ -865,6 +865,29 @@ public class AccountsControllerTests
         Assert.Equal(4_000m, supplierGroup.TotalOutstanding);
         Assert.Equal(4_000m, supplierGroup.OverdueOutstanding);
         Assert.Equal(1, supplierGroup.CaseCount);
+        Assert.Empty(supplierGroup.OutstandingPayments);
+
+        var detailedResult = await controller.GetPayablesDashboard(null, null, null, includeOutstandingPayments: true);
+        var detailed = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(detailedResult.Result).Value);
+        var supplierDebt = Assert.Single(detailed.Suppliers, group => group.SupplierId == supplier.Id);
+        var payment = Assert.Single(supplierDebt.OutstandingPayments);
+        Assert.Equal(overdue.Id, payment.Id);
+        Assert.Equal(4_000m, payment.OutstandingAmount);
+
+        var restricted = await CreateUserWithoutAccountsAccessAsync(db);
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = restricted.RoleId,
+            Section = RolePermissionCatalog.Accounts,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        await db.SaveChangesAsync();
+        SetControllerUser(controller, restricted);
+        var restrictedResult = await controller.GetPayablesDashboard(null, null, null, includeOutstandingPayments: true);
+        var restrictedDashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(restrictedResult.Result).Value);
+        Assert.Equal(dashboard.TotalOutstanding, restrictedDashboard.TotalOutstanding);
+        Assert.All(restrictedDashboard.Suppliers, group => Assert.Empty(group.OutstandingPayments));
     }
 
     [Fact]

@@ -72,6 +72,10 @@ public class InvoicesControllerCoverageTests
         var debt = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(300m, debt.TotalOutstanding);
         Assert.Equal(1, debt.InvoiceCount);
+        var invoice = Assert.Single(Assert.Single(debt.Debtors).Invoices);
+        Assert.Equal(visible, invoice.Id);
+        Assert.Equal("OWN-DEBT", invoice.Number);
+        Assert.Equal(300m, invoice.OutstandingAmount);
     }
 
     [Fact]

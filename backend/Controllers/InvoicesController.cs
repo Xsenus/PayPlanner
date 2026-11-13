@@ -559,16 +559,24 @@ public class InvoicesController : ControllerBase
             .GroupBy(row => (row.Invoice.LegalEntityId,
                 ClientId: row.Invoice.LegalEntityId.HasValue ? null : row.Invoice.ClientId,
                 Label: row.Invoice.LegalEntityId.HasValue || row.Invoice.ClientId.HasValue ? null : row.Name?.ToUpperInvariant()))
-            .Select(group => new InvoiceDebtorDto(
-                group.Min(row => row.Name) ?? "Контрагент не указан",
-                group.Sum(row => row.Invoice.OutstandingAmount),
-                group.Count()))
+            .Select(group => new
+            {
+                Summary = new InvoiceDebtorDto(group.Min(row => row.Name) ?? "Контрагент не указан",
+                    group.Sum(row => row.Invoice.OutstandingAmount), group.Count()),
+                Invoices = group.Select(row => row.Invoice),
+            })
             .ToList();
 
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
-        return Ok(new InvoiceReceivablesDto(debts.Sum(debtor => debtor.Outstanding), debts.Sum(debtor => debtor.InvoiceCount),
-            debts.Count, debts.OrderByDescending(debtor => debtor.Outstanding).ThenBy(debtor => debtor.Name, StringComparer.Ordinal)
-                .Take(5).ToList()));
+        return Ok(new InvoiceReceivablesDto(debts.Sum(debtor => debtor.Summary.Outstanding), debts.Sum(debtor => debtor.Summary.InvoiceCount),
+            debts.Count, debts.OrderByDescending(debtor => debtor.Summary.Outstanding)
+                .ThenBy(debtor => debtor.Summary.Name, StringComparer.Ordinal).Take(5)
+                .Select(debtor => debtor.Summary with
+                {
+                    Invoices = debtor.Invoices.OrderByDescending(invoice => invoice.OutstandingAmount).ThenBy(invoice => invoice.Id)
+                        .Take(5).Select(invoice => new ReceivableInvoiceDto(invoice.Id, invoice.Number,
+                            DateOnly.FromDateTime(invoice.Date), invoice.OutstandingAmount)).ToList(),
+                }).ToList()));
     }
 
     [HttpGet("{id:int}")]

@@ -93,7 +93,8 @@ const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
 const recentInvoiceLimit = 5;
 const loadRecentInvoices = ({ from, to, type }: Period & { type: Invoice['type'] }, signal: AbortSignal) =>
   apiService.getInvoices({ from, to, type, page: 1, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc' }, { signal });
-const loadPayables = (_period: Period, signal: AbortSignal) => apiService.getPayablesDashboard(undefined, { signal });
+const loadPayables = ({ includeOutstandingPayments }: { includeOutstandingPayments: boolean }, signal: AbortSignal) =>
+  apiService.getPayablesDashboard(includeOutstandingPayments ? { includeOutstandingPayments: true } : undefined, { signal });
 const loadReceivables = (_period: Period, signal: AbortSignal) => apiService.getInvoiceReceivables({ signal });
 const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSummary(period, { signal });
 const loadContracts = ({ from, to }: Period, signal: AbortSignal) =>
@@ -414,7 +415,35 @@ function RecentOperations({ rows, onOpenOperation, onOpenPayment }: {
   );
 }
 
-function SupplierDebts({ suppliers }: { suppliers: PayablesSupplierGroup[] }) {
+function DebtDocuments({ label, rows, total, onOpen }: {
+  label: string;
+  rows: Array<{ id: number; title: string; date: string; outstandingAmount: number }>;
+  total: number;
+  onOpen: (id: number) => void;
+}) {
+  if (!rows.length) return null;
+  return (
+    <details className="w-full">
+      <summary className="cursor-pointer text-sm font-medium text-indigo-700">{label}</summary>
+      <ul className="mt-1 divide-y divide-slate-100 pl-3">
+        {rows.map(row => (
+          <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-1.5">
+            <button type="button" className="text-left font-medium text-indigo-700 hover:underline" onClick={() => onOpen(row.id)}>
+              {row.title}
+            </button>
+            <span className="text-slate-600">{toRuDate(row.date)} · {money(row.outstandingAmount, 'RUB')}</span>
+          </li>
+        ))}
+      </ul>
+      {total > rows.length && <p className="mt-1 text-xs text-slate-600">Показано {rows.length} из {total}.</p>}
+    </details>
+  );
+}
+
+function SupplierDebts({ suppliers, onOpenPayment }: {
+  suppliers: PayablesSupplierGroup[];
+  onOpenPayment?: OverviewProps['onOpenPayment'];
+}) {
   if (!suppliers.length) return <p className="text-sm text-slate-600">Открытых долгов перед поставщиками нет.</p>;
 
   const rows = suppliers.slice(0, 5);
@@ -431,6 +460,12 @@ function SupplierDebts({ suppliers }: { suppliers: PayablesSupplierGroup[] }) {
               )}
             </div>
             <span className="whitespace-nowrap font-medium tabular-nums">{money(supplier.totalOutstanding, 'RUB')}</span>
+            {onOpenPayment && <DebtDocuments label="Платежи поставщику" total={supplier.paymentCount}
+              rows={(supplier.outstandingPayments ?? []).map(payment => ({
+                ...payment, date: payment.dueDate,
+                title: payment.accountNumber ? `Платёж по счёту № ${payment.accountNumber}` : `Платёж № ${payment.id}`,
+              }))}
+              onOpen={id => onOpenPayment(id, 'Expense')} />}
           </li>
         ))}
       </ul>
@@ -601,6 +636,9 @@ export default function AccountingOverview({
   );
   const movementPeriod = annualMovements ? annualMovementPeriod : period;
   const currentSnapshot = useMemo(() => ({ from: today, to: today, refreshCount }), [today, refreshCount]);
+  const includeOutstandingPayments = onOpenPayment !== undefined;
+  const payablesSnapshot = useMemo(() => ({ ...currentSnapshot, includeOutstandingPayments }),
+    [currentSnapshot, includeOutstandingPayments]);
   const validPeriod = Boolean(from && to && from <= to);
   const moneyResult = useOverviewData(canViewMoney && validPeriod, period, loadMoney);
   const movements = useOverviewData(canViewMoney && validPeriod, movementPeriod, loadMovements);
@@ -608,7 +646,7 @@ export default function AccountingOverview({
   const accountBalances = useOverviewData(canViewMoney && validPeriod, period, loadAccountBalances);
   const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
-  const payables = useOverviewData(canViewAccounts, currentSnapshot, loadPayables);
+  const payables = useOverviewData(canViewAccounts, payablesSnapshot, loadPayables);
   const receivables = useOverviewData(canViewAccounts, currentSnapshot, loadReceivables);
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
@@ -789,7 +827,7 @@ export default function AccountingOverview({
                 ['Всего к оплате', money(summary.totalOutstanding, 'RUB')],
                 ['Просрочено', money(summary.overdueOutstanding, 'RUB')],
               ]} />
-              <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} /></div>
+              <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} onOpenPayment={onOpenPayment} /></div>
               {open('accountsExpense', 'Перейти к расходным счетам')}
             </>
           )}</Panel>
@@ -808,6 +846,9 @@ export default function AccountingOverview({
                     <li key={index} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                       <span className="min-w-0 break-words font-medium text-slate-900">{debtor.name}</span>
                       <span className="whitespace-nowrap font-medium tabular-nums">{money(debtor.outstanding, 'RUB')}</span>
+                      <DebtDocuments label="Счета с остатком" total={debtor.invoiceCount}
+                        rows={(debtor.invoices ?? []).map(invoice => ({ ...invoice, title: `Счёт № ${invoice.number || invoice.id}` }))}
+                        onOpen={id => onOpenInvoice(id, 'Income')} />
                     </li>
                   ))}
                 </ul>

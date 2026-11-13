@@ -4735,7 +4735,12 @@ export class ApiService {
       totalOutstanding: number;
       invoiceCount: number;
       counterpartyCount: number;
-      debtors: Array<{ name: string; outstanding: number; invoiceCount: number }>;
+      debtors: Array<{
+        name: string;
+        outstanding: number;
+        invoiceCount: number;
+        invoices?: Array<{ id: number; number: string; date: string; outstandingAmount: number }>;
+      }>;
     }>('/invoices/receivables', { signal: options?.signal, cache: 'no-store' });
   }
 
@@ -4919,6 +4924,7 @@ export class ApiService {
     legalEntityId?: number;
     clientIds?: string;
     clientRole?: ClientRole;
+    includeOutstandingPayments?: boolean;
   }, options?: { signal?: AbortSignal }) {
     const q = buildQuery(params ?? {});
     return this.request<PayablesDashboard>(`/accounts/payables-dashboard${q}`, { signal: options?.signal });
