@@ -6740,6 +6740,36 @@ export function TaskJournal({
           </div>
         ) : null}
 
+        {calendarLayout && canViewTaskCalendar && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
+            <span>Показывать календари</span>
+            <SystemSelect
+              value={requestedCalendarDepartment ? 'department:' + requestedCalendarDepartment : assigneeFilter}
+              onChange={(event) => {
+                const value = event.target.value;
+                const department = value.startsWith('department:') ? value.slice('department:'.length) : null;
+                setCalendarDepartment(department ? { scope: calendarDepartmentScope, value: department } : null);
+                setAssigneeFilter(department ? 'all' : value);
+              }}
+              className="h-10 min-w-48 rounded-lg border border-slate-200 bg-white px-3 text-sm"
+              aria-label="Календарь сотрудника или отдела"
+            >
+              <option value="all">Все доступные календари</option>
+              {calendarDepartmentUnresolved && requestedCalendarDepartment && !calendarDepartments.has(requestedCalendarDepartment) && (
+                <option value={'department:' + requestedCalendarDepartment} disabled>Выбранный отдел</option>
+              )}
+              {calendarEmployeeUnresolved && !calendarAssignees.some(assignee => assignee.id === requestedCalendarEmployeeId) && (
+                <option value={assigneeFilter} disabled>Выбранный сотрудник</option>
+              )}
+              {canViewEmployeeTaskCalendars && Array.from(calendarDepartments, ([key, group]) => (
+                <option key={key} value={'department:' + key}>{group.label} (отдел)</option>
+              ))}
+              {calendarAssignees.map(assignee => (
+                <option key={assignee.id} value={String(assignee.id)}>{assignee.name}</option>
+              ))}
+            </SystemSelect>
+          </div>
+        )}
         {calendarLayout && !canViewTaskCalendar ? (
           <p role="status" className="mb-3 text-sm text-slate-700">Календарь недоступен для вашей роли.</p>
         ) : calendarLayout && canViewEmployeeTaskCalendars && assigneeSnapshot.error ? (
@@ -7090,31 +7120,20 @@ export function TaskJournal({
               </SystemSelect>
               {canViewCases && filterCasesError ? <div role="alert" className="mt-1 text-xs text-rose-700">{extractDisplayErrorMessage(filterCasesError, 'Не удалось загрузить дела.')} <button type="button" onClick={() => void refreshFilterCases()} className="underline">Повторить загрузку дел фильтра</button></div> : null}
             </div>
-            <SystemSelect
-              value={requestedCalendarDepartment ? 'department:' + requestedCalendarDepartment : assigneeFilter}
+            {!calendarLayout && <SystemSelect
+              value={assigneeFilter}
               onChange={(event) => {
-                const value = event.target.value;
-                const department = calendarLayout && value.startsWith('department:') ? value.slice('department:'.length) : null;
-                setCalendarDepartment(department ? { scope: calendarDepartmentScope, value: department } : null);
-                setAssigneeFilter(department ? 'all' : value);
+                setCalendarDepartment(null);
+                setAssigneeFilter(event.target.value);
               }}
               className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-              aria-label={calendarLayout ? 'Календарь сотрудника или отдела' : 'Исполнитель'}
+              aria-label="Исполнитель"
             >
-              <option value="all">{calendarLayout ? 'Все доступные календари' : 'Все исполнители'}</option>
-              {calendarDepartmentUnresolved && requestedCalendarDepartment && !calendarDepartments.has(requestedCalendarDepartment) && (
-                <option value={'department:' + requestedCalendarDepartment} disabled>Выбранный отдел</option>
-              )}
-              {calendarEmployeeUnresolved && !calendarAssignees.some(assignee => assignee.id === requestedCalendarEmployeeId) && (
-                <option value={assigneeFilter} disabled>Выбранный сотрудник</option>
-              )}
-              {calendarLayout && canViewEmployeeTaskCalendars && Array.from(calendarDepartments, ([key, group]) => (
-                <option key={key} value={'department:' + key}>{group.label} (отдел)</option>
-              ))}
-              {(calendarLayout ? calendarAssignees : assigneeOptions).map((assignee) => (
+              <option value="all">Все исполнители</option>
+              {assigneeOptions.map((assignee) => (
                 <option key={assignee.id} value={String(assignee.id)}>{assignee.name}</option>
               ))}
-            </SystemSelect>
+            </SystemSelect>}
 
             <SystemSelect
               value={typeFilter}

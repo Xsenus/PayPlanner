@@ -467,6 +467,7 @@ describe('TaskJournal', () => {
 
   it('lets an administrator select a department or an individual calendar', async () => {
     permissionsState.calendarViewScope = 'own';
+    window.localStorage.setItem('pp.task_journal.filters_panel.v1.user:7', 'collapsed');
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
       { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
@@ -477,6 +478,9 @@ describe('TaskJournal', () => {
       assigneeName: assignee.name, dueAt: todayAt(11), participants: [],
     })), { initialView: 'calendar', assignees, waitForTitle: null });
     const filter = await screen.findByLabelText('Календарь сотрудника или отдела');
+    const filtersToggle = screen.getByTestId('task-filters-toggle');
+    expect(filtersToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.getElementById(filtersToggle.getAttribute('aria-controls')!)?.contains(filter)).toBe(false);
     await screen.findByTestId('task-calendar-task-109');
     fireEvent.change(filter, { target: { value: 'department:1' } });
     expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
