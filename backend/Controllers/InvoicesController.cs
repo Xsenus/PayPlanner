@@ -1675,12 +1675,6 @@ public class InvoicesController : ControllerBase
         }
 
         var invoiceDate = PaymentDomainService.NormalizeLocalDate(request.Date);
-        number = await ResolveInvoiceNumberForSaveAsync(number, invoiceDate, null, request.AllowDuplicateNumberOnImport, ct);
-        if (string.IsNullOrEmpty(number))
-        {
-            var duplicateNumberError = await EnsureInvoiceNumberIsUniqueAsync(Normalize(request.Number) ?? string.Empty, invoiceDate, null, ct);
-            return duplicateNumberError ?? BadRequest("Invoice number is required.");
-        }
 
         if (request.ServiceId.HasValue)
         {
@@ -1713,6 +1707,11 @@ public class InvoicesController : ControllerBase
             .Distinct()
             .ToList();
         await using var createTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await LockInvoiceJournalNumberYearAsync(invoiceDate.Year, ct);
+        var (resolvedNumber, numberError) = await ResolveInvoiceNumberForSaveAsync(number, invoiceDate, null, request.AllowDuplicateNumberOnImport, ct);
+        if (numberError is not null) return numberError;
+        number = resolvedNumber;
+
         if (_db.Database.IsNpgsql() && billingTaskIds.Count > 0)
         {
             // Both task edits and other billing operations must finish before eligibility is read.
@@ -1931,12 +1930,6 @@ public class InvoicesController : ControllerBase
         }
 
         var invoiceDate = PaymentDomainService.NormalizeLocalDate(request.Date);
-        number = await ResolveInvoiceNumberForSaveAsync(number, invoiceDate, id, request.AllowDuplicateNumberOnImport, ct);
-        if (string.IsNullOrEmpty(number))
-        {
-            var duplicateNumberError = await EnsureInvoiceNumberIsUniqueAsync(Normalize(request.Number) ?? string.Empty, invoiceDate, id, ct);
-            return duplicateNumberError ?? BadRequest("Invoice number is required.");
-        }
 
         if (request.ServiceId.HasValue)
         {
@@ -1972,6 +1965,10 @@ public class InvoicesController : ControllerBase
         }
 
         await using var updateTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await LockInvoiceJournalNumberYearAsync(invoiceDate.Year, ct);
+        var (resolvedNumber, numberError) = await ResolveInvoiceNumberForSaveAsync(number, invoiceDate, id, request.AllowDuplicateNumberOnImport, ct);
+        if (numberError is not null) return numberError;
+        number = resolvedNumber;
 
         if (existingInvoiceEntityId.HasValue && existingInvoiceEntityId.Value > 0)
         {
@@ -6770,16 +6767,28 @@ public class InvoicesController : ControllerBase
         return Math.Max(startNumber, max + 1);
     }
 
-    private async Task<string?> ResolveInvoiceNumberForSaveAsync(string number, DateTime accountDate, int? excludeId, bool allowDuplicateOnImport, CancellationToken ct)
+    private async Task LockInvoiceJournalNumberYearAsync(int year, CancellationToken ct)
+    {
+        // PostgreSQL serializes journal writes targeting the same year until commit.
+        // SQLite already takes the write lock when this transaction begins.
+        if (_db.Database.IsNpgsql())
+            await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831036, {year})", ct);
+    }
+
+    private async Task<(string Number, ActionResult? Error)> ResolveInvoiceNumberForSaveAsync(
+        string number, DateTime accountDate, int? excludeId, bool allowDuplicateOnImport, CancellationToken ct)
     {
         if (allowDuplicateOnImport)
         {
             var reservedNumbers = await LoadReservedInvoiceNumberLookupAsync(accountDate, excludeId, ct);
-            return ResolveAvailableImportInvoiceNumber(number, reservedNumbers);
+            var available = ResolveAvailableImportInvoiceNumber(number, reservedNumbers);
+            if (available is not null) return (available, null);
+            return (number, await EnsureInvoiceNumberIsUniqueAsync(number, accountDate, excludeId, ct)
+                ?? BadRequest("Не удалось подобрать свободный номер для импортируемого счёта."));
         }
 
         var duplicateError = await EnsureInvoiceNumberIsUniqueAsync(number, accountDate, excludeId, ct);
-        return duplicateError is null ? number : null;
+        return (number, duplicateError);
     }
 
     private static string? ResolveAvailableImportInvoiceNumber(string number, IReadOnlySet<string> reservedNumbers)

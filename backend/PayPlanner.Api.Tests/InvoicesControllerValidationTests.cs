@@ -1,8 +1,10 @@
+using System.Data.Common;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -112,6 +114,52 @@ public class InvoicesControllerValidationTests
         var badRequest = Assert.IsType<BadRequestObjectResult>(action.Result);
         var message = Assert.IsType<string>(badRequest.Value);
         Assert.Equal("Номер счета '25' уже занят в 2026 году.", message);
+    }
+
+    [Fact]
+    public async Task Create_PostgreSqlConcurrentRequestsCanUseAnAnnualNumberOnlyOnce()
+    {
+        await using var template = new PostgreSqlModelTemplate();
+        await template.InitializeAsync();
+        await using var database = await template.CreateDatabaseAsync();
+        await using var seed = new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(database.ConnectionString).Options);
+        var clientId = await CreateClientAsync(seed, "Тестовый клиент");
+        await CreateActiveInvoiceAsync(seed, "1", new DateTime(2026, 12, 31), clientId);
+
+        var gate = new InvoiceYearLockGate();
+        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(database.ConnectionString).AddInterceptors(gate).Options;
+        await using var first = new PostgreSqlPaymentContext(options);
+        await using var second = new PostgreSqlPaymentContext(options);
+        var january = new DateTime(2027, 1, 1);
+        var results = await Task.WhenAll(
+            CreateController(first, isAdmin: true, userId: null).Create(CreateRequest("1", clientId, january), default),
+            CreateController(second, isAdmin: true, userId: null).Create(CreateRequest("1", clientId, january.AddDays(1)), default));
+
+        Assert.Single(results, result => result.Result is CreatedResult);
+        var rejected = Assert.Single(results.Select(result => result.Result).OfType<BadRequestObjectResult>());
+        Assert.Equal("Номер счета '1' уже занят в 2027 году.", rejected.Value);
+        var numbers = await seed.Invoices.AsNoTracking().Where(invoice => invoice.Number == "1")
+            .OrderBy(invoice => invoice.Date).Select(invoice => invoice.Date.Year).ToListAsync();
+        Assert.Equal(new[] { 2026, 2027 }, numbers);
+    }
+
+    private sealed class InvoiceYearLockGate : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int arrivals;
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("pg_advisory_xact_lock(831036,", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref arrivals) == 2) ready.SetResult();
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+            return result;
+        }
     }
 
     [Fact]
