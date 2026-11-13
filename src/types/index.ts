@@ -320,7 +320,24 @@ export interface SalesRequestPage {
 export interface SalesRequestDetail {
   request: SalesRequestItem;
   tasks: Array<{ id: number; title: string; status: string; assigneeUserId?: number | null; assigneeName: string; dueAt: string }>;
-  events: Array<{ id: number; kind: string; fromStatusId?: number | null; toStatusId?: number | null; userId?: number | null; comment?: string | null; createdAt: string }>;
+  events: SalesRequestEvent[];
+}
+
+export interface SalesRequestEvent {
+  id: number;
+  kind: string;
+  fromStatusId?: number | null;
+  toStatusId?: number | null;
+  userId?: number | null;
+  comment?: string | null;
+  createdAt: string;
+}
+
+export interface SalesRequestJournalPage {
+  total: number;
+  page: number;
+  pageSize: number;
+  items: Array<SalesRequestEvent & { salesRequestId: number }>;
 }
 
 export interface SalesRequestClientOption {

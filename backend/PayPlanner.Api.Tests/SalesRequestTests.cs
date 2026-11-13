@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -1129,6 +1130,38 @@ public class SalesRequestTests
                 },
             },
         };
+
+    [Fact]
+    public async Task Journal_FiltersVisibleEventsBeforePagingAndOrdersEqualTimestampsById()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        var permission = db.RolePermissions.Single(item => item.RoleId == f.Manager.RoleId);
+        var mine = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        var foreign = (await f.Service.CreateAsync(NewRequest(f.Client), f.Admin.Id, default)).Value!;
+        var day = new DateTime(2026, 10, 10);
+        const string kind = SalesRequestEventKinds.FieldsChanged;
+        var first = new SalesRequestEvent { SalesRequestId = mine.Id, Kind = kind, CreatedAt = day };
+        db.SalesRequestEvents.Add(first);
+        await db.SaveChangesAsync();
+        db.SalesRequestEvents.AddRange(
+            new SalesRequestEvent { SalesRequestId = mine.Id, Kind = kind, CreatedAt = day },
+            new SalesRequestEvent { SalesRequestId = foreign.Id, Kind = kind, CreatedAt = day },
+            new SalesRequestEvent { SalesRequestId = mine.Id, Kind = kind, CreatedAt = day.AddDays(1) });
+        await db.SaveChangesAsync();
+
+        var denied = await ControllerFor(db, f.Manager).Journal(kind, day, day, page: 2, pageSize: 1);
+        Assert.IsType<ForbidResult>(denied.Result);
+
+        permission.CanViewAnalytics = true;
+        await db.SaveChangesAsync();
+        var response = await ControllerFor(db, f.Manager).Journal(kind, day, day, page: 2, pageSize: 1);
+        var result = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal(2, result.GetProperty("total").GetInt32());
+        var item = Assert.Single(result.GetProperty("items").EnumerateArray());
+        Assert.Equal(mine.Id, item.GetProperty("SalesRequestId").GetInt32());
+        Assert.Equal(first.Id, item.GetProperty("Id").GetInt32());
+    }
 
     [Fact]
     public async Task Controller_DeniesRolesWithoutSection_AndHidesForeignRequestsInOwnScope()

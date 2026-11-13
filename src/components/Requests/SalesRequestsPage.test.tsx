@@ -38,6 +38,7 @@ vi.mock('../../services/api', () => ({
     createSalesRequestTask: vi.fn(),
     createTaskJournalItem: vi.fn(),
     getSalesRequestReport: vi.fn(),
+    getSalesRequestJournal: vi.fn(),
     replaceSalesRequestRules: vi.fn(),
     saveSalesRequestStatus: vi.fn(),
   },
@@ -86,6 +87,7 @@ describe('SalesRequestsPage', () => {
     expect(await screen.findByText('Иванов Иван')).toBeTruthy();
     expect((await screen.findAllByText('Аня')).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Отчёт' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Журнал' })).toBeNull();
   });
 
   it('uses the configured stage order and opens the same request detail from the board', async () => {
@@ -407,6 +409,56 @@ describe('SalesRequestsPage', () => {
     expect(apiService.getSalesRequestReport).toHaveBeenCalledWith(
       formatLocalYMD(new Date(today.getFullYear(), today.getMonth(), 1)), formatLocalYMD(today), expect.any(AbortSignal));
     expect(await screen.findByText('За выбранный период заявок нет.')).toBeTruthy();
+  });
+
+  it('filters and pages the shared journal on the server and opens the request from an event', async () => {
+    const getJournal = vi.mocked(apiService.getSalesRequestJournal);
+    getJournal.mockImplementation(async query => ({
+      total: 51, page: query.page, pageSize: query.pageSize,
+      items: [{ id: query.page, salesRequestId: 7, kind: 'StatusChanged', fromStatusId: 1, toStatusId: 2,
+        userId: 1, createdAt: '2025-10-10T19:00:00Z', comment: query.page === 2 ? 'На второй странице' : 'Оплата подтверждена' }],
+    }));
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics currentUserId={1} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Журнал' }));
+    const journal = within(screen.getByRole('region', { name: 'Журнал заявок' }));
+    await journal.findByText('Оплата подтверждена');
+    expect(journal.getByText(/11\.10\.2025.*02:00/)).toBeTruthy();
+    expect(journal.getByText('Новая → Оплачено')).toBeTruthy();
+    expect(await journal.findByText('Аня')).toBeTruthy();
+    await userEvent.click(journal.getByRole('button', { name: 'Следующая страница' }));
+    await journal.findByText('На второй странице');
+    expect(getJournal).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, pageSize: 50 }), expect.any(AbortSignal));
+
+    await userEvent.selectOptions(journal.getByLabelText('Событие'), 'StatusChanged');
+    fireEvent.change(journal.getByLabelText('С даты (UTC)'), { target: { value: '2025-10-01' } });
+    fireEvent.change(journal.getByLabelText('По дату (UTC)'), { target: { value: '2025-10-31' } });
+    await userEvent.click(journal.getByRole('button', { name: 'Применить фильтры журнала' }));
+    expect(getJournal).toHaveBeenLastCalledWith({
+      kind: 'StatusChanged', from: '2025-10-01', to: '2025-10-31', page: 1, pageSize: 50,
+    }, expect.any(AbortSignal));
+    await userEvent.click(await journal.findByRole('button', { name: 'Заявка №7' }));
+    expect(apiService.getSalesRequest).toHaveBeenCalledWith(7);
+  });
+
+  it('retries the applied journal query and aborts it when analytics permission is removed', async () => {
+    const getJournal = vi.mocked(apiService.getSalesRequestJournal);
+    getJournal.mockRejectedValue(new Error('Временный сбой'));
+    const props = { allowCreate: false, allowEdit: false, allowAnalytics: true, currentUserId: 1 };
+    const view = render(<SalesRequestsPage {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Журнал' }));
+    const journal = within(screen.getByRole('region', { name: 'Журнал заявок' }));
+    expect(await journal.findByRole('alert')).toBeTruthy();
+    const requests: AbortSignal[] = [];
+    getJournal.mockImplementation((_query, signal) => {
+      requests.push(signal);
+      return new Promise(() => {});
+    });
+    await userEvent.click(journal.getByRole('button', { name: 'Повторить загрузку журнала' }));
+    expect(getJournal).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 }), expect.any(AbortSignal));
+    expect(requests.some(signal => !signal.aborted)).toBe(true);
+    view.rerender(<SalesRequestsPage {...props} allowAnalytics={false} />);
+    expect(requests.every(signal => signal.aborted)).toBe(true);
+    expect(screen.queryByRole('region', { name: 'Журнал заявок' })).toBeNull();
   });
 
   it('loads a chosen period with source conversion and losses by stage, and rejects reversed dates', async () => {

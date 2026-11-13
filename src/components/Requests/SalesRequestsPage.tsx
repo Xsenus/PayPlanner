@@ -16,6 +16,7 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatDateTimeInTimeZone, parseInstant } from '../../utils/timeZoneDate';
 import { SalesRequestFunnelSettings } from './SalesRequestFunnelSettings';
 import { SalesRequestInvoice } from './SalesRequestInvoice';
+import { SalesRequestJournal } from './SalesRequestJournal';
 import { SalesRequestReportPanel } from './SalesRequestReportPanel';
 import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
 
@@ -188,7 +189,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const [taskForm, setTaskForm] = useState({ assigneeUserId: '', title: '' });
-  const [reportOpen, setReportOpen] = useState(false);
+  const [analyticsPanel, setAnalyticsPanel] = useState<'report' | 'journal' | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<'list' | 'board'>('list');
   const [revision, setRevision] = useState(0);
@@ -547,16 +548,21 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
               Настройка воронки
             </button>
           ) : null}
-          {allowAnalytics ? (
+          {allowAnalytics && <>
             <button
               type="button"
-              aria-expanded={reportOpen}
+              aria-expanded={analyticsPanel === 'report'}
               className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm hover:bg-slate-50"
-              onClick={() => setReportOpen(value => !value)}
+              onClick={() => setAnalyticsPanel(value => value === 'report' ? null : 'report')}
             >
               Отчёт
             </button>
-          ) : null}
+            <button type="button" aria-expanded={analyticsPanel === 'journal'}
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm hover:bg-slate-50"
+              onClick={() => setAnalyticsPanel(value => value === 'journal' ? null : 'journal')}>
+              Журнал
+            </button>
+          </>}
           {allowCreate ? (
             <button type="button" className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700" onClick={() => setCreating(true)}>
               Новая заявка
@@ -574,7 +580,10 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
               .sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id);
           });
         }} /> : null}
-      {reportOpen && allowAnalytics && <SalesRequestReportPanel key={currentUserId ?? 'anonymous'} sourceLabels={SOURCE_LABELS} />}
+      {analyticsPanel === 'report' && allowAnalytics && <SalesRequestReportPanel key={currentUserId ?? 'anonymous'} sourceLabels={SOURCE_LABELS} />}
+      {analyticsPanel === 'journal' && allowAnalytics && <SalesRequestJournal key={currentUserId ?? 'anonymous'}
+        labels={EVENT_LABELS} timeZone={timeZone} statusName={id => statusById.get(id)?.title ?? `№${id}`}
+        userName={userName} onOpenRequest={id => void openDetail(id)} />}
 
       <div className="flex flex-wrap items-end gap-2 text-sm">
         <select aria-label="Статус" value={filters.statusId} onChange={(event) => setFilters((prev) => ({ ...prev, statusId: event.target.value, page: 1 }))} className="rounded-lg border border-slate-300 px-2 py-1">

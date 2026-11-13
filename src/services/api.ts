@@ -6819,6 +6819,10 @@ export class ApiService {
     return this.request<SalesRequestReport>(`/requests/report${buildQuery({ from, to })}`, { signal, cache: 'no-store' });
   }
 
+  async getSalesRequestJournal(params: { kind?: string; from?: string; to?: string; page: number; pageSize: number }, signal: AbortSignal) {
+    return this.request<SalesRequestJournalPage>(`/requests/journal${buildQuery(params)}`, { signal, cache: 'no-store' });
+  }
+
   async getOwnCompanyOptions(options?: { signal?: AbortSignal }) {
     return this.request<OwnCompanyOption[]>('/own-companies/options', options);
   }
@@ -10221,6 +10225,7 @@ import type {
   SalesRequestClientOption,
   SalesRequestCreateInput,
   SalesRequestDetail,
+  SalesRequestJournalPage,
   SalesRequestItem,
   SalesRequestPage,
   SalesRequestReport,
