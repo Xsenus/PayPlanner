@@ -1,6 +1,6 @@
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import {
   BarChart3,
   Banknote,
@@ -550,6 +550,8 @@ export function RolePermissionsModal({
   const [resetting, setResetting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeGroup, setActiveGroup] = useState<GroupKey>('core');
+  const sectionHeadingPrefix = useId();
+  const [sectionToFocus, setSectionToFocus] = useState<MenuSectionKey | null>(null);
   const [calendarUsers, setCalendarUsers] = useState<RoleCalendarVisibleUserOptionDto[]>([]);
   const [calendarUsersLoading, setCalendarUsersLoading] = useState(false);
   const [calendarUserSearch, setCalendarUserSearch] = useState('');
@@ -570,6 +572,7 @@ export function RolePermissionsModal({
     setPermissionsState(getRolePermissions(role.id));
     setErrorMessage(null);
     setActiveGroup('core');
+    setSectionToFocus(null);
     setCalendarUserSearch('');
   }, [role.id]);
 
@@ -615,6 +618,11 @@ export function RolePermissionsModal({
     () => GROUPS.find((group) => group.key === activeGroup) ?? GROUPS[0],
     [activeGroup],
   );
+  useEffect(() => {
+    if (!sectionToFocus || !activeGroupConfig.sections.includes(sectionToFocus)) return;
+    document.getElementById(`${sectionHeadingPrefix}-${sectionToFocus}`)?.focus();
+    setSectionToFocus(null);
+  }, [activeGroupConfig, sectionHeadingPrefix, sectionToFocus]);
 
   const openedSectionsCount = useMemo(
     () =>
@@ -1063,6 +1071,21 @@ export function RolePermissionsModal({
               </div>
 
               <div className="mt-8">
+                <details className="mb-4 rounded-lg border border-slate-200 p-3">
+                  <summary className="cursor-pointer font-semibold text-slate-900">Какие разделы открыты для роли ({openedSectionsCount})</summary>
+                  {openedSectionsCount === 0 ? <p className="mt-2 text-sm text-slate-600">Просмотр разделов в этой форме отключён.</p> : (
+                    <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-2 text-sm">
+                      {GROUPS.flatMap(group => group.sections.filter(key => permissions[key].canView).map(key => (
+                        <li key={key}>
+                          <button type="button" className="text-blue-700 underline" onClick={() => {
+                            setActiveGroup(group.key);
+                            setSectionToFocus(key);
+                          }}>{SECTION_CONFIG[key].title}</button>
+                        </li>
+                      )))}
+                    </ul>
+                  )}
+                </details>
                 <div className="mb-4 rounded-lg border border-slate-200 p-3">
                   <h3 className="font-semibold text-slate-900">Закрыть группу меню</h3>
                   <p className="mt-1 text-sm text-slate-600">Действие снимает права перечисленных разделов для всей роли, в том числе за пределами группы. Сохраните изменения внизу окна.</p>
@@ -1128,7 +1151,7 @@ export function RolePermissionsModal({
 
                           <div>
                             <div className="flex flex-wrap items-center gap-3">
-                              <h4 className="text-2xl font-semibold text-slate-900">
+                              <h4 id={`${sectionHeadingPrefix}-${sectionKey}`} tabIndex={-1} className="text-2xl font-semibold text-slate-900">
                                 {sectionConfig.title}
                               </h4>
                               <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-500">

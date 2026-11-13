@@ -36,8 +36,17 @@ it('revokes the real permissions of a navigation group without changing other se
   const client = screen.getByRole('heading', { name: 'Клиенты' }).closest('section')!;
   await user.click(within(contract).getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ }));
   await user.click(within(client).getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ }));
+  const reviewToggle = screen.getByText(/^Какие разделы открыты для роли/);
+  await user.click(reviewToggle);
+  const review = within(reviewToggle.parentElement!);
+  expect(review.getByRole('button', { name: 'Договоры' })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: /Основные разделы/ }));
+  await user.click(review.getByRole('button', { name: 'Договоры' }));
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Договоры' }));
   const groupButton = await screen.findByRole('button', { name: 'Закрыть «Бухгалтерия»' });
   await user.click(groupButton);
+  expect(review.queryByRole('button', { name: 'Договоры' })).toBeNull();
+  expect(review.getByRole('button', { name: 'Клиенты' })).toBeTruthy();
   expect(within(groupButton.parentElement!).getByRole('status').textContent).toContain('Права разделов сняты в форме');
   expect((screen.getByRole('button', { name: 'Закрыть «Рабочая»' }) as HTMLButtonElement).disabled).toBe(true);
   await user.click(screen.getByRole('button', { name: /Сохранить/ }));
