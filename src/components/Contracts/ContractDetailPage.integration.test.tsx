@@ -985,12 +985,7 @@ describe('ContractDetailPage integration', () => {
   it('checks unpaid invoices before terminating a contract', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-06-04T12:00:00.000Z'));
-    dialogPromptMock
-      .mockResolvedValueOnce('2026-05-22')
-      .mockReturnValueOnce('Расторжение по соглашению')
-      .mockReturnValueOnce('Соглашение сторон')
-      .mockReturnValueOnce('Оплатить остаток до конца месяца');
-    dialogConfirmMock.mockResolvedValueOnce(true);
+    rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
       hasUnpaidInvoices: true,
       unpaidInvoiceCount: 2,
@@ -1012,14 +1007,20 @@ describe('ContractDetailPage integration', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    expect(await dialog.findByText(/Счетов с неоплаченным остатком: 2/)).toBeTruthy();
+    const date = dialog.getByLabelText('Дата расторжения') as HTMLInputElement;
+    expect(date.value).toBe('2026-06-04');
+    fireEvent.change(date, { target: { value: '2026-05-22' } });
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'Расторжение по соглашению' } });
+    fireEvent.change(dialog.getByLabelText(/^Причина расторжения/), { target: { value: 'Соглашение сторон' } });
+    fireEvent.submit(dialog.getByRole('button', { name: 'Оформить расторжение' }).closest('form')!);
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+    fireEvent.change(dialog.getByLabelText('Финансовые условия'), { target: { value: 'Оплатить остаток до конца месяца' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
 
     await waitFor(() => {
-      expect(apiService.getContractTerminationCheck).toHaveBeenCalledWith(77);
-      expect(dialogConfirmMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          description: expect.stringContaining('неоплаченные счета'),
-        }),
-      );
+      expect(apiService.getContractTerminationCheck).toHaveBeenCalledWith(77, expect.any(AbortSignal));
       expect(apiService.terminateContract).toHaveBeenCalledWith(
         77,
         '2026-05-22',
@@ -1028,14 +1029,48 @@ describe('ContractDetailPage integration', () => {
         'Оплатить остаток до конца месяца',
       );
     });
-    expect(dialogPromptMock).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        defaultValue: '2026-06-04',
-        inputType: 'date',
-      }),
-    );
+    expect(dialogPromptMock).not.toHaveBeenCalled();
+    expect(dialogConfirmMock).not.toHaveBeenCalled();
 
     vi.useRealTimers();
+  });
+
+  it('aborts the invoice check when the termination dialog closes', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockReturnValueOnce(new Promise(() => {}));
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+
+    const trigger = await screen.findByRole('button', { name: 'Расторгнуть' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: /Расторжение договора/ });
+    expect(within(dialog).getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    const signal = vi.mocked(apiService.getContractTerminationCheck).mock.calls[0][1];
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog', { name: /Расторжение договора/ })).toBeNull();
+    expect(signal?.aborted).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
+  it('keeps the draft and checks balances again when termination is rejected', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce({
+      hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
+    }).mockResolvedValueOnce({ hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 2500 });
+    vi.mocked(apiService.terminateContract).mockRejectedValueOnce(new Error('По договору появился неоплаченный счёт.'));
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    await dialog.findByText('По договору нет счетов с неоплаченным остатком.');
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
+
+    expect(await dialog.findByText(/Счетов с неоплаченным остатком: 1/)).toBeTruthy();
+    expect(dialog.getByRole('alert').textContent).toContain('По договору появился неоплаченный счёт.');
+    expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'По соглашению сторон');
+    expect(dialog.getByLabelText('Финансовые условия')).toHaveProperty('required', true);
+    expect(apiService.terminateContract).toHaveBeenCalledTimes(1);
   });
 });

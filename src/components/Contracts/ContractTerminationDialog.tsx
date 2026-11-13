@@ -1,0 +1,126 @@
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
+import { apiService } from '../../services/api';
+import type { ContractTerminationCheck } from '../../types';
+import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { formatCurrencySmart } from '../../utils/formatters';
+import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
+
+export type ContractTerminationInput = {
+  date: string;
+  terms: string;
+  reason: string | null;
+  financialTerms: string | null;
+};
+
+type Props = {
+  contractId: number;
+  number: string;
+  initialDate: string;
+  requiresReason: boolean;
+  owner: DocumentDeliveryRead;
+  onClose: () => void;
+  onSubmit: (input: ContractTerminationInput) => Promise<void>;
+};
+
+export function ContractTerminationDialog({ contractId, number, initialDate, requiresReason, owner, onClose, onSubmit }: Props) {
+  const headingId = useId();
+  const container = useRef<HTMLDivElement>(null);
+  const submitting = useRef(false);
+  const [date, setDate] = useState(initialDate);
+  const [terms, setTerms] = useState('');
+  const [reason, setReason] = useState('');
+  const [financialTerms, setFinancialTerms] = useState('');
+  const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
+  const [checkError, setCheckError] = useState('');
+  const [submitError, setSubmitError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  const close = () => { if (!submitting.current) onClose(); };
+  const trapFocus = useModalFocusTrap(container, true, close);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted && owner.isCurrent();
+    void apiService.getContractTerminationCheck(contractId, controller.signal).then(value => {
+      if (current()) setCheck(value);
+    }).catch(error => {
+      if (current()) setCheckError(extractDisplayErrorMessage(error, 'Не удалось проверить неоплаченные счета договора.'));
+    });
+    return () => controller.abort();
+  }, [attempt, contractId, owner]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting.current || !owner.isCurrent() || !check || !date || !terms.trim()
+      || (requiresReason && !reason.trim()) || (check.hasUnpaidInvoices && !financialTerms.trim())) return;
+    submitting.current = true;
+    setBusy(true);
+    setSubmitError('');
+    try {
+      await onSubmit({ date, terms: terms.trim(), reason: reason.trim() || null, financialTerms: financialTerms.trim() || null });
+    } catch (error) {
+      if (owner.isCurrent()) {
+        setSubmitError(extractDisplayErrorMessage(error, 'Не удалось оформить расторжение.'));
+        setCheck(null);
+        setAttempt(value => value + 1);
+      }
+    } finally {
+      submitting.current = false;
+      if (owner.isCurrent()) setBusy(false);
+    }
+  }
+
+  const inputClass = 'rounded-lg border border-slate-300 px-3 py-2 text-slate-900';
+  return createPortal(
+    <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
+      <div ref={container} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={headingId}
+        onKeyDown={trapFocus} className="max-h-full w-full max-w-2xl overflow-auto rounded-xl bg-white p-5 shadow-xl">
+        <h2 id={headingId} className="text-lg font-semibold">Расторжение договора № {number}</h2>
+        <form onSubmit={event => void submit(event)} className="mt-4 space-y-4">
+          <fieldset disabled={busy} className="space-y-3">
+            <label className="grid gap-1 text-sm">Дата расторжения
+              <input type="date" required value={date} onChange={event => setDate(event.target.value)} className={inputClass} />
+            </label>
+            <label className="grid gap-1 text-sm">Условия расторжения
+              <textarea required maxLength={2000} rows={2} value={terms} onChange={event => setTerms(event.target.value)} className={inputClass} />
+            </label>
+            <label className="grid gap-1 text-sm">{requiresReason ? 'Причина расторжения' : 'Причина расторжения (необязательно)'}
+              <textarea required={requiresReason} maxLength={1000} rows={2} value={reason} onChange={event => setReason(event.target.value)} className={inputClass} />
+            </label>
+            {check ? (
+              <div className={`rounded-lg p-3 text-sm ${check.hasUnpaidInvoices ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-700'}`}>
+                {check.hasUnpaidInvoices
+                  ? `Счетов с неоплаченным остатком: ${check.unpaidInvoiceCount}. Остаток: ${formatCurrencySmart(check.unpaidInvoiceAmount).full}.`
+                  : 'По договору нет счетов с неоплаченным остатком.'}
+              </div>
+            ) : checkError ? (
+              <div className="space-y-1 text-sm">
+                <p role="alert" className="text-red-700">{checkError}</p>
+                <button type="button" className="font-medium text-indigo-700 underline" onClick={() => {
+                  setCheckError('');
+                  setAttempt(value => value + 1);
+                }}>Проверить счета ещё раз</button>
+              </div>
+            ) : <p role="status" className="text-sm text-slate-600">Проверяем счета договора…</p>}
+            <label className="grid gap-1 text-sm">{check?.hasUnpaidInvoices ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
+              <textarea required={check?.hasUnpaidInvoices} maxLength={2000} rows={2} value={financialTerms}
+                onChange={event => setFinancialTerms(event.target.value)} className={inputClass} />
+            </label>
+            <p className="text-sm text-slate-600">Финансовые условия сохраняются в договоре. Оплаты и остатки по счетам оформляются отдельно.</p>
+          </fieldset>
+          {submitError && <p role="alert" className="text-sm text-red-700">{submitError}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" disabled={busy} onClick={close} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Отмена</button>
+            <button type="submit" disabled={busy || !check} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+              {busy ? 'Оформляем расторжение…' : 'Оформить расторжение'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>,
+    document.body,
+  );
+}
