@@ -443,8 +443,10 @@ public sealed class StorageOperationProcessor(
         // UNKNOWN is reconciled before another write, preventing a blind duplicate on another destination.
         if (operation.Status == StorageOperationStatuses.Running && operation.AttemptCount > 0)
         {
-            var existing = await target.HeadAsync(payload.TargetLocator, cancellationToken);
-            if (Matches(existing, generation) && (!verifyS3Write || existing.Locator == payload.TargetLocator))
+            var existing = verifyS3Write
+                ? await ReadS3ReplicaProofAsync(target, payload.TargetLocator, generation, cancellationToken)
+                : await target.HeadAsync(payload.TargetLocator, cancellationToken);
+            if (Matches(existing, generation))
             {
                 if (legacyReplication && !await VerifyTargetBytesAsync(target, payload.TargetLocator, generation, cancellationToken))
                     return new(StorageOperationStatus.Conflict, "Legacy migration target bytes cannot be verified.");
@@ -515,8 +517,10 @@ public sealed class StorageOperationProcessor(
             Overwrite: false), cancellationToken);
         if (write.Status == StorageOperationStatus.Conflict)
         {
-            var existing = await target.HeadAsync(payload.TargetLocator, cancellationToken);
-            if (Matches(existing, generation) && (!verifyS3Write || existing.Locator == payload.TargetLocator))
+            var existing = verifyS3Write
+                ? await ReadS3ReplicaProofAsync(target, payload.TargetLocator, generation, cancellationToken)
+                : await target.HeadAsync(payload.TargetLocator, cancellationToken);
+            if (Matches(existing, generation))
             {
                 if (legacyReplication && !await VerifyTargetBytesAsync(target, payload.TargetLocator, generation, cancellationToken))
                     return new(StorageOperationStatus.Conflict, "Legacy migration target bytes cannot be verified.");
@@ -528,12 +532,12 @@ public sealed class StorageOperationProcessor(
         }
         if (write.Status == StorageOperationStatus.Succeeded)
         {
-            // S3 acknowledgement proves what was sent. The S3 provider's HeadAsync
-            // streams the stored object and hashes the bytes before publication.
+            // S3 acknowledgement proves what was sent. Verify the actual stored
+            // bytes before publishing, with a read bounded by the generation size.
             var metadata = verifyS3Write
-                ? await target.HeadAsync(payload.TargetLocator, cancellationToken)
+                ? await ReadS3ReplicaProofAsync(target, payload.TargetLocator, generation, cancellationToken)
                 : new StorageObjectMetadata(write.Status, write.Locator, write.SizeBytes, write.Sha256, null, write.ProviderVersion);
-            if (verifyS3Write && (!Matches(metadata, generation) || metadata.Locator != payload.TargetLocator))
+            if (verifyS3Write && !Matches(metadata, generation))
                 return DescribeUnverifiedS3Replica(metadata);
             if (verifiedCopy && (!Matches(metadata, generation) || !string.Equals(write.Locator, payload.TargetLocator, StringComparison.Ordinal)))
                 return new(StorageOperationStatus.Conflict, "Repair acknowledgement does not match the expected target and generation.");
@@ -547,9 +551,22 @@ public sealed class StorageOperationProcessor(
     }
 
     private static OperationOutcome DescribeUnverifiedS3Replica(StorageObjectMetadata metadata)
-        => metadata.Status == StorageOperationStatus.Succeeded
+        => metadata.Status is StorageOperationStatus.Succeeded or StorageOperationStatus.Conflict
             ? new(StorageOperationStatus.Conflict, "Stored S3 replica does not match the expected size or checksum.")
             : new(StorageOperationStatus.Unavailable, "Stored S3 replica could not be verified.");
+
+    private static async Task<StorageObjectMetadata> ReadS3ReplicaProofAsync(IStorageProvider target, string locator,
+        StorageObjectGeneration generation, CancellationToken ct)
+    {
+        await using var read = await target.OpenReadAsync(locator, ct);
+        if (read.Status != StorageOperationStatus.Succeeded)
+            return new(read.Status, locator, 0, null, null);
+        if (read.Content is null || read.Locator != locator || read.SizeBytes != generation.SizeBytes || generation.SizeBytes < 0)
+            return new(StorageOperationStatus.Conflict, locator, 0, null, null);
+        return await VerifyReplicaStreamAsync(read.Content, generation, ct)
+            ? new(StorageOperationStatus.Succeeded, locator, generation.SizeBytes, generation.Sha256, null)
+            : new(StorageOperationStatus.Conflict, locator, 0, null, null);
+    }
 
     private async Task<StorageOperationPayload?> UpgradeLegacyRepairAsync(StorageOperation operation, StorageOperationPayload payload,
         IStorageProvider target, Action captureDurablePlan, CancellationToken ct)
@@ -689,17 +706,23 @@ public sealed class StorageOperationProcessor(
     {
         await using var read = await target.OpenReadAsync(locator, ct);
         if (read.Status != StorageOperationStatus.Succeeded || read.Content is null) return false;
+        return await VerifyReplicaStreamAsync(read.Content, generation, ct);
+    }
+
+    private static async Task<bool> VerifyReplicaStreamAsync(Stream content, StorageObjectGeneration generation, CancellationToken ct)
+    {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[81920];
-        long size = 0;
-        int count;
-        while ((count = await read.Content.ReadAsync(buffer, ct)) > 0)
+        var remaining = generation.SizeBytes;
+        if (remaining < 0) return false;
+        while (remaining > 0)
         {
-            if (count > generation.SizeBytes - size) return false;
-            size += count;
+            var count = await content.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)), ct);
+            if (count == 0) return false;
+            remaining -= count;
             hash.AppendData(buffer.AsSpan(0, count));
         }
-        return size == generation.SizeBytes
+        return await content.ReadAsync(buffer.AsMemory(0, 1), ct) == 0
             && string.Equals(Convert.ToHexString(hash.GetHashAndReset()), generation.Sha256, StringComparison.OrdinalIgnoreCase);
     }
 

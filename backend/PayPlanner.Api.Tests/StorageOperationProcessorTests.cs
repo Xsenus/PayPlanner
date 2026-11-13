@@ -714,20 +714,24 @@ public sealed class StorageOperationProcessorTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task S3ReplicationRequiresReadBackAndDoesNotWriteAgainWhenVerificationRecovers(bool corrupt)
+    [InlineData("unavailable")]
+    [InlineData("corrupt")]
+    [InlineData("oversized")]
+    public async Task S3ReplicationRequiresReadBackAndDoesNotWriteAgainWhenVerificationRecovers(string failure)
     {
         await using var fixture = await Fixture.CreateAsync(targetKey: "s3");
         var operationId = await fixture.SeedReplicateAsync();
         fixture.Target.AfterPut = () =>
         {
-            if (corrupt)
+            if (failure == "unavailable") fixture.Target.ReadUnavailable = true;
+            else
             {
                 var locator = Assert.Single(fixture.Target.Objects.Keys);
-                fixture.Target.Objects[locator] = fixture.Content.Select(value => (byte)(value ^ 1)).ToArray();
+                fixture.Target.Objects[locator] = failure == "oversized"
+                    ? [.. fixture.Content, .. new byte[1024]]
+                    : fixture.Content.Select(value => (byte)(value ^ 1)).ToArray();
+                fixture.Target.ReportedReadSize = fixture.Content.Length;
             }
-            else fixture.Target.HeadUnavailable = true;
             return Task.CompletedTask;
         };
 
@@ -735,14 +739,20 @@ public sealed class StorageOperationProcessorTests(ITestOutputHelper output)
         Assert.Empty(await fixture.Db.StorageReplicas.Where(replica => replica.Status == StorageReplicaStatuses.Available).ToListAsync());
         Assert.Equal(1, fixture.Target.PutCalls);
 
-        fixture.Target.HeadUnavailable = false;
+        if (failure == "oversized")
+        {
+            Assert.Equal(fixture.Content.Length + 1L, fixture.Target.BytesRead);
+            Assert.False(fixture.Target.LastReadStream!.CanRead);
+        }
+        fixture.Target.ReadUnavailable = false;
         fixture.Clock.Advance(TimeSpan.FromHours(1));
-        Assert.Equal(corrupt ? 0 : 1, (await fixture.Processor.ProcessBatchAsync("worker-b", default)).Succeeded);
+        var recovers = failure == "unavailable";
+        Assert.Equal(recovers ? 1 : 0, (await fixture.Processor.ProcessBatchAsync("worker-b", default)).Succeeded);
         Assert.Equal(1, fixture.Target.PutCalls);
         var verified = await fixture.Db.StorageReplicas.Where(replica => replica.Status == StorageReplicaStatuses.Available).ToListAsync();
-        if (corrupt) Assert.Empty(verified);
-        else Assert.Equal(fixture.Sha256, Assert.Single(verified).Sha256);
-        Assert.Equal(corrupt ? StorageOperationStatuses.Failed : StorageOperationStatuses.Succeeded,
+        if (recovers) Assert.Equal(fixture.Sha256, Assert.Single(verified).Sha256);
+        else Assert.Empty(verified);
+        Assert.Equal(recovers ? StorageOperationStatuses.Succeeded : StorageOperationStatuses.Failed,
             (await fixture.Db.StorageOperations.SingleAsync(item => item.Id == operationId)).Status);
     }
 
@@ -992,6 +1002,8 @@ public sealed class StorageOperationProcessorTests(ITestOutputHelper output)
         public Dictionary<string, byte[]> Objects { get; } = new(StringComparer.Ordinal);
         public bool ReturnUnknownAfterPut { get; set; }
         public bool HeadUnavailable { get; set; }
+        public bool ReadUnavailable { get; set; }
+        public long BytesRead { get; private set; }
         public long? ReportedReadSize { get; set; }
         public Func<Task>? BeforeReadReturn { get; set; }
         public Func<Task>? AfterPut { get; set; }
@@ -1035,10 +1047,12 @@ public sealed class StorageOperationProcessorTests(ITestOutputHelper output)
         public async Task<StorageReadResult> OpenReadAsync(string locator, CancellationToken cancellationToken)
         {
             ReadCalls++;
+            if (ReadUnavailable) return new(StorageOperationStatus.Unavailable, locator, null, 0);
             if (BeforeReadReturn is { } callback) await callback();
             return Objects.TryGetValue(locator, out var bytes)
                 ? new StorageReadResult(StorageOperationStatus.Succeeded, locator,
-                    LastReadStream = NonSeeking ? new NonSeekingStream(bytes) : new MemoryStream(bytes, writable: false), ReportedReadSize ?? bytes.Length)
+                    LastReadStream = NonSeeking ? new NonSeekingStream(bytes) : new TrackingReadStream(bytes, count => BytesRead += count),
+                    ReportedReadSize ?? bytes.Length)
                 : new StorageReadResult(StorageOperationStatus.NotFound, locator, null, 0);
         }
 
@@ -1048,6 +1062,17 @@ public sealed class StorageOperationProcessorTests(ITestOutputHelper output)
             return Task.FromResult(Objects.Remove(locator)
                 ? new StorageDeleteResult(StorageOperationStatus.Succeeded, locator)
                 : new StorageDeleteResult(StorageOperationStatus.NotFound, locator));
+        }
+    }
+
+    private sealed class TrackingReadStream(byte[] bytes, Action<int> onRead) : MemoryStream(bytes, writable: false)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var count = base.Read(buffer.Span);
+            onRead(count);
+            return ValueTask.FromResult(count);
         }
     }
 
