@@ -36,6 +36,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [reason, setReason] = useState('');
   const [financialTerms, setFinancialTerms] = useState('');
   const [agreedAmount, setAgreedAmount] = useState('');
+  const [previousAgreedAmount, setPreviousAgreedAmount] = useState('');
   const [overpaymentMode, setOverpaymentMode] = useState<'refund' | 'offset' | 'split'>('refund');
   const [offsetAmount, setOffsetAmount] = useState('');
   const [lastSubmittedSettlementVersion, setLastSubmittedSettlementVersion] = useState<string | null>(null);
@@ -177,7 +178,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
   const settlementNeedsReview = difference !== null && lastSubmittedSettlementVersion !== null
     && check?.settlementVersion !== lastSubmittedSettlementVersion;
-  const requiresFinancialTerms = Boolean(check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
+  const requiresFinancialTerms = Boolean(previousAgreedAmount || check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
     || (check?.hasUnpaidInvoices && difference === null));
   return createPortal(
     <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
@@ -216,7 +217,10 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 <p>Текущий долг по счетам <strong>{money(outstandingCents / 100)}</strong>.</p>
                 <label className="grid gap-1">Согласованная итоговая сумма по договору
                   <input inputMode="decimal" maxLength={18} value={agreedAmount} disabled={cancellationInvoiceId !== null}
-                    onChange={event => setAgreedAmount(event.target.value)} className={inputClass} />
+                    onChange={event => {
+                      setPreviousAgreedAmount('');
+                      setAgreedAmount(event.target.value);
+                    }} className={inputClass} />
                 </label>
                 {invalidAgreedAmount && <p className="text-red-700">Введите сумму с точностью до копеек.</p>}
                 {difference !== null && (
@@ -431,9 +435,20 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 </table>
               </div>
             )}
-            {!canCalculate && agreedAmount && check && (
-              <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setAgreedAmount('')}>Очистить итоговую сумму</button>
+            {!canCalculate && agreedAmount.trim() && check && (
+              <div className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+                <p>По обновлённым данным автоматический расчёт недоступен. Сверьте оплаты и заполните финансовые условия вручную.</p>
+                <button type="button" className="font-semibold underline" onClick={() => {
+                  setPreviousAgreedAmount(agreedAmount.trim());
+                  setAgreedAmount('');
+                  setOffsetAmount('');
+                  setOverpaymentMode('refund');
+                  setLastSubmittedSettlementVersion(null);
+                  setSubmitError('');
+                }}>Перейти к ручному расчёту</button>
+              </div>
             )}
+            {previousAgreedAmount && <p className="text-sm text-slate-600">Ранее введённая итоговая сумма: {previousAgreedAmount} ₽. Укажите проверенные суммы в финансовых условиях.</p>}
             <label className="grid gap-1 text-sm">{requiresFinancialTerms ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
               <textarea required={requiresFinancialTerms} maxLength={2000} rows={2} value={financialTerms}
                 onChange={event => setFinancialTerms(event.target.value)} className={inputClass} />
