@@ -58,7 +58,7 @@ import { useToast } from '../../hooks/useToast';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { Tab } from '../../types/tabs';
-import { getTabHref } from '../../appRouting';
+import { canAccessTab, getTabHref } from '../../appRouting';
 import { apiService, type NavigationGroupDto } from '../../services/api';
 import {
   PAYMENT_ADVANCE_REVIEW_CHANGED_EVENT,
@@ -366,6 +366,9 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
         icon: Phone,
         children: contactChildren,
       });
+    }
+    if (canAccessTab('accountingOverview', permissions)) {
+      items.push({ id: 'accountingOverview', tab: 'accountingOverview', label: 'Обзор бухгалтерии', icon: BarChart });
     }
     if (permissions.accounts.canView) {
       const accountChildren: SidebarChild[] = [

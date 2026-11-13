@@ -68,7 +68,7 @@ public sealed class NavigationSettingsControllerTests
         var group = Assert.Single(dto.Groups);
         Assert.Equal("group-accounting", group.Id);
         Assert.Equal("Бухгалтерия", group.Name);
-        Assert.Equal(["accounts", "acts"], group.ItemIds);
+        Assert.Equal(["accountingOverview", "accounts", "acts"], group.ItemIds);
         Assert.DoesNotContain("accounts", dto.Order);
         Assert.Contains("group-accounting", dto.Order);
         var persistedOrder = dto.Order.ToArray();
@@ -124,8 +124,26 @@ public sealed class NavigationSettingsControllerTests
             CancellationToken.None);
 
         var dto = AssertOk(result);
-        Assert.Equal(["accounts", "acts"], dto.Groups[0].ItemIds);
+        Assert.Equal(["accountingOverview", "accounts", "acts"], dto.Groups[0].ItemIds);
         Assert.Equal(["users"], dto.Groups[1].ItemIds);
+    }
+
+    [Fact]
+    public async Task Update_PreservesAccountingOverviewMovedOutOfDefaultGroup()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "admin", canEditRoles: false);
+        var controller = CreateController(db, user.Id);
+
+        await controller.Update(new UpdateNavigationSettingsRequest(
+            ["accountingOverview", "group-accounting"],
+            new Dictionary<string, string>(),
+            [new NavigationGroupDto("group-accounting", "Бухгалтерия", ["accounts"])]),
+            CancellationToken.None);
+
+        var dto = AssertOk(await controller.Get(CancellationToken.None));
+        Assert.Contains("accountingOverview", dto.Order);
+        Assert.Equal(["accounts"], Assert.Single(dto.Groups).ItemIds);
     }
 
     [Fact]

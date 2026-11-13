@@ -1,0 +1,301 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useUserTimeZone } from '../../hooks/useUserTimeZone';
+import { apiService } from '../../services/api';
+import type { MoneyOperationDailyBalance } from '../../types';
+import type { Tab } from '../../types/tabs';
+import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
+import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { formatCurrencySmart } from '../../utils/formatters';
+
+type Period = { from: string; to: string };
+type OverviewProps = {
+  canViewMoney: boolean;
+  canViewAccounts: boolean;
+  canViewActs: boolean;
+  canViewContracts: boolean;
+  onNavigate: (tab: Tab) => void;
+};
+type Result<T> = { data: T } | { error: string };
+
+const sources = {
+  Bank: { label: 'Банк', tab: 'moneyBank' },
+  Cash: { label: 'Касса', tab: 'moneyCash' },
+  Card: { label: 'Карты', tab: 'moneyCards' },
+  EMoney: { label: 'Электронные деньги', tab: 'moneyEMoney' },
+} as const;
+
+const money = (value: number | null, currency: string | null | undefined) => {
+  if (value == null || !currency || !/^[A-Z]{3}$/.test(currency)) return '—';
+  return formatCurrencySmart(value, { currency }).full;
+};
+
+function useOverviewData<T>(
+  enabled: boolean,
+  period: Period,
+  load: (period: Period, signal: AbortSignal) => Promise<T>,
+) {
+  const [result, setResult] = useState<(Result<T> & { period: Period }) | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    void load(period, controller.signal).then(
+      (data) => { if (!controller.signal.aborted) setResult({ data, period }); },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          setResult({ error: extractDisplayErrorMessage(error, 'Не удалось загрузить данные.'), period });
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [enabled, period, load]);
+  return enabled && result?.period === period ? result : null;
+}
+
+const loadMoney = async (period: Period, signal: AbortSignal) => (
+  await apiService.getMoneyOperationsPaged({ ...period, accountingType: 'Fact', pageSize: 5 }, { signal })
+).summary;
+const loadMovements = (period: Period, signal: AbortSignal) => apiService.getMoneyOperationDailyBalances(period, { signal });
+const loadIncomeInvoices = (period: Period, signal: AbortSignal) =>
+  apiService.getInvoicesSummary({ ...period, type: 'Income' }, { signal });
+const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
+  apiService.getInvoicesSummary({ ...period, type: 'Expense' }, { signal });
+const loadPayables = (_period: Period, signal: AbortSignal) => apiService.getPayablesDashboard(undefined, { signal });
+const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSummary(period, { signal });
+const loadContracts = async (period: Period, signal: AbortSignal) => (
+  await apiService.getContracts({ ...period, pageSize: 1 }, { signal })
+).total;
+
+function Panel<T>({ title, result, children }: {
+  title: string;
+  result: Result<T> | null;
+  children: (data: T) => ReactNode;
+}) {
+  return (
+    <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <h2 className="mb-4 text-lg font-semibold text-slate-900">{title}</h2>
+      {result === null ? <p role="status" className="text-sm text-slate-500">Загрузка…</p>
+        : 'error' in result ? <p role="alert" className="text-sm text-red-700">{result.error}</p>
+          : children(result.data)}
+    </section>
+  );
+}
+
+function Metrics({ rows }: { rows: Array<[string, number | string]> }) {
+  return (
+    <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      {rows.map(([label, value]) => (
+        <div key={label} className="rounded-lg bg-slate-50 px-3 py-2">
+          <dt className="text-sm text-slate-600">{label}</dt>
+          <dd className="break-words text-lg font-semibold tabular-nums text-slate-900">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
+  const [selectedCurrency, setSelectedCurrency] = useState('');
+  const byCurrency = useMemo(() => {
+    const grouped = new Map<string, Map<string, { day: string; income: number; expense: number }>>();
+    for (const row of rows) {
+      if (!row.currency || !/^[A-Z]{3}$/.test(row.currency)) continue;
+      let days = grouped.get(row.currency);
+      if (!days) {
+        days = new Map();
+        grouped.set(row.currency, days);
+      }
+      const day = row.date.slice(0, 10);
+      const totals = days.get(day) ?? { day, income: 0, expense: 0 };
+      totals.income += row.income;
+      totals.expense += row.expense;
+      days.set(day, totals);
+    }
+    return grouped;
+  }, [rows]);
+  const currencies = Array.from(byCurrency.keys()).sort();
+  const currency = byCurrency.has(selectedCurrency) ? selectedCurrency : currencies[0];
+  const chart = Array.from(byCurrency.get(currency)?.values() ?? [])
+    .sort((a, b) => a.day.localeCompare(b.day))
+    .map(day => ({ ...day, net: day.income - day.expense }));
+  const hasUnclassified = rows.some(row => !row.currency || !/^[A-Z]{3}$/.test(row.currency));
+
+  return (
+    <>
+      {currencies.length > 1 && (
+        <label className="mb-3 flex items-center gap-2 text-sm">
+          Валюта
+          <select className="rounded border border-slate-300 px-2 py-1" value={currency} onChange={event => setSelectedCurrency(event.target.value)}>
+            {currencies.map(value => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+      )}
+      {hasUnclassified && <p className="mb-3 text-sm text-amber-800">Операции без указанной валюты в график не входят.</p>}
+      {chart.length === 0 ? <p className="text-sm text-slate-500">Нет операций для графика за выбранный период.</p> : (
+        <>
+          <div className="h-56 min-w-0" aria-hidden="true">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={chart}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="day" tickFormatter={day => toRuDate(String(day)).slice(0, 5)} />
+                <YAxis width={68} />
+                <Tooltip labelFormatter={day => toRuDate(String(day))} formatter={value => money(Number(value), currency)} />
+                <Legend />
+                <Bar dataKey="income" name="Поступления" fill="#0f766e" />
+                <Bar dataKey="expense" name="Расходы" fill="#b45309" />
+                <Line dataKey="net" name="Чистый поток" stroke="#4338ca" dot={false} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+          <details className="mt-2 text-sm">
+            <summary className="cursor-pointer font-medium text-slate-700">Суммы по дням</summary>
+            <table className="mt-2 w-full text-right tabular-nums">
+              <thead><tr><th className="text-left" scope="col">Дата</th><th scope="col">Поступления</th><th scope="col">Расходы</th><th scope="col">Чистый поток</th></tr></thead>
+              <tbody>{chart.map(day => (
+                <tr key={day.day} className="border-t border-slate-100">
+                  <th className="text-left font-normal" scope="row">{toRuDate(day.day)}</th>
+                  <td>{money(day.income, currency)}</td><td>{money(day.expense, currency)}</td><td>{money(day.net, currency)}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </details>
+        </>
+      )}
+    </>
+  );
+}
+
+export default function AccountingOverview({
+  canViewMoney, canViewAccounts, canViewActs, canViewContracts, onNavigate,
+}: OverviewProps) {
+  const timeZone = useUserTimeZone();
+  const today = todayYMDInTimeZone(timeZone);
+  const monthStart = `${today.slice(0, 7)}-01`;
+  const [selection, setSelection] = useState<Period | null>(null);
+  const [refreshCount, setRefreshCount] = useState(0);
+  const from = selection?.from ?? monthStart;
+  const to = selection?.to ?? today;
+  const period = useMemo(() => ({ from, to, refreshCount }), [from, to, refreshCount]);
+  const currentSnapshot = useMemo(() => ({ from: today, to: today, refreshCount }), [today, refreshCount]);
+  const validPeriod = Boolean(from && to && from <= to);
+  const moneyResult = useOverviewData(canViewMoney && validPeriod, period, loadMoney);
+  const movements = useOverviewData(canViewMoney && validPeriod, period, loadMovements);
+  const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
+  const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
+  const payables = useOverviewData(canViewAccounts, currentSnapshot, loadPayables);
+  const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
+  const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
+
+  const open = (tab: Tab, label: string) => (
+    <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline" onClick={() => onNavigate(tab)}>
+      {label}
+    </button>
+  );
+  return (
+    <div className="mx-auto max-w-7xl space-y-5">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <h1 className="text-2xl font-semibold text-slate-900">Обзор бухгалтерии</h1>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="grid gap-1 text-sm text-slate-700">Начало периода
+            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={from} onChange={event => setSelection({ from: event.target.value, to })} />
+          </label>
+          <label className="grid gap-1 text-sm text-slate-700">Конец периода
+            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={to} onChange={event => setSelection({ from, to: event.target.value })} />
+          </label>
+          <button type="button" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium" onClick={() => setRefreshCount(count => count + 1)}>Обновить</button>
+        </div>
+      </header>
+      {!validPeriod && <p role="alert" className="text-sm text-red-700">Укажите обе даты. Начало периода должно быть не позже окончания.</p>}
+      {canViewMoney && validPeriod && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Panel title="Денежные остатки и обороты" result={moneyResult}>{summary => {
+            const currency = summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
+            return (
+              <>
+                {(summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown') && (
+                  <p className="mb-3 text-sm text-amber-800">Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.</p>
+                )}
+                <Metrics rows={[
+                  ['Поступления', money(summary.income, currency)],
+                  ['Расходы', money(summary.expense, currency)],
+                  ['Чистый денежный поток', money(summary.income == null || summary.expense == null ? null : summary.income - summary.expense, currency)],
+                  ['Остаток на конец периода', money(summary.endBalance, currency)],
+                ]} />
+                <ul className="mt-3 divide-y divide-slate-100 text-sm">
+                  {summary.bySource.map(row => (
+                    <li key={row.source} className="flex items-baseline justify-between gap-4 py-1">
+                      {open(sources[row.source].tab, sources[row.source].label)}
+                      <span className="tabular-nums">{money(row.endBalance, currency)}</span>
+                    </li>
+                  ))}
+                </ul>
+                {open('moneyTotal', 'Открыть журнал операций')}
+              </>
+            );
+          }}</Panel>
+          <Panel title="Движение денег по дням" result={movements}>{rows => <Movements rows={rows} />}</Panel>
+        </div>
+      )}
+      <div className="grid gap-4 lg:grid-cols-2">
+        {canViewAccounts && validPeriod && (
+          <>
+            <Panel title="Доходные счета за период" result={incomeInvoices}>{summary => (
+              <>
+                <Metrics rows={[
+                  ['Выставлено счетов', summary.total.count],
+                  ['Оплачено счетов', summary.paid.count],
+                  ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
+                  ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
+                ]} />
+                {open('accountsIncome', 'Открыть доходные счета')}
+              </>
+            )}</Panel>
+            <Panel title="Расходные счета за период" result={expenseInvoices}>{summary => (
+              <>
+                <Metrics rows={[
+                  ['Получено счетов', summary.total.count],
+                  ['Оплачено счетов', summary.paid.count],
+                  ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
+                  ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
+                ]} />
+                {open('accountsExpense', 'Открыть расходные счета')}
+              </>
+            )}</Panel>
+          </>
+        )}
+        {canViewAccounts && (
+          <Panel title="Предстоящие расходные платежи" result={payables}>{summary => (
+            <>
+              <p className="mb-3 text-sm text-slate-600">Задолженность на сегодня по всем доступным платежам.</p>
+              <Metrics rows={[
+                ['К оплате сегодня и в следующие 7 дней', money(summary.upcomingOutstanding, 'RUB')],
+                ['Всего к оплате', money(summary.totalOutstanding, 'RUB')],
+                ['Просрочено', money(summary.overdueOutstanding, 'RUB')],
+                ['Платежей с остатком', summary.paymentCount],
+              ]} />
+              {open('accountsExpense', 'Открыть расходные счета и кредиторку')}
+            </>
+          )}</Panel>
+        )}
+        {canViewActs && validPeriod && (
+          <Panel title="Акты за период" result={acts}>{summary => (
+            <>
+              <Metrics rows={[
+                ['Создано', summary.created.count],
+                ['Передано', summary.transferred.count],
+                ['Подписано', summary.signed.count],
+                ['Расторгнуто', summary.terminated.count],
+              ]} />
+              {open('acts', 'Открыть акты')}
+            </>
+          )}</Panel>
+        )}
+        {canViewContracts && validPeriod && (
+          <Panel title="Договоры за период" result={contracts}>{total => (
+            <><Metrics rows={[[ 'Всего договоров', total ]]} />{open('contracts', 'Открыть договоры')}</>
+          )}</Panel>
+        )}
+      </div>
+    </div>
+  );
+}

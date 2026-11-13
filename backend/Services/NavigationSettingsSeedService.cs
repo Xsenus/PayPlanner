@@ -12,7 +12,7 @@ public static class NavigationSettingsSeedService
     internal static IReadOnlyList<string> DefaultOrder { get; } =
     [
         "workspace", "calendar", "notifications", "tasks", "notes", "reports", "calculator",
-        "legalEntities", "clients", "cases", "courtCases", "contacts", "accounts", "installments",
+        "legalEntities", "clients", "cases", "courtCases", "contacts", "accountingOverview", "accounts", "installments",
         "money", "payments", "acts", "contracts", "payroll", "dictionaries", "users", "roles",
         "audit", "userActivity", "settings",
     ];
@@ -20,7 +20,7 @@ public static class NavigationSettingsSeedService
     private static readonly NavigationGroupSeed[] DefaultGroups =
     [
         new("group-client-work", "Работа с клиентами", ["legalEntities", "clients", "contacts"]),
-        new("group-accounting", "Бухгалтерия", ["accounts", "acts", "contracts", "money", "payments"]),
+        new("group-accounting", "Бухгалтерия", ["accountingOverview", "accounts", "acts", "contracts", "money", "payments"]),
         new("group-management", "Управление", ["users", "roles", "audit", "userActivity", "dictionaries", "settings"]),
     ];
 

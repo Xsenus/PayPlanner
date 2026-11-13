@@ -4776,9 +4776,9 @@ export class ApiService {
     legalEntityId?: number;
     clientIds?: string;
     clientRole?: ClientRole;
-  }) {
+  }, options?: { signal?: AbortSignal }) {
     const q = buildQuery(params ?? {});
-    return this.request<PayablesDashboard>(`/accounts/payables-dashboard${q}`);
+    return this.request<PayablesDashboard>(`/accounts/payables-dashboard${q}`, { signal: options?.signal });
   }
 
   async getInvoicePreview(id: number) {
@@ -9490,9 +9490,10 @@ export class ApiService {
     to?: string;
     source?: MoneyOperationSource;
     accountName?: string;
-  }) {
+  }, options?: { signal?: AbortSignal }) {
     const q = buildQuery(params ?? {});
     return this.request<MoneyOperationDailyBalance[]>(`/money-operations/daily-balances${q}`, {
+      signal: options?.signal,
       headers: { 'X-PayPlanner-Currency-Contract': '1' },
     });
   }

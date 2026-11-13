@@ -725,6 +725,7 @@ describe('Navigation links', () => {
       'legalEntities',
       'clients',
       'contactsLegal',
+      'accountingOverview',
       'accounts',
       'accountsIncome',
       'accountsExpense',

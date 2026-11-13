@@ -501,7 +501,7 @@ describe('App real role route access matrix', () => {
     {
       role: 'secretary' as const,
       allowedTabs: ['workspace', 'calendar', 'tasks', 'tasksUntriaged', 'tasksCalendar', 'clients', 'cases', 'notifications', 'settings'] as Tab[],
-      deniedTabs: ['payroll', 'accounts', 'acts', 'payments', 'contracts', 'reports', 'roles', 'audit', 'yandexDisk', 's3Storage', 'companyProfile', 'users', 'userDetail', 'userActivity'] as Tab[],
+      deniedTabs: ['payroll', 'accountingOverview', 'accounts', 'acts', 'payments', 'contracts', 'reports', 'roles', 'audit', 'yandexDisk', 's3Storage', 'companyProfile', 'users', 'userDetail', 'userActivity'] as Tab[],
     },
     {
       role: 'lawyer' as const,
@@ -510,7 +510,7 @@ describe('App real role route access matrix', () => {
     },
     {
       role: 'accountant' as const,
-      allowedTabs: ['workspace', 'calendar', 'clients', 'cases', 'accounts', 'acts', 'payments', 'contracts', 'notifications', 'settings'] as Tab[],
+      allowedTabs: ['workspace', 'calendar', 'clients', 'cases', 'accountingOverview', 'accounts', 'acts', 'payments', 'contracts', 'notifications', 'settings'] as Tab[],
       deniedTabs: ['payroll', 'tasks', 'tasksUntriaged', 'tasksControl', 'tasksApprovals', 'tasksCalendar', 'reports', 'roles', 'audit', 'yandexDisk', 's3Storage', 'companyProfile', 'users', 'userDetail', 'userActivity'] as Tab[],
     },
   ])('applies expected menu access for $role', ({ role, allowedTabs, deniedTabs }) => {

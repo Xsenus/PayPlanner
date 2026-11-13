@@ -98,6 +98,7 @@ const TABS_WITH_QUERY_ROUTE = new Set<Tab>([
   'calendar',
   'messenger',
   'requests',
+  'accountingOverview',
   'accountsIncome',
   'accountsExpense',
   'actsIncome',
@@ -237,6 +238,7 @@ const UserActivity = lazy(() => import('./components/UserActivity/UserActivity')
 const Dictionaries = lazy(() => import('./components/Dictionaries/Dictionaries').then((module) => ({ default: module.Dictionaries })));
 const Payments = lazy(() => import('./components/Payments/Payments').then((module) => ({ default: module.Payments })));
 const MoneyOperations = lazy(() => import('./components/Money/MoneyOperations').then((module) => ({ default: module.MoneyOperations })));
+const AccountingOverview = lazy(() => import('./components/Accounts/AccountingOverview'));
 const CompanyProfile = lazy(() => import('./components/CompanyProfile/CompanyProfile').then((module) => ({ default: module.CompanyProfile })));
 const AppSettings = lazy(() => import('./components/Settings/AppSettings').then((module) => ({ default: module.AppSettings })));
 const ProfilePage = lazy(() => import('./components/Profile/ProfilePage').then((module) => ({ default: module.ProfilePage })));
@@ -287,6 +289,7 @@ function AppContent() {
       contactsLegal: 'Контакты: юридические лица',
       contactsExternal: 'Контакты: сторонние',
       clientDetail: 'Карточка клиента',
+      accountingOverview: 'Бухгалтерия',
       accounts: 'Счета',
       accountsIncome: 'Доходные счета',
       accountsExpense: 'Расходные счета',
@@ -394,6 +397,7 @@ function AppContent() {
         { tab: 'contactsClients' as Tab, allowed: permissions.clients.canView },
         { tab: 'contactsLegal' as Tab, allowed: permissions.legalEntities.canView },
         { tab: 'contactsExternal' as Tab, allowed: permissions.clients.canView },
+        { tab: 'accountingOverview' as Tab, allowed: canAccessTab('accountingOverview', permissions) },
         { tab: 'accounts' as Tab, allowed: permissions.accounts.canView },
         { tab: 'accountsIncome' as Tab, allowed: permissions.accounts.canView },
         { tab: 'accountsExpense' as Tab, allowed: permissions.accounts.canView },
@@ -1989,6 +1993,18 @@ function AppContent() {
               />
             )
           : renderNoAccess('Раздел денег недоступен для вашей роли.');
+
+      case 'accountingOverview':
+        return canAccessTab('accountingOverview', permissions)
+          ? <AccountingOverview
+              key={JSON.stringify([user.id, user.role?.id, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts])}
+              canViewMoney={permissions.payments.canView}
+              canViewAccounts={permissions.accounts.canView}
+              canViewActs={permissions.acts.canView}
+              canViewContracts={permissions.contracts.canView}
+              onNavigate={handleTabChange}
+            />
+          : renderNoAccess('Обзор бухгалтерии недоступен для вашей роли.');
 
       case 'moneyTotal':
         return permissions.payments.canView

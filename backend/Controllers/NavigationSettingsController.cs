@@ -106,6 +106,7 @@ public sealed class NavigationSettingsController : ControllerBase
         IEnumerable<NavigationGroupDto>? groups,
         DateTime? updatedAt)
     {
+        var requestedOrder = order?.ToArray() ?? [];
         var assignedItemIds = new HashSet<string>(StringComparer.Ordinal);
         var usedGroupIds = new HashSet<string>(StringComparer.Ordinal);
         var normalizedGroups = new List<NavigationGroupDto>();
@@ -136,11 +137,24 @@ public sealed class NavigationSettingsController : ControllerBase
                 itemIds));
         }
 
+        var accountingGroupIndex = normalizedGroups.FindIndex(group => group.Id == "group-accounting");
+        if (accountingGroupIndex >= 0
+            && !assignedItemIds.Contains("accountingOverview")
+            && !requestedOrder.Contains("accountingOverview", StringComparer.Ordinal))
+        {
+            var accountingGroup = normalizedGroups[accountingGroupIndex];
+            normalizedGroups[accountingGroupIndex] = accountingGroup with
+            {
+                ItemIds = ["accountingOverview", .. (accountingGroup.ItemIds ?? [])],
+            };
+            assignedItemIds.Add("accountingOverview");
+        }
+
         var knownRootIds = KnownItemIds
             .Where(itemId => !assignedItemIds.Contains(itemId))
             .Concat(normalizedGroups.Select(group => group.Id))
             .ToHashSet(StringComparer.Ordinal);
-        var normalizedOrder = (order ?? [])
+        var normalizedOrder = requestedOrder
             .Where(knownRootIds.Contains)
             .Distinct(StringComparer.Ordinal)
             .ToList();

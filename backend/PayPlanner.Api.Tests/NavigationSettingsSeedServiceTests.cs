@@ -23,6 +23,7 @@ public sealed class NavigationSettingsSeedServiceTests
         var groups = json.RootElement.GetProperty("groups").EnumerateArray().ToArray();
         Assert.Equal(["Работа с клиентами", "Бухгалтерия", "Управление"], groups.Select(group => group.GetProperty("name").GetString()));
         Assert.Equal(["legalEntities", "clients", "contacts"], groups[0].GetProperty("itemIds").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal("accountingOverview", groups[1].GetProperty("itemIds")[0].GetString());
         var order = json.RootElement.GetProperty("order").EnumerateArray().Select(item => item.GetString()).ToArray();
         Assert.Equal("workspace", order[0]);
         Assert.Contains("courtCases", order);

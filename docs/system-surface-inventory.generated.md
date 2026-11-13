@@ -5,7 +5,7 @@
 
 ## Сводка
 
-- Разделов frontend: 55.
+- Разделов frontend: 56.
 - Backend-контроллеров: 108.
 - HTTP endpoints: 971; с прямой тестовой связью: 686.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 526.
@@ -42,6 +42,7 @@
 | contactsLegal | (permissions) => permissions.legalEntities.canView | да | docs/full-project-audit-2026-06-10.md |
 | contactsExternal | (permissions) => permissions.clients.canView | да | docs/full-project-audit-2026-06-10.md |
 | clientDetail | (permissions) => permissions.clients.canView | да | docs/full-project-audit-2026-06-10.md |
+| accountingOverview | (permissions) => permissions.payments.canView \|\| permissions.accounts.canView \|\| permissions.contracts.canView \|\| permissions.acts.canView | да | нет |
 | accounts | (permissions) => permissions.accounts.canView | да | docs/full-project-audit-2026-06-10.md, docs/money-invoice-allocation-boundary-checkpoint-2026-10-31.md, docs/payplanner-roadmap-coverage-2026-10-14.md |
 | accountsIncome | (permissions) => permissions.accounts.canView | да | docs/full-project-audit-2026-06-10.md |
 | accountsExpense | (permissions) => permissions.accounts.canView | да | docs/full-project-audit-2026-06-10.md |
@@ -131,7 +132,7 @@
 | CaseDocumentNotificationDispatchWorker | backend/Services/Notifications/CaseDocumentNotificationDispatchWorker.cs | 3 | нет | docs/unpushed-changes-map-2026-10-03.md |
 | InternalChatNoReplyReminderService | backend/Services/Notifications/InternalChatNoReplyReminderService.cs | 7 | да | docs/hosted-service-lifecycle-coverage-2026-06-10.md |
 | InternalChatNotificationRecoveryService | backend/Services/Notifications/InternalChatNotificationRecoveryService.cs | 8 | да | docs/batch-operations-audit-coverage-2026-06-10.md, docs/unpushed-changes-map-2026-10-03.md |
-| MaxOutboxWorker | backend/Services/Notifications/MaxOutboxService.cs | 688 | нет | нет |
+| MaxOutboxWorker | backend/Services/Notifications/MaxOutboxService.cs | 700 | нет | нет |
 | NotificationDeliveryRetentionService | backend/Services/Notifications/NotificationDeliveryRetentionService.cs | 6 | да | docs/batch-operations-audit-coverage-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md |
 | NotificationRetrySchedulerService | backend/Services/Notifications/NotificationRetrySchedulerService.cs | 8 | да | docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md |
 | SmsChannelMonitoringService | backend/Services/Notifications/SmsChannelMonitoringService.cs | 122 | да | нет |
@@ -157,7 +158,7 @@
 | ExternalCalendarTaskSyncOutboxWorker | backend/Services/ExternalCalendarTaskSyncOutboxService.cs:194 | нет |
 | MessengerDocumentOutboxWorker | backend/Services/MessengerDocumentOutboxService.cs:288 | нет |
 | CaseDocumentNotificationDispatchWorker | backend/Services/Notifications/CaseDocumentNotificationDispatchWorker.cs:3 | docs/unpushed-changes-map-2026-10-03.md |
-| MaxOutboxWorker | backend/Services/Notifications/MaxOutboxService.cs:688 | нет |
+| MaxOutboxWorker | backend/Services/Notifications/MaxOutboxService.cs:700 | нет |
 | TaskDeadlineReviewerDispatchWorker | backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:88 | нет |
 | TaskStatusNotificationDispatchWorker | backend/Services/Notifications/TaskStatusNotificationDispatchProcessor.cs:113 | нет |
 | SalesRequestAutomationService | backend/Services/Requests/SalesRequestAutomationService.cs:9 | docs/pay-33-36-implementation-log-2026-10-09.md |

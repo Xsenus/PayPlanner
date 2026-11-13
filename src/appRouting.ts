@@ -78,6 +78,7 @@ export const TAB_ACCESS_RULES = {
   contactsLegal: (permissions) => permissions.legalEntities.canView,
   contactsExternal: (permissions) => permissions.clients.canView,
   clientDetail: (permissions) => permissions.clients.canView,
+  accountingOverview: (permissions) => permissions.payments.canView || permissions.accounts.canView || permissions.contracts.canView || permissions.acts.canView,
   accounts: (permissions) => permissions.accounts.canView,
   accountsIncome: (permissions) => permissions.accounts.canView,
   accountsExpense: (permissions) => permissions.accounts.canView,

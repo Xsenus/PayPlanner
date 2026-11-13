@@ -21,6 +21,7 @@ export const ALL_TABS = [
   'contactsClients',
   'contactsLegal',
   'contactsExternal',
+  'accountingOverview',
   'accounts',
   'accountsIncome',
   'accountsExpense',
