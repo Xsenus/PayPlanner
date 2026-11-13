@@ -646,7 +646,7 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.contracts.canEdit = true;
     const attachment = { id: 7, fileName: 'Дополнительное соглашение (проект).doc', sizeBytes: 300, uploadedBy: 'Сотрудник', uploadedAt: '2026-11-13T00:00:00Z' };
     vi.mocked(apiService.createContractAddendum).mockRejectedValueOnce(new Error('Ответ не получен')).mockResolvedValueOnce(attachment);
-    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Доп. соглашение' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Дополнительное соглашение' }));
     fireEvent.change(dialog.getByLabelText('Номер соглашения'), { target: { value: '1/2026' } });
@@ -654,12 +654,20 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText('Условия соглашения'), { target: { value: 'Изменение срока' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Сохранить проект' }));
     expect((await dialog.findByRole('alert')).textContent).toContain('Ответ не получен');
-    vi.mocked(apiService.getContractAttachments).mockResolvedValue({ items: [attachment], total: 1, page: 1, pageSize: 25 });
+    vi.mocked(apiService.getContractAttachments).mockRejectedValue(new Error('Список вложений недоступен'));
+    vi.mocked(apiService.downloadContractAttachment).mockRejectedValueOnce(new Error('Временная ошибка скачивания'));
     fireEvent.click(dialog.getByRole('button', { name: 'Сохранить проект' }));
-    expect(await screen.findByRole('button', { name: attachment.fileName })).toBeTruthy();
+    const download = await screen.findByRole('button', { name: 'Скачать сохранённый проект Word' });
+    expect(await screen.findByText('Список вложений недоступен')).toBeTruthy();
+    fireEvent.click(download);
+    expect(await screen.findByText('Временная ошибка скачивания')).toBeTruthy();
+    expect(apiService.downloadContractAttachment).toHaveBeenCalledExactlyOnceWith(77, attachment.id);
     const calls = vi.mocked(apiService.createContractAddendum).mock.calls;
     expect(calls[0]).toEqual([77, { number: '1/2026', date: '2026-11-13', terms: 'Изменение срока', requestId: expect.any(String) }]);
     expect(calls[1]).toEqual(calls[0]);
+    rolePermissionsResult.contracts.canExport = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Скачать сохранённый проект Word' })).toBeNull();
   });
 
   it('opens documents of a linked case and hides the list after case access is revoked', async () => {

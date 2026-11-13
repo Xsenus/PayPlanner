@@ -7,11 +7,12 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 
 const MAXIMUM_BYTES = 25 * 1024 * 1024;
 
-export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocuments }: {
+export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocuments, savedAddendum }: {
   contractId: number;
   canEdit: boolean;
   canExport: boolean;
   onOpenDocuments?: () => void;
+  savedAddendum?: ContractAttachmentDto;
 }) {
   const preview = onOpenDocuments !== undefined;
   const [page, setPage] = useState(1);
@@ -89,6 +90,17 @@ export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocu
           </button>
         )}
       </div>
+      {savedAddendum && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded bg-emerald-50 p-2">
+          <p role="status">Проект дополнительного соглашения сохранён во вложениях.</p>
+          {canExport && (
+            <button type="button" disabled={owner.busy} onClick={() => void download(savedAddendum)}
+              className="font-medium text-blue-700 underline disabled:opacity-60">
+              Скачать сохранённый проект Word
+            </button>
+          )}
+        </div>
+      )}
       {preview && outcome && 'data' in outcome && outcome.data.total > 3 && (
         <p className="text-xs text-slate-600">Показано 3 из {outcome.data.total}</p>
       )}

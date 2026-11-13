@@ -9,7 +9,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
-import { apiService, type ContractRulesSettingsDto } from '../../services/api';
+import { apiService, type ContractAttachmentDto, type ContractRulesSettingsDto } from '../../services/api';
 import type { Act, Contract, ContractInput, ContractLegalEntity, Invoice, InvoiceSettlementSummary, Payment } from '../../types';
 import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import {
@@ -333,6 +333,8 @@ export function ContractDetailPage({
   const [electronicSignatureOpen, setElectronicSignatureOpen] = useState<string | null>(null);
   const printOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canExport]));
   const printScope = printOwner.scope;
+  const [savedAddendum, setSavedAddendum] = useState<{ scope: string; attachment: ContractAttachmentDto } | null>(null);
+  useEffect(() => { setSavedAddendum(null); }, [printScope]);
   const documentSaving = printOwner.busy;
   const printScopeRef = useRef(printScope);
   printScopeRef.current = printScope;
@@ -2802,7 +2804,9 @@ export function ContractDetailPage({
               </div>
             </div>
           )}
-          <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id} canEdit={canEditContract} canExport={canExport} />
+          <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id}
+            canEdit={canEditContract} canExport={canExport}
+            savedAddendum={savedAddendum?.scope === printScope ? savedAddendum.attachment : undefined} />
           {rolePermissions.cases?.canView && onOpenCaseDocuments && (
             <ContractDocumentCases
               key={JSON.stringify([editOwner.scope, rolePermissions.cases.viewScope])}
@@ -2860,8 +2864,9 @@ export function ContractDetailPage({
       {addendumRequest?.isCurrent() && canEditContract && canExport && !workflowDisabled && (
         <ContractAddendumDialog contractId={contract.id} contractNumber={contract.number || String(contract.id)}
           initialDate={todayYMD()} owner={addendumRequest} onClose={() => setAddendumRequest(null)}
-          onSaved={() => {
+          onSaved={attachment => {
             setAddendumRequest(null);
+            setSavedAddendum({ scope: printScope, attachment });
             setAttachmentsRevision(value => value + 1);
             setActiveTab('documents');
           }} />

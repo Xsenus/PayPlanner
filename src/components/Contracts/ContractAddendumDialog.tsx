@@ -2,7 +2,7 @@ import { useId, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
-import { apiService } from '../../services/api';
+import { apiService, type ContractAttachmentDto } from '../../services/api';
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 
@@ -12,7 +12,7 @@ export function ContractAddendumDialog({ contractId, contractNumber, initialDate
   initialDate: string;
   owner: DocumentDeliveryRead;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (attachment: ContractAttachmentDto) => void;
 }) {
   const heading = useId();
   const container = useRef<HTMLDivElement>(null);
@@ -39,8 +39,10 @@ export function ContractAddendumDialog({ contractId, contractNumber, initialDate
     try {
       const saved = await apiService.createContractAddendum(contractId, { ...data, requestId: attempt.current.requestId });
       if (!owner.isCurrent()) return;
-      if (!(saved.id > 0) || !(saved.sizeBytes > 0)) throw new Error('CRM не подтвердила сохранение проекта.');
-      onSaved();
+      if (!(saved.id > 0) || !(saved.sizeBytes > 0) || !saved.fileName?.trim()) {
+        throw new Error('CRM не подтвердила сохранение проекта.');
+      }
+      onSaved(saved);
     } catch (cause) {
       if (owner.isCurrent()) setError(extractDisplayErrorMessage(cause, 'Не удалось сохранить проект дополнительного соглашения.'));
     } finally {
