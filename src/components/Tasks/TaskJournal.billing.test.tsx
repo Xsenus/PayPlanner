@@ -506,6 +506,41 @@ describe('TaskJournal', () => {
     expect(reconciliation.getByText('Работа из открытого счёта', { selector: 'li span' })).toBeTruthy();
     expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceDetailReads);
+    const resume = reconciliation.getByRole('button', { name: 'Продолжить смену учёта' });
+    await waitFor(() => expect(resume).toHaveProperty('disabled', false));
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Снять все отметки' }));
+    fireEvent.click(resume);
+    const reopened = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
+    expect(reopened.getByText(hasUpdates ? /Изменено: 1/ : /Изменено: 0/)).toBeTruthy();
+    expect(reopened.getByRole('button', { name: 'Обновить оставшиеся задачи' })).toBeTruthy();
+    expect(reopened.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(1);
+    if (hasUpdates) {
+      apiMock.getTaskJournalItem.mockResolvedValueOnce({ ...remaining, updatedAt });
+      fireEvent.click(reopened.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+      await waitFor(() => expect(reopened.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', false));
+      fireEvent.click(reopened.getByRole('button', { name: 'Закрыть' }));
+      fireEvent.click(reconciliation.getByRole('button', { name: 'Продолжить смену учёта' }));
+      const resumedAgain = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
+      const retry = resumedAgain.getByRole('button', { name: 'Подтвердить повтор оставшихся' });
+      expect(retry).toHaveProperty('disabled', true);
+
+      const freshVersion = '2026-10-24T03:04:05.7654321Z';
+      apiMock.getTaskJournalItem.mockResolvedValueOnce({ ...remaining, updatedAt: freshVersion });
+      apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
+        items: [{ id: remaining.id, outcome: 'updated', reason: null, updatedAt: freshVersion }] });
+      fireEvent.click(resumedAgain.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+      await waitFor(() => expect(retry).toHaveProperty('disabled', false));
+      fireEvent.click(retry);
+      await resumedAgain.findByText(/Изменено: 2/);
+      expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenLastCalledWith({
+        ids: [remaining.id], billingClassification: 'internal', includeCompleted: true,
+        expectedUpdatedAtById: { [remaining.id]: freshVersion },
+      });
+      fireEvent.click(resumedAgain.getByRole('button', { name: 'Закрыть' }));
+      expect(reconciliation.queryByRole('button', { name: 'Продолжить смену учёта' })).toBeNull();
+      expect(reconciliation.getByText('Отмечено как внутренние: 2.')).toBeTruthy();
+    }
   });
 
   it('reviews existing invoice lines and links a confirmed group from the selected client', async () => {

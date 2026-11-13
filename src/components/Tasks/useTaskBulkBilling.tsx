@@ -13,10 +13,10 @@ type Params = {
   identityKey: string;
   canEdit: boolean;
   loading?: boolean;
-  resetOnClose?: boolean;
+  keepUnresolvedOnClose?: boolean;
   internalOnly?: boolean;
   onApplied: (result: TaskBillingBulkResult) => void;
-  onResult?: (result: TaskBillingBulkResult) => void;
+  onResult?: (items: TaskBillingBulkItemResult[]) => void;
 };
 
 type ActiveSnapshot = BillingSnapshot & {
@@ -179,11 +179,12 @@ export function useTaskBulkBilling(params: Params) {
       if (!mounted.current) return;
       const merged = new Map(outcomes.map((item) => [item.id, item]));
       result.items.forEach((item) => merged.set(item.id, item));
-      setOutcomes([...merged.values()]); setFreshRetryIds(null);
+      const confirmed = [...merged.values()];
+      setOutcomes(confirmed); setFreshRetryIds(null);
       setRefreshRequired(Boolean(snapshot?.tasks.some((task) => !['updated', 'unchanged'].includes(merged.get(task.id)?.outcome ?? ''))));
       // Refresh only the originating visible scope. The frozen result remains available after navigation.
       if (currentOrigin() && revision === authorityRef.current.revision) {
-        live.current.onResult?.(result);
+        live.current.onResult?.(confirmed);
         if (result.updated > 0 || result.unchanged > 0) live.current.onApplied(result);
       }
     } catch (reason) {
@@ -283,7 +284,13 @@ export function useTaskBulkBilling(params: Params) {
       originalSelectionSize={snapshot.originalTasks?.length} onRestoreSelection={restoreSelection} onClose={() => {
         if (saving.current) return;
         policyRequest.current += 1; setPolicy(null); setOpen(false);
-        if (params.resetOnClose) setSnapshot(null);
+        if (!params.keepUnresolvedOnClose) return;
+        if (!attempted || remaining.length === 0) {
+          setSnapshot(null);
+          return;
+        }
+        setRefreshRequired(true);
+        setFreshRetryIds(null);
       }} /> : null,
     error: !snapshot ? error : '',
   };

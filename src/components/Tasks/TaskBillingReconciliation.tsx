@@ -331,24 +331,23 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     identityKey,
     canEdit,
     loading: taskActionsDisabled || tasks === null || Boolean(writeError),
-    resetOnClose: true,
+    keepUnresolvedOnClose: true,
     internalOnly: true,
     onApplied: (response) => {
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
       reloadTasks(ids);
     },
-    onResult: (response) => {
-      const unresolved = response.skipped + response.conflicted;
+    onResult: (items) => {
+      const updated = items.filter(item => item.outcome === 'updated').length;
+      const unchanged = items.filter(item => item.outcome === 'unchanged').length;
+      const unresolved = items.flatMap(item => item.reason ? [{ id: item.id, reason: item.reason }] : []);
       const message = [
-        response.updated > 0 ? `Отмечено как внутренние: ${response.updated}.` : '',
-        response.unchanged > 0 ? `Уже были внутренними: ${response.unchanged}.` : '',
+        updated > 0 ? `Отмечено как внутренние: ${updated}.` : '',
+        unchanged > 0 ? `Уже были внутренними: ${unchanged}.` : '',
       ].filter(Boolean);
       if (!message.length) message.push('Учёт выбранных задач не изменился.');
-      if (unresolved > 0) message.push(`Требуют проверки: ${unresolved}.`);
-      setResult({
-        summary: message.join(' '),
-        unresolved: response.items.flatMap(item => item.reason ? [{ id: item.id, reason: item.reason }] : []),
-      });
+      if (unresolved.length > 0) message.push(`Требуют проверки: ${unresolved.length}.`);
+      setResult({ summary: message.join(' '), unresolved });
     },
   });
   const close = () => { if (!saving.current && !bulk.busy) onClose(); };
@@ -883,7 +882,10 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             disabled={busy || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={taskActionsDisabled || !tasks || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
-          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={taskActionsDisabled || !tasks || !allEditable || Boolean(writeError)} onClick={bulk.begin}>Отметить как внутренние</button> : null}
+          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50"
+            disabled={taskActionsDisabled || !tasks || (!bulk.hasDraft && !allEditable) || Boolean(writeError)} onClick={bulk.begin}>
+            {bulk.hasDraft ? 'Продолжить смену учёта' : 'Отметить как внутренние'}
+          </button> : null}
         </div>
       </div>
     </div>
