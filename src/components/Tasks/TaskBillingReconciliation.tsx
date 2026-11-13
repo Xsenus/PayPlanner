@@ -141,6 +141,9 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   }
   const canLinkSelection = tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
+  const matchingPageTasks = canLink && invoice && invoice.id === invoiceId && hasOwner(invoice)
+    ? (tasks?.items ?? []).filter(task => !selection.has(task.id) && !linkBlockReason(task)) : [];
+  const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
   const pageGroups = new Map<string, TaskJournalItem[]>();
   for (const task of tasks?.items ?? []) {
@@ -378,6 +381,16 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
             {!tasks && !taskError ? <p role="status" className="text-sm">Загружаем задачи…</p> : null}
             {tasks?.items.length === 0 ? <p className="text-sm">{taskSearch && tasks.total === 0
               ? 'По этому запросу задач без счёта не найдено.' : 'На этой странице задач без счёта нет.'}</p> : null}
+            {matchingPageTasks.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
+                  disabled={taskActionsDisabled || !canAddMatchingPageTasks || Boolean(writeError)}
+                  onClick={() => selectTasks(matchingPageTasks)}>
+                  Добавить подходящие задачи на странице ({matchingPageTasks.length})
+                </button>
+                {!canAddMatchingPageTasks && <span>За одну привязку можно выбрать до {invoiceLinkTaskLimit} задач.</span>}
+              </div>
+            ) : null}
             {pageGroups.size ? <div className="max-h-80 space-y-2 overflow-y-auto">
               {[...pageGroups].map(([key, group]) => {
                 const { clientCaseId, clientCaseTitle, billingContractId, billingContractNumber } = group[0];

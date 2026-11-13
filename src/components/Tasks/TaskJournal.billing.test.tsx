@@ -472,7 +472,6 @@ describe('TaskJournal', () => {
     expect(await dialog.findByText('Подача заявления')).toBeTruthy();
     expect(dialog.queryByText(other.title)).toBeNull();
     expect(apiMock.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ type: 'Income', clientRole: 'counterparty', clientId: first.clientId }), expect.anything());
-    fireEvent.click(dialog.getByRole('button', { name: 'Выбрать все задачи: Сверяемое дело на странице' }));
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(await screen.findByRole('option', { name: /SYNTHETIC-987/ }));
     expect(await dialog.findByText(/Подготовка и подача заявления/)).toBeTruthy();
@@ -480,7 +479,9 @@ describe('TaskJournal', () => {
     const invoiceLink = dialog.getByRole('link', { name: 'Открыть счёт в новой вкладке' });
     expect(invoiceLink.getAttribute('href')).toBe('/invoices/987');
     expect(invoiceLink.getAttribute('target')).toBe('_blank');
+    fireEvent.click(dialog.getByRole('button', { name: 'Добавить подходящие задачи на странице (1)' }));
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    expect(dialog.queryByRole('button', { name: /Добавить подходящие задачи на странице/ })).toBeNull();
     expect(dialog.getByText('Частично оплачен')).toBeTruthy();
     expect(dialog.getByText('Оплачено').nextElementSibling?.textContent).toMatch(/250,00\s*₽/);
     expect(dialog.getByText('Остаток к оплате').nextElementSibling?.textContent).toMatch(/750,00\s*₽/);
