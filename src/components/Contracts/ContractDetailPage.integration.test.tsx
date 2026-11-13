@@ -490,6 +490,7 @@ describe('ContractDetailPage integration', () => {
 
     expect(screen.queryByRole('button', { name: 'Бух. документы' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Деньги' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Открыть (счета|акты|платежи) договора$/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Задачи' })).toBeNull();
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getActs).not.toHaveBeenCalled();
@@ -686,6 +687,31 @@ describe('ContractDetailPage integration', () => {
     expect(screen.getByRole('heading', { name: 'Контрагенты договора' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
     expect(screen.getByRole('region', { name: 'Обзор договора' })).toBe(overview);
+  });
+
+  it('opens contract-only financial lists from the overview and focuses the selected list', async () => {
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const overview = within(await screen.findByRole('region', { name: 'Обзор договора' }));
+    const contractQuery = { contractId: 77, page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc' };
+
+    fireEvent.click(overview.getByRole('button', { name: 'Открыть счета договора' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Счета в договоре' }));
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(contractQuery);
+    fireEvent.click(screen.getByRole('button', { name: 'Все счета клиентов' }));
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ clientIds: '10,20' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    fireEvent.click(overview.getByRole('button', { name: 'Открыть счета договора' }));
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(contractQuery);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    fireEvent.click(overview.getByRole('button', { name: 'Открыть акты договора' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Акты в договоре' }));
+    expect(apiService.getActs).toHaveBeenLastCalledWith(contractQuery);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    fireEvent.click(overview.getByRole('button', { name: 'Открыть платежи договора' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Платежи договора' }));
+    expect(apiService.getPaymentsV2).toHaveBeenLastCalledWith({ ...contractQuery, excludeInvoiceDocuments: true });
   });
 
   it('opens only expense invoices with an outstanding balance and clears the filter on scope changes', async () => {

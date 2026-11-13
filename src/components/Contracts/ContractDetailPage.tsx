@@ -444,6 +444,22 @@ export function ContractDetailPage({
   const [actPage, setActPage] = useState(1);
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
   const [actScope, setActScope] = useState<RelatedDocumentsScope>('contract');
+  const financialListHeading = useRef<HTMLHeadingElement>(null);
+  const focusFinancialList = useRef<Tab | null>(null);
+
+  const showContractActs = () => {
+    if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts') {
+      setActState({ ...createTabListState<Act>(), loading: true });
+    }
+    setActScope('contract');
+    setActPage(1);
+    setActiveTab('acts');
+  };
+
+  useEffect(() => {
+    if (focusFinancialList.current === activeTab) financialListHeading.current?.focus();
+    focusFinancialList.current = null;
+  }, [activeTab]);
 
   const accountingTrigger = useRef<HTMLButtonElement>(null);
   const accountingMenuId = useId();
@@ -483,12 +499,7 @@ export function ContractDetailPage({
         if (tab === 'invoices') {
           showInvoices('contract');
         } else {
-          if (actScope !== 'contract' || actPage !== 1) {
-            setActState({ ...createTabListState<Act>(), loading: true });
-          }
-          setActScope('contract');
-          setActPage(1);
-          setActiveTab('acts');
+          showContractActs();
         }
       },
     }];
@@ -496,6 +507,16 @@ export function ContractDetailPage({
 
   const [paymentPage, setPaymentPage] = useState(1);
   const [paymentState, setPaymentState] = useState<TabListState<Payment>>(() => createTabListState());
+  const openFinancialList = (tab: 'invoices' | 'acts' | 'money', outstandingType?: Invoice['type']) => {
+    if (!visibleTabs.includes(tab)) return;
+    focusFinancialList.current = tab;
+    if (tab === 'invoices') showInvoices('contract', outstandingType);
+    else if (tab === 'acts') showContractActs();
+    else {
+      setPaymentPage(1);
+      setActiveTab('money');
+    }
+  };
 
   useEffect(() => {
     let cancel = false;
@@ -1511,16 +1532,28 @@ export function ContractDetailPage({
           <div className="rounded border bg-white p-4">
             <div className="text-xs uppercase tracking-wide text-slate-500">Сумма счетов в договоре</div>
             <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.invoiceAmountTotal)}</div>
+            {!editMode && canViewInvoices && (
+              <button type="button" onClick={() => openFinancialList('invoices')}
+                className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть счета договора</button>
+            )}
           </div>
           <div className="rounded border bg-white p-4">
             <div className="text-xs uppercase tracking-wide text-slate-500">Сумма актов</div>
             <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.actAmountTotal)}</div>
             <div className="mt-1 text-xs text-slate-500">Ручные акты и акты по счетам договора</div>
+            {!editMode && canViewActs && (
+              <button type="button" onClick={() => openFinancialList('acts')}
+                className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть акты договора</button>
+            )}
           </div>
           <div className="rounded border bg-white p-4">
             <div className="text-xs uppercase tracking-wide text-slate-500">Сумма платежей</div>
             <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.paymentAmountTotal)}</div>
             <div className="mt-1 text-xs text-slate-500">По платежам, связанным с договором</div>
+            {!editMode && canViewPayments && (
+              <button type="button" onClick={() => openFinancialList('money')}
+                className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть платежи договора</button>
+            )}
           </div>
           <div className="rounded border bg-white p-4">
             <div className="text-xs uppercase tracking-wide text-slate-500">Выставлено по договору</div>
@@ -1573,7 +1606,7 @@ export function ContractDetailPage({
                           <div className="flex justify-between gap-2"><dt>{remainderLabel}</dt><dd>{formatAmount(totals.outstanding)} ₽</dd></div>
                         </dl>
                         {totals.outstanding > 0 && (
-                          <button type="button" onClick={() => showInvoices('contract', type)}
+                          <button type="button" onClick={() => openFinancialList('invoices', type)}
                             className="mt-1 text-sm font-medium text-blue-700 hover:underline">
                             {type === 'Income' ? 'Открыть доходные счета с остатком' : 'Открыть расходные счета с остатком'}
                           </button>
@@ -1817,7 +1850,7 @@ export function ContractDetailPage({
         <div className="rounded border bg-white">
           <div className="flex items-center justify-between border-b px-4 py-3">
             <div>
-              <h3 className="font-semibold">
+              <h3 ref={financialListHeading} tabIndex={-1} className="font-semibold">
                 {invoiceScope === 'contract' ? 'Счета в договоре' : 'Счета клиентов договора'}
               </h3>
               <p className="mt-1 text-sm text-slate-500">
@@ -2033,7 +2066,7 @@ export function ContractDetailPage({
         <div className="rounded border bg-white">
           <div className="flex items-center justify-between border-b px-4 py-3">
             <div>
-              <h3 className="font-semibold">
+              <h3 ref={financialListHeading} tabIndex={-1} className="font-semibold">
                 {actScope === 'contract' ? 'Акты в договоре' : 'Акты клиентов договора'}
               </h3>
               <p className="mt-1 text-sm text-slate-500">
@@ -2241,7 +2274,7 @@ export function ContractDetailPage({
       {activeTab === 'money' && canViewPayments && (
         <div className="rounded border bg-white">
           <div className="flex items-center justify-between border-b px-4 py-3">
-            <h3 className="font-semibold">Платежи договора</h3>
+            <h3 ref={financialListHeading} tabIndex={-1} className="font-semibold">Платежи договора</h3>
             <button
               type="button"
               onClick={() => setSettingsOpen((prev) => !prev)}
