@@ -80,6 +80,28 @@ public class InvoicesControllerCoverageTests
     }
 
     [Fact]
+    public async Task GetReceivables_PagesInvoicesOnlyForTheRequestedDebtor()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db, "Клиент с несколькими счетами");
+        var other = await CreateClientAsync(db, "Другой клиент");
+        var date = DateTime.UtcNow.Date.AddDays(-3);
+        for (var index = 1; index <= 6; index++)
+            await CreateInvoicePaymentAsync(db, $"MAIN-{index}", client, date, index * 100m, PaymentStatus.Pending, PaymentType.Income);
+        await CreateInvoicePaymentAsync(db, "OTHER", other, date, 700m, PaymentStatus.Pending, PaymentType.Income);
+
+        var result = await CreateController(db, isAdmin: true, userId: null)
+            .GetReceivables(default, debtorGroup: $"client:{client}", documentPage: 2);
+        var debt = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(2800m, debt.TotalOutstanding);
+        var debtor = Assert.Single(debt.Debtors, row => row.GroupKey == $"client:{client}");
+        Assert.Equal(2, debtor.DocumentPage);
+        Assert.Equal(6, debtor.InvoiceCount);
+        Assert.Equal("MAIN-1", Assert.Single(debtor.Invoices).Number);
+        Assert.Equal(1, Assert.Single(debt.Debtors, row => row.GroupKey == $"client:{other}").DocumentPage);
+    }
+
+    [Fact]
     public async Task GetReceivables_OnlyIncludesInvoicesVisibleToCurrentUser()
     {
         await using var db = await CreateContextAsync();

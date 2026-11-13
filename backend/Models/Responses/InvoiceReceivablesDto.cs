@@ -9,6 +9,7 @@ public sealed record InvoiceReceivablesDto(
 public sealed record InvoiceDebtorDto(string Name, decimal Outstanding, int InvoiceCount)
 {
     public string? GroupKey { get; init; }
+    public int DocumentPage { get; init; } = 1;
     public IReadOnlyList<ReceivableInvoiceDto> Invoices { get; init; } = [];
 }
 

@@ -50,6 +50,8 @@ public class PayablesSupplierGroupDto
     public DateTime? NearestDueDate { get; set; }
 
     public int PaymentCount { get; set; }
+    public int? VisiblePaymentCount { get; set; }
+    public int? DocumentPage { get; set; }
 
     public int CaseCount { get; set; }
 

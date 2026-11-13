@@ -540,7 +540,8 @@ public class InvoicesController : ControllerBase
             && InvoiceWorkflowStatus.Normalize(item.WorkflowStatus) != InvoiceWorkflowStatus.Cancelled;
 
     [HttpGet("receivables")]
-    public async Task<ActionResult<InvoiceReceivablesDto>> GetReceivables(CancellationToken ct, [FromQuery] int debtorPage = 1)
+    public async Task<ActionResult<InvoiceReceivablesDto>> GetReceivables(CancellationToken ct, [FromQuery] int debtorPage = 1,
+        [FromQuery] string? debtorGroup = null, [FromQuery] int documentPage = 1)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null) return MissingAccountsVisibilityResult();
@@ -582,11 +583,19 @@ public class InvoicesController : ControllerBase
                 .ThenBy(debtor => debtor.Summary.Name, StringComparer.Ordinal)
                 .ThenBy(debtor => debtor.Summary.GroupKey, StringComparer.Ordinal)
                 .Skip((debtorPage - 1) * pageSize).Take(pageSize)
-                .Select(debtor => debtor.Summary with
+                .Select(debtor =>
                 {
-                    Invoices = debtor.Invoices.OrderByDescending(invoice => invoice.OutstandingAmount).ThenBy(invoice => invoice.Id)
-                        .Take(5).Select(invoice => new ReceivableInvoiceDto(invoice.Id, invoice.Number,
-                            DateOnly.FromDateTime(invoice.Date), invoice.OutstandingAmount)).ToList(),
+                    var page = debtor.Summary.GroupKey == debtorGroup
+                        ? Math.Clamp(documentPage, 1, Math.Max(1, (debtor.Summary.InvoiceCount - 1) / pageSize + 1))
+                        : 1;
+                    return debtor.Summary with
+                    {
+                        DocumentPage = page,
+                        Invoices = debtor.Invoices.OrderByDescending(invoice => invoice.OutstandingAmount).ThenBy(invoice => invoice.Id)
+                            .Skip((page - 1) * pageSize).Take(pageSize)
+                            .Select(invoice => new ReceivableInvoiceDto(invoice.Id, invoice.Number,
+                                DateOnly.FromDateTime(invoice.Date), invoice.OutstandingAmount)).ToList(),
+                    };
                 }).ToList()) { DebtorPage = debtorPage });
     }
 

@@ -945,6 +945,37 @@ public class AccountsControllerTests
     }
 
     [Fact]
+    public async Task GetPayablesDashboard_PagesPaymentsOnlyForTheRequestedSupplier()
+    {
+        await using var db = await CreateContextAsync();
+        var due = DateTime.UtcNow.Date.AddDays(3);
+        var payments = Enumerable.Range(1, 6).Select(index =>
+        {
+            var payment = CreatePayment(due, 100m, $"Supplier payment {index}");
+            payment.Type = PaymentType.Expense;
+            payment.CounterpartyName = "Main supplier";
+            return payment;
+        }).ToArray();
+        var other = CreatePayment(due, 200m, "Other payment");
+        other.Type = PaymentType.Expense;
+        other.CounterpartyName = "Other supplier";
+        db.Payments.AddRange(payments);
+        db.Payments.Add(other);
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        var result = await controller.GetPayablesDashboard(null, null, null, includeOutstandingPayments: true,
+            documentSupplierName: "Main supplier", documentPage: 2);
+        var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(800m, dashboard.TotalOutstanding);
+        var supplier = Assert.Single(dashboard.Suppliers, row => row.SupplierName == "Main supplier");
+        Assert.Equal(2, supplier.DocumentPage);
+        Assert.Equal(6, supplier.VisiblePaymentCount);
+        Assert.Equal(payments.Max(payment => payment.Id), Assert.Single(supplier.OutstandingPayments).Id);
+        Assert.Equal(1, Assert.Single(dashboard.Suppliers, row => row.SupplierName == "Other supplier").DocumentPage);
+    }
+
+    [Fact]
     public async Task GetPayablesDashboard_UsesProfileTimeZoneForTodayBucket()
     {
         await using var db = await CreateContextAsync();

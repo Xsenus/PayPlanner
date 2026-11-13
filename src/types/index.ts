@@ -4448,6 +4448,8 @@ export interface PayablesSupplierGroup {
   paymentCount: number;
   caseCount: number;
   outstandingPayments?: UpcomingPayable[];
+  visiblePaymentCount?: number | null;
+  documentPage?: number | null;
 }
 
 export interface UpcomingPayable {

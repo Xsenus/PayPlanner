@@ -561,6 +561,61 @@ describe('AccountingOverview', () => {
     await panel.findByText('Поставщик');
   });
 
+  it('pages the documents of one debtor while keeping its group expanded', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    vi.mocked(apiService.getInvoiceReceivables).mockImplementation(async options => {
+      const page = options?.documentPage ?? 1;
+      return {
+        totalOutstanding: 6000, invoiceCount: 6, counterpartyCount: 1, debtorPage: 1,
+        debtors: [{ groupKey: 'client:7', name: 'Клиент', outstanding: 6000, invoiceCount: 6, documentPage: page,
+          invoices: [{ id: page === 1 ? 101 : 106, number: page === 1 ? 'Д-101' : 'Д-106',
+            date: '2026-11-01', outstandingAmount: 1000 }] }],
+      };
+    });
+    render(<AccountingOverview {...props} canViewAccounts />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Счета с остатком' }));
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Страницы документов: Счета с остатком' }))
+      .getByRole('button', { name: 'Следующая страница' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Счёт № Д-106' }));
+    expect(props.onOpenInvoice).toHaveBeenCalledWith(106, 'Income');
+    expect(apiService.getInvoiceReceivables).toHaveBeenLastCalledWith({
+      debtorGroup: 'client:7', documentPage: 2, signal: expect.any(AbortSignal),
+    });
+    expect(screen.getByRole('button', { name: 'Счета с остатком' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('pages only the supplier payments available to the current role', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    const onOpenPayment = vi.fn();
+    vi.mocked(apiService.getPayablesDashboard).mockImplementation(async params => {
+      const page = params?.documentPage ?? 1;
+      return {
+        totalOutstanding: 8000, overdueOutstanding: 0, upcomingOutstanding: 0,
+        supplierCount: 1, paymentCount: 8, dueBuckets: [],
+        suppliers: [{ supplierId: 12, supplierName: 'Поставщик', totalOutstanding: 8000,
+          overdueOutstanding: 0, paymentCount: 8, visiblePaymentCount: 6, caseCount: 0, documentPage: page,
+          outstandingPayments: [{ id: page === 1 ? 201 : 206, supplierName: 'Поставщик',
+            dueDate: '2026-11-18', outstandingAmount: 1000 }] }],
+      };
+    });
+    render(<AccountingOverview {...props} canViewAccounts onOpenPayment={onOpenPayment} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Платежи поставщику' }));
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Страницы документов: Платежи поставщику' }))
+      .getByRole('button', { name: 'Следующая страница' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Платёж № 206' }));
+    expect(onOpenPayment).toHaveBeenCalledWith(206, 'Expense');
+    expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({
+      supplierPage: 1, includeOutstandingPayments: true, documentSupplierId: 12, documentSupplierName: 'Поставщик', documentPage: 2,
+    }, { signal: expect.any(AbortSignal) });
+    expect(within(screen.getByRole('navigation', { name: 'Страницы документов: Платежи поставщику' }))
+      .getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
+  });
+
   it('reopens the same debtor after return when its invoices and ranking have changed', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });

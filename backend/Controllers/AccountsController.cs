@@ -558,7 +558,10 @@ public class AccountsController : ControllerBase
         [FromQuery] bool includeOutstandingPayments = false,
         CancellationToken ct = default,
         [FromQuery] int upcomingPage = 1,
-        [FromQuery] int? supplierPage = null)
+        [FromQuery] int? supplierPage = null,
+        [FromQuery] int? documentSupplierId = null,
+        [FromQuery] string? documentSupplierName = null,
+        [FromQuery] int documentPage = 1)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null)
@@ -732,8 +735,7 @@ public class AccountsController : ControllerBase
             var candidates = response.Suppliers.Take(supplierPageSize).Select(supplier => new
             {
                 Supplier = supplier,
-                Rows = paymentsBySupplier[(supplier.SupplierId, supplier.SupplierName)]
-                    .OrderBy(row => row.DueDate).ThenBy(row => row.Id).Take(5).ToArray(),
+                Rows = paymentsBySupplier[(supplier.SupplierId, supplier.SupplierName)].ToArray(),
             }).ToArray();
             var candidateIds = candidates.SelectMany(group => group.Rows).Select(row => row.Id).ToArray();
             if (candidateIds.Length > 0)
@@ -741,7 +743,16 @@ public class AccountsController : ControllerBase
                 var allowedIds = (await _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentVisibility)
                     .Where(payment => candidateIds.Contains(payment.Id)).Select(payment => payment.Id).ToListAsync(ct)).ToHashSet();
                 foreach (var candidate in candidates)
-                    candidate.Supplier.OutstandingPayments = candidate.Rows.Where(row => allowedIds.Contains(row.Id)).Select(ToPayable).ToList();
+                {
+                    var allowed = candidate.Rows.Where(row => allowedIds.Contains(row.Id)).ToArray();
+                    var page = candidate.Supplier.SupplierId == documentSupplierId && candidate.Supplier.SupplierName == documentSupplierName
+                        ? Math.Clamp(documentPage, 1, Math.Max(1, (allowed.Length - 1) / supplierPageSize + 1))
+                        : 1;
+                    candidate.Supplier.DocumentPage = page;
+                    candidate.Supplier.VisiblePaymentCount = allowed.Length;
+                    candidate.Supplier.OutstandingPayments = allowed.OrderBy(row => row.DueDate).ThenBy(row => row.Id)
+                        .Skip((page - 1) * supplierPageSize).Take(supplierPageSize).Select(ToPayable).ToList();
+                }
             }
         }
 
