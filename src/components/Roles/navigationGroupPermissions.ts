@@ -23,6 +23,20 @@ export function navigationGroupSections(group: NavigationGroupDto) {
   return { sections, unsupported };
 }
 
+export function navigationGroupsLosingEntries(
+  groups: NavigationGroupDto[],
+  closingGroupId: string,
+  permissions: RolePermissions,
+  sections: MenuSectionKey[],
+): NavigationGroupDto[] {
+  const revoked = new Set(sections);
+  return groups.filter(group => group.id !== closingGroupId && group.itemIds.some(id => {
+    if (!Object.hasOwn(SECTION_BY_ITEM, id)) return false;
+    const visibleSections = SECTION_BY_ITEM[id].filter(key => permissions[key].canView);
+    return visibleSections.length > 0 && visibleSections.every(key => revoked.has(key));
+  }));
+}
+
 export function revokeNavigationGroup(permissions: RolePermissions, sections: MenuSectionKey[]): RolePermissions {
   const next = { ...permissions };
   for (const key of sections) {

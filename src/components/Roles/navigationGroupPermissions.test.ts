@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { defaultRolePermissions } from '../../types/permissions';
 import { canAccessTab } from '../../appRouting';
-import { navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
+import { navigationGroupsLosingEntries, navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
 
 it('resolves shared and administrative menu entries and refuses unknown items', () => {
   const result = navigationGroupSections({ id: 'g', name: 'Управление', itemIds: ['users', 'roles', 'settings', 'audit', '__proto__'] });
@@ -51,4 +51,17 @@ it('closes the standard accounting group including the overview and preserves ac
     expect(canAccessTab(tab, result), tab).toBe(false);
   }
   expect(canAccessTab('clients', result)).toBe(true);
+});
+
+it('reports other groups losing an entry only when all its viewing permissions are revoked', () => {
+  const groups = [
+    { id: 'closing', name: 'Карточки клиентов', itemIds: ['clients'] },
+    { id: 'contacts', name: 'Связи', itemIds: ['contacts'] },
+    { id: 'clientsElsewhere', name: 'Документы', itemIds: ['clients'] },
+  ];
+  expect(navigationGroupsLosingEntries(groups, 'closing', defaultRolePermissions, ['clients']))
+    .toEqual([groups[2]]);
+  const permissions = revokeNavigationGroup(defaultRolePermissions, ['legalEntities']);
+  expect(navigationGroupsLosingEntries(groups, 'closing', permissions, ['clients']))
+    .toEqual(groups.slice(1));
 });

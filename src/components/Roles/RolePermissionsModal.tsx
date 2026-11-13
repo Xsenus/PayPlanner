@@ -36,7 +36,7 @@ import {
   subscribeOnPermissionsChange,
 } from '../../services/permissionsService';
 import { apiService, type NavigationGroupDto, type RoleCalendarVisibleUserOptionDto } from '../../services/api';
-import { navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
+import { navigationGroupsLosingEntries, navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
 import {
   MENU_PERMISSION_KEYS,
   type DataVisibilityScope,
@@ -1092,6 +1092,8 @@ export function RolePermissionsModal({
                   {navigationGroupsError ? <p className="mt-2 text-sm text-red-700">Не удалось загрузить группы меню. Закрывайте разделы по отдельности.</p> : null}
                   {navigationGroups.map((group) => {
                     const { sections, unsupported } = navigationGroupSections(group);
+                    const affectedGroups = unsupported.length === 0
+                      ? navigationGroupsLosingEntries(navigationGroups, group.id, permissions, sections) : [];
                     const closed = sections.length > 0 && sections.every((key) =>
                       MENU_PERMISSION_KEYS.every((permissionKey) => !permissions[key][permissionKey])
                       && (key !== 'calendar' || !permissions.calendar.canViewAnalytics)
@@ -1104,6 +1106,11 @@ export function RolePermissionsModal({
                         Закрыть «{group.name}»
                       </button>
                       <span className="text-sm text-slate-600">{sections.map((key) => SECTION_CONFIG[key].title).join(', ') || 'Нет управляемых разделов'}{unsupported.length ? ' — есть пункты без отдельного права; закройте их отдельно' : ''}</span>
+                      {affectedGroups.length > 0 && (
+                        <p className="basis-full text-sm text-amber-800">
+                          После закрытия группы пропадут пункты и в других группах меню: {affectedGroups.map(item => `«${item.name}»`).join(', ')}.
+                        </p>
+                      )}
                       {closed && unsupported.length === 0 ? <span role="status" className="text-sm text-emerald-700">Права разделов сняты в форме</span> : null}
                     </div>;
                   })}
