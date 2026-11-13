@@ -152,6 +152,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [invoiceId, setInvoiceId] = useState<number | null>(null);
   const [linkedTasksExpanded, setLinkedTasksExpanded] = useState(false);
   const [reload, setReload] = useState(0);
+  const [invoiceListRetry, setInvoiceListRetry] = useState(0);
+  const [invoiceDetailRetry, setInvoiceDetailRetry] = useState(0);
   const [search, setSearch] = useState('');
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [taskSearchInput, setTaskSearchInput] = useState('');
@@ -192,7 +194,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     const reason = linkBlockReason(task);
     if (reason) linkBlocks.set(task.id, reason);
   }
-  const invoiceReady = invoice !== null && invoice.id === invoiceId && hasOwner(invoice);
+  const invoiceReady = invoice !== null && invoice.id === invoiceId && hasOwner(invoice)
+    && invoices?.items.some(item => item.id === invoiceId) === true;
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
   const matchingPageTasks = canLink && invoiceReady
@@ -306,13 +309,21 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
       search: invoiceSearch || undefined }, { signal: controller.signal })
       .then(page => {
         if (controller.signal.aborted) return;
+        const lastPage = Math.max(1, Math.ceil(page.total / invoicePageSize));
+        if (invoicePage > lastPage) {
+          setLinkedTasksExpanded(false);
+          setInvoice(null);
+          setInvoiceId(null);
+          setInvoicePage(lastPage);
+          return;
+        }
         const items = page.items.filter(item => isActiveIncomeInvoice(item)
           && (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null));
         setInvoices({ items, total: page.total });
       })
       .catch(error => { if (!controller.signal.aborted) setInvoiceError(extractDisplayErrorMessage(error, 'Не удалось загрузить счета.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoicePage, invoiceSearch, reload]);
+  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoicePage, invoiceSearch, reload, invoiceListRetry]);
 
   useEffect(() => {
     if (invoiceId === null) return;
@@ -328,7 +339,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
       setInvoice(item);
     }).catch(error => { if (!controller.signal.aborted) setDetailError(extractDisplayErrorMessage(error, 'Не удалось загрузить состав счёта.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, invoiceId, reload]);
+  }, [clientId, legalEntityId, invoiceId, reload, invoiceDetailRetry]);
 
   const selectTasks = (items: TaskJournalItem[]) => setSelection(previous => {
     const next = new Map(previous);
@@ -518,7 +529,11 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
               <input aria-label="Поиск по номеру счёта" className="form-input min-w-0 flex-1" placeholder="Номер счёта" value={search} disabled={busy} onChange={event => setSearch(event.target.value)} />
               <button type="submit" className="rounded border px-2 text-sm" disabled={busy}>Найти</button>
             </form>
-            {invoiceError ? <p role="alert" className="text-sm text-rose-700">{invoiceError}</p> : null}
+            {invoiceError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
+              <p>{invoiceError}</p>
+              <button type="button" disabled={busy} className="font-medium underline"
+                onClick={() => setInvoiceListRetry(value => value + 1)}>Повторить загрузку счетов</button>
+            </div> : null}
             <SystemSelect aria-label="Счёт для сверки" className="form-input w-full" value={invoiceId ?? ''} disabled={busy || !invoices?.items.length}
               onChange={event => {
                 const nextId = event.target.value ? Number(event.target.value) : null;
@@ -527,7 +542,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                 setInvoice(null);
                 setInvoiceId(nextId);
               }}>
-              <option value="">{!invoices && !invoiceError ? 'Загружаем счета…' : invoices?.items.length ? 'Выберите счёт' : 'На этой странице счетов нет'}</option>
+              <option value="">{invoiceError ? 'Список счетов недоступен' : !invoices ? 'Загружаем счета…' : invoices.items.length ? 'Выберите счёт' : 'На этой странице счетов нет'}</option>
               {invoices?.items.map(item => <option key={item.id} value={item.id}>№{item.number} от {dateFormatter.format(new Date(item.date))} · {amountFormatter.format(item.amount)}</option>)}
             </SystemSelect>
             {invoices && (invoicePage > 1 || invoices.total > invoicePageSize) ? <div className="flex items-center gap-2 text-sm">
@@ -535,10 +550,15 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
               <span>{invoicePage}</span>
               <button type="button" className="rounded border px-2 py-1" disabled={busy || invoicePage * invoicePageSize >= invoices.total} onClick={() => changeInvoicePage(invoicePage + 1)}>Следующие счета</button>
             </div> : null}
-            {invoiceId && detailError ? <p role="alert" className="text-sm text-rose-700">{detailError}</p> : null}
+            {invoiceId && detailError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
+              <p>{detailError}</p>
+              <button type="button" disabled={busy} className="font-medium underline"
+                onClick={() => setInvoiceDetailRetry(value => value + 1)}>Повторить загрузку состава счёта</button>
+            </div> : null}
             {invoiceId && !invoice && !detailError ? <p role="status" className="text-sm">Загружаем состав счёта…</p> : null}
-            {invoice ? <ReconciliationInvoiceDetails key={`${invoice.id}:${reload}`} invoice={invoice}
+            {invoice && invoiceReady ? <ReconciliationInvoiceDetails key={`${invoice.id}:${reload}`} invoice={invoice}
               linkedTasksExpanded={linkedTasksExpanded} onLinkedTasksExpandedChange={setLinkedTasksExpanded} /> : null}
+            {invoice && invoices && !invoiceReady ? <p role="status" className="text-sm">Счёт больше не доступен в этом списке. Выберите другой счёт.</p> : null}
           </section>
         </div>
         {tasks && selectedOnOtherPages.length > 0 && (
