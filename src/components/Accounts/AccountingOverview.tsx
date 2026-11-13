@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService } from '../../services/api';
-import type { MoneyOperationDailyBalance } from '../../types';
+import type { MoneyOperationDailyBalance, OwnCompanyOption } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -14,6 +14,7 @@ type OverviewProps = {
   canViewAccounts: boolean;
   canViewActs: boolean;
   canViewContracts: boolean;
+  canViewTaxRegister: boolean;
   onNavigate: (tab: Tab) => void;
 };
 type Result<T> = { data: T } | { error: string };
@@ -30,26 +31,26 @@ const money = (value: number | null, currency: string | null | undefined) => {
   return formatCurrencySmart(value, { currency }).full;
 };
 
-function useOverviewData<T>(
+function useOverviewData<K, T>(
   enabled: boolean,
-  period: Period,
-  load: (period: Period, signal: AbortSignal) => Promise<T>,
+  key: K,
+  load: (key: K, signal: AbortSignal) => Promise<T>,
 ) {
-  const [result, setResult] = useState<(Result<T> & { period: Period }) | null>(null);
+  const [result, setResult] = useState<(Result<T> & { key: K }) | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    void load(period, controller.signal).then(
-      (data) => { if (!controller.signal.aborted) setResult({ data, period }); },
+    void load(key, controller.signal).then(
+      (data) => { if (!controller.signal.aborted) setResult({ data, key }); },
       (error: unknown) => {
         if (!controller.signal.aborted) {
-          setResult({ error: extractDisplayErrorMessage(error, 'Не удалось загрузить данные.'), period });
+          setResult({ error: extractDisplayErrorMessage(error, 'Не удалось загрузить данные.'), key });
         }
       },
     );
     return () => controller.abort();
-  }, [enabled, period, load]);
-  return enabled && result?.period === period ? result : null;
+  }, [enabled, key, load]);
+  return enabled && result?.key === key ? result : null;
 }
 
 const loadMoney = async (period: Period, signal: AbortSignal) => (
@@ -65,6 +66,16 @@ const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSumm
 const loadContracts = async (period: Period, signal: AbortSignal) => (
   await apiService.getContracts({ ...period, pageSize: 1 }, { signal })
 ).total;
+const loadTaxCompanies = (_refreshCount: number, signal: AbortSignal) => apiService.getOwnCompanyOptions({ signal });
+const loadTaxBook = async ({ companyId, year }: { companyId: number | null; year: number }, signal: AbortSignal) => {
+  if (companyId === null) throw new Error('Выберите компанию.');
+  const book = await apiService.getTaxRegisterBook(companyId, year, 1, 1, { signal });
+  if (book?.legalEntityId !== companyId || book.year !== year || typeof book.isClosed !== 'boolean'
+    || !book.totals || ![book.totals.income, book.totals.expense, book.totals.taxBase].every(Number.isFinite)) {
+    throw new Error('Не удалось подтвердить данные налогового регистра.');
+  }
+  return book;
+};
 
 function Panel<T>({ title, result, children }: {
   title: string;
@@ -91,6 +102,51 @@ function Metrics({ rows }: { rows: Array<[string, number | string]> }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
+  companies: OwnCompanyOption[];
+  initialYear: number;
+  refreshCount: number;
+}) {
+  const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(null);
+  const [selectedYear, setSelectedYear] = useState<string | null>(null);
+  const companyId = companies.find(company => company.id === selectedCompanyId)?.id
+    ?? companies.find(company => company.isDefault)?.id ?? companies[0]?.id ?? null;
+  const yearValue = selectedYear ?? String(initialYear);
+  const year = Number(yearValue);
+  const validYear = /^\d{4}$/.test(yearValue) && year >= 2000 && year <= 2100;
+  const bookKey = useMemo(() => ({ companyId, year, refreshCount }), [companyId, year, refreshCount]);
+  const result = useOverviewData(companyId !== null && validYear, bookKey, loadTaxBook);
+  if (companyId === null) return <p className="text-sm text-slate-600">В настройках пока нет активных собственных компаний.</p>;
+
+  return (
+    <>
+      <div className="mb-4 flex flex-wrap gap-3">
+        <label className="grid min-w-0 gap-1 text-sm text-slate-700">Компания
+          <select className="max-w-full rounded-lg border border-slate-300 px-3 py-2" value={companyId} onChange={event => setSelectedCompanyId(Number(event.target.value))}>
+            {companies.map(company => <option key={company.id} value={company.id}>{company.shortName}</option>)}
+          </select>
+        </label>
+        <label className="grid gap-1 text-sm text-slate-700">Год налогового регистра
+          <input type="number" min={2000} max={2100} step={1} className="w-32 rounded-lg border border-slate-300 px-3 py-2"
+            value={yearValue} onChange={event => setSelectedYear(event.target.value)} />
+        </label>
+      </div>
+      {!validYear ? <p role="alert" className="text-sm text-red-700">Укажите год от 2000 до 2100.</p>
+        : !result ? <p role="status" className="text-sm text-slate-500">Загрузка налогового регистра…</p>
+          : 'error' in result ? <p role="alert" className="text-sm text-red-700">{result.error}</p>
+            : <>
+                <p className="mb-3 text-sm text-slate-600">Данные утверждённых записей за {year} год.</p>
+                <Metrics rows={[
+                  ['Доходы по регистру', money(result.data.totals.income, 'RUB')],
+                  ['Расходы по регистру', money(result.data.totals.expense, 'RUB')],
+                  ['Налоговая база по регистру', money(result.data.totals.taxBase, 'RUB')],
+                  ['Статус года', result.data.isClosed ? 'Закрыт' : 'Открыт'],
+                ]} />
+              </>}
+    </>
   );
 }
 
@@ -166,13 +222,14 @@ function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
 }
 
 export default function AccountingOverview({
-  canViewMoney, canViewAccounts, canViewActs, canViewContracts, onNavigate,
+  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
   const today = todayYMDInTimeZone(timeZone);
   const monthStart = `${today.slice(0, 7)}-01`;
   const [selection, setSelection] = useState<Period | null>(null);
   const [refreshCount, setRefreshCount] = useState(0);
+  const [taxCompaniesRetry, setTaxCompaniesRetry] = useState(0);
   const from = selection?.from ?? monthStart;
   const to = selection?.to ?? today;
   const period = useMemo(() => ({ from, to, refreshCount }), [from, to, refreshCount]);
@@ -185,6 +242,7 @@ export default function AccountingOverview({
   const payables = useOverviewData(canViewAccounts, currentSnapshot, loadPayables);
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
+  const taxCompanies = useOverviewData(canViewTaxRegister, taxCompaniesRetry, loadTaxCompanies);
 
   const open = (tab: Tab, label: string) => (
     <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline" onClick={() => onNavigate(tab)}>
@@ -202,7 +260,10 @@ export default function AccountingOverview({
           <label className="grid gap-1 text-sm text-slate-700">Конец периода
             <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={to} onChange={event => setSelection({ from, to: event.target.value })} />
           </label>
-          <button type="button" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium" onClick={() => setRefreshCount(count => count + 1)}>Обновить</button>
+          <button type="button" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium" onClick={() => {
+            setRefreshCount(count => count + 1);
+            if (taxCompanies && 'error' in taxCompanies) setTaxCompaniesRetry(count => count + 1);
+          }}>Обновить</button>
         </div>
       </header>
       {!validPeriod && <p role="alert" className="text-sm text-red-700">Укажите обе даты. Начало периода должно быть не позже окончания.</p>}
@@ -293,6 +354,11 @@ export default function AccountingOverview({
         {canViewContracts && validPeriod && (
           <Panel title="Договоры за период" result={contracts}>{total => (
             <><Metrics rows={[[ 'Всего договоров', total ]]} />{open('contracts', 'Открыть договоры')}</>
+          )}</Panel>
+        )}
+        {canViewTaxRegister && (
+          <Panel title="Налоговый регистр" result={taxCompanies}>{companies => (
+            <TaxRegisterOverview companies={companies} initialYear={Number(today.slice(0, 4))} refreshCount={refreshCount} />
           )}</Panel>
         )}
       </div>

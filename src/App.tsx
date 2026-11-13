@@ -1998,11 +1998,12 @@ function AppContent() {
       case 'accountingOverview':
         return canAccessTab('accountingOverview', permissions)
           ? <AccountingOverview
-              key={JSON.stringify([user.id, user.role?.id, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts])}
+              key={JSON.stringify([user.id, user.role?.id, isAdminRole, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts])}
               canViewMoney={permissions.payments.canView}
               canViewAccounts={permissions.accounts.canView}
               canViewActs={permissions.acts.canView}
               canViewContracts={permissions.contracts.canView}
+              canViewTaxRegister={isAdminRole}
               onNavigate={handleTabChange}
             />
           : renderNoAccess('Обзор бухгалтерии недоступен для вашей роли.');

@@ -6560,8 +6560,8 @@ export class ApiService {
     return this.request<BankSyncLogPage>(`/bank-connections/${connectionId}/logs?page=${page}&pageSize=${pageSize}`);
   }
 
-  async getTaxRegisterBook(companyId: number, year: number, page = 1, pageSize = 100) {
-    return this.request<TaxRegisterBook>(`/tax-register/book${buildQuery({ companyId, year, page, pageSize })}`);
+  async getTaxRegisterBook(companyId: number, year: number, page = 1, pageSize = 100, options?: { signal?: AbortSignal }) {
+    return this.request<TaxRegisterBook>(`/tax-register/book${buildQuery({ companyId, year, page, pageSize })}`, options);
   }
 
   async getTaxRegisterJournal(
@@ -6692,8 +6692,8 @@ export class ApiService {
     return this.request<SalesRequestReport>(`/requests/report${buildQuery({ from, to })}`);
   }
 
-  async getOwnCompanyOptions() {
-    return this.request<OwnCompanyOption[]>('/own-companies/options');
+  async getOwnCompanyOptions(options?: { signal?: AbortSignal }) {
+    return this.request<OwnCompanyOption[]>('/own-companies/options', options);
   }
 
   async getDocumentSellerSnapshotPolicy(): Promise<DocumentSellerSnapshotTiming> {

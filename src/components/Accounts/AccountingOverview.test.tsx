@@ -12,6 +12,8 @@ vi.mock('../../services/api', () => ({
     getPayablesDashboard: vi.fn(),
     getActsSummary: vi.fn(),
     getContracts: vi.fn(),
+    getOwnCompanyOptions: vi.fn(),
+    getTaxRegisterBook: vi.fn(),
   },
 }));
 
@@ -20,6 +22,7 @@ const props = {
   canViewAccounts: false,
   canViewActs: false,
   canViewContracts: false,
+  canViewTaxRegister: false,
   onNavigate: vi.fn(),
 };
 
@@ -36,6 +39,8 @@ describe('AccountingOverview', () => {
     expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
     expect(apiService.getPayablesDashboard).not.toHaveBeenCalled();
     expect(apiService.getActsSummary).not.toHaveBeenCalled();
+    expect(apiService.getOwnCompanyOptions).not.toHaveBeenCalled();
+    expect(apiService.getTaxRegisterBook).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Открыть договоры' }));
     expect(props.onNavigate).toHaveBeenCalledWith('contracts');
   });
@@ -67,5 +72,35 @@ describe('AccountingOverview', () => {
     expect(screen.getByRole('alert').textContent).toContain('Начало периода должно быть не позже окончания');
     expect(signal?.aborted).toBe(true);
     expect(apiService.getContracts).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads annual totals for the chosen company and ignores a superseded response', async () => {
+    vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValue([
+      { id: 4, shortName: 'Первая компания', isDefault: false, branches: [] },
+      { id: 8, shortName: 'Основная компания', isDefault: true, branches: [] },
+    ]);
+    type Book = Awaited<ReturnType<typeof apiService.getTaxRegisterBook>>;
+    const book = (id: number, year: number, isClosed: boolean): Book => ({
+      legalEntityId: id, year, isClosed, totals: { income: 10, expense: 3, taxBase: 7, entries: 2 },
+      entries: [], page: 1, pageSize: 1,
+    });
+    let finish: (value: Book) => void = () => {};
+    vi.mocked(apiService.getTaxRegisterBook)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockImplementation(async (id, year) => book(id, year, true));
+    render(<AccountingOverview {...props} canViewTaxRegister />);
+
+    const company = await screen.findByLabelText('Компания');
+    await waitFor(() => expect(apiService.getTaxRegisterBook).toHaveBeenCalledWith(8, expect.any(Number), 1, 1, expect.any(Object)));
+    const [id, year, , , options] = vi.mocked(apiService.getTaxRegisterBook).mock.calls[0];
+    fireEvent.change(company, { target: { value: '4' } });
+    expect(await screen.findByText('Закрыт')).toBeTruthy();
+    expect(screen.getByText('Налоговая база по регистру')).toBeTruthy();
+    expect(options?.signal?.aborted).toBe(true);
+    finish(book(id, year, false));
+    fireEvent.change(screen.getByLabelText('Год налогового регистра'), { target: { value: '2025' } });
+    await waitFor(() => expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(4, 2025, 1, 1, expect.any(Object)));
+    expect(await screen.findByText(/утверждённых записей за 2025 год/)).toBeTruthy();
+    expect(screen.queryByText('Открыт')).toBeNull();
   });
 });
