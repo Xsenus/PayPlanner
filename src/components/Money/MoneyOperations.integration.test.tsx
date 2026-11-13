@@ -2976,6 +2976,36 @@ describe('MoneyOperations integration', () => {
     );
   }, 15000);
 
+  it('fills selected invoice amounts from the remaining bank movement without saving', async () => {
+    const user = userEvent.setup();
+    operations = [createOperation({ id: 8, moneyAccountId: 101, direction: 'Income', amount: 100.15, isAdvancePayment: false })];
+    getMoneyOperationInvoiceCandidatesMock.mockResolvedValue([
+      { invoiceId: 33, paymentId: 330, invoiceNumber: 'А-33', amount: 60, paidAmount: 0, outstandingAmount: 60, score: 100 },
+      { invoiceId: 34, paymentId: 340, invoiceNumber: 'А-34', amount: 90, paidAmount: 0, outstandingAmount: 90, score: 100 },
+    ]);
+    render(<MoneyOperations source="Bank" />);
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    await user.click(screen.getByRole('button', { name: 'Распределить по нескольким счетам' }));
+    await user.click(await screen.findByRole('button', { name: /Счёт А-33/ }));
+    await user.click(screen.getByRole('button', { name: /Счёт А-34/ }));
+    const first = screen.getByLabelText('Сумма для счёта А-33');
+    const second = screen.getByLabelText('Сумма для счёта А-34');
+    const fillFirst = screen.getByRole('button', { name: 'Заполнить сумму для счёта А-33' });
+    const fillSecond = screen.getByRole('button', { name: 'Заполнить сумму для счёта А-34' });
+    fireEvent.change(first, { target: { value: '10,001' } });
+    expect(fillSecond).toHaveProperty('disabled', true);
+    fireEvent.change(first, { target: { value: '' } });
+    await user.click(fillFirst);
+    expect(first).toHaveProperty('value', '60,00');
+    expect(second).toHaveProperty('value', '');
+    await user.click(fillSecond);
+    expect(first).toHaveProperty('value', '60,00');
+    expect(second).toHaveProperty('value', '40,15');
+    expect(screen.getByText('Останется к оплате 49,85 ₽')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Подтвердить распределение' })).toHaveProperty('disabled', false);
+    expect(distributeMoneyOperationInvoicesMock).not.toHaveBeenCalled();
+  });
+
   it('distributes exact amounts and keeps them for reconfirmation when invoice balances change', async () => {
     const user = userEvent.setup();
     operations = [createOperation({
@@ -3024,6 +3054,7 @@ describe('MoneyOperations integration', () => {
     expect(screen.getByText('Останется к оплате 14,90 ₽')).toBeTruthy();
     await user.click(submit());
     await screen.findByText('Остаток по счёту изменился.');
+    expect(screen.getByRole('button', { name: 'Заполнить сумму для счёта А-34' })).toHaveProperty('disabled', true);
     expect(second).toHaveProperty('value', '60,10');
     expect(screen.queryByText('Останется к оплате 14,90 ₽')).toBeNull();
     expect(submit()).toHaveProperty('disabled', true);

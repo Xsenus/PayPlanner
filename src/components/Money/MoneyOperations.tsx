@@ -2002,11 +2002,12 @@ function MoneyOperationModal({
     const cents = /^\d+(?:[,.]\d{1,2})?$/.test(text) && amount > 0 ? exactMoneyCents(amount) : null;
     const outstanding = exactMoneyCents(row.candidate.outstandingAmount);
     const remainder = cents !== null && outstanding !== null ? outstanding - cents : null;
-    return { amount, cents, remainder, invalid: text !== '' && cents === null };
+    return { amount, cents, outstanding, remainder, invalid: text !== '' && cents === null };
   }) ?? [];
   const distributedCents = distributionPreview.reduce((sum, row) => sum + (row.cents ?? 0n), 0n);
   const hasInvalidDistributionAmount = distributionPreview.some(row => row.invalid);
   const operationCents = exactMoneyCents(initialData?.amount ?? 0);
+  const canFillDistributionAmounts = !hasInvalidDistributionAmount && !distribution?.some(row => row.needsReview);
   const distributionValid = canDistribute && !hasDraftEdits && distribution != null && distribution.length >= 2
     && operationCents === distributedCents && distribution.every((row, index) => {
       const { remainder } = distributionPreview[index];
@@ -2710,6 +2711,11 @@ function MoneyOperationModal({
                     {distribution.map((row, index) => {
                       const preview = distributionPreview[index];
                       const invoiceId = row.candidate.invoiceId;
+                      const available = operationCents === null ? 0n : operationCents - (distributedCents - (preview.cents ?? 0n));
+                      const fillCents = preview.outstanding === null || available < preview.outstanding ? available : preview.outstanding;
+                      const fillAmount = Number(fillCents) / 100;
+                      const canFill = canFillDistributionAmounts && preview.outstanding !== null && fillCents > 0n
+                        && fillCents !== preview.cents && exactMoneyCents(fillAmount) === fillCents;
                       const aboveOutstanding = preview.remainder !== null && preview.remainder < 0n;
                       const descriptionId = `${dateHelpId}-distribution-${invoiceId}`;
                       let feedback = null;
@@ -2748,6 +2754,13 @@ function MoneyOperationModal({
                             <p>{row.needsReview ? 'Прежний остаток' : 'Остаток по счёту'} {formatMoney(row.candidate.outstandingAmount)} ₽</p>
                             {feedback}
                           </div>
+                          <button type="button" aria-label={`Заполнить сумму для счёта ${row.candidate.invoiceNumber}`}
+                            disabled={!canFill}
+                            onClick={() => setDistribution(rows => rows?.map(item => item.candidate.invoiceId === invoiceId
+                              ? { ...item, amount: fillAmount.toFixed(2).replace('.', ',') } : item) ?? null)}
+                            className="rounded-lg border border-blue-200 px-3 py-2 text-blue-800 disabled:opacity-60">
+                            Заполнить сумму
+                          </button>
                           <button type="button" aria-label={`Убрать счёт ${row.candidate.invoiceNumber}`}
                             disabled={distributionRefreshing.has(invoiceId)}
                             onClick={() => setDistribution(rows => rows?.filter(item => item.candidate.invoiceId !== row.candidate.invoiceId) ?? null)}
