@@ -523,6 +523,52 @@ describe('TaskJournal', () => {
     expect(employeeParams).not.toHaveProperty('responsibleUserIds');
   });
 
+  it('checks a saved employee calendar before requesting case events and restores it after retry', async () => {
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com' },
+      { id: 8, name: 'Анна', email: 'anna@example.com' },
+    ];
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      quickFilter: 'all', viewMode: 'calendar', periodMode: 'day', assigneeFilter: '8',
+    }));
+    apiMock.getTaskJournalAssignees.mockRejectedValueOnce(new Error('HTTP 503'));
+    const rows = assignees.map(assignee => createTask({
+      id: 100 + assignee.id, title: 'Задача ' + assignee.name, assigneeUserId: assignee.id,
+      assigneeName: assignee.name, dueAt: todayAt(11), participants: [],
+    }));
+    const options = { initialView: 'calendar' as const, waitForTitle: null };
+    const journal = await renderJournal(rows, { ...options, assignees });
+    expect(await screen.findByText('Не удалось загрузить список календарей сотрудников и отделов.')).toBeTruthy();
+    const filterLabel = 'Календарь сотрудника или отдела';
+    expect(screen.getByLabelText(filterLabel)).toHaveProperty('value', '8');
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
+    expect(apiMock.getCaseCalendarSummary).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку календарей' }));
+    expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+    const employeeParams = expect.objectContaining({ responsibleUserId: 8 });
+    const requestOptions = { signal: expect.any(AbortSignal) };
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledExactlyOnceWith(employeeParams, requestOptions);
+    expect(apiMock.getCaseCalendarSummary).toHaveBeenCalledExactlyOnceWith(employeeParams, requestOptions);
+    journal.unmount();
+
+    apiMock.getCaseCalendarEvents.mockClear();
+    apiMock.getCaseCalendarSummary.mockClear();
+    await renderJournal(rows, { ...options, assignees: [assignees[0]] });
+    expect(await screen.findByText('Выбранный календарь недоступен. Выберите другой календарь.')).toBeTruthy();
+    const filter = screen.getByLabelText(filterLabel);
+    expect(filter).toHaveProperty('value', '8');
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
+    expect(apiMock.getCaseCalendarSummary).not.toHaveBeenCalled();
+
+    fireEvent.change(filter, { target: { value: '7' } });
+    expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ responsibleUserId: 7 }), requestOptions);
+  });
+
   it('links an administrator from task calendar to the exact shared visibility setting', async () => {
     await renderJournal([], { initialView: 'calendar', waitForTitle: null });
     const link = await screen.findByRole('link', { name: 'Выполненные и отменённые задачи в календарях' });
