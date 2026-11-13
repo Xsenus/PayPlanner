@@ -27,6 +27,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const [showOnlyUnresolved, setShowOnlyUnresolved] = useState(false);
   const [resultFilter, setResultFilter] = useState<TaskBillingBulkReason | ''>('');
   const [previewFilter, setPreviewFilter] = useState<{ snapshot: BillingSnapshot; group: PreviewGroup } | null>(null);
+  const [contractFilter, setContractFilter] = useState<{ snapshot: BillingSnapshot; key: string } | null>(null);
   const byId = new Map(outcomes.map((item) => [item.id, item]));
   const tasks = snapshot?.tasks ?? [];
   const unresolved = tasks.filter((task) => {
@@ -55,9 +56,30 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     }
   }
   const selectedPreviewGroup = showPreview && previewFilter?.snapshot === snapshot ? previewFilter.group : null;
-  const visibleTasks = selectedPreviewGroup ? previewGroups[selectedPreviewGroup]
+  const tasksForReview = selectedPreviewGroup ? previewGroups[selectedPreviewGroup]
     : activeResultFilter ? unresolved.filter(task => byId.get(task.id)?.reason === activeResultFilter)
     : isFiltered ? unresolved : tasks;
+  const contractGroups = new Map<string, { label: string; count: number }>();
+  const getContractGroup = (task: typeof tasks[number]) => {
+    const reason = byId.get(task.id)?.reason;
+    if (reason === 'notAvailable' || reason === 'forbidden' || reason === 'versionConflict' || readErrors[task.id])
+      return { key: 'unconfirmed', label: 'Договор требует проверки' };
+    if (task.billingContractId != null && task.billingContractId > 0)
+      return { key: String(task.billingContractId), label: `Договор №${task.billingContractNumber?.trim() || task.billingContractId}` };
+    return task.billingMode ? { key: 'unconfirmed', label: 'Договор требует проверки' }
+      : { key: 'none', label: 'Без договора' };
+  };
+  if (scopeCurrent) {
+    for (const task of tasksForReview) {
+      const { key, label } = getContractGroup(task);
+      const group = contractGroups.get(key);
+      if (group) group.count += 1;
+      else contractGroups.set(key, { label, count: 1 });
+    }
+  }
+  const activeContract = scopeCurrent && contractFilter?.snapshot === snapshot && contractGroups.has(contractFilter.key)
+    ? contractFilter.key : '';
+  const visibleTasks = activeContract ? tasksForReview.filter(task => getContractGroup(task).key === activeContract) : tasksForReview;
   const protectedPreviewIds = new Set(previewGroups.protected.map(task => task.id));
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
   return <div className="fixed inset-0 z-[2300] flex items-center justify-center bg-slate-950/50 p-3">
@@ -118,6 +140,21 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             </SystemSelect>
           </label>
         ) : null}
+        {scopeCurrent && snapshot && (contractGroups.size > 1 || activeContract) ? (
+          <label className="block text-sm">
+            Показать задачи по договору
+            <SystemSelect aria-label="Фильтр по договору" value={activeContract}
+              onChange={event => setContractFilter(event.target.value ? { snapshot, key: event.target.value } : null)}>
+              <option value="">Все выбранные задачи</option>
+              {Array.from(contractGroups, ([key, { label, count }]) => (
+                <option key={key} value={key}>{label} ({count})</option>
+              ))}
+            </SystemSelect>
+            {activeContract && <span className="block text-xs text-slate-600">
+              Показано {visibleTasks.length} из {tasksForReview.length}. Общий выбор для операции сохраняется.
+            </span>}
+          </label>
+        ) : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
         {!refreshRequired && refreshedTaskIds && <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}.{Object.keys(readErrors).length > 0 ? ' Недоступные строки не включены.' : ''}</p>}
         <ul aria-label="Построчный итог смены учёта" className="max-h-64 space-y-2 overflow-y-auto text-sm">
@@ -132,6 +169,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             const showInvoiceLink = scopeCurrent && !readErrors[task.id]
               && (refreshed ? hasInvoiceId : item?.reason === 'invoiced');
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
+              {scopeCurrent && contractGroups.size > 1 && <div className="text-xs text-slate-600">{getContractGroup(task).label}</div>}
               {item && <div>{refreshed && 'Предыдущая попытка. '}{item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.'}</div>}
               {preview && <div>{refreshed && 'После обновления. '}{preview}</div>}
               {refreshed && <label className="mt-1 flex items-center gap-2">

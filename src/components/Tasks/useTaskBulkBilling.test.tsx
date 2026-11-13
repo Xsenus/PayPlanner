@@ -35,9 +35,9 @@ describe('shared safe bulk billing dialog', () => {
     render(<Harness tasks={[
       { ...rows[0], id: 1 },
       { ...rows[0], id: 2, status: 'done' },
-      { ...rows[0], id: 3, billingInvoiceId: 87 },
+      { ...rows[0], id: 3, billingInvoiceId: 87, billingContractId: 12, billingContractNumber: '12/26' },
       { ...rows[0], id: 4, contractorPaymentId: 32 },
-      { ...rows[0], id: 5, billingContractId: 12, billingMode: 'Actual' },
+      { ...rows[0], id: 5, billingContractId: 12, billingContractNumber: '12/26', billingMode: 'Actual' },
     ]} />);
     await open();
     const summary = within(screen.getByRole('region', { name: 'Предварительная оценка смены учёта' }));
@@ -50,12 +50,18 @@ describe('shared safe bulk billing dialog', () => {
     expect(list.getAllByRole('listitem')).toHaveLength(2);
     expect(list.getAllByRole('link', { name: 'Открыть задачу в новой вкладке' }).map(link => link.getAttribute('href')))
       .toEqual(['/tasks/3', '/tasks/4']);
+    fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '12' } });
+    expect(list.getAllByRole('listitem')).toHaveLength(1);
+    expect(list.getByText('#3 · Выбранная 1')).toBeTruthy();
+    expect(list.getByText('Договор №12/26')).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox', { name: /Также включить выбранные завершённые/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
     expect(summary.getByRole('button', { name: 'Предварительно подходят: 3' })).toBeTruthy();
     expect(protectedGroup.getAttribute('aria-pressed')).toBe('true');
     expect(summary.getByRole('button', { name: 'Пропуск по условиям: 0' })).toBeTruthy();
     fireEvent.click(summary.getByRole('button', { name: 'Показать все выбранные задачи' }));
+    expect(list.getAllByRole('listitem')).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '' } });
     expect(list.getAllByRole('listitem')).toHaveLength(5);
     fireEvent.click(protectedGroup);
     expect(mocks.bulk).not.toHaveBeenCalled();
