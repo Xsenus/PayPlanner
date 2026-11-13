@@ -1325,8 +1325,12 @@ describe('ContractDetailPage integration', () => {
     const amount = dialog.getByLabelText('Согласованная итоговая сумма по договору');
     fireEvent.change(amount, { target: { value: '9000,50' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К возврату.*999,50/);
+    expect(dialog.getByText(/подлежит отмене 23 000 ₽ текущего долга/)).toBeTruthy();
     fireEvent.change(amount, { target: { value: '11000' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К доплате/);
+    expect(dialog.getByText(/подлежит отмене 22 000 ₽ текущего долга/)).toBeTruthy();
+    fireEvent.change(amount, { target: { value: '34000' } });
+    expect(dialog.getByText(/Доплата сверх текущего долга по счетам 1 000 ₽/)).toBeTruthy();
     fireEvent.change(amount, { target: { value: '' } });
     const date = dialog.getByLabelText('Дата расторжения') as HTMLInputElement;
     expect(date.value).toBe('2026-06-04');

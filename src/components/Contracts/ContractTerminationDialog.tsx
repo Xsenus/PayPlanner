@@ -117,10 +117,15 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     && invoices.every(invoice => invoice.direction === 'Income' && invoice.ownershipConfirmed && Number.isFinite(invoice.paid));
   const money = (value: number) => formatCurrencySmart(value).full;
   const paidCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.paid * 100), 0);
+  const outstandingCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.outstanding * 100), 0);
   const amountValue = agreedAmount.trim().replace(',', '.');
   const amountCents = /^\d+(?:\.\d{1,2})?$/.test(amountValue) ? Math.round(Number(amountValue) * 100) : NaN;
-  const difference = canCalculate && Number.isSafeInteger(paidCents) && Number.isSafeInteger(amountCents) && amountCents <= 999_999_999_999_900
+  const difference = canCalculate && Number.isSafeInteger(paidCents) && Number.isSafeInteger(outstandingCents)
+    && Number.isSafeInteger(amountCents) && amountCents <= 999_999_999_999_900
     ? amountCents - paidCents : null;
+  const remainingDebt = Math.max(0, difference ?? 0);
+  const debtToCancel = Math.max(0, outstandingCents - remainingDebt);
+  const additionalDebt = Math.max(0, remainingDebt - outstandingCents);
   const requiresFinancialTerms = Boolean(check?.hasStandaloneOutstanding || (check?.hasUnpaidInvoices && difference === null));
   return createPortal(
     <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
@@ -278,8 +283,15 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 </label>
                 {agreedAmount.trim() && difference === null && <p className="text-red-700">Введите сумму с точностью до копеек.</p>}
                 {difference !== null && (
-                  <p role="status">{difference > 0 ? `К доплате ${money(difference / 100)}`
-                    : difference < 0 ? `К возврату ${money(-difference / 100)}` : 'Доплаты и возврата по этому расчёту нет.'}</p>
+                  <div role="status" className="space-y-1">
+                    <p>{difference > 0 ? `К доплате ${money(difference / 100)}`
+                      : difference < 0 ? `К возврату ${money(-difference / 100)}` : 'Доплаты и возврата по этому расчёту нет.'}</p>
+                    {debtToCancel > 0 && <p>По соглашению подлежит отмене {money(debtToCancel / 100)} текущего долга.</p>}
+                    {additionalDebt > 0 && <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}.</p>}
+                    {(debtToCancel > 0 || additionalDebt > 0) && (
+                      <p className="text-slate-600">Этот расчёт попадёт в соглашение. Остатки в счетах меняются отдельной операцией.</p>
+                    )}
+                  </div>
                 )}
               </div>
             )}

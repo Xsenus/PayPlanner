@@ -952,7 +952,11 @@ public class ContractsControllerTests
         var result = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(completed.Result).Value);
         Assert.Equal(ContractStatus.Terminated, result.Status);
         Assert.Contains("К возврату: 100,00 ₽.", result.TerminationFinancialTerms);
-        Assert.Equal(600m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoice.Id)).PaidAmount);
+        Assert.Contains("подлежит отмене часть текущего долга: 400,00 ₽.", result.TerminationFinancialTerms);
+        var storedInvoice = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoice.Id);
+        Assert.Equal(600m, storedInvoice.PaidAmount);
+        Assert.Equal(1000m, storedInvoice.Amount);
+        Assert.Equal(PaymentStatus.Processing, storedInvoice.Status);
         Assert.IsType<ConflictObjectResult>((await controller.Terminate(id, request, CancellationToken.None)).Result);
     }
 

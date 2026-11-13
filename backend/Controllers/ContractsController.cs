@@ -1450,12 +1450,21 @@ public class ContractsController : ControllerBase
                 return Conflict("Данные для расчёта изменились. Проверьте счета и подтвердите расторжение повторно.");
 
             var paid = terminationCheck.Invoices.Sum(invoice => invoice.Paid);
+            var currentDebt = terminationCheck.Invoices.Sum(invoice => invoice.Outstanding);
             var delta = agreedAmount - paid;
+            var remainingDebt = Math.Max(0m, delta);
+            var debtToCancel = Math.Max(0m, currentDebt - remainingDebt);
+            var additionalDebt = Math.Max(0m, remainingDebt - currentDebt);
             var culture = CultureInfo.GetCultureInfo("ru-RU");
-            var outcome = delta > 0m ? $"К доплате: {delta.ToString("N2", culture)} ₽."
-                : delta < 0m ? $"К возврату: {(-delta).ToString("N2", culture)} ₽."
+            string Money(decimal amount) => $"{amount.ToString("N2", culture)} ₽";
+            var outcome = delta > 0m ? $"К доплате: {Money(delta)}."
+                : delta < 0m ? $"К возврату: {Money(-delta)}."
                 : "Доплата и возврат не требуются.";
-            var settlement = $"Согласованная сумма: {agreedAmount.ToString("N2", culture)} ₽. Учтено оплат: {paid.ToString("N2", culture)} ₽. {outcome}";
+            var settlement = $"Согласованная сумма: {Money(agreedAmount)}. Учтено оплат: {Money(paid)}. {outcome}";
+            if (debtToCancel > 0m)
+                settlement += $" По соглашению подлежит отмене часть текущего долга: {Money(debtToCancel)}.";
+            if (additionalDebt > 0m)
+                settlement += $" Сумма к доплате сверх текущего долга по счетам: {Money(additionalDebt)}.";
             financialTerms = financialTerms is null ? settlement : $"{settlement}\n{financialTerms}";
             if (financialTerms.Length > 2000)
                 return BadRequest("Сократите финансовые условия, чтобы сохранить их вместе с расчётом.");
