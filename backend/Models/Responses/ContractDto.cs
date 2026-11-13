@@ -77,8 +77,13 @@ public sealed class ContractTerminationCheckDto
     public IReadOnlyList<ContractTerminationInvoiceDto> Invoices { get; set; } = [];
     public int InvoiceCount { get; set; }
     public bool HasStandalonePayments { get; set; }
+    public bool HasStandaloneOutstanding { get; set; }
+    public IReadOnlyList<ContractTerminationPaymentDto> StandalonePayments { get; set; } = [];
     public string? SettlementVersion { get; set; }
 }
+
+public sealed record ContractTerminationPaymentDto(
+    int Id, string? Reference, string Direction, DateOnly DueDate, decimal Paid, decimal Outstanding);
 
 public sealed record ContractTerminationInvoiceDto(
     int Id, string? Number, string Direction, decimal Amount, decimal Paid, decimal Outstanding, bool OwnershipConfirmed,

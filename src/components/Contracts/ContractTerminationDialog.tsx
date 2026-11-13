@@ -64,7 +64,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     const settlement = difference !== null && check?.settlementVersion
       ? { agreedAmount: amountCents / 100, settlementVersion: check.settlementVersion } : undefined;
     if (cancellation || submitting.current || !owner.isCurrent() || !check || !date || !terms.trim()
-      || (requiresReason && !reason.trim()) || (check.hasUnpaidInvoices && !financialTerms.trim() && !settlement)
+      || (requiresReason && !reason.trim()) || (requiresFinancialTerms && !financialTerms.trim())
       || (agreedAmount.trim() && !settlement)) return;
     submitting.current = true;
     setBusy(true);
@@ -111,7 +111,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
 
   const inputClass = 'rounded-lg border border-slate-300 px-3 py-2 text-slate-900';
   const invoices = check?.invoices ?? [];
+  const standalonePayments = check?.standalonePayments ?? [];
   const canCalculate = Boolean(check?.settlementVersion) && invoices.length > 0 && invoices.length === check?.invoiceCount && check.hasStandalonePayments === false
+    && !check.hasStandaloneOutstanding
     && invoices.every(invoice => invoice.direction === 'Income' && invoice.ownershipConfirmed && Number.isFinite(invoice.paid));
   const money = (value: number) => formatCurrencySmart(value).full;
   const paidCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.paid * 100), 0);
@@ -119,6 +121,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const amountCents = /^\d+(?:\.\d{1,2})?$/.test(amountValue) ? Math.round(Number(amountValue) * 100) : NaN;
   const difference = canCalculate && Number.isSafeInteger(paidCents) && Number.isSafeInteger(amountCents) && amountCents <= 999_999_999_999_900
     ? amountCents - paidCents : null;
+  const requiresFinancialTerms = Boolean(check?.hasStandaloneOutstanding || (check?.hasUnpaidInvoices && difference === null));
   return createPortal(
     <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
       <div ref={container} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={headingId}
@@ -236,6 +239,33 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             {check?.hasStandalonePayments && (
               <p className="text-sm text-amber-900">В договоре есть оплаты вне этих счетов. Для расчёта доплаты или возврата нужна сверка.</p>
             )}
+            {check?.hasStandaloneOutstanding && (
+              <p className="text-sm text-amber-900">Есть неоплаченные платежи вне счетов. Укажите в финансовых условиях, какие суммы остаются к оплате. Само расторжение эти платежи не закрывает.</p>
+            )}
+            {standalonePayments.length > 0 && (
+              <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full whitespace-nowrap text-right text-sm">
+                  <caption className="px-3 pt-2 text-left font-semibold">Платежи вне счетов договора</caption>
+                  <thead className="text-slate-600"><tr>
+                    <th scope="col" className="px-3 py-2 text-left">Платёж</th>
+                    <th scope="col" className="px-3 py-2">Срок</th>
+                    <th scope="col" className="px-3 py-2">Оплачено</th>
+                    <th scope="col" className="px-3 py-2">Остаток</th>
+                  </tr></thead>
+                  <tbody>{standalonePayments.map(payment => (
+                    <tr key={payment.id} className="border-t border-slate-100">
+                      <th scope="row" className="px-3 py-2 text-left font-normal">
+                        {payment.reference || `№ ${payment.id}`}
+                        <span className="block text-xs text-slate-600">{payment.direction === 'Expense' ? 'Расходный' : 'Доходный'}</span>
+                      </th>
+                      <td className="px-3 py-2">{toRuDate(payment.dueDate)}</td>
+                      <td className="px-3 py-2">{money(payment.paid)}</td>
+                      <td className="px-3 py-2">{money(payment.outstanding)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            )}
             {!canCalculate && agreedAmount && check && (
               <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setAgreedAmount('')}>Очистить итоговую сумму</button>
             )}
@@ -253,8 +283,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 )}
               </div>
             )}
-            <label className="grid gap-1 text-sm">{check?.hasUnpaidInvoices && difference === null ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
-              <textarea required={check?.hasUnpaidInvoices && difference === null} maxLength={2000} rows={2} value={financialTerms}
+            <label className="grid gap-1 text-sm">{requiresFinancialTerms ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
+              <textarea required={requiresFinancialTerms} maxLength={2000} rows={2} value={financialTerms}
                 onChange={event => setFinancialTerms(event.target.value)} className={inputClass} />
             </label>
             <p className="text-sm text-slate-600">Финансовые условия сохраняются в договоре. Возврат и зачёт оформляются отдельно.</p>

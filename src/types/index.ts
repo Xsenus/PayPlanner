@@ -3915,6 +3915,15 @@ export interface ContractTerminationCheck {
   unpaidInvoiceAmount: number;
   invoiceCount?: number;
   hasStandalonePayments?: boolean;
+  hasStandaloneOutstanding?: boolean;
+  standalonePayments?: {
+    id: number;
+    reference: string | null;
+    direction: 'Income' | 'Expense';
+    dueDate: string;
+    paid: number;
+    outstanding: number;
+  }[];
   settlementVersion?: string | null;
   invoices?: {
     id: number;

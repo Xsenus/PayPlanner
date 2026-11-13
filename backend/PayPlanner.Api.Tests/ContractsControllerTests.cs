@@ -1652,6 +1652,59 @@ public class ContractsControllerTests
         Assert.Contains("неоплаченные счета", Assert.IsType<string>(badRequest.Value));
     }
 
+    [Fact]
+    public async Task Terminate_RequiresTermsForUnpaidStandalonePaymentAndPreservesPayment()
+    {
+        await using var db = await CreateContextAsync();
+        var contract = new Contract { Number = "STANDALONE-DEBT", Date = new DateTime(2026, 5, 1) };
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+        var payment = await CreateStandalonePaymentAsync(db, new DateTime(2026, 5, 15), 1000m);
+        payment.ContractId = contract.Id;
+        payment.PaidAmount = 300m;
+        payment.Status = PaymentStatus.Processing;
+        db.ContractPayments.Add(new ContractPayment { ContractId = contract.Id, PaymentId = payment.Id });
+        await db.SaveChangesAsync();
+        var controller = CreateAdminController(db);
+        var read = await controller.GetTerminationCheck(contract.Id, CancellationToken.None);
+        var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(read.Result).Value);
+        Assert.False(check.HasUnpaidInvoices);
+        Assert.True(check.HasStandalonePayments);
+        Assert.True(check.HasStandaloneOutstanding);
+        var row = Assert.Single(check.StandalonePayments);
+        Assert.Equal(300m, row.Paid);
+        Assert.Equal(700m, row.Outstanding);
+        Assert.Null(check.SettlementVersion);
+
+        var viewer = await CreateContractUserAsync(db, "contracts-standalone-debt", canCreate: false, canEdit: true, canDelete: false);
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = viewer.RoleId,
+            Section = RolePermissionCatalog.Accounts,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        await db.SaveChangesAsync();
+        var restrictedRead = await CreateControllerForUser(db, viewer.Id).GetTerminationCheck(contract.Id, CancellationToken.None);
+        var restrictedCheck = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(restrictedRead.Result).Value);
+        Assert.True(restrictedCheck.HasStandaloneOutstanding);
+        Assert.Empty(restrictedCheck.StandalonePayments);
+        Assert.Null(restrictedCheck.SettlementVersion);
+
+        var request = new TerminateContractRequest
+        {
+            TerminationDate = new DateTime(2026, 5, 20),
+            Terms = "По соглашению сторон",
+        };
+        Assert.IsType<BadRequestObjectResult>((await controller.Terminate(contract.Id, request, CancellationToken.None)).Result);
+        request.FinancialTerms = "Клиент оплатит остаток 700 руб.";
+        Assert.IsType<OkObjectResult>((await controller.Terminate(contract.Id, request, CancellationToken.None)).Result);
+        var storedPayment = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == payment.Id);
+        Assert.Equal(300m, storedPayment.PaidAmount);
+        Assert.Equal(1000m, storedPayment.Amount);
+        Assert.Equal(PaymentStatus.Processing, storedPayment.Status);
+    }
+
     [Theory]
     [InlineData(600, 0)]
     [InlineData(200, 400)]

@@ -230,7 +230,9 @@ export function ContractDetailPage({
   const [loading, setLoading] = useState(true);
   const [workflowSaving, setWorkflowSaving] = useState(false);
   const canCancelInstallments = canViewInvoices && (isAdmin || rolePermissions.accounts.canEdit);
-  const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canCancelInstallments, requiresFinancialActionReason, contract?.status, contract?.updatedAt]));
+  const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canCancelInstallments, canViewInvoices,
+    rolePermissions.accounts.viewScope, canViewPayments, rolePermissions.payments.viewScope,
+    requiresFinancialActionReason, contract?.status, contract?.updatedAt]));
   const [terminationRequest, setTerminationRequest] = useState<{ scope: string; owner: DocumentDeliveryRead } | null>(null);
   useEffect(() => { setTerminationRequest(null); }, [terminationOwner.scope]);
   const [settingsOpen, setSettingsOpen] = useState(false);

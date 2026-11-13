@@ -1245,6 +1245,26 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
+  it('shows unpaid payments outside invoices and requires financial terms', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
+      hasStandaloneOutstanding: true,
+      standalonePayments: [{ id: 52, reference: 'Платёж клиента', direction: 'Income', dueDate: '2026-06-15', paid: 300, outstanding: 700 }],
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    expect(await dialog.findByRole('table', { name: 'Платежи вне счетов договора' })).toBeTruthy();
+    expect(dialog.getByRole('rowheader', { name: /Платёж клиента/ })).toBeTruthy();
+    expect(dialog.getByText('15.06.2026')).toBeTruthy();
+    const conditions = dialog.getByLabelText('Финансовые условия');
+    expect(conditions).toHaveProperty('required', true);
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
   it('checks unpaid invoices before terminating a contract', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-06-04T12:00:00.000Z'));

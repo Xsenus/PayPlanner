@@ -1108,14 +1108,14 @@ public class ContractsController : ControllerBase
         if (contract is null) return NotFound();
 
         var check = BuildTerminationCheck(contract);
-        await RestrictTerminationInvoiceDetailsAsync(contract, check, ct);
+        await RestrictTerminationFinancialDetailsAsync(contract, check, ct);
         if (CanCalculateTerminationSettlement(check))
             check.SettlementVersion = BuildTerminationSettlementVersion(contract, check);
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
         return Ok(check);
     }
 
-    private async Task RestrictTerminationInvoiceDetailsAsync(Contract contract, ContractTerminationCheckDto check, CancellationToken ct)
+    private async Task RestrictTerminationFinancialDetailsAsync(Contract contract, ContractTerminationCheckDto check, CancellationToken ct)
     {
         var invoiceVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (invoiceVisibility is null)
@@ -1135,10 +1135,25 @@ public class ContractsController : ControllerBase
                 .Select(payment => payment.Id).ToHashSet();
             check.Invoices = check.Invoices.Where(invoice => readable.Contains(invoice.Id)).ToList();
         }
+
+        if (check.StandalonePayments.Count == 0) return;
+        var paymentVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
+        if (paymentVisibility is null)
+        {
+            check.StandalonePayments = [];
+        }
+        else if (!paymentVisibility.SeesAll)
+        {
+            var ids = check.StandalonePayments.Select(payment => payment.Id).ToArray();
+            var visibleIds = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentVisibility)
+                .Where(payment => ids.Contains(payment.Id)).Select(payment => payment.Id).ToListAsync(ct);
+            var visibleSet = visibleIds.ToHashSet();
+            check.StandalonePayments = check.StandalonePayments.Where(payment => visibleSet.Contains(payment.Id)).ToList();
+        }
     }
 
     private static bool CanCalculateTerminationSettlement(ContractTerminationCheckDto check)
-        => check.Invoices.Count > 0 && check.Invoices.Count == check.InvoiceCount && !check.HasStandalonePayments
+        => check.Invoices.Count > 0 && check.Invoices.Count == check.InvoiceCount && !check.HasStandalonePayments && !check.HasStandaloneOutstanding
             && check.Invoices.All(invoice => invoice.Direction == nameof(PaymentType.Income) && invoice.OwnershipConfirmed);
 
     private static string BuildTerminationSettlementVersion(Contract contract, ContractTerminationCheckDto check)
@@ -1235,6 +1250,8 @@ public class ContractsController : ControllerBase
             {
                 return BadRequest($"По договору есть неоплаченные счета: {terminationCheck.UnpaidInvoiceCount} шт. на сумму {terminationCheck.UnpaidInvoiceAmount:N2}. Используйте действие «Расторгнуть» и заполните финансовые условия.");
             }
+            if (terminationCheck.HasStandaloneOutstanding)
+                return BadRequest("По договору есть неоплаченные платежи вне счетов. Используйте действие «Расторгнуть» и заполните финансовые условия.");
         }
 
         var reason = Normalize(request.Reason);
@@ -1375,7 +1392,7 @@ public class ContractsController : ControllerBase
         {
             if (agreedAmount < 0m || agreedAmount > 9_999_999_999_999m || decimal.Round(agreedAmount, 2) != agreedAmount)
                 return BadRequest("Укажите неотрицательную итоговую сумму с точностью до копеек.");
-            await RestrictTerminationInvoiceDetailsAsync(contract, terminationCheck, ct);
+            await RestrictTerminationFinancialDetailsAsync(contract, terminationCheck, ct);
             if (contract.Status == ContractStatus.Terminated || !CanCalculateTerminationSettlement(terminationCheck)
                 || !string.Equals(request.SettlementVersion, BuildTerminationSettlementVersion(contract, terminationCheck), StringComparison.Ordinal))
                 return Conflict("Данные для расчёта изменились. Проверьте счета и подтвердите расторжение повторно.");
@@ -1395,6 +1412,8 @@ public class ContractsController : ControllerBase
         {
             return BadRequest($"По договору есть неоплаченные счета: {terminationCheck.UnpaidInvoiceCount} шт. на сумму {terminationCheck.UnpaidInvoiceAmount:N2}. Заполните финансовые условия расторжения.");
         }
+        if (terminationCheck.HasStandaloneOutstanding && financialTerms is null)
+            return BadRequest("По договору есть неоплаченные платежи вне счетов. Заполните финансовые условия расторжения.");
 
         var originalStatus = contract.Status;
         var originalValidUntil = contract.ValidUntil;
@@ -2158,10 +2177,17 @@ public class ContractsController : ControllerBase
         var unpaidInvoices = invoices.Where(invoice => invoice.Outstanding > 0m).ToList();
         var invoiceIds = invoicePayments.Where(payment => payment.InvoiceId.HasValue)
             .Select(payment => payment.InvoiceId!.Value).ToHashSet();
-        var hasStandalonePayments = contract.Payments.Concat(contract.ContractPayments.Select(link => link.Payment))
-            .Any(payment => payment is not null && payment.DocumentKind != DocumentKind.Invoice
-                && (!payment.InvoiceId.HasValue || !invoiceIds.Contains(payment.InvoiceId.Value))
-                && InvoicePaymentStateService.ResolvePaidAmount(payment) > 0m);
+        var standaloneSources = contract.Payments.Concat(contract.ContractPayments.Select(link => link.Payment))
+            .Where(payment => payment is not null && payment.DocumentKind != DocumentKind.Invoice
+                && (!payment.InvoiceId.HasValue || !invoiceIds.Contains(payment.InvoiceId.Value)))
+            .DistinctBy(payment => payment.Id).ToList();
+        var standalone = standaloneSources.Where(payment => payment.DocumentKind == DocumentKind.Payment)
+            .OrderBy(InvoicePaymentStateService.EffectivePlannedDate).ThenBy(payment => payment.Id)
+            .Select(payment => new ContractTerminationPaymentDto(payment.Id, Normalize(payment.Description) ?? Normalize(payment.Account), payment.Type.ToString(),
+                DateOnly.FromDateTime(InvoicePaymentStateService.EffectivePlannedDate(payment)),
+                InvoicePaymentStateService.ResolvePaidAmount(payment), InvoicePaymentStateService.ResolveOutstandingAmount(payment)))
+            .Where(payment => payment.Paid > 0m || payment.Outstanding > 0m)
+            .ToList();
 
         return new ContractTerminationCheckDto
         {
@@ -2170,7 +2196,9 @@ public class ContractsController : ControllerBase
             UnpaidInvoiceAmount = unpaidInvoices.Sum(invoice => invoice.Outstanding),
             Invoices = invoices,
             InvoiceCount = invoices.Count,
-            HasStandalonePayments = hasStandalonePayments,
+            HasStandalonePayments = standaloneSources.Any(payment => InvoicePaymentStateService.ResolvePaidAmount(payment) > 0m),
+            HasStandaloneOutstanding = standalone.Any(payment => payment.Outstanding > 0m),
+            StandalonePayments = standalone,
         };
     }
 
