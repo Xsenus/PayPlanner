@@ -36,6 +36,7 @@ public class CancelInvoiceRequest
     public DateTime? RefundDate { get; set; }
 
     public decimal? ExpectedUnpaidInstallmentAmount { get; set; }
+    public decimal? InstallmentAmountToClose { get; set; }
     public int? ExpectedContractId { get; set; }
     [StringLength(64, MinimumLength = 64)]
     public string? ExpectedInstallmentCancellationVersion { get; set; }

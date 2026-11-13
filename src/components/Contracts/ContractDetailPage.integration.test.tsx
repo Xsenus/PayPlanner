@@ -1489,6 +1489,31 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
+  it('confirms only the agreed portion of the installment debt', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
+      hasStandalonePayments: false, settlementVersion: 'reviewed-contract',
+      invoices: [{ id: 41, number: 'Д-41', direction: 'Income', amount: 1000, paid: 600, outstanding: 400,
+        ownershipConfirmed: true, installmentCancellationVersion: 'reviewed-installments', closableInstallmentOutstanding: 400 }],
+    });
+    vi.mocked(apiService.cancelInvoice).mockReset().mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.change(await dialog.findByLabelText('Согласованная итоговая сумма по договору'), { target: { value: '850' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Закрыть остатки взносов' }));
+    expect(dialog.getByText(/будет закрыто 150 ₽ из 400 ₽ задолженности/)).toBeTruthy();
+    expect(apiService.cancelInvoice).not.toHaveBeenCalled();
+    fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить отмену взносов' }));
+    expect(await dialog.findByText(/По счёту Д-41 закрыто 150 ₽ задолженности/)).toBeTruthy();
+    expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'InstallmentRemainders',
+      { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-installments', installmentAmountToClose: 150 });
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
   it('aborts the invoice check when the termination dialog closes', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck).mockReturnValueOnce(new Promise(() => {}));
