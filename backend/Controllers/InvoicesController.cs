@@ -351,7 +351,6 @@ public class InvoicesController : ControllerBase
             contractId,
             caseId,
             effectiveResponsibleId,
-            search,
             type,
             clientRole,
             ParseIntList(clientIds));
@@ -363,6 +362,7 @@ public class InvoicesController : ControllerBase
             query = query.Where(x => x.Payment.InvoiceWorkflowStatus == normalizedWorkflowStatus);
         }
 
+        query = await ApplyInvoiceSearchAsync(query, search, ct);
         var total = await query.CountAsync(ct);
         var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)pageSize));
         if (page > totalPages)
@@ -3971,7 +3971,6 @@ public class InvoicesController : ControllerBase
         int? contractId,
         int? caseId,
         int? responsibleId,
-        string? search,
         PaymentType? type,
         string? clientRole,
         IReadOnlySet<int>? clientIds = null)
@@ -4053,37 +4052,65 @@ public class InvoicesController : ControllerBase
             query = query.Where(x => x.Payment.Responsibles.Any(r => r.UserId == responsibleId.Value));
         }
 
-        if (!string.IsNullOrWhiteSpace(search))
+        return query;
+    }
+
+    private static async Task<int[]> FindLegacyInvoiceLineMatchesAsync(
+        IQueryable<InvoiceQueryItem> query, string term, CancellationToken ct)
+    {
+        var matches = new List<int>();
+        var candidates = query
+            .Where(x => x.Payment.SystemNotes != null && x.Payment.SystemNotes.Contains(InvoiceLineItemStorage.Marker)
+                && !x.Payment.InvoiceLineItems.Any())
+            .Select(x => new { x.Payment.Id, x.Payment.SystemNotes });
+        await foreach (var candidate in candidates.AsAsyncEnumerable().WithCancellation(ct))
         {
-            var term = search.Trim().ToLower();
-            query = query.Where(x =>
-                ((x.Payment.Invoice != null && x.Payment.Invoice.Number.ToLower().Contains(term)) || (x.Payment.Account != null && x.Payment.Account.ToLower().Contains(term))) ||
-                (x.Payment.Description != null && x.Payment.Description.ToLower().Contains(term)) ||
-                x.Payment.InvoiceLineItems.Any(item => item.Name.ToLower().Contains(term)) ||
-                (x.Payment.Notes != null && x.Payment.Notes.ToLower().Contains(term)) ||
-                (x.Payment.CounterpartyName != null && x.Payment.CounterpartyName.ToLower().Contains(term)) ||
-                (x.Payment.Client != null && x.Payment.Client.Name != null && x.Payment.Client.Name.ToLower().Contains(term)) ||
-                (x.Payment.Client != null && x.Payment.Client.Company != null && x.Payment.Client.Company.ToLower().Contains(term)) ||
-                (x.Payment.ExpenseClient != null && x.Payment.ExpenseClient.Name != null && x.Payment.ExpenseClient.Name.ToLower().Contains(term)) ||
-                (x.Payment.ExpenseClient != null && x.Payment.ExpenseClient.Company != null && x.Payment.ExpenseClient.Company.ToLower().Contains(term)) ||
-                (x.Payment.ClientCase != null && x.Payment.ClientCase.Title != null && x.Payment.ClientCase.Title.ToLower().Contains(term)) ||
-                x.Payment.InvoiceClientCases.Any(link => link.ClientCase != null && link.ClientCase.Title != null && link.ClientCase.Title.ToLower().Contains(term)) ||
-                _db.Acts.ApplyInvoiceActOwnership(_db.Payments).Any(act => act.InvoiceId == x.Payment.Id && (
-                    act.Number.ToLower().Contains(term) ||
-                    (act.Title != null && act.Title.ToLower().Contains(term)) ||
-                    (act.InvoiceNumber != null && act.InvoiceNumber.ToLower().Contains(term)) ||
-                    (act.CounterpartyInn != null && act.CounterpartyInn.ToLower().Contains(term)) ||
-                    (act.Comment != null && act.Comment.ToLower().Contains(term)) ||
-                    (act.Client != null && act.Client.Name != null && act.Client.Name.ToLower().Contains(term)))) ||
-                (x.Act != null && x.Act.Number != null && x.Act.Number.ToLower().Contains(term)) ||
-                (x.Act != null && x.Act.Title != null && x.Act.Title.ToLower().Contains(term)) ||
-                (x.Act != null && x.Act.InvoiceNumber != null && x.Act.InvoiceNumber.ToLower().Contains(term)) ||
-                (x.Act != null && x.Act.CounterpartyInn != null && x.Act.CounterpartyInn.ToLower().Contains(term)) ||
-                (x.Act != null && x.Act.Comment != null && x.Act.Comment.ToLower().Contains(term)) ||
-                (x.Act != null && x.Act.Client != null && x.Act.Client.Name != null && x.Act.Client.Name.ToLower().Contains(term)));
+            if (InvoiceLineItemStorage.ExtractFromSystemNotes(candidate.SystemNotes)
+                .Any(item => item.Name.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            {
+                matches.Add(candidate.Id);
+            }
         }
 
-        return query;
+        return matches.ToArray();
+    }
+
+    private async Task<IQueryable<InvoiceQueryItem>> ApplyInvoiceSearchAsync(
+        IQueryable<InvoiceQueryItem> query, string? search, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(search))
+        {
+            return query;
+        }
+
+        var legacyMatches = await FindLegacyInvoiceLineMatchesAsync(query, search.Trim(), ct);
+        var term = search.Trim().ToLower();
+        return query.Where(x =>
+            ((x.Payment.Invoice != null && x.Payment.Invoice.Number.ToLower().Contains(term)) || (x.Payment.Account != null && x.Payment.Account.ToLower().Contains(term))) ||
+            (x.Payment.Description != null && x.Payment.Description.ToLower().Contains(term)) ||
+            x.Payment.InvoiceLineItems.Any(item => item.Name.ToLower().Contains(term)) ||
+            (legacyMatches.Contains(x.Payment.Id) && !x.Payment.InvoiceLineItems.Any()) ||
+            (x.Payment.Notes != null && x.Payment.Notes.ToLower().Contains(term)) ||
+            (x.Payment.CounterpartyName != null && x.Payment.CounterpartyName.ToLower().Contains(term)) ||
+            (x.Payment.Client != null && x.Payment.Client.Name != null && x.Payment.Client.Name.ToLower().Contains(term)) ||
+            (x.Payment.Client != null && x.Payment.Client.Company != null && x.Payment.Client.Company.ToLower().Contains(term)) ||
+            (x.Payment.ExpenseClient != null && x.Payment.ExpenseClient.Name != null && x.Payment.ExpenseClient.Name.ToLower().Contains(term)) ||
+            (x.Payment.ExpenseClient != null && x.Payment.ExpenseClient.Company != null && x.Payment.ExpenseClient.Company.ToLower().Contains(term)) ||
+            (x.Payment.ClientCase != null && x.Payment.ClientCase.Title != null && x.Payment.ClientCase.Title.ToLower().Contains(term)) ||
+            x.Payment.InvoiceClientCases.Any(link => link.ClientCase != null && link.ClientCase.Title != null && link.ClientCase.Title.ToLower().Contains(term)) ||
+            _db.Acts.ApplyInvoiceActOwnership(_db.Payments).Any(act => act.InvoiceId == x.Payment.Id && (
+                act.Number.ToLower().Contains(term) ||
+                (act.Title != null && act.Title.ToLower().Contains(term)) ||
+                (act.InvoiceNumber != null && act.InvoiceNumber.ToLower().Contains(term)) ||
+                (act.CounterpartyInn != null && act.CounterpartyInn.ToLower().Contains(term)) ||
+                (act.Comment != null && act.Comment.ToLower().Contains(term)) ||
+                (act.Client != null && act.Client.Name != null && act.Client.Name.ToLower().Contains(term)))) ||
+            (x.Act != null && x.Act.Number != null && x.Act.Number.ToLower().Contains(term)) ||
+            (x.Act != null && x.Act.Title != null && x.Act.Title.ToLower().Contains(term)) ||
+            (x.Act != null && x.Act.InvoiceNumber != null && x.Act.InvoiceNumber.ToLower().Contains(term)) ||
+            (x.Act != null && x.Act.CounterpartyInn != null && x.Act.CounterpartyInn.ToLower().Contains(term)) ||
+            (x.Act != null && x.Act.Comment != null && x.Act.Comment.ToLower().Contains(term)) ||
+            (x.Act != null && x.Act.Client != null && x.Act.Client.Name != null && x.Act.Client.Name.ToLower().Contains(term)));
     }
 
     private IQueryable<InvoiceQueryItem> ApplyRelatedDocumentFilters(
@@ -5013,7 +5040,7 @@ public class InvoicesController : ControllerBase
         bool activeOnly = false)
     {
         var query = BuildInvoiceQuery(visibility);
-        query = ApplyFilters(query, from, to, null, clientId, legalEntityId, contractId, caseId, responsibleId, search, type, clientRole, clientIds);
+        query = ApplyFilters(query, from, to, null, clientId, legalEntityId, contractId, caseId, responsibleId, type, clientRole, clientIds);
         query = ApplyRelatedDocumentFilters(query, actId, paymentId);
         query = ApplyInstallmentsFilter(query, installmentsOnly);
         if (activeOnly)
@@ -5026,6 +5053,7 @@ public class InvoicesController : ControllerBase
             query = query.Where(x => x.Payment.InvoiceWorkflowStatus == workflowStatus);
         }
 
+        query = await ApplyInvoiceSearchAsync(query, search, ct);
         var rawItems = await query
             .Select(ProjectionRaw)
             .ToListAsync(ct);

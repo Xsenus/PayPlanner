@@ -6,8 +6,10 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Invoices;
 using System.Data.Common;
 using System.Security.Claims;
 using Xunit;
@@ -60,6 +62,7 @@ public partial class InvoicesControllerListTests
     [InlineData("number", true)]
     [InlineData("client", true)]
     [InlineData("line", true)]
+    [InlineData("legacy-line", true)]
     public async Task Get_SearchKeepsDistinctInvoiceIds_WithSameNumberAndHidesUnrelatedOrArchivedDocuments(string by, bool restricted)
     {
         await using var db = await CreateContextAsync();
@@ -80,12 +83,27 @@ public partial class InvoicesControllerListTests
         var archived = await CreateInvoiceDocumentAsync(db, "SAME-109", new DateTime(2026, 6, 9), 300m);
         archived.ClientId = client.Id;
         db.Entry(archived).Property<bool>("IsDeleted").CurrentValue = true;
-        db.InvoiceLineItems.AddRange(
-            CreateInvoiceLineItem(first, "Expert Review"),
-            CreateInvoiceLineItem(first, "Expert Review Appendix"),
-            CreateInvoiceLineItem(second, "Expert Review"),
-            CreateInvoiceLineItem(foreign, "Expert Review"),
-            CreateInvoiceLineItem(archived, "Expert Review"));
+        if (by == "legacy-line")
+        {
+            first.SystemNotes = InvoiceLineItemStorage.MergeIntoSystemNotes(null,
+                [new InvoiceLineItemRequest { Name = "Экспертное заключение" }]);
+            second.SystemNotes = first.SystemNotes;
+            foreign.SystemNotes = first.SystemNotes;
+            archived.SystemNotes = first.SystemNotes;
+            var replaced = await CreateInvoiceDocumentAsync(db, "OTHER-110", new DateTime(2026, 6, 7), 300m);
+            replaced.ClientId = client.Id;
+            replaced.SystemNotes = first.SystemNotes;
+            db.InvoiceLineItems.Add(CreateInvoiceLineItem(replaced, "Replacement service"));
+        }
+        else if (by == "line")
+        {
+            db.InvoiceLineItems.AddRange(
+                CreateInvoiceLineItem(first, "Expert Review"),
+                CreateInvoiceLineItem(first, "Expert Review Appendix"),
+                CreateInvoiceLineItem(second, "Expert Review"),
+                CreateInvoiceLineItem(foreign, "Expert Review"),
+                CreateInvoiceLineItem(archived, "Expert Review"));
+        }
         await db.SaveChangesAsync();
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, user.Id.ToString())], "Fixture"));
         var controller = CreateController(db);
@@ -110,11 +128,12 @@ public partial class InvoicesControllerListTests
                 null, null, null, "SAME-109", null, null, null)).Result).Value);
             Assert.DoesNotContain(visible.Items, row => row.Invoice!.Id == foreign.Id);
         }
-        if (by == "line")
+        if (by is "line" or "legacy-line")
         {
+            var positionSearch = by == "line" ? "expert review" : "экспертное заключение";
             async Task<OkObjectResult> GetPage(int page, bool activeOnly) =>
                 Assert.IsType<OkObjectResult>(await controller.Get(null, null, null,
-                    null, null, null, null, null, "expert review", PaymentType.Income, "date", "asc",
+                    null, null, null, null, null, positionSearch, PaymentType.Income, "date", "asc",
                     page: page, pageSize: 1, ct: CancellationToken.None, activeOnly: activeOnly));
 
             foreach (var activeOnly in new[] { false, true })
@@ -131,7 +150,7 @@ public partial class InvoicesControllerListTests
                 client.Id, null, null, null, null, search, null, null, null, page: 1, pageSize: 20, ct: CancellationToken.None)));
             Assert.Equal(new[] { first.Id, second.Id }, list.Select(row => row.Id).Order().ToArray());
         }
-        Assert.Equal(4, await db.Invoices.IgnoreQueryFilters().CountAsync());
+        Assert.Equal(by == "legacy-line" ? 5 : 4, await db.Invoices.IgnoreQueryFilters().CountAsync());
     }
 
     [Fact]
