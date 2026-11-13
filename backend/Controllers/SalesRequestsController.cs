@@ -479,7 +479,8 @@ public class SalesRequestsController : ControllerBase
     public async Task<ActionResult<object>> Journal(
         [FromQuery] string? kind, [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default,
-        [FromQuery] bool useProfileDates = false, [FromQuery] int? requestId = null)
+        [FromQuery] bool useProfileDates = false, [FromQuery] int? requestId = null,
+        [FromQuery] DateOnly? requestCreatedFrom = null, [FromQuery] DateOnly? requestCreatedTo = null)
     {
         if (await AccessAsync(ct) is not { } access || !Allowed(access, p => p.CanView && p.CanViewAnalytics))
         {
@@ -492,11 +493,23 @@ public class SalesRequestsController : ControllerBase
             return BadRequest(new { message = "Укажите корректный период и страницу." });
         if (requestId is <= 0)
             return BadRequest(new { message = "Укажите положительный номер заявки." });
+        if (requestCreatedFrom.HasValue != requestCreatedTo.HasValue
+            || requestCreatedTo == DateOnly.MaxValue
+            || (requestCreatedFrom is { } cohortStart && requestCreatedTo is { } cohortEnd
+                && (cohortEnd < cohortStart || cohortEnd.DayNumber - cohortStart.DayNumber > 732)))
+            return BadRequest(new { message = "Укажите корректный период создания заявок." });
         var timeZone = useProfileDates
             ? await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, access.Visibility.UserId, ct)
             : TimeZoneInfo.Utc;
-        var visibleRequests = _db.SalesRequests.AsNoTracking().ApplySalesRequestVisibility(access.Visibility).Select(item => item.Id);
-        var query = _db.SalesRequestEvents.AsNoTracking().Where(item => visibleRequests.Contains(item.SalesRequestId));
+        var visibleRequests = _db.SalesRequests.AsNoTracking().ApplySalesRequestVisibility(access.Visibility);
+        if (requestCreatedFrom is { } createdFrom && requestCreatedTo is { } createdTo)
+        {
+            var start = createdFrom.ToDateTime(TimeOnly.MinValue);
+            var end = createdTo.AddDays(1).ToDateTime(TimeOnly.MinValue);
+            visibleRequests = visibleRequests.Where(item => item.CreatedAt >= start && item.CreatedAt < end);
+        }
+        var visibleIds = visibleRequests.Select(item => item.Id);
+        var query = _db.SalesRequestEvents.AsNoTracking().Where(item => visibleIds.Contains(item.SalesRequestId));
         if (requestId is int id) query = query.Where(item => item.SalesRequestId == id);
         if (!string.IsNullOrWhiteSpace(kind)) query = query.Where(item => item.Kind == kind);
         if (from.HasValue)

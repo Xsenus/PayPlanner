@@ -6825,7 +6825,10 @@ export class ApiService {
     return this.request<SalesRequestReport>(`/requests/report${buildQuery({ from, to })}`, { signal, cache: 'no-store' });
   }
 
-  async getSalesRequestJournal(params: { requestId?: number; kind?: string; from?: string; to?: string; page: number; pageSize: number }, signal: AbortSignal) {
+  async getSalesRequestJournal(params: {
+    requestId?: number; kind?: string; from?: string; to?: string; requestCreatedFrom?: string; requestCreatedTo?: string;
+    page: number; pageSize: number;
+  }, signal: AbortSignal) {
     return this.request<SalesRequestJournalPage>(`/requests/journal${buildQuery({ ...params, useProfileDates: true })}`, { signal, cache: 'no-store' });
   }
 

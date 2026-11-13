@@ -1214,6 +1214,36 @@ public class SalesRequestTests
     }
 
     [Fact]
+    public async Task Journal_FiltersContactsByRequestCreationDatesWithoutLimitingEventDates()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        db.RolePermissions.Single(item => item.RoleId == f.Manager.RoleId).CanViewAnalytics = true;
+        var day = new DateOnly(2026, 10, 11);
+        var start = day.ToDateTime(TimeOnly.MinValue);
+        var mine = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        var outside = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        var foreign = (await f.Service.CreateAsync(NewRequest(f.Client), f.Admin.Id, default)).Value!;
+        mine.CreatedAt = start;
+        outside.CreatedAt = start.AddDays(1);
+        foreign.CreatedAt = start;
+        const string kind = SalesRequestEventKinds.ClientContactRecorded;
+        db.SalesRequestEvents.AddRange(
+            new SalesRequestEvent { SalesRequestId = mine.Id, Kind = kind, CreatedAt = start.AddDays(2) },
+            new SalesRequestEvent { SalesRequestId = outside.Id, Kind = kind, CreatedAt = start.AddDays(2) },
+            new SalesRequestEvent { SalesRequestId = foreign.Id, Kind = kind, CreatedAt = start.AddDays(2) },
+            new SalesRequestEvent { SalesRequestId = mine.Id, Kind = SalesRequestEventKinds.FieldsChanged, CreatedAt = start.AddDays(2) });
+        await db.SaveChangesAsync();
+
+        var controller = ControllerFor(db, f.Manager);
+        var response = await controller.Journal(kind, null, null, useProfileDates: true, requestCreatedFrom: day, requestCreatedTo: day);
+        var json = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal(1, json.GetProperty("total").GetInt32());
+        Assert.Equal(mine.Id, Assert.Single(json.GetProperty("items").EnumerateArray()).GetProperty("SalesRequestId").GetInt32());
+        Assert.IsType<BadRequestObjectResult>((await controller.Journal(kind, null, null, requestCreatedFrom: day)).Result);
+    }
+
+    [Fact]
     public async Task Journal_ProfileDatesUseLocalMidnightForBothBoundsAndPreserveDefaultUtc()
     {
         var f = await CreateAsync();

@@ -25,7 +25,10 @@ function currentMonth(): Period {
   return { from: `${to.slice(0, 7)}-01`, to };
 }
 
-export function SalesRequestReportPanel({ sourceLabels }: { sourceLabels: Record<SalesRequestSource, string> }) {
+export function SalesRequestReportPanel({ sourceLabels, onShowContacts }: {
+  sourceLabels: Record<SalesRequestSource, string>;
+  onShowContacts: (period: Period) => void;
+}) {
   const [period, setPeriod] = useState(currentMonth);
   const [query, setQuery] = useState(period);
   const [result, setResult] = useState<{ query: Period; data?: SalesRequestReport; error?: string }>();
@@ -89,6 +92,8 @@ export function SalesRequestReportPanel({ sourceLabels }: { sourceLabels: Record
             <div><dt>Заявок с контактом</dt><dd>{report.contacts.contactedRequestCount}</dd></div>
             <div><dt>Заявок с повторным контактом</dt><dd>{report.contacts.repeatContactRequestCount}</dd></div>
           </dl>
+          {report.contacts.recordedCount > 0 && <button type="button" className="text-blue-700 underline"
+            onClick={() => onShowContacts(query)}>Открыть записи о контактах</button>}
         </section>}
         {(report.successCycle || report.failureCycle) && <div>
           <h3 className="font-semibold">Среднее время от создания до закрытия</h3>

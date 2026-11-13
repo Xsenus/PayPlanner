@@ -547,6 +547,21 @@ describe('SalesRequestsPage', () => {
     expect(closers.getByRole('row', { name: 'Аня 1 1 0' })).toBeTruthy();
     expect(closers.getByRole('row', { name: 'Сотрудник №27 1 1 0' })).toBeTruthy();
     expect(closers.getByRole('row', { name: 'Не указан 1 0 1' })).toBeTruthy();
+
+    const getJournal = vi.mocked(apiService.getSalesRequestJournal);
+    getJournal.mockResolvedValue({ total: 0, page: 1, pageSize: 50, items: [] });
+    fireEvent.change(screen.getByLabelText('Конец периода'), { target: { value: '2026-11-30' } });
+    await userEvent.click(contacts.getByRole('button', { name: 'Открыть записи о контактах' }));
+    const journal = within(await screen.findByRole('region', { name: 'Журнал заявок' }));
+    expect(await journal.findByText('Контакты по заявкам, созданным с 15.10.2026 по 31.10.2026 (UTC).')).toBeTruthy();
+    expect(getJournal).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'ClientContactRecorded', requestCreatedFrom: '2026-10-15', requestCreatedTo: '2026-10-31', page: 1,
+      from: undefined, to: undefined,
+    }), expect.any(AbortSignal));
+    await userEvent.click(journal.getByRole('button', { name: 'Открыть общий журнал' }));
+    expect(getJournal).toHaveBeenLastCalledWith({
+      requestId: undefined, kind: undefined, from: undefined, to: undefined, page: 1, pageSize: 50,
+    }, expect.any(AbortSignal));
   });
 
   it('cancels a previous account report and hides analytics after permission is removed', async () => {
