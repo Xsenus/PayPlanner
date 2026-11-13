@@ -478,7 +478,10 @@ describe('TaskJournal', () => {
     const invoice = { id: 987, number: 'SYNTHETIC-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Processing',
       paidAmount: 250, outstandingAmount: 750, description: 'Работы за октябрь по соглашению',
       clientId: first.clientId, clientCaseId: first.clientCaseId, clientCaseTitle: first.clientCaseTitle, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
-      lineItems: [{ id: 1, name: 'Подготовка и подача заявления', quantity: 2, unit: 'шт', price: 500 }] };
+      lineItems: [
+        { id: 1, name: 'Подготовка и подача заявления', quantity: 1, unit: 'шт', price: 500 },
+        { id: 2, name: 'Участие в заседании', quantity: 1, unit: 'шт', price: 500 },
+      ] };
     apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
     apiMock.getInvoice.mockResolvedValue(invoice);
     apiMock.bulkLinkTaskBillingInvoice.mockImplementation(async () => {
@@ -497,10 +500,12 @@ describe('TaskJournal', () => {
       type: 'Income', activeOnly: true, clientRole: 'counterparty', clientId: first.clientId,
     }), expect.anything());
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
-    fireEvent.click(await screen.findByRole('option', {
-      name: /SYNTHETIC-987.*Частично оплачен.*Остаток 750,00\s*₽/,
-    }));
-    expect(await dialog.findByText(/Подготовка и подача заявления/)).toBeTruthy();
+    const invoiceOption = await screen.findByRole('option', {
+      name: /SYNTHETIC-987.*Частично оплачен.*Остаток 750,00\s*₽.*Подготовка и подача заявления \(\+1\)/,
+    });
+    expect(apiMock.getInvoice).not.toHaveBeenCalled();
+    fireEvent.click(invoiceOption);
+    expect(await dialog.findByText('Подготовка и подача заявления', { selector: 'li span' })).toBeTruthy();
     expect(dialog.getByText('Состав счёта №SYNTHETIC-987 от 30.10.2026')).toBeTruthy();
     const invoiceLink = dialog.getByRole('link', { name: 'Открыть счёт в новой вкладке' });
     expect(invoiceLink.getAttribute('href')).toBe('/invoices/987');
@@ -541,7 +546,7 @@ describe('TaskJournal', () => {
     expect(dialog.getByText('Оплачено').nextElementSibling?.textContent).toMatch(/250,00\s*₽/);
     expect(dialog.getByText('Остаток к оплате').nextElementSibling?.textContent).toMatch(/750,00\s*₽/);
     expect(dialog.getByText('Работы за октябрь по соглашению')).toBeTruthy();
-    expect(dialog.getByText(/Цена за единицу 500,00/)).toBeTruthy();
+    expect(dialog.getAllByText(/Цена за единицу 500,00/)).toHaveLength(2);
 
     const linkButton = dialog.getByRole('button', { name: 'Привязать к счёту' });
     fireEvent.click(dialog.getByRole('checkbox', { name: /Работа по другому делу/ }));
@@ -594,6 +599,8 @@ describe('TaskJournal', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     await dialog.findByText('Выбрано задач: 1');
     const find = dialog.getByRole('button', { name: /^Найти$/ });
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Поиск счетов по номеру или описанию' }),
+      { target: { value: '  Состав старого  ' } });
     fireEvent.change(dialog.getByLabelText('Дата счёта с'), { target: { value: '2026-11-01' } });
     fireEvent.change(dialog.getByLabelText('Дата счёта по'), { target: { value: '2026-10-31' } });
     expect(find).toHaveProperty('disabled', true);
@@ -606,7 +613,8 @@ describe('TaskJournal', () => {
     const picker = dialog.getByRole('combobox', { name: /^Счёт для сверки/ });
     await waitFor(() => expect(picker).toHaveProperty('disabled', false));
     expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
-      from: '2026-10-01', to: '2026-10-31', status: 'Completed', sortBy: 'date', sortDir: 'desc', page: 1, activeOnly: true,
+      search: 'Состав старого', from: '2026-10-01', to: '2026-10-31', status: 'Completed',
+      sortBy: 'date', sortDir: 'desc', page: 1, activeOnly: true,
     }), expect.anything());
     const taskReads = apiMock.getTaskJournalItems.mock.calls.length;
     fireEvent.click(dialog.getByRole('button', { name: 'Показать счета по делу: Дело для сверки' }));
@@ -618,7 +626,7 @@ describe('TaskJournal', () => {
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(taskReads);
     fireEvent.click(picker);
     expect(screen.queryByRole('option', { name: /СВ-988/ })).toBeNull();
-    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987.*Состав старого счёта/ }));
     expect(await dialog.findByText('Счёт изменился или недоступен. Выберите счёт заново.')).toBeTruthy();
     expect(dialog.queryByText('Состав старого счёта')).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Повторить загрузку состава счёта' }));

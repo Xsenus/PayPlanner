@@ -47,6 +47,16 @@ function formatReconciliationInvoiceOption(invoice: Invoice, showRecordId: boole
   return parts.join(' · ');
 }
 
+function getInvoiceWorkPreview(invoice: Invoice) {
+  const firstLine = invoice.lineItems?.find(item => item.name.trim());
+  const text = (firstLine?.name || invoice.description || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  const limit = 90;
+  const preview = text.length > limit ? `${text.slice(0, limit).trimEnd()}…` : text;
+  const otherLines = (invoice.lineItems?.length ?? 0) - 1;
+  return firstLine && otherLines > 0 ? `${preview} (+${otherLines})` : preview;
+}
+
 export type BillingReconciliationOwner = {
   clientId?: number | null;
   legalEntityId?: number | null;
@@ -688,7 +698,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
               setInvoiceFilters(filters);
             }}>
               <div className="flex gap-2">
-                <input aria-label="Поиск по номеру счёта" className="form-input min-w-0 flex-1" placeholder="Номер счёта"
+                <input aria-label="Поиск счетов по номеру или описанию" className="form-input min-w-0 flex-1" placeholder="Номер или описание счёта"
                   value={invoiceFilterInput.search} disabled={busy} onChange={event => {
                     const search = event.target.value;
                     setInvoiceFilterInput(previous => ({ ...previous, search }));
@@ -747,9 +757,11 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                 setInvoiceId(nextId);
               }}>
               <option value="">{invoiceError ? 'Список счетов недоступен' : !invoices ? 'Загружаем счета…' : invoices.items.length ? 'Выберите счёт' : 'На этой странице счетов нет'}</option>
-              {invoices?.items.map(item => <option key={item.id} value={item.id}>
-                {formatReconciliationInvoiceOption(item, (invoiceNumberCounts.get(item.number.trim().toLowerCase()) ?? 0) > 1)}
-              </option>)}
+              {invoices?.items.map(item => {
+                const label = formatReconciliationInvoiceOption(item, (invoiceNumberCounts.get(item.number.trim().toLowerCase()) ?? 0) > 1);
+                const preview = getInvoiceWorkPreview(item);
+                return <option key={item.id} value={item.id}>{preview ? `${label} · ${preview}` : label}</option>;
+              })}
             </SystemSelect>
             {invoices && (invoicePage > 1 || invoices.total > invoicePageSize) ? <div className="flex items-center gap-2 text-sm">
               <button type="button" className="rounded border px-2 py-1" disabled={busy || invoicePage === 1} onClick={() => changeInvoicePage(invoicePage - 1)}>Предыдущие счета</button>
