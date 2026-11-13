@@ -538,15 +538,25 @@ export function ContractDetailPage({
 
   const [paymentPage, setPaymentPage] = useState(1);
   const [paymentState, setPaymentState] = useState<TabListState<Payment>>(() => createTabListState());
-  const openFinancialList = (tab: 'invoices' | 'acts' | 'money', outstandingType?: Invoice['type']) => {
+  const paymentFilterScope = JSON.stringify([detailScope, rolePermissions.payments]);
+  const [paymentFilter, setPaymentFilter] = useState<{ scope: string; type: Payment['type'] } | null>(null);
+  const standalonePaymentType = paymentFilter?.scope === paymentFilterScope ? paymentFilter.type : null;
+
+  const showContractPayments = (type: Payment['type'] | null = null) => {
+    if (activeTab !== 'money' || paymentPage !== 1 || standalonePaymentType !== type) {
+      setPaymentState({ ...createTabListState<Payment>(), loading: true });
+    }
+    setPaymentFilter(type ? { scope: paymentFilterScope, type } : null);
+    setPaymentPage(1);
+    setActiveTab('money');
+  };
+
+  const openFinancialList = (tab: 'invoices' | 'acts' | 'money', type?: Invoice['type']) => {
     if (!visibleTabs.includes(tab)) return;
     focusFinancialList.current = tab;
-    if (tab === 'invoices') showInvoices('contract', outstandingType);
+    if (tab === 'invoices') showInvoices('contract', type);
     else if (tab === 'acts') showContractActs();
-    else {
-      setPaymentPage(1);
-      setActiveTab('money');
-    }
+    else showContractPayments(type);
   };
 
   useEffect(() => {
@@ -769,6 +779,7 @@ export function ContractDetailPage({
         const response = await apiService.getPaymentsV2({
           contractId: contract.id,
           excludeInvoiceDocuments: true,
+          ...(standalonePaymentType ? { standalonePaidOnly: true, type: standalonePaymentType } : {}),
           page: paymentPage,
           pageSize: paymentPageSize,
           sortBy: 'date',
@@ -799,7 +810,7 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, canViewPayments, contract?.id, paymentPage, paymentPageSize]);
+  }, [activeTab, canViewPayments, contract?.id, paymentPage, paymentPageSize, standalonePaymentType]);
 
   const selectedPickerValue = useMemo<CounterpartySelection[]>(
     () => [
@@ -1490,7 +1501,10 @@ export function ContractDetailPage({
             key={tab}
             type="button"
             aria-current={activeTab === tab ? 'true' : undefined}
-            onClick={() => setActiveTab(tab)}
+            onClick={() => {
+              if (tab === 'money' && standalonePaymentType) showContractPayments();
+              else setActiveTab(tab);
+            }}
             className={`rounded px-3 py-1 ${activeTab === tab ? 'bg-emerald-600 text-white' : 'border'}`}
           >
             {tabLabels[tab]}
@@ -1703,6 +1717,12 @@ export function ContractDetailPage({
                           {item.type === 'Income' ? 'Последнее отдельное поступление' : 'Последняя отдельная оплата'}{' '}
                           <time dateTime={item.lastPaymentDate}>{formatDate(item.lastPaymentDate)}</time>
                         </dd>}
+                        <dd>
+                          <button type="button" onClick={() => openFinancialList('money', item.type)}
+                            className="mt-1 font-medium text-blue-700 hover:underline">
+                            {item.type === 'Income' ? 'Открыть поступления вне счетов' : 'Открыть расходы вне счетов'}
+                          </button>
+                        </dd>
                       </div>
                     ))}
                   </dl>}
@@ -2377,7 +2397,14 @@ export function ContractDetailPage({
             </button>
           </div>
           <div className="border-b border-slate-100 px-4 py-2 text-sm text-slate-500">
-            Здесь показаны только платежи, связанные с договором. Счета-документы остаются в отдельной вкладке счетов.
+            {standalonePaymentType ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span>{standalonePaymentType === 'Income' ? 'Поступления вне счетов' : 'Расходы вне счетов'}</span>
+                <button type="button" onClick={() => showContractPayments()} className="font-medium text-blue-700 hover:underline">
+                  Показать все платежи договора
+                </button>
+              </div>
+            ) : 'Здесь показаны только платежи, связанные с договором. Счета-документы остаются в отдельной вкладке счетов.'}
           </div>
           {settingsOpen ? (
             <div className="border-b border-slate-100 p-4">
@@ -2448,7 +2475,10 @@ export function ContractDetailPage({
                         title="Перетащите, чтобы изменить порядок"
                       >
                         <GripVertical className="h-4 w-4 text-slate-400" />
-                        <span className="truncate">{column.label}</span>
+                        <span className="truncate">
+                          {standalonePaymentType && column.key === 'amount' ? 'Оплачено'
+                            : standalonePaymentType && column.key === 'date' ? 'Дата оплаты' : column.label}
+                        </span>
                       </div>
                       <div
                         role="separator"
@@ -2504,13 +2534,13 @@ export function ContractDetailPage({
                               {item.id}
                             </button> : item.id
                           ) : column.key === 'date' ? (
-                            formatDate(item.date)
+                            formatDate(standalonePaymentType ? item.lastPaymentDate ?? item.paidDate : item.date)
                           ) : column.key === 'client' ? (
                             item.client?.name || '—'
                           ) : column.key === 'description' ? (
                             item.description || '—'
                           ) : (
-                            formatAmount(item.amount)
+                            formatAmount(standalonePaymentType && item.paidAmount > 0 ? Math.min(item.paidAmount, item.amount) : item.amount)
                           )}
                         </td>
                       ))}

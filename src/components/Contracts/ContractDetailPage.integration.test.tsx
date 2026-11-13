@@ -753,6 +753,31 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getPaymentsV2).toHaveBeenLastCalledWith({ ...contractQuery, excludeInvoiceDocuments: true });
   });
 
+  it('opens recorded standalone payments from the overview and can return to all contract payments', async () => {
+    vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
+      { type: 'Expense', paid: 120, lastPaymentDate: '2026-11-07' },
+    ]);
+    vi.mocked(apiService.getPaymentsV2).mockResolvedValueOnce({
+      items: [{ id: 146, type: 'Expense', date: '2026-11-05', lastPaymentDate: '2026-11-07', amount: 500,
+        paidAmount: 120, description: 'Отдельная оплата' } as Payment],
+      total: 1, page: 1, pageSize: 10,
+      summary: { income: 0, expense: 120, balance: -120, incomeCount: 0, expenseCount: 1, total: 1 },
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть расходы вне счетов' }));
+    const row = within((await screen.findByText('Отдельная оплата')).closest('tr')!);
+    expect(row.getByText('120')).toBeTruthy();
+    expect(row.getByText('07.11.2026')).toBeTruthy();
+    expect(apiService.getPaymentsV2).toHaveBeenLastCalledWith(expect.objectContaining({
+      contractId: 77, standalonePaidOnly: true, type: 'Expense', page: 1,
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показать все платежи договора' }));
+    expect(apiService.getPaymentsV2).toHaveBeenLastCalledWith({
+      contractId: 77, excludeInvoiceDocuments: true, page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc',
+    });
+  });
+
   it('opens only expense invoices with an outstanding balance and clears the filter on scope changes', async () => {
     const summary = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({

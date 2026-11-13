@@ -6155,6 +6155,7 @@ export class ApiService {
       clientIds?: string;
       clientRole?: ClientRole;
       excludeInvoiceDocuments?: boolean;
+      standalonePaidOnly?: boolean;
       categoryTokens?: string;
       type?: PaymentKind;
       status?: PaymentStatus;

@@ -88,12 +88,19 @@ public class PaymentsV2Controller : ControllerBase
         [FromQuery] string? sortDir = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] bool standalonePaidOnly = false)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 500);
         var visibility = await ResolvePaymentsVisibilityAsync(ct);
         if (visibility is null) return MissingPaymentsVisibilityResult();
+
+        if (standalonePaidOnly)
+        {
+            if (contractId is not > 0) return BadRequest("Укажите договор.");
+            if (await RequireVisibleSettlementContractAsync(contractId.Value, ct) is { } denied) return denied;
+        }
 
         var query = BuildPaymentsQuery(
             visibility,
@@ -118,6 +125,17 @@ public class PaymentsV2Controller : ControllerBase
             search,
             sortBy,
             sortDir);
+
+        if (standalonePaidOnly)
+        {
+            query = FilterStandaloneContractPayments(query, contractId!.Value);
+            if (string.Equals(sortBy, "date", StringComparison.OrdinalIgnoreCase))
+            {
+                query = string.Equals(sortDir, "asc", StringComparison.OrdinalIgnoreCase)
+                    ? query.OrderBy(payment => payment.LastPaymentDate ?? payment.PaidDate ?? DateTime.MinValue).ThenBy(payment => payment.Id)
+                    : query.OrderByDescending(payment => payment.LastPaymentDate ?? payment.PaidDate ?? DateTime.MinValue).ThenByDescending(payment => payment.Id);
+            }
+        }
 
         var pageRows = await query
             .Skip((page - 1) * pageSize)
@@ -237,7 +255,12 @@ public class PaymentsV2Controller : ControllerBase
                 : row.Contractor.UserName.Trim();
         }
 
-        var summary = await query
+        var summary = await query.Select(payment => new
+            {
+                payment.Type,
+                Amount = standalonePaidOnly && payment.PaidAmount > 0m && payment.PaidAmount < payment.Amount
+                    ? payment.PaidAmount : payment.Amount,
+            })
             .GroupBy(_ => 1)
             .Select(group => new PaymentsListSummaryDto
             {
@@ -269,20 +292,8 @@ public class PaymentsV2Controller : ControllerBase
         if (contractId <= 0) return BadRequest("Укажите договор.");
         var visibility = await ResolvePaymentsVisibilityAsync(ct);
         if (visibility is null) return MissingPaymentsVisibilityResult();
-        var contracts = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
-        if (contracts is null) return Forbid();
-        if (!await _db.Contracts.ApplyContractVisibility(contracts).AnyAsync(contract => contract.Id == contractId, ct))
-            return NotFound();
-
-        // Historical account references can participate in invoice totals even without an InvoiceId.
-        var totals = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility)
-            .Where(payment => payment.ContractId == contractId
-                || _db.ContractPayments.Any(link => link.ContractId == contractId && link.PaymentId == payment.Id))
-            .Where(payment => payment.DocumentKind == DocumentKind.Payment && payment.InvoiceId == null
-                && (payment.Account == null || payment.Account.Trim() == "")
-                && (payment.LegacyAccountNumber == null || payment.LegacyAccountNumber.Trim() == "")
-                && payment.Status != PaymentStatus.Cancelled && payment.Amount > 0m
-                && (payment.PaidAmount > 0m || payment.Status == PaymentStatus.Completed))
+        if (await RequireVisibleSettlementContractAsync(contractId, ct) is { } denied) return denied;
+        var totals = await FilterStandaloneContractPayments(_db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility), contractId)
             .GroupBy(payment => payment.Type)
             .Select(group => new StandaloneContractPaymentSummaryDto(group.Key,
                 group.Sum(payment => payment.PaidAmount > 0m && payment.PaidAmount < payment.Amount
@@ -294,6 +305,24 @@ public class PaymentsV2Controller : ControllerBase
             LastPaymentDate = PaymentDomainService.NormalizeLocalDate(item.LastPaymentDate),
         }).ToList());
     }
+
+    private async Task<ActionResult?> RequireVisibleSettlementContractAsync(int contractId, CancellationToken ct)
+    {
+        var contracts = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
+        if (contracts is null) return Forbid();
+        return await _db.Contracts.ApplyContractVisibility(contracts).AnyAsync(contract => contract.Id == contractId, ct)
+            ? null : NotFound();
+    }
+
+    private IQueryable<Payment> FilterStandaloneContractPayments(IQueryable<Payment> query, int contractId)
+        // Historical account references can participate in invoice totals even without an InvoiceId.
+        => query.Where(payment => payment.ContractId == contractId
+                || _db.ContractPayments.Any(link => link.ContractId == contractId && link.PaymentId == payment.Id))
+            .Where(payment => payment.DocumentKind == DocumentKind.Payment && payment.InvoiceId == null
+                && (payment.Account == null || payment.Account.Trim() == "")
+                && (payment.LegacyAccountNumber == null || payment.LegacyAccountNumber.Trim() == "")
+                && payment.Status != PaymentStatus.Cancelled && payment.Amount > 0m
+                && (payment.PaidAmount > 0m || payment.Status == PaymentStatus.Completed));
 
     private static void FillPaymentListCounterpartyNames(IEnumerable<PaymentListItemDto> payments)
     {

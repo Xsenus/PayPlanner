@@ -1495,13 +1495,13 @@
 | PUT | api/v2/clients/{id:int} | ClientsV2Controller | Update | backend/Controllers/V2/ClientsV2Controller.cs:622 | [Authorize] | да | docs/payplanner-access-security-roadmap-2026-10-14.md |
 | DELETE | api/v2/clients/{id:int} | ClientsV2Controller | Delete | backend/Controllers/V2/ClientsV2Controller.cs:650 | [Authorize] | да | docs/payplanner-access-security-roadmap-2026-10-14.md |
 | GET | api/v2/payments | PaymentsV2Controller | Get | backend/Controllers/V2/PaymentsV2Controller.cs:66 | [Authorize] | да | docs/full-project-audit-2026-06-10.md, docs/max-finance-provenance-review-2026-10-15.md, docs/payment-operation-key-checkpoint-2026-11-02.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md |
-| GET | api/v2/payments/standalone-contract-settlement | PaymentsV2Controller | GetStandaloneContractSettlement | backend/Controllers/V2/PaymentsV2Controller.cs:265 | [Authorize] | да | нет |
-| GET | api/v2/payments/export.csv | PaymentsV2Controller | ExportCsv | backend/Controllers/V2/PaymentsV2Controller.cs:323 | [Authorize] | да | нет |
-| GET | api/v2/payments/export.xls | PaymentsV2Controller | ExportExcel | backend/Controllers/V2/PaymentsV2Controller.cs:385 | [Authorize] | да | нет |
-| GET | api/v2/payments/{id:int} | PaymentsV2Controller | GetById | backend/Controllers/V2/PaymentsV2Controller.cs:447 | [Authorize] | да | нет |
-| POST | api/v2/payments | PaymentsV2Controller | Create | backend/Controllers/V2/PaymentsV2Controller.cs:468 | [Authorize] | да | docs/full-project-audit-2026-06-10.md, docs/payment-operation-key-checkpoint-2026-11-02.md |
-| PUT | api/v2/payments/{id:int} | PaymentsV2Controller | Update | backend/Controllers/V2/PaymentsV2Controller.cs:511 | [Authorize] | да | нет |
-| DELETE | api/v2/payments/{id:int} | PaymentsV2Controller | Delete | backend/Controllers/V2/PaymentsV2Controller.cs:671 | [Authorize] | да | нет |
+| GET | api/v2/payments/standalone-contract-settlement | PaymentsV2Controller | GetStandaloneContractSettlement | backend/Controllers/V2/PaymentsV2Controller.cs:288 | [Authorize] | да | нет |
+| GET | api/v2/payments/export.csv | PaymentsV2Controller | ExportCsv | backend/Controllers/V2/PaymentsV2Controller.cs:352 | [Authorize] | да | нет |
+| GET | api/v2/payments/export.xls | PaymentsV2Controller | ExportExcel | backend/Controllers/V2/PaymentsV2Controller.cs:414 | [Authorize] | да | нет |
+| GET | api/v2/payments/{id:int} | PaymentsV2Controller | GetById | backend/Controllers/V2/PaymentsV2Controller.cs:476 | [Authorize] | да | нет |
+| POST | api/v2/payments | PaymentsV2Controller | Create | backend/Controllers/V2/PaymentsV2Controller.cs:497 | [Authorize] | да | docs/full-project-audit-2026-06-10.md, docs/payment-operation-key-checkpoint-2026-11-02.md |
+| PUT | api/v2/payments/{id:int} | PaymentsV2Controller | Update | backend/Controllers/V2/PaymentsV2Controller.cs:540 | [Authorize] | да | нет |
+| DELETE | api/v2/payments/{id:int} | PaymentsV2Controller | Delete | backend/Controllers/V2/PaymentsV2Controller.cs:700 | [Authorize] | да | нет |
 | GET | api/v2/stats/summary | StatsV2Controller | Summary | backend/Controllers/V2/StatsV2Controller.cs:29 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Payments)] | да | нет |
 | GET | api/v2/stats/months | StatsV2Controller | Months | backend/Controllers/V2/StatsV2Controller.cs:54 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Payments)] | да | нет |
 | GET | api/yandex-calendar/status | YandexCalendarController | GetStatus | backend/Controllers/YandexCalendarController.cs:28 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Calendar)] | нет | нет |

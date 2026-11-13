@@ -87,8 +87,9 @@ public sealed class PaymentSummaryQueryTests
             return payment;
         }
 
-        Add(1, PaymentType.Income);
-        Add(2, PaymentType.Income, PaymentStatus.Completed);
+        var partial = Add(1, PaymentType.Income);
+        partial.LastPaymentDate = new DateTime(2026, 7, 3);
+        var completed = Add(2, PaymentType.Income, PaymentStatus.Completed);
         Add(3, PaymentType.Expense).LastPaymentDate = new DateTime(2026, 7, 4);
         Add(5, PaymentType.Income).InvoiceId = invoice.Id;
         Add(6, PaymentType.Income).Account = invoice.Number;
@@ -98,12 +99,26 @@ public sealed class PaymentSummaryQueryTests
         Add(10, PaymentType.Income).ContractId = null;
         await db.SaveChangesAsync();
 
-        var result = await new PaymentsV2Controller(db).GetStandaloneContractSettlement(contract.Id, CancellationToken.None);
+        var controller = new PaymentsV2Controller(db);
+        var result = await controller.GetStandaloneContractSettlement(contract.Id, CancellationToken.None);
         var totals = Assert.IsAssignableFrom<IReadOnlyList<StandaloneContractPaymentSummaryDto>>(
             Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(2, totals.Count);
-        Assert.Contains(new StandaloneContractPaymentSummaryDto(PaymentType.Income, 130m, new DateTime(2026, 7, 2)), totals);
+        Assert.Contains(new StandaloneContractPaymentSummaryDto(PaymentType.Income, 130m, new DateTime(2026, 7, 3)), totals);
         Assert.Contains(new StandaloneContractPaymentSummaryDto(PaymentType.Expense, 30m, new DateTime(2026, 7, 4)), totals);
+
+        async Task<PaymentsPageResponse> ReadPage(int page)
+        {
+            var action = await controller.Get(null, null, null, null, contractId: contract.Id, type: PaymentType.Income,
+                sortBy: "date", sortDir: "desc", page: page, pageSize: 1, standalonePaidOnly: true);
+            return Assert.IsType<PaymentsPageResponse>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        }
+
+        var firstPage = await ReadPage(1);
+        Assert.Equal(partial.Id, Assert.Single(firstPage.Items).Id);
+        Assert.Equal(2, firstPage.Total);
+        Assert.Equal(130m, firstPage.Summary.Income);
+        Assert.Equal(completed.Id, Assert.Single((await ReadPage(2)).Items).Id);
     }
 
     private static Payment CreatePayment(int day, PaymentType type, decimal amount)
