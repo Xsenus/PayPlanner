@@ -24,6 +24,8 @@ export type AccountingOverviewView = {
   annualMovements: boolean;
   expandedInvoices: Partial<Record<Invoice['type'], boolean>>;
   expandedDebtDocuments?: Partial<Record<Invoice['type'], string[]>>;
+  expenseCurrency?: string;
+  expandedExpenseCategories?: boolean;
 };
 const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
 type OverviewProps = {
@@ -495,30 +497,53 @@ function SupplierDebts({ suppliers, onOpenPayment, expandedGroups, onToggle }: {
   );
 }
 
-function ExpenseCategories({ rows, onOpen }: {
+function ExpenseCategories({ rows, selectedCurrency, expanded, onCurrencyChange, onExpandedChange, onOpen }: {
   rows: Awaited<ReturnType<typeof loadExpenseCategories>>;
+  selectedCurrency?: string;
+  expanded: boolean;
+  onCurrencyChange: (currency: string) => void;
+  onExpandedChange: (expanded: boolean) => void;
   onOpen?: (slice: MoneyExpenseSlice) => void;
 }) {
-  const [selected, setSelected] = useState('');
+  const otherListId = useId();
   const currencies = [...new Set(rows.flatMap(row => row.currency && /^[A-Z]{3}$/.test(row.currency) ? [row.currency] : []))].sort();
-  const currency = currencies.includes(selected) ? selected : currencies[0];
+  const currency = selectedCurrency && currencies.includes(selectedCurrency) ? selectedCurrency : currencies[0];
   const categories = rows.filter(row => row.currency === currency && row.amount > 0)
     .sort((left, right) => right.amount - left.amount || (left.category ?? '').localeCompare(right.category ?? '', 'ru'));
   const total = categories.reduce((sum, row) => sum + row.amount, 0);
   const shown = categories.slice(0, 6);
-  const other = categories.slice(6).reduce((sum, row) => sum + row.amount, 0);
-  const groups = [...shown.map(row => ({
-    label: row.category ?? 'Без категории', amount: row.amount,
-    slice: { expenseCurrency: currency, expenseCategory: row.category ?? undefined },
-  })), ...(other > 0 ? [{ label: 'Остальные категории', amount: other, slice: undefined }] : [])];
+  const remaining = categories.slice(6);
+  const remainingTotal = remaining.reduce((sum, row) => sum + row.amount, 0);
   const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
+  const renderAmount = (amount: number) => (
+    <span className="tabular-nums">{money(amount, currency)} · {percent.format(amount / total)}</span>
+  );
+  const renderBar = (amount: number) => (
+    <div aria-hidden="true" className="h-1.5 overflow-hidden rounded bg-slate-100">
+      <div className="h-full rounded bg-indigo-600" style={{ width: `${amount / total * 100}%` }} />
+    </div>
+  );
+  const renderCategory = (row: (typeof categories)[number]) => (
+    <li key={JSON.stringify(row.category)}>
+      <div className="mb-1 flex flex-wrap justify-between gap-x-2">
+        {onOpen && currency ? (
+          <button type="button" className="min-w-0 break-words text-left font-medium text-indigo-700 hover:underline"
+            onClick={() => onOpen({ expenseCurrency: currency, expenseCategory: row.category ?? undefined })}>
+            {row.category ?? 'Без категории'}
+          </button>
+        ) : <span className="min-w-0 break-words">{row.category ?? 'Без категории'}</span>}
+        {renderAmount(row.amount)}
+      </div>
+      {renderBar(row.amount)}
+    </li>
+  );
 
   return (
     <>
       {currencies.length > 1 && (
         <label className="mb-2 flex items-center gap-2 text-sm">
           Валюта расходов
-          <select className="rounded border border-slate-300 px-2 py-1" value={currency} onChange={event => setSelected(event.target.value)}>
+          <select className="rounded border border-slate-300 px-2 py-1" value={currency} onChange={event => onCurrencyChange(event.target.value)}>
             {currencies.map(code => <option key={code}>{code}</option>)}
           </select>
         </label>
@@ -530,20 +555,22 @@ function ExpenseCategories({ rows, onOpen }: {
         <>
           <p className="mb-2 text-sm font-medium text-slate-900">Всего расходов {money(total, currency)}</p>
           <ul className="space-y-2 text-sm">
-            {groups.map(({ label, amount, slice }, index) => (
-              <li key={index}>
+            {shown.map(renderCategory)}
+            {remaining.length > 0 && (
+              <li>
                 <div className="mb-1 flex flex-wrap justify-between gap-x-2">
-                  {onOpen && slice ? (
-                    <button type="button" className="min-w-0 break-words text-left font-medium text-indigo-700 hover:underline"
-                      onClick={() => onOpen(slice)}>{label}</button>
-                  ) : <span className="min-w-0 break-words">{label}</span>}
-                  <span className="tabular-nums">{money(amount, currency)} · {percent.format(amount / total)}</span>
+                  <button type="button" aria-expanded={expanded} aria-controls={otherListId}
+                    className="text-left font-medium text-indigo-700 hover:underline" onClick={() => onExpandedChange(!expanded)}>
+                    Остальные категории ({remaining.length})
+                  </button>
+                  {renderAmount(remainingTotal)}
                 </div>
-                <div aria-hidden="true" className="h-1.5 overflow-hidden rounded bg-slate-100">
-                  <div className="h-full rounded bg-indigo-600" style={{ width: `${amount / total * 100}%` }} />
-                </div>
+                {renderBar(remainingTotal)}
+                <ul id={otherListId} hidden={!expanded} className="mt-2 space-y-2 border-l border-slate-200 pl-3">
+                  {expanded && remaining.map(renderCategory)}
+                </ul>
               </li>
-            ))}
+            )}
           </ul>
         </>
       )}
@@ -773,6 +800,9 @@ export default function AccountingOverview({
             {rows => <Movements rows={rows} period={movementPeriod} monthly={annualMovements} />}
           </Panel>
           <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows}
+            selectedCurrency={currentView.expenseCurrency} expanded={currentView.expandedExpenseCategories ?? false}
+            onCurrencyChange={expenseCurrency => setView({ expenseCurrency, expandedExpenseCategories: false })}
+            onExpandedChange={expandedExpenseCategories => setView({ expandedExpenseCategories })}
             onOpen={onOpenMoneyJournal && (expenseSlice => onOpenMoneyJournal('moneyTotal', { from, to, expenseSlice }))} />}</Panel>
           <Panel title="Последние операции" result={moneyResult}>{({ items }) => (
             <>

@@ -309,6 +309,47 @@ describe('AccountingOverview', () => {
     );
   });
 
+  it('restores the selected currency and remaining expense categories after opening the journal', async () => {
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currencyStatus: 'empty', incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    vi.mocked(apiService.getMoneyExpenseCategories).mockResolvedValue([
+      { currency: 'RUB', category: 'Аренда', amount: 1000 },
+      ...Array.from({ length: 7 }, (_, index) => ({
+        currency: 'USD', category: `Статья ${index + 1}`, amount: 7 - index,
+      })),
+      { currency: 'USD', category: null, amount: 1 },
+    ]);
+    const openJournal = vi.fn();
+    function OverviewRoute() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [opened, setOpened] = useState(false);
+      return opened ? <button type="button" onClick={() => setOpened(false)}>Вернуться в обзор</button>
+        : <AccountingOverview {...props} canViewMoney view={view} onViewChange={setView}
+          onOpenMoneyJournal={(tab, period) => { openJournal(tab, period); setOpened(true); }} />;
+    }
+    render(<OverviewRoute />);
+    const currency = await screen.findByLabelText('Валюта расходов');
+    fireEvent.change(currency, { target: { value: 'USD' } });
+    const remaining = screen.getByRole('button', { name: 'Остальные категории (2)' });
+    expect(remaining.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Статья 7' })).toBeNull();
+    fireEvent.click(remaining);
+    const category = screen.getByRole('button', { name: 'Статья 7' });
+    expect(within(category.closest('li')!).getByText(/^1 \$ · 3,4 %$/)).toBeTruthy();
+    fireEvent.click(category);
+    expect(openJournal).toHaveBeenCalledExactlyOnceWith('moneyTotal', {
+      from: expect.any(String), to: expect.any(String),
+      expenseSlice: { expenseCurrency: 'USD', expenseCategory: 'Статья 7' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    expect(await screen.findByLabelText('Валюта расходов')).toHaveProperty('value', 'USD');
+    expect(screen.getByRole('button', { name: 'Остальные категории (2)' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Без категории' })).toBeTruthy();
+  });
+
   it('aborts old period requests and rejects an inverted date range', async () => {
     vi.mocked(apiService.getContractStatusSummary).mockImplementation(() => new Promise(() => {}));
     render(<AccountingOverview {...props} canViewContracts />);
