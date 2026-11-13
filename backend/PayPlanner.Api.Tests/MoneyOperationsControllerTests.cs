@@ -347,6 +347,53 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
     }
 
     [Fact]
+    public async Task Update_RejectsStaleFormAndAcceptsReopenedOperation()
+    {
+        await using var db = await CreateContextAsync();
+        var companyId = await RegisterAccountCompanyAsync(db);
+        var originalAccount = await CreateRegisteredMoneyAccountAsync(db, companyId, MoneyOperationSource.Bank, "Исходный счёт");
+        var currentAccount = await CreateRegisteredMoneyAccountAsync(db, companyId, MoneyOperationSource.Bank, "Другой счёт");
+        var controller = await CreateAuthorizedJournalControllerAsync(db);
+        MoneyOperation Edit(int accountId, decimal amount, string purpose, DateTime? updatedAt = null) => new()
+        {
+            MoneyAccountId = accountId,
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Expense,
+            AccountingType = MoneyOperationAccountingType.Fact,
+            Date = new DateTime(2026, 5, 1),
+            Currency = "RUB",
+            Amount = amount,
+            Purpose = purpose,
+            UpdatedAt = updatedAt,
+        };
+
+        var created = Assert.IsType<CreatedResult>(await controller.Create(Edit(originalAccount.Id, 100m, "Первоначальное")));
+        var opened = Assert.IsType<MoneyOperation>(created.Value);
+        var operationId = opened.Id;
+        var openedVersion = opened.UpdatedAt;
+        Assert.Null(openedVersion);
+
+        var firstSave = await controller.Update(operationId, Edit(currentAccount.Id, 150m, "Из другой вкладки", openedVersion),
+            checkVersion: true);
+        var firstVersion = Assert.IsType<MoneyOperation>(Assert.IsType<OkObjectResult>(firstSave).Value).UpdatedAt;
+        Assert.NotNull(firstVersion);
+
+        var staleSave = await controller.Update(operationId, Edit(originalAccount.Id, 125m, "Устаревшая карточка", openedVersion),
+            checkVersion: true);
+        Assert.IsType<ConflictObjectResult>(staleSave);
+        var current = await db.MoneyOperations.AsNoTracking().SingleAsync();
+        Assert.Equal(currentAccount.Id, current.MoneyAccountId);
+        Assert.Equal(150m, current.Amount);
+        Assert.Equal("Из другой вкладки", current.Purpose);
+        Assert.Equal(firstVersion, current.UpdatedAt);
+
+        var reopenedSave = await controller.Update(operationId, Edit(currentAccount.Id, 150m, "Исправленное описание", current.UpdatedAt),
+            checkVersion: true);
+        Assert.IsType<OkObjectResult>(reopenedSave);
+        Assert.Equal("Исправленное описание", (await db.MoneyOperations.AsNoTracking().SingleAsync()).Purpose);
+    }
+
+    [Fact]
     public async Task CreateUpdateDeleteMoneyOperation_RoundTripsSuccessfully()
     {
         await using var db = await CreateContextAsync();

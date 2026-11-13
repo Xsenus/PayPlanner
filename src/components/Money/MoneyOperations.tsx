@@ -74,7 +74,7 @@ import type {
   IncomeType,
   PaymentKind,
 } from '../../types';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { requestPaymentAdvanceReviewFilter } from '../../utils/paymentAdvanceReview';
 import { canEditMoneyAccountHistory, canUseMoneyAccountForNewOperation, initialMoneyAccount, moneyAccountLabel } from '../../utils/moneyAccountSelection';
 import { formatConfirmedMoney, isCashBookCurrencyConfirmed, moneyBalanceComparisonKey, moneyBalanceCurrencyLabel } from '../../utils/moneyBalanceIdentity';
@@ -4448,7 +4448,10 @@ export function MoneyOperations({
     setSaving(true);
     try {
       if (editingOperation) {
-        await apiService.updateMoneyOperation(editingOperation.id, prepared);
+        await apiService.updateMoneyOperation(editingOperation.id, {
+          ...prepared,
+          updatedAt: editingOperation.updatedAt ?? null,
+        });
         if (!isCurrentImportEditor()) return;
         await reload();
         if (!isCurrentImportEditor()) return;
@@ -4495,6 +4498,9 @@ export function MoneyOperations({
       if (!isCurrentImportEditor()) return;
       const message = extractDisplayErrorMessage(error, 'Не удалось сохранить операцию.');
       toast.error(message, 'Деньги');
+      if (editingOperation && isHttpErrorStatus(error, 409)) {
+        await reload();
+      }
       throw new Error(message);
     } finally {
       setSaving(false);
@@ -4551,7 +4557,11 @@ export function MoneyOperations({
     };
 
     setPendingUnallocatedAdvanceOperation(null);
-    await savePreparedMoneyOperation(prepared);
+    try {
+      await savePreparedMoneyOperation(prepared);
+    } catch {
+      // The save handler reports the error and keeps the operation open.
+    }
   };
 
   const handleEdit = (item: MoneyOperation) => {

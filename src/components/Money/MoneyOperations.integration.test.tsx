@@ -2848,6 +2848,36 @@ describe('MoneyOperations integration', () => {
     );
   }, 15000);
 
+  it('keeps a stale draft open and reloads the journal for the next edit', async () => {
+    const user = userEvent.setup();
+    const opened = createOperation({ id: 8, moneyAccountId: 101, amount: 100, updatedAt: '2026-04-20T08:00:00.1234567Z' });
+    operations = [opened];
+    render(<MoneyOperations source="Bank" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    const amount = screen.getByLabelText('Сумма, RUB');
+    await user.clear(amount);
+    await user.type(amount, '125');
+    const current = { ...opened, amount: 150, updatedAt: '2026-04-20T09:00:00.2345678Z' };
+    operations = [current];
+    const message = 'Операция изменилась после открытия. Откройте её заново, чтобы проверить актуальные данные.';
+    updateMoneyOperationMock.mockRejectedValueOnce(new Error(`HTTP 409 Conflict at /api/money-operations/8 - ${message}`));
+    await user.click(getLastButton('Сохранить'));
+
+    expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(8, expect.objectContaining({
+      amount: 125, updatedAt: opened.updatedAt,
+    }));
+    await screen.findByText(message);
+    expect(amount).toHaveProperty('value', '125');
+    await user.click(screen.getByRole('button', { name: 'Закрыть форму денежной операции' }));
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    expect(screen.getByLabelText('Сумма, RUB')).toHaveProperty('value', '150');
+    await user.click(getLastButton('Сохранить'));
+    await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenLastCalledWith(8, expect.objectContaining({
+      amount: 150, updatedAt: current.updatedAt,
+    })));
+  }, 15000);
+
   it('selects a suggested invoice candidate for bank operation matching', async () => {
     const user = userEvent.setup();
     operations = [

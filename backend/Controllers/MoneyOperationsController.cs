@@ -2124,7 +2124,8 @@ public partial class MoneyOperationsController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    public async Task<IActionResult> Update(int id, [FromBody] MoneyOperation model, CancellationToken ct = default)
+    public async Task<IActionResult> Update(int id, [FromBody] MoneyOperation model, CancellationToken ct = default,
+        [FromQuery] bool checkVersion = false)
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanEdit, ct) is { } forbidden)
         {
@@ -2162,6 +2163,8 @@ public partial class MoneyOperationsController : ControllerBase
             entity = await LockMoneyOperationAsync(entity, ct);
             if (entity is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
             if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
+            if (checkVersion && entity.UpdatedAt != model.UpdatedAt)
+                return Conflict("Операция изменилась после открытия. Откройте её заново, чтобы проверить актуальные данные.");
             if (entity.InternalTransferId.HasValue)
                 return BadRequest("Списание и зачисление внутреннего перевода нельзя редактировать отдельно.");
             var originalCashAccount = lease.Accounts[entity.MoneyAccountId!.Value];

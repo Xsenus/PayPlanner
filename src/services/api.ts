@@ -9766,7 +9766,7 @@ export class ApiService {
   }
 
   async updateMoneyOperation(id: number, payload: MoneyOperation) {
-    return this.request<MoneyOperation>(`/money-operations/${id}`, {
+    return this.request<MoneyOperation>(`/money-operations/${id}?checkVersion=true`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     });

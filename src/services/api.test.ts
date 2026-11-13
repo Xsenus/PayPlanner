@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 
+import type { MoneyOperation } from '../types';
 import { AUTH_SESSION_EXPIRED_EVENT, apiService, extractResponseErrorMessage, StickyNoteConflictError, STICKY_NOTE_REALTIME_EVENT_TYPES } from './api';
 import { resolveApiBaseUrl } from './apiBaseUrl';
 
@@ -52,6 +53,24 @@ describe('bank import row search requests', () => {
     await apiService.getMoneyOperation(44);
     expect(fetchMock.mock.calls[1][1]?.cache).toBe('no-store');
     expect(fetchMock.mock.calls[1][1]?.signal).toBeUndefined();
+  });
+
+  it.each([null, '2026-04-20T08:00:00.1234567Z'])('checks the opened operation version %s when saving', async (updatedAt) => {
+    localStorage.setItem('pp_token', 'synthetic-token');
+    const payload: MoneyOperation = {
+      id: 44, source: 'Bank', direction: 'Expense', accountingType: 'Fact',
+      amount: 100, isAdvancePayment: false, date: '2026-04-20', createdAt: '2026-04-20T08:00:00Z', updatedAt,
+    };
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify(payload), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await apiService.updateMoneyOperation(44, payload);
+
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/money-operations\/44\?checkVersion=true$/);
+    expect(fetchMock.mock.calls[0][1]?.method).toBe('PUT');
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(payload);
   });
 
   it('encodes bank import row search as literal query data and forwards cancellation', async () => {
