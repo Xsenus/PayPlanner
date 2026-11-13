@@ -52,12 +52,19 @@ type RealtimeNotificationToastsProps = {
 
 function buildToastDescription(notification: RealtimeUserNotification): string {
   const value = notification.bodyPreview?.trim() || notification.title.trim();
+  const shorten = (text: string, limit: number) => text.length > limit ? text.slice(0, limit - 3).trimEnd() + '...' : text;
   if (notification.type === 'taskChanged') {
     const changes = value.match(/(?:^|\r?\n)Изменения:[ \t]*\r?\n([\s\S]*?)(?:\r?\n[ \t]*\r?\n|$)/i)?.[1]
       ?.split(/\r?\n/)
       .map((line) => line.trim().replace(/^-\s*/, ''))
       .filter(Boolean);
     if (changes?.length) {
+      const metadata = parseUserNotificationMetadata(notification.metadataJson);
+      const taskTitle = typeof metadata.taskTitle === 'string' ? metadata.taskTitle.trim().split(/\r?\n/, 1)[0] : '';
+      const bodyTaskTitle = value.match(/(?:^|\r?\n)Задача:[ \t]*([^\r\n]+)/i)?.[1].trim();
+      const taskId = notification.taskJournalItemId ?? (notification.objectType === 'task' ? notification.objectId : null);
+      const name = taskTitle || bodyTaskTitle;
+      const taskContext = name ? 'Задача: ' + shorten(name, 78) : taskId ? 'Задача №' + taskId : '';
       const priority = (change: string) => /^(Постановщик|Срок|Исполнитель):/i.test(change) ? 0 : 1;
       const summary = changes
         .map((change, index) => ({ change, index }))
@@ -65,10 +72,10 @@ function buildToastDescription(notification: RealtimeUserNotification): string {
         .slice(0, 3)
         .map(({ change }) => change.length > 95 ? `${change.slice(0, 92)}...` : change)
         .join('\n');
-      return summary.length > 220 ? `${summary.slice(0, 217)}...` : summary;
+      return [taskContext, shorten(summary, 220)].filter(Boolean).join('\n');
     }
   }
-  return value.length > 220 ? `${value.slice(0, 217)}...` : value;
+  return shorten(value, 220);
 }
 
 function toRealtimeNotification(item: UserNotificationDto, recipientUserId: number): RealtimeUserNotification {

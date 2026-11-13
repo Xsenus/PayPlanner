@@ -654,7 +654,31 @@ describe('RealtimeNotificationToasts', () => {
     }));
     const description = toastMock.showToast.mock.calls[0][0].description as string;
     expect(description).toContain('Постановщик: Анна -> Андрей');
-    expect(description).not.toContain('Задача:');
+    expect(description).toMatch(/^Задача: Подготовить документы по делу .+\.\.\.\n/);
+    expect(description.split('\n')[1]).toMatch(/^(Срок|Постановщик):/);
+  });
+
+  it('identifies the task when the change preview has no title', async () => {
+    render(<RealtimeNotificationToasts userId={5} />);
+    await waitFor(() => expect(connectionState.start).toHaveBeenCalledTimes(1));
+    act(() => {
+      connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
+        id: 84,
+        recipientUserId: 5,
+        type: 'taskChanged',
+        eventKey: 'task:778:changed:4',
+        title: 'Изменена задача',
+        bodyPreview: 'Изменения:\n- Исполнитель: Анна → Андрей',
+        tone: 'amber',
+        objectType: 'task',
+        objectId: 778,
+        createdAt: '2026-09-27T10:00:00Z',
+      });
+    });
+
+    expect(toastMock.showToast).toHaveBeenCalledWith(expect.objectContaining({
+      description: 'Задача №778\nИсполнитель: Анна → Андрей',
+    }));
   });
 
   it('offers persistent snooze and activity confirmation for case inactivity', async () => {
