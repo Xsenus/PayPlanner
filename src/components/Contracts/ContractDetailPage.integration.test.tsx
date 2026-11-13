@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Contract } from '../../types';
+import type { Contract, Payment } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { ContractDetailPage } from './ContractDetailPage';
 import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFixtures';
@@ -382,10 +382,17 @@ describe('ContractDetailPage integration', () => {
   });
 
   it('loads the money tab from contract-linked payments only', async () => {
+    const onOpenMoneyEditor = vi.fn();
+    vi.mocked(apiService.getPaymentsV2).mockResolvedValue({
+      items: [{ id: 146, type: 'Income', date: '2026-11-12', amount: 1000 } as Payment],
+      total: 1, page: 1, pageSize: 10,
+      summary: { income: 1000, expense: 0, balance: 1000, incomeCount: 1, expenseCount: 0, total: 1 },
+    });
     render(
       <ContractDetailPage
         contractId={77}
         onBack={vi.fn()}
+        onOpenMoneyEditor={onOpenMoneyEditor}
       />,
     );
 
@@ -407,6 +414,8 @@ describe('ContractDetailPage integration', () => {
     });
 
     expect(screen.getByText('Платежи договора')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: '146' }));
+    expect(onOpenMoneyEditor).toHaveBeenCalledWith(146, 'Income');
   });
 
   it('hides related financial tabs and does not load them without section rights', async () => {

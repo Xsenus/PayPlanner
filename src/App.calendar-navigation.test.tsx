@@ -291,6 +291,18 @@ vi.mock('./components/Payments/Payments', () => ({
   ),
 }));
 
+vi.mock('./components/Contracts/ContractDetailPage', () => ({
+  ContractDetailPage: ({ contractId, onOpenMoneyEditor }: {
+    contractId: number;
+    onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense') => void;
+  }) => (
+    <section data-testid="contract-detail">
+      contract {contractId}
+      <button type="button" onClick={() => onOpenMoneyEditor?.(146, 'Income')}>open contract payment</button>
+    </section>
+  ),
+}));
+
 vi.mock('./components/Users/UserDetailPage', () => ({
   UserDetailPage: ({
     userId,
@@ -834,6 +846,18 @@ describe('App calendar client navigation', () => {
       expect(screen.getByTestId('user-detail-section').textContent).toBe('contractorBalance');
       expect(`${window.location.pathname}${window.location.search}`).toBe('/?ppTab=userDetail&userId=10');
     });
+  });
+
+  it('opens a payment from a contract and returns to the same contract', async () => {
+    window.history.replaceState({}, '', '/contracts/77');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open contract payment' }));
+    expect((await screen.findByTestId('payments-view')).textContent).toContain('payment 146');
+    expect(screen.getByTestId('navigation').textContent).toBe('paymentsIncome');
+
+    fireEvent.click(screen.getByRole('button', { name: 'finish employee payment' }));
+    expect((await screen.findByTestId('contract-detail')).textContent).toContain('contract 77');
+    expect(window.location.pathname).toBe('/contracts/77');
   });
 
   it('clears stale settings section when opening the profile page', async () => {

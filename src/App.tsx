@@ -90,7 +90,7 @@ type CasePaymentCreateDraft = {
   clientCaseId: number;
   casesPrefetch: ClientCase[];
 };
-type PaymentReturnContext = { tab: 'userDetail'; userId: number };
+type PaymentReturnContext = { tab: 'userDetail'; userId: number } | { tab: 'contractDetail'; contractId: number };
 type UserDetailInitialSection = 'main' | 'contractorBalance';
 
 const TABS_WITH_QUERY_ROUTE = new Set<Tab>([
@@ -691,6 +691,9 @@ function AppContent() {
       setSelectedUserId(paymentReturnContext.userId);
       setUserDetailInitialSection('contractorBalance');
       setActiveTab('userDetail');
+    } else if (paymentReturnContext?.tab === 'contractDetail') {
+      setSelectedContractId(paymentReturnContext.contractId);
+      setActiveTab('contractDetail');
     }
     setPaymentReturnContext(null);
   }, [paymentReturnContext]);
@@ -2053,6 +2056,9 @@ function AppContent() {
                   openInvoicePage(id, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } })
                 }
                 onOpenActEditor={(id) => openActDetail(id, { tab: 'contractDetail', contractId: selectedContractId })}
+                onOpenMoneyEditor={permissions.payments.canView ? (id, type) => {
+                  void openPaymentPage(id, type, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } });
+                } : undefined}
                 onOpenTask={permissions.tasks.canView ? (id) => openTaskDetail(id, { returnTo: 'contractDetail' }) : undefined}
               />
             )

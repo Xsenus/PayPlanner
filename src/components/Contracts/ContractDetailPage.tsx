@@ -38,7 +38,7 @@ interface Props {
   onOpenClient?: (clientId: number) => void;
   onOpenInvoiceEditor?: (invoiceId: number) => void;
   onOpenActEditor?: (actId: number) => void;
-  onOpenMoneyEditor?: (paymentId: number) => void;
+  onOpenMoneyEditor?: (paymentId: number, type: Payment['type']) => void;
   onOpenTask?: (taskId: number) => void;
 }
 
@@ -2363,12 +2363,13 @@ export function ContractDetailPage({
                           }`}
                         >
                           {column.key === 'id' ? (
-                            <button
+                            onOpenMoneyEditor ? <button
+                              type="button"
                               className="text-blue-700 hover:underline"
-                              onClick={() => canViewPayments && onOpenMoneyEditor?.(item.id)}
+                              onClick={() => onOpenMoneyEditor(item.id, item.type)}
                             >
                               {item.id}
-                            </button>
+                            </button> : item.id
                           ) : column.key === 'date' ? (
                             formatDate(item.date)
                           ) : column.key === 'client' ? (
