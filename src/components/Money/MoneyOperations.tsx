@@ -1,7 +1,7 @@
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Calendar,
@@ -207,7 +207,7 @@ const PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
 const MONEY_OPERATION_COLUMNS = [
   { key: 'source', label: 'Источник', defaultVisible: false, defaultWidth: 120 },
   { key: 'journalStatus', label: 'Статус', defaultVisible: true, defaultWidth: 150 },
-  { key: 'date', label: 'Дата', defaultVisible: true, defaultWidth: 120 },
+  { key: 'date', label: 'Дата операции', defaultVisible: true, defaultWidth: 145 },
   { key: 'recognitionDate', label: 'Дата признания', defaultVisible: true, defaultWidth: 150 },
   { key: 'income', label: 'Приход', defaultVisible: true, defaultWidth: 130 },
   { key: 'expense', label: 'Расход', defaultVisible: true, defaultWidth: 130 },
@@ -1902,6 +1902,7 @@ function MoneyOperationModal({
 }) {
   const timeZoneId = useUserTimeZone();
   const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData));
+  const dateHelpId = useId();
   const [error, setError] = useState<string | null>(null);
   const [invoiceCandidates, setInvoiceCandidates] = useState<MoneyOperationInvoiceCandidate[]>([]);
   const [selectedInvoiceCandidate, setSelectedInvoiceCandidate] = useState<MoneyOperationInvoiceCandidate | null>(null);
@@ -1941,6 +1942,7 @@ function MoneyOperationModal({
   const appliedInvoiceLocked = Boolean(initialData && (isAppliedToInvoice(initialData) || initialData.isInvoiceLinkProtected));
   const financialFieldsLocked = appliedInvoiceLocked || Boolean(initialData && !matchingAccountAvailable);
   const bankFactFieldsLocked = financialFieldsLocked || preserveBankFact;
+  const operationDateLabel = form.accountingType === 'Plan' ? 'Плановая дата операции' : 'Дата движения денег';
   const operationCurrency = form.currency?.trim().toUpperCase() || null;
   const invoiceCurrencyConfirmed = operationCurrency === 'RUB';
   const invoiceMatchingLocked = financialFieldsLocked || !invoiceCurrencyConfirmed;
@@ -2478,9 +2480,10 @@ function MoneyOperationModal({
               />
             </label>
             <label className="flex flex-col gap-1 text-sm text-slate-600">
-              Дата
+              {operationDateLabel}
               <SystemDateInput
                 type="date"
+                aria-label={operationDateLabel}
                 value={form.date}
                 disabled={bankFactFieldsLocked}
                 onChange={(event) => setField('date', event.target.value)}
@@ -2494,8 +2497,10 @@ function MoneyOperationModal({
                 value={form.recognitionDate ?? ''}
                 onChange={(event) => setField('recognitionDate', event.target.value)}
                 aria-label={`Дата признания ${form.direction === 'Income' ? 'дохода' : 'расхода'}`}
+                aria-describedby={dateHelpId}
                 className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none"
               />
+              <span id={dateHelpId} className="text-xs text-slate-500">День, к которому относится доход или расход в учёте.</span>
             </label>
             <label className="flex items-center gap-2 text-sm text-slate-600">
               <SystemCheckbox

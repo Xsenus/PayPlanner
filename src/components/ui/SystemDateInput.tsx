@@ -482,6 +482,7 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
         aria-disabled={disabled || undefined}
         aria-required={required || undefined}
         aria-label={`Выбрать: ${nativeLabel}`}
+        aria-describedby={inputProps['aria-describedby']}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={openPicker}

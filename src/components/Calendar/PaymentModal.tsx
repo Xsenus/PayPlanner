@@ -1,7 +1,7 @@
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Trash2, Info, History, Search, UserRoundSearch, Ban, WalletCards, Printer, ChevronDown } from 'lucide-react';
 import { useClients } from '../../hooks/useClients';
@@ -651,6 +651,7 @@ export function PaymentModal({
   const [clientPickerPaymentId, setClientPickerPaymentId] = useState(payment?.id);
 
   const [syncDateWithPayment, setSyncDateWithPayment] = useState(false);
+  const dateHelpId = useId();
 
   const [invoicePickerOpen, setInvoicePickerOpen] = useState(false);
   const [invoicePickerLoading, setInvoicePickerLoading] = useState(false);
@@ -1613,7 +1614,11 @@ export function PaymentModal({
     setFormData((prev) => {
       if (!prev.lastPaymentDate) return prev;
       if (prev.date === prev.lastPaymentDate) return prev;
-      return { ...prev, date: prev.lastPaymentDate, plannedDate: prev.lastPaymentDate };
+      return {
+        ...prev,
+        date: prev.lastPaymentDate,
+        plannedDate: prev.plannedDate === prev.date ? prev.lastPaymentDate : prev.plannedDate,
+      };
     });
   }, [formData.lastPaymentDate, syncDateWithPayment, isOpen]);
 
@@ -2432,7 +2437,11 @@ export function PaymentModal({
     }
 
     if (name === 'date') {
-      setFormData((prev) => ({ ...prev, date: value, plannedDate: value }));
+      setFormData((prev) => ({
+        ...prev,
+        date: value,
+        plannedDate: prev.plannedDate === prev.date ? value : prev.plannedDate,
+      }));
       return;
     }
 
@@ -3556,10 +3565,24 @@ export function PaymentModal({
                         </SystemSelect>
                       </div>
                     </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div><label className={centeredLabelClass}>{t('expectedPaymentDate') ?? 'Ожидаемая дата платежа'}</label><SystemDateInput type="date" name="date" aria-label="Ожидаемая дата платежа" value={formData.date} onChange={handleChange} required className={`${centeredFieldClass} ${isRequired('Date') ? 'border-red-400 focus:border-red-500 focus:ring-red-200' : ''}`} /></div>
-                      <div><label className={centeredLabelClass}>{t('plannedScheduleDate') ?? 'Плановая дата по графику'}</label><SystemDateInput type="date" name="plannedDate" aria-label="Плановая дата по графику" value={formData.plannedDate} onChange={handleChange} className={centeredFieldClass} /></div>
-                    </div>
+                    <fieldset className="grid gap-3 sm:grid-cols-2">
+                      <legend className="mb-2 text-sm font-semibold text-gray-800">План оплаты</legend>
+                      <div>
+                        <label className={centeredLabelClass}>{t('expectedPaymentDate') ?? 'Ожидаемая дата платежа'}</label>
+                        <SystemDateInput type="date" name="date" aria-label="Ожидаемая дата платежа" aria-describedby={`${dateHelpId}-expected`}
+                          value={formData.date} onChange={handleChange} required
+                          className={`${centeredFieldClass} ${isRequired('Date') ? 'border-red-400 focus:border-red-500 focus:ring-red-200' : ''}`} />
+                        <p id={`${dateHelpId}-expected`} className="mt-1 text-xs text-gray-500">Когда сейчас ожидается платёж.</p>
+                      </div>
+                      <div>
+                        <label className={centeredLabelClass}>{t('plannedScheduleDate') ?? 'Плановая дата по графику'}</label>
+                        <SystemDateInput type="date" name="plannedDate" aria-label="Плановая дата по графику" aria-describedby={`${dateHelpId}-plan`}
+                          value={formData.plannedDate} onChange={handleChange} className={centeredFieldClass} />
+                        <p id={`${dateHelpId}-plan`} className="mt-1 text-xs text-gray-500">
+                          Дата по графику. Если она отличается от ожидаемой, при переносе она сохранится.
+                        </p>
+                      </div>
+                    </fieldset>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div><label className={centeredLabelClass}>{t('amount')}</label><input ref={amountRef} type="text" name="amount" aria-label={t('amount') ?? 'Сумма (₽)'} value={formData.amount} onFocus={() => handleMoneyFieldFocus('amount')} onChange={(e) => handleAmountInput(e.target.value, e.currentTarget)} onBlur={formatAmountOnBlur} onWheel={(e) => (e.currentTarget as HTMLInputElement).blur()} inputMode="decimal" className={`${centeredFieldClass} ${isRequired('Amount') ? 'border-red-400 focus:border-red-500 focus:ring-red-200' : ''}`} placeholder="0,00" /></div>
                       <div><label className={centeredLabelClass}>{t('paidAmount') ?? 'Получено фактически'}</label><input type="text" name="paidAmount" aria-label={t('paidAmount') ?? 'Получено фактически'} value={formData.paidAmount} onFocus={() => handleMoneyFieldFocus('paidAmount')} onChange={(e) => handlePaidAmountInput(e.target.value)} onBlur={formatPaidAmountOnBlur} inputMode="decimal" className={centeredFieldClass} placeholder="0,00" /></div>
@@ -3756,22 +3779,27 @@ export function PaymentModal({
                         </div>
                       </div>
                     )}
-                    <div className="grid gap-3 sm:grid-cols-2">
+                    <fieldset className="grid gap-3 sm:grid-cols-2">
+                      <legend className="mb-2 text-sm font-semibold text-gray-800">Фактическая оплата</legend>
                       <div>
                         <label className={centeredLabelClass}>{t('lastPaymentDate') ?? 'Дата фактического платежа'}</label>
-                        <SystemDateInput type="date" name="lastPaymentDate" aria-label="Дата фактического платежа" value={formData.lastPaymentDate} onChange={handleChange} className={centeredFieldClass} />
+                        <SystemDateInput type="date" name="lastPaymentDate" aria-label="Дата фактического платежа"
+                          aria-describedby={`${dateHelpId}-last`} value={formData.lastPaymentDate} onChange={handleChange} className={centeredFieldClass} />
+                        <p id={`${dateHelpId}-last`} className="mt-1 text-xs text-gray-500">Дата последнего поступления или списания, в том числе частичного.</p>
                       </div>
                       <div>
                         {formData.isPaid ? (
                           <>
                             <label className={centeredLabelClass}>{t('paidDate') ?? 'Дата оплаты'}</label>
-                            <SystemDateInput type="date" name="paidDate" aria-label="Дата оплаты" value={formData.paidDate} onChange={handleChange} className={centeredFieldClass} />
+                            <SystemDateInput type="date" name="paidDate" aria-label="Дата оплаты" aria-describedby={`${dateHelpId}-paid`}
+                              value={formData.paidDate} onChange={handleChange} className={centeredFieldClass} />
+                            <p id={`${dateHelpId}-paid`} className="mt-1 text-xs text-gray-500">Когда платёж был полностью оплачен.</p>
                           </>
                         ) : (
                           <div className="hidden h-full sm:block" aria-hidden="true" />
                         )}
                       </div>
-                    </div>
+                    </fieldset>
                     <div className="space-y-3 rounded-lg border border-gray-100 bg-gray-50/70 p-3">
                       <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
                         <SystemCheckbox type="checkbox" name="isPaid" checked={formData.isPaid} onChange={handleChange} className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500" />

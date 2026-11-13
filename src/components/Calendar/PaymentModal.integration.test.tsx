@@ -911,7 +911,10 @@ describe('PaymentModal integration', () => {
     expect(screen.getByRole('button', { name: 'addPayment' }).hasAttribute('disabled')).toBe(false);
   });
 
-  it('syncs the planned date when the payment date changes', async () => {
+  it.each([
+    ['2026-04-10', '2026-05-20'],
+    ['2026-04-15', '2026-04-15'],
+  ])('preserves an independent schedule date when the expected date changes (%s)', async (plannedDate, expectedPlan) => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
 
     render(
@@ -922,7 +925,7 @@ describe('PaymentModal integration', () => {
         payment={{
           id: 771,
           date: '2026-04-10',
-          plannedDate: '2026-04-10',
+          plannedDate,
           amount: 12_000,
           paidAmount: 0,
           outstandingAmount: 12_000,
@@ -943,7 +946,9 @@ describe('PaymentModal integration', () => {
       target: { value: '2026-05-20' },
     });
 
-    expect(document.querySelector<HTMLInputElement>('input[name="plannedDate"]')?.value).toBe('2026-05-20');
+    expect(document.querySelector<HTMLInputElement>('input[name="plannedDate"]')?.value).toBe(expectedPlan);
+    const planControl = screen.getByRole('button', { name: 'Выбрать: Плановая дата по графику' });
+    expect(document.getElementById(planControl.getAttribute('aria-describedby')!)?.textContent).toContain('при переносе она сохранится');
     fireEvent.click(document.querySelector<HTMLButtonElement>('button[type="submit"]')!);
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
@@ -951,7 +956,7 @@ describe('PaymentModal integration', () => {
       expect.objectContaining({
         id: 771,
         date: '2026-05-20',
-        plannedDate: '2026-05-20',
+        plannedDate: expectedPlan,
       }),
     );
   });
@@ -1005,6 +1010,37 @@ describe('PaymentModal integration', () => {
         invoiceId: 94,
       }),
     );
+  });
+
+  it('keeps the schedule date when synchronizing the expected date with a partial payment', async () => {
+    render(
+      <PaymentModal isOpen onClose={vi.fn()} onSubmit={vi.fn()} payment={{
+        id: 771,
+        date: '2026-04-10',
+        plannedDate: '2026-04-15',
+        lastPaymentDate: '2026-04-20',
+        amount: 12000,
+        paidAmount: 3000,
+        outstandingAmount: 9000,
+        hasPartialPayment: true,
+        status: 'Processing',
+        description: 'Частичная оплата',
+        isPaid: false,
+        notes: '',
+        type: 'Income',
+        createdAt: '2026-04-01T00:00:00Z',
+        systemNotes: '',
+        rescheduleCount: 0,
+      }} />,
+    );
+
+    const expected = screen.getByLabelText('Ожидаемая дата платежа');
+    const planned = screen.getByLabelText('Плановая дата по графику');
+    await waitFor(() => expect(expected).toHaveProperty('value', '2026-04-20'));
+    expect(planned).toHaveProperty('value', '2026-04-15');
+    fireEvent.change(screen.getByLabelText('Дата фактического платежа'), { target: { value: '2026-04-22' } });
+    await waitFor(() => expect(expected).toHaveProperty('value', '2026-04-22'));
+    expect(planned).toHaveProperty('value', '2026-04-15');
   });
 
   it('warns and marks a paid income payment without documents as an advance', async () => {

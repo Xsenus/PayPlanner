@@ -1757,7 +1757,7 @@ describe('MoneyOperations integration', () => {
     await user.click(screen.getByRole('button', { name: 'Изменить' }));
     await screen.findByText('Редактировать операцию по банку');
     expect(screen.getByLabelText('Сумма, RUB')).toHaveProperty('disabled', true);
-    expect(screen.getByLabelText(/^Дата$/)).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Дата движения денег')).toHaveProperty('disabled', true);
     expect(screen.getByLabelText('Банковский счёт')).toHaveProperty('value', '201');
     expect(screen.getByLabelText('Банковский счёт')).toHaveProperty('disabled', true);
     await user.clear(screen.getByLabelText(/^Назначение$/));
@@ -1879,7 +1879,7 @@ describe('MoneyOperations integration', () => {
       .find((element) => element.getAttribute('list') === 'money-operation-category-options-Bank');
     expect(categoryInput).toBeTruthy();
 
-    expect(screen.getByLabelText(/^Дата$/)).toHaveProperty('value', '2026-04-21');
+    expect(screen.getByLabelText('Дата движения денег')).toHaveProperty('value', '2026-04-21');
     await user.click(screen.getByLabelText('Расход'));
     expect(document.querySelector('datalist#money-operation-category-options-Bank option[value="Хозрасходы"]')).toBeTruthy();
 
@@ -2753,7 +2753,7 @@ describe('MoneyOperations integration', () => {
     await user.click(screen.getByRole('button', { name: 'Изменить' }));
     await screen.findByText('Редактировать операцию по банку');
     expect(screen.getByLabelText(/^Сумма, RUB$/)).toHaveProperty('disabled', true);
-    expect(screen.getByLabelText(/^Дата$/)).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Дата движения денег')).toHaveProperty('disabled', true);
     expect(screen.getByLabelText('ID счёта')).toHaveProperty('disabled', true);
     expect(screen.getByLabelText('Банковский счёт')).toHaveProperty('disabled', true);
     expect(getMoneyOperationInvoiceCandidatesMock).not.toHaveBeenCalled();
@@ -2899,7 +2899,7 @@ describe('MoneyOperations integration', () => {
     await user.click(screen.getByRole('button', { name: 'Изменить' }));
     await screen.findByText('Редактировать операцию по банку');
 
-    expect(screen.getByLabelText(/^Дата$/)).toHaveProperty('value', '2026-04-20');
+    expect(screen.getByLabelText('Дата движения денег')).toHaveProperty('value', '2026-04-20');
     expect(screen.getByLabelText(/^Дата признания расхода$/)).toHaveProperty('value', '2026-04-18');
 
     await user.clear(screen.getByLabelText(/^Назначение$/));
