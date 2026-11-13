@@ -88,7 +88,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
 
   async function cancelInstallments() {
     const reason = cancellationReason.trim();
-    if (!cancellation || !reason || !canCancelInstallments || submitting.current || !owner.isCurrent()) return;
+    if (!cancellation || !reason || cancellationConflict || !canCancelInstallments || submitting.current || !owner.isCurrent()) return;
     submitting.current = true;
     setBusy(true);
     setSubmitError('');
@@ -135,6 +135,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const remainingDebt = Math.max(0, difference ?? 0);
   const debtToCancel = Math.max(0, outstandingCents - remainingDebt);
   const additionalDebt = Math.max(0, remainingDebt - outstandingCents);
+  const cancellationCents = cancellation ? Math.round(cancellation.amount * 100) : 0;
+  const cancellationConflict = difference !== null && cancellationCents > debtToCancel;
+  const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
   const requiresFinancialTerms = Boolean(check?.hasStandaloneOutstanding || (check?.hasUnpaidInvoices && difference === null));
   return createPortal(
     <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
@@ -167,6 +170,27 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 }}>Проверить счета ещё раз</button>
               </div>
             ) : <p role="status" className="text-sm text-slate-600">Проверяем счета договора…</p>}
+            {canCalculate && (
+              <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
+                <p>По счетам уже оплачено <strong>{money(paidCents / 100)}</strong>.</p>
+                <label className="grid gap-1">Согласованная итоговая сумма по договору
+                  <input inputMode="decimal" maxLength={18} value={agreedAmount} disabled={cancellation !== null}
+                    onChange={event => setAgreedAmount(event.target.value)} className={inputClass} />
+                </label>
+                {invalidAgreedAmount && <p className="text-red-700">Введите сумму с точностью до копеек.</p>}
+                {difference !== null && (
+                  <div role="status" className="space-y-1">
+                    <p>{difference > 0 ? `К доплате ${money(difference / 100)}`
+                      : difference < 0 ? `К возврату ${money(-difference / 100)}` : 'Доплаты и возврата по этому расчёту нет.'}</p>
+                    {debtToCancel > 0 && <p>По соглашению подлежит отмене {money(debtToCancel / 100)} текущего долга.</p>}
+                    {additionalDebt > 0 && <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}.</p>}
+                    {(debtToCancel > 0 || additionalDebt > 0) && (
+                      <p className="text-slate-600">Этот расчёт попадёт в соглашение. Остатки в счетах меняются отдельной операцией.</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {invoices.length > 0 && (
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="w-full text-right text-sm">
@@ -192,7 +216,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       {canCancelInstallments && <td className="px-3 py-2">
                         {(invoice.closableDirectOutstanding || invoice.closableInstallmentOutstanding || invoice.cancellableInstallmentAmount || 0) > 0
                           && invoice.installmentCancellationVersion && (
-                          <button type="button" disabled={cancellation !== null} className="text-indigo-700 underline disabled:opacity-50"
+                          <button type="button" disabled={cancellation !== null || invalidAgreedAmount} className="text-indigo-700 underline disabled:opacity-50"
                             onClick={() => {
                               const version = invoice.installmentCancellationVersion;
                               if (!version) return;
@@ -240,16 +264,18 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             ))}
             {cancellation && (
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
-                <p>По счёту {cancellation.number} {cancellation.scope === 'DirectInvoiceRemainder' ? 'будет закрыт неоплаченный остаток'
+                {cancellationConflict ? (
+                  <p role="alert">По соглашению можно отменить не больше {money(debtToCancel / 100)} текущего долга. По счёту {cancellation.number} эта операция закрывает {money(cancellation.amount)}. Вернитесь к списку счетов и проверьте, какой остаток можно закрыть целиком.</p>
+                ) : <p>По счёту {cancellation.number} {cancellation.scope === 'DirectInvoiceRemainder' ? 'будет закрыт неоплаченный остаток'
                   : cancellation.scope === 'InstallmentRemainders' ? 'будут закрыты неоплаченные остатки взносов'
-                    : 'будут отменены взносы без оплат'} на {money(cancellation.amount)}. Внесённые оплаты сохранятся. Отмена применяется сразу.</p>
-                <label className="grid gap-1">{cancellation.scope === 'DirectInvoiceRemainder' ? 'Причина закрытия остатка' : 'Причина отмены взносов'}
+                    : 'будут отменены взносы без оплат'} на {money(cancellation.amount)}. Внесённые оплаты сохранятся. Отмена применяется сразу.</p>}
+                {!cancellationConflict && <label className="grid gap-1">{cancellation.scope === 'DirectInvoiceRemainder' ? 'Причина закрытия остатка' : 'Причина отмены взносов'}
                   <textarea rows={2} maxLength={1000} value={cancellationReason}
                     onChange={event => setCancellationReason(event.target.value)} className={inputClass} />
-                </label>
+                </label>}
                 <div className="flex gap-3">
                   <button type="button" onClick={() => setCancellation(null)} className="rounded-lg border px-3 py-2">Назад к расчёту</button>
-                  <button type="button" disabled={!cancellationReason.trim()} onClick={() => void cancelInstallments()}
+                  <button type="button" disabled={cancellationConflict || !cancellationReason.trim()} onClick={() => void cancelInstallments()}
                     className="rounded-lg bg-orange-700 px-3 py-2 font-semibold text-white disabled:opacity-50">
                     {cancellation.scope === 'DirectInvoiceRemainder' ? 'Подтвердить закрытие остатка' : 'Подтвердить отмену взносов'}
                   </button>
@@ -295,27 +321,6 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             {!canCalculate && agreedAmount && check && (
               <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setAgreedAmount('')}>Очистить итоговую сумму</button>
             )}
-            {canCalculate && (
-              <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
-                <p>По счетам уже оплачено <strong>{money(paidCents / 100)}</strong>.</p>
-                <label className="grid gap-1">Согласованная итоговая сумма по договору
-                  <input inputMode="decimal" maxLength={18} value={agreedAmount}
-                    onChange={event => setAgreedAmount(event.target.value)} className={inputClass} />
-                </label>
-                {agreedAmount.trim() && difference === null && <p className="text-red-700">Введите сумму с точностью до копеек.</p>}
-                {difference !== null && (
-                  <div role="status" className="space-y-1">
-                    <p>{difference > 0 ? `К доплате ${money(difference / 100)}`
-                      : difference < 0 ? `К возврату ${money(-difference / 100)}` : 'Доплаты и возврата по этому расчёту нет.'}</p>
-                    {debtToCancel > 0 && <p>По соглашению подлежит отмене {money(debtToCancel / 100)} текущего долга.</p>}
-                    {additionalDebt > 0 && <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}.</p>}
-                    {(debtToCancel > 0 || additionalDebt > 0) && (
-                      <p className="text-slate-600">Этот расчёт попадёт в соглашение. Остатки в счетах меняются отдельной операцией.</p>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
             <label className="grid gap-1 text-sm">{requiresFinancialTerms ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
               <textarea required={requiresFinancialTerms} maxLength={2000} rows={2} value={financialTerms}
                 onChange={event => setFinancialTerms(event.target.value)} className={inputClass} />
@@ -326,7 +331,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
           {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" disabled={busy} onClick={close} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Отмена</button>
-            <button type="submit" disabled={busy || !check || cancellation !== null} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="submit" disabled={busy || !check || invalidAgreedAmount || cancellation !== null} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy ? 'Оформляем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>
