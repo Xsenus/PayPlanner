@@ -13,6 +13,7 @@ vi.mock('../../services/api', () => ({
     getMoneyExpenseCategories: vi.fn(),
     getMoneyOperationAccountSummaries: vi.fn(),
     getInvoicesSummary: vi.fn(),
+    getInvoices: vi.fn(),
     getInvoiceReceivables: vi.fn(),
     getPayablesDashboard: vi.fn(),
     getActsSummary: vi.fn(),
@@ -30,6 +31,7 @@ const props = {
   canViewTaxRegister: false,
   onNavigate: vi.fn(),
   onOpenContracts: vi.fn(),
+  onOpenInvoice: vi.fn(),
 };
 
 describe('AccountingOverview', () => {
@@ -59,6 +61,7 @@ describe('AccountingOverview', () => {
     expect(apiService.getMoneyExpenseCategories).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationAccountSummaries).not.toHaveBeenCalled();
     expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getInvoiceReceivables).not.toHaveBeenCalled();
     expect(apiService.getPayablesDashboard).not.toHaveBeenCalled();
     expect(apiService.getActsSummary).not.toHaveBeenCalled();
@@ -322,6 +325,58 @@ describe('AccountingOverview', () => {
     const act = within((await screen.findByText('Статусы актов')).closest('details')!);
     expect(act.getByText('Подписан клиентом').nextElementSibling?.textContent).toBe('3');
     expect(act.getByText('Статус не распознан').nextElementSibling?.textContent).toBe('1');
+  });
+
+  it('loads only the expanded invoice lists and opens the selected document in the matching journal', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    vi.mocked(apiService.getInvoices).mockImplementation(async params => ({
+      total: params?.type === 'Income' ? 7 : 1, page: 1, pageSize: 5,
+      items: [{
+        id: params?.type === 'Income' ? 17 : 48,
+        number: params?.type === 'Income' ? 'Д-17' : 'Р-48',
+        date: '2026-11-12', createdAt: '2026-11-12', amount: 1250,
+        type: params?.type ?? 'Income', status: 'Pending', isPaid: false,
+        clientName: 'Клиент', expenseLegalEntityName: 'Поставщик',
+      }],
+    }));
+    render(<AccountingOverview {...props} canViewAccounts />);
+
+    const income = within((await screen.findByRole('heading', { name: 'Доходные счета за период' })).closest('section')!);
+    const expense = within(screen.getByRole('heading', { name: 'Расходные счета за период' }).closest('section')!);
+    const incomeToggle = await income.findByText('Последние доходные счета');
+    const expenseToggle = await expense.findByText('Последние расходные счета');
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+
+    fireEvent.click(incomeToggle);
+    const incomeInvoice = await income.findByRole('button', { name: 'Счёт № Д-17' });
+    expect(income.getByText('12.11.2026').getAttribute('datetime')).toBe('2026-11-12');
+    expect(income.getByText(/Клиент/)).toBeTruthy();
+    expect(income.getByText('Показано 1 из 7 счетов.')).toBeTruthy();
+    expect(apiService.getInvoices).toHaveBeenCalledExactlyOnceWith(
+      { from: '2026-11-01', to: '2026-11-13', type: 'Income', page: 1, pageSize: 5, sortBy: 'date', sortDir: 'desc' },
+      { signal: expect.any(AbortSignal) },
+    );
+    fireEvent.click(incomeInvoice);
+    expect(props.onOpenInvoice).toHaveBeenLastCalledWith(17, 'Income');
+
+    fireEvent.click(expenseToggle);
+    const expenseInvoice = await expense.findByRole('button', { name: 'Счёт № Р-48' });
+    expect(expense.getByText('12.11.2026').getAttribute('datetime')).toBe('2026-11-12');
+    expect(expense.getByText(/Поставщик/)).toBeTruthy();
+    expect(expense.getByText(/^1 250 ₽$/)).toBeTruthy();
+    fireEvent.click(expenseInvoice);
+    expect(props.onOpenInvoice).toHaveBeenLastCalledWith(48, 'Expense');
+
+    const expenseRequest = vi.mocked(apiService.getInvoices).mock.calls[1][1]?.signal;
+    fireEvent.click(expenseToggle);
+    await waitFor(() => expect(expenseRequest?.aborted).toBe(true));
+    expect(expense.queryByRole('button', { name: 'Счёт № Р-48' })).toBeNull();
+    expect(income.getByRole('button', { name: 'Счёт № Д-17' })).toBeTruthy();
   });
 
   it('loads annual totals for the chosen company and ignores a superseded response', async () => {

@@ -3,7 +3,7 @@ import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, T
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
-import type { ContractStatus, DocumentWorkflowStatusCount, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
+import type { ContractStatus, DocumentWorkflowStatusCount, Invoice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -20,6 +20,7 @@ type OverviewProps = {
   canViewTaxRegister: boolean;
   onNavigate: (tab: Tab) => void;
   onOpenContracts: (filters: ContractJournalFilters) => void;
+  onOpenInvoice: (id: number, type: Invoice['type']) => void;
 };
 type Result<T> = { data: T } | { error: string };
 
@@ -75,6 +76,9 @@ const loadIncomeInvoices = (period: Period, signal: AbortSignal) =>
   apiService.getInvoicesSummary({ ...period, type: 'Income' }, { signal });
 const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
   apiService.getInvoicesSummary({ ...period, type: 'Expense' }, { signal });
+const recentInvoiceLimit = 5;
+const loadRecentInvoices = ({ from, to, type }: Period & { type: Invoice['type'] }, signal: AbortSignal) =>
+  apiService.getInvoices({ from, to, type, page: 1, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc' }, { signal });
 const loadPayables = (_period: Period, signal: AbortSignal) => apiService.getPayablesDashboard(undefined, { signal });
 const loadReceivables = (_period: Period, signal: AbortSignal) => apiService.getInvoiceReceivables({ signal });
 const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSummary(period, { signal });
@@ -91,11 +95,12 @@ const loadTaxBook = async ({ companyId, year }: { companyId: number | null; year
   return book;
 };
 
-function Panel<T>({ title, result, controls, children }: {
+function Panel<T>({ title, result, controls, children, footer }: {
   title: string;
   result: Result<T> | null;
   controls?: ReactNode;
   children: (data: T) => ReactNode;
+  footer?: ReactNode;
 }) {
   return (
     <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -106,6 +111,7 @@ function Panel<T>({ title, result, controls, children }: {
       {result === null ? <p role="status" className="text-sm text-slate-500">Загрузка…</p>
         : 'error' in result ? <p role="alert" className="text-sm text-red-700">{result.error}</p>
           : children(result.data)}
+      {footer}
     </section>
   );
 }
@@ -143,6 +149,61 @@ function WorkflowCounts<T extends string>({ title, rows, labels }: {
             </div>
           ))}
         </dl>
+      )}
+    </details>
+  );
+}
+
+function RecentInvoices({ type, period, refreshCount, onOpenInvoice }: {
+  type: Invoice['type'];
+  period: Period;
+  refreshCount: number;
+  onOpenInvoice: OverviewProps['onOpenInvoice'];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const { from, to } = period;
+  const key = useMemo(() => ({ from, to, type, refreshCount }), [from, to, type, refreshCount]);
+  const result = useOverviewData(expanded, key, loadRecentInvoices);
+  return (
+    <details className="mt-3 text-sm" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-medium text-slate-700">
+        {type === 'Income' ? 'Последние доходные счета' : 'Последние расходные счета'}
+      </summary>
+      {expanded && (
+        <div className="mt-2">
+          {result === null ? <p role="status" className="text-slate-600">Загрузка счетов…</p>
+            : 'error' in result ? <p role="alert" className="text-red-700">{result.error}</p>
+              : result.data.items.length === 0 ? <p className="text-slate-600">За выбранный период счетов нет.</p>
+                : <>
+                  <ul className="divide-y divide-slate-100">
+                    {result.data.items.map(invoice => {
+                      const names = type === 'Income'
+                        ? [invoice.clientName, invoice.legalEntityName, invoice.counterpartyName]
+                        : [invoice.counterpartyName, invoice.expenseLegalEntityName, invoice.expenseClientName, invoice.legalEntityName, invoice.clientName];
+                      const name = names.find(value => value?.trim())?.trim();
+                      const date = toRuDate(invoice.date);
+                      return (
+                        <li key={invoice.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+                          <div className="min-w-0">
+                            <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
+                              onClick={() => onOpenInvoice(invoice.id, type)}>
+                              {invoice.number?.trim() ? `Счёт № ${invoice.number.trim()}` : 'Счёт без номера'}
+                            </button>
+                            <p className="break-words text-xs text-slate-600">
+                              <time dateTime={invoice.date.slice(0, 10)}>{date}</time>
+                              {name && ` · ${name}`}
+                            </p>
+                          </div>
+                          <span className="whitespace-nowrap tabular-nums">{money(invoice.amount, 'RUB')}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {result.data.total > result.data.items.length && (
+                    <p className="mt-1 text-xs text-slate-600">Показано {result.data.items.length} из {result.data.total} счетов.</p>
+                  )}
+                </>}
+        </div>
       )}
     </details>
   );
@@ -422,7 +483,7 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
 }
 
 export default function AccountingOverview({
-  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenContracts,
+  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenContracts, onOpenInvoice,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
   const today = todayYMDInTimeZone(timeZone);
@@ -525,7 +586,9 @@ export default function AccountingOverview({
       <div className="grid gap-4 lg:grid-cols-2">
         {canViewAccounts && validPeriod && (
           <>
-            <Panel title="Доходные счета за период" result={incomeInvoices}>{summary => (
+            <Panel title="Доходные счета за период" result={incomeInvoices} footer={(
+              <RecentInvoices type="Income" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} />
+            )}>{summary => (
               <>
                 <Metrics rows={[
                   ['Выставлено счетов', summary.total.count],
@@ -537,7 +600,9 @@ export default function AccountingOverview({
                 {open('accountsIncome', 'Открыть доходные счета')}
               </>
             )}</Panel>
-            <Panel title="Расходные счета за период" result={expenseInvoices}>{summary => (
+            <Panel title="Расходные счета за период" result={expenseInvoices} footer={(
+              <RecentInvoices type="Expense" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} />
+            )}>{summary => (
               <>
                 <Metrics rows={[
                   ['Получено счетов', summary.total.count],

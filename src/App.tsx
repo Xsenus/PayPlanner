@@ -2012,6 +2012,7 @@ function AppContent() {
               canViewContracts={permissions.contracts.canView}
               canViewTaxRegister={isAdminRole}
               onNavigate={handleTabChange}
+              onOpenInvoice={(id, type) => openInvoicePage(id, { type, returnTo: { tab: 'accountingOverview' } })}
               onOpenContracts={filters => {
                 if (!permissions.contracts.canView) return;
                 handleTabChange('contracts');
