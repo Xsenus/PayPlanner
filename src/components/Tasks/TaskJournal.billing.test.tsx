@@ -576,6 +576,43 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(dialog.queryByRole('checkbox', { name: new RegExp(first.title) })).toBeNull());
   });
 
+  it('filters invoices by date without losing selected tasks', async () => {
+    const task = createTask({ id: 341, title: 'Работа по старому счёту', billingStatus: 'unbilled' });
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Completed',
+      clientId: task.clientId, clientCaseId: task.clientCaseId, description: 'Состав старого счёта' };
+    apiMock.getInvoices.mockImplementation(async query => ({
+      items: query?.from === '2026-10-01' ? [invoice] : [], total: query?.from === '2026-10-01' ? 1 : 0,
+    }));
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    await renderJournal([task], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '1 задача без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа по старому счёту' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    await dialog.findByText('Выбрано задач: 1');
+    const find = dialog.getByRole('button', { name: /^Найти$/ });
+    fireEvent.change(dialog.getByLabelText('Дата счёта с'), { target: { value: '2026-11-01' } });
+    fireEvent.change(dialog.getByLabelText('Дата счёта по'), { target: { value: '2026-10-31' } });
+    expect(find).toHaveProperty('disabled', true);
+    expect(dialog.getByText('Дата начала позже даты окончания.')).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenCalledTimes(1);
+    fireEvent.change(dialog.getByLabelText('Дата счёта с'), { target: { value: '2026-10-01' } });
+    fireEvent.click(find);
+    const picker = dialog.getByRole('combobox', { name: /^Счёт для сверки/ });
+    await waitFor(() => expect(picker).toHaveProperty('disabled', false));
+    expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      from: '2026-10-01', to: '2026-10-31', sortBy: 'date', sortDir: 'desc', page: 1, activeOnly: true,
+    }), expect.anything());
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    await dialog.findByText('Состав старого счёта');
+    fireEvent.click(dialog.getByRole('button', { name: 'Сбросить поиск счетов' }));
+    await waitFor(() => expect(apiMock.getInvoices).toHaveBeenLastCalledWith(
+      expect.objectContaining({ from: undefined, to: undefined, page: 1 }), expect.anything()));
+    expect(dialog.queryByText('Состав старого счёта')).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+  });
+
   it('retries the invoice list and detail independently without losing selected work', async () => {
     const task = createTask({ id: 341, title: 'Работа для повторной загрузки', billingStatus: 'unbilled' });
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Completed',

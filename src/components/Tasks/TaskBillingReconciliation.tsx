@@ -74,6 +74,7 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
 
 const initialLinkedTaskPosition = { page: 1, searchInput: '', search: '' };
 type LinkedTaskPosition = typeof initialLinkedTaskPosition;
+const initialInvoiceFilters = { search: '', from: '', to: '' };
 
 function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, onPositionChange }: {
   invoiceId: number; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
@@ -219,8 +220,10 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [taskListRetry, setTaskListRetry] = useState(0);
   const [invoiceListRetry, setInvoiceListRetry] = useState(0);
   const [invoiceDetailRetry, setInvoiceDetailRetry] = useState(0);
-  const [search, setSearch] = useState('');
-  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [invoiceFilterInput, setInvoiceFilterInput] = useState(initialInvoiceFilters);
+  const [invoiceFilters, setInvoiceFilters] = useState(initialInvoiceFilters);
+  const invalidInvoicePeriod = Boolean(invoiceFilterInput.from && invoiceFilterInput.to
+    && invoiceFilterInput.from > invoiceFilterInput.to);
   const [taskSearchInput, setTaskSearchInput] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
   const [contractFilter, setContractFilter] = useState<{ id: number; number: string } | null>(null);
@@ -386,7 +389,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     void apiService.getInvoices({ type: 'Income', activeOnly: true, clientRole: 'counterparty', clientId: clientId ?? undefined,
       legalEntityId: legalEntityId ?? undefined, contractId: showAllOwnerInvoices ? undefined : contractFilter?.id,
       page: invoicePage, pageSize: invoicePageSize,
-      search: invoiceSearch || undefined }, { signal: controller.signal })
+      search: invoiceFilters.search || undefined, from: invoiceFilters.from || undefined,
+      to: invoiceFilters.to || undefined, sortBy: 'date', sortDir: 'desc' }, { signal: controller.signal })
       .then(page => {
         if (controller.signal.aborted) return;
         const lastPage = Math.max(1, Math.ceil(page.total / invoicePageSize));
@@ -404,7 +408,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
       })
       .catch(error => { if (!controller.signal.aborted) setInvoiceError(extractDisplayErrorMessage(error, 'Не удалось загрузить счета.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoicePage, invoiceSearch, reload, invoiceListRetry]);
+  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoicePage, invoiceFilters, reload, invoiceListRetry]);
 
   useEffect(() => {
     if (invoiceId === null) return;
@@ -447,8 +451,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const filterByContract = (contract: typeof contractFilter) => {
     changeTaskPage(1);
     changeInvoicePage(1);
-    setSearch('');
-    setInvoiceSearch('');
+    setInvoiceFilterInput(initialInvoiceFilters);
+    setInvoiceFilters(initialInvoiceFilters);
     setShowAllOwnerInvoices(false);
     initialSelection.current = [];
     setSelectionToRefresh(null);
@@ -616,14 +620,51 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
               }} />
               Искать среди всех счетов контрагента
             </label>}
-            <form className="flex gap-2" onSubmit={event => {
+            <form className="space-y-2" onSubmit={event => {
               event.preventDefault();
-              if (search.trim() === invoiceSearch && invoicePage === 1) return;
+              if (busy || invalidInvoicePeriod) return;
+              const filters = { ...invoiceFilterInput, search: invoiceFilterInput.search.trim() };
+              if (filters.search === invoiceFilters.search && filters.from === invoiceFilters.from && filters.to === invoiceFilters.to) {
+                if (invoicePage !== 1) changeInvoicePage(1);
+                return;
+              }
               changeInvoicePage(1);
-              setInvoiceSearch(search.trim());
+              setInvoiceFilters(filters);
             }}>
-              <input aria-label="Поиск по номеру счёта" className="form-input min-w-0 flex-1" placeholder="Номер счёта" value={search} disabled={busy} onChange={event => setSearch(event.target.value)} />
-              <button type="submit" className="rounded border px-2 text-sm" disabled={busy}>Найти</button>
+              <div className="flex gap-2">
+                <input aria-label="Поиск по номеру счёта" className="form-input min-w-0 flex-1" placeholder="Номер счёта"
+                  value={invoiceFilterInput.search} disabled={busy} onChange={event => {
+                    const search = event.target.value;
+                    setInvoiceFilterInput(previous => ({ ...previous, search }));
+                  }} />
+                <button type="submit" className="rounded border px-2 text-sm" disabled={busy || invalidInvoicePeriod}>Найти</button>
+              </div>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="grid gap-1 text-sm">Дата счёта с
+                  <input type="date" className="form-input" value={invoiceFilterInput.from} disabled={busy}
+                    aria-invalid={invalidInvoicePeriod} onChange={event => {
+                      const from = event.target.value;
+                      setInvoiceFilterInput(previous => ({ ...previous, from }));
+                    }} />
+                </label>
+                <label className="grid gap-1 text-sm">Дата счёта по
+                  <input type="date" className="form-input" value={invoiceFilterInput.to} disabled={busy}
+                    aria-invalid={invalidInvoicePeriod} onChange={event => {
+                      const to = event.target.value;
+                      setInvoiceFilterInput(previous => ({ ...previous, to }));
+                    }} />
+                </label>
+                {Object.values(invoiceFilterInput).some(Boolean) || Object.values(invoiceFilters).some(Boolean) ? (
+                  <button type="button" className="text-sm underline" disabled={busy} onClick={() => {
+                    setInvoiceFilterInput(initialInvoiceFilters);
+                    if (Object.values(invoiceFilters).some(Boolean)) {
+                      changeInvoicePage(1);
+                      setInvoiceFilters(initialInvoiceFilters);
+                    }
+                  }}>Сбросить поиск счетов</button>
+                ) : null}
+              </div>
+              {invalidInvoicePeriod && <p role="alert" className="text-sm text-rose-700">Дата начала позже даты окончания.</p>}
             </form>
             {invoiceError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
               <p>{invoiceError}</p>
