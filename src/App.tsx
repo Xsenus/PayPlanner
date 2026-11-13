@@ -20,7 +20,7 @@ import { DoubleHorizontalScrollbars } from './components/ui/DoubleHorizontalScro
 import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
-import type { ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
+import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
@@ -77,12 +77,12 @@ type ActReturnContext =
   | { tab: GenericActReturnTab }
   | { tab: 'accounts' | 'accountsIncome' | 'accountsExpense'; invoiceId?: number | null }
   | { tab: 'clientDetail'; clientId: number; section?: 'acts' | 'accounts' }
-  | { tab: 'contractDetail'; contractId: number };
+  | { tab: 'contractDetail'; contractId: number; position?: ContractDocumentListPosition };
 type InvoiceReturnContext =
   | { tab: GenericInvoiceReturnTab }
   | { tab: 'clientDetail'; clientId: number; section?: 'accounts' | 'acts' }
   | { tab: 'actDetail'; actId: number }
-  | { tab: 'contractDetail'; contractId: number };
+  | { tab: 'contractDetail'; contractId: number; position?: ContractDocumentListPosition };
 type CaseInvoiceCreateDraft = { key: number; draft: InvoiceEditorDraftState };
 type CasePaymentCreateDraft = {
   key: number;
@@ -340,8 +340,12 @@ function AppContent() {
   const [selectedPaymentId, setSelectedPaymentId] = useState<number | null>(getInitialPaymentId);
   const [paymentReturnContext, setPaymentReturnContext] = useState<PaymentReturnContext | null>(null);
   const [contractPaymentReturn, setContractPaymentReturn] = useState<Extract<PaymentReturnContext, { tab: 'contractDetail' }> | null>(null);
+  const [contractDocumentReturn, setContractDocumentReturn] = useState<{ contractId: number; position: ContractDocumentListPosition } | null>(null);
   useEffect(() => {
-    if (activeTab !== 'contractDetail') setContractPaymentReturn(null);
+    if (activeTab !== 'contractDetail') {
+      setContractPaymentReturn(null);
+      setContractDocumentReturn(null);
+    }
   }, [activeTab]);
   const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(getInitialTaskId);
@@ -609,6 +613,8 @@ function AppContent() {
 
     if (invoiceReturnContext.tab === 'contractDetail') {
       setSelectedContractId(invoiceReturnContext.contractId);
+      setContractDocumentReturn(invoiceReturnContext.position
+        ? { contractId: invoiceReturnContext.contractId, position: invoiceReturnContext.position } : null);
       setActiveTab('contractDetail');
       return;
     }
@@ -828,6 +834,8 @@ function AppContent() {
 
     if (actReturnContext.tab === 'contractDetail') {
       setSelectedContractId(actReturnContext.contractId);
+      setContractDocumentReturn(actReturnContext.position
+        ? { contractId: actReturnContext.contractId, position: actReturnContext.position } : null);
       setActiveTab('contractDetail');
       return;
     }
@@ -2064,6 +2072,7 @@ function AppContent() {
               <ContractDetailPage
                 contractId={selectedContractId}
                 initialPaymentListPosition={contractPaymentReturn?.contractId === selectedContractId ? contractPaymentReturn.position : undefined}
+                initialDocumentListPosition={contractDocumentReturn?.contractId === selectedContractId ? contractDocumentReturn.position : undefined}
                 onBack={() => {
                   setActiveTab(contractReturnTab ?? 'contracts');
                   setContractReturnTab(null);
@@ -2071,10 +2080,10 @@ function AppContent() {
                 onOpenClient={(id) =>
                   handleOpenClient(id, undefined, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } })
                 }
-                onOpenInvoiceEditor={(id) =>
-                  openInvoicePage(id, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } })
+                onOpenInvoiceEditor={(id, position) =>
+                  openInvoicePage(id, { returnTo: { tab: 'contractDetail', contractId: selectedContractId, position } })
                 }
-                onOpenActEditor={(id) => openActDetail(id, { tab: 'contractDetail', contractId: selectedContractId })}
+                onOpenActEditor={(id, position) => openActDetail(id, { tab: 'contractDetail', contractId: selectedContractId, position })}
                 onOpenMoneyEditor={permissions.payments.canView ? (id, type, position) => {
                   void openPaymentPage(id, type, { returnTo: { tab: 'contractDetail', contractId: selectedContractId, position } });
                 } : undefined}

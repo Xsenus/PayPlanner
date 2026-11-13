@@ -8,6 +8,7 @@ const userLastTabKey = `${LAST_TAB_STORAGE_KEY}.1`;
 import { apiService } from './services/api';
 import { USER_NOTIFICATIONS_EVENT } from './utils/userNotifications';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
+import type { ContractDocumentListPosition } from './components/Contracts/ContractDetailPage';
 
 const caseNavigationTestState = vi.hoisted(() => ({
   current: null as { navigation: CaseDetailNavigation; apply: (navigation: CaseDetailNavigation) => void } | null,
@@ -274,11 +275,14 @@ vi.mock('./components/Clients/Clients', () => ({
 }));
 
 vi.mock('./components/Accounts/Accounts', () => ({
-  Accounts: ({ routeInvoiceId, onOpenTaskBilling, initialCreateDraft }: { routeInvoiceId?: number | null; onOpenTaskBilling?: () => void; initialCreateDraft?: { draft: { billingTaskIds?: number[] } } | null }) => (
+  Accounts: ({ routeInvoiceId, onOpenTaskBilling, initialCreateDraft, onRouteInvoicePageBack }: { routeInvoiceId?: number | null; onOpenTaskBilling?: () => void; initialCreateDraft?: { draft: { billingTaskIds?: number[] } } | null; onRouteInvoicePageBack?: () => void }) => (
+    <>
     <section data-testid="accounts-view">invoice {routeInvoiceId ?? 'none'}
       {onOpenTaskBilling && <button onClick={onOpenTaskBilling}>open billing analysis</button>}
       {initialCreateDraft && <span>draft tasks {initialCreateDraft.draft.billingTaskIds?.join(',')}</span>}
     </section>
+    {routeInvoiceId && <button onClick={onRouteInvoicePageBack}>back from invoice {routeInvoiceId}</button>}
+    </>
   ),
 }));
 
@@ -291,19 +295,33 @@ vi.mock('./components/Payments/Payments', () => ({
   ),
 }));
 
+vi.mock('./components/Acts/ActDetailPage', () => ({
+  ActDetailPage: ({ actId, onBack }: { actId: number; onBack: () => void }) => (
+    <button type="button" onClick={onBack}>back from act {actId}</button>
+  ),
+}));
+
 vi.mock('./components/Contracts/ContractDetailPage', () => ({
-  ContractDetailPage: ({ contractId, onBack, onOpenMoneyEditor, onOpenCaseDocuments, initialPaymentListPosition }: {
+  ContractDetailPage: ({ contractId, onBack, onOpenMoneyEditor, onOpenCaseDocuments, initialPaymentListPosition,
+    onOpenActEditor, onOpenInvoiceEditor, initialDocumentListPosition }: {
     contractId: number;
     onBack: () => void;
     onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense', position: { scope: string; page: number; type: 'Income' }) => void;
     onOpenCaseDocuments?: (id: number) => void;
     initialPaymentListPosition?: { page: number; type: string };
+    onOpenActEditor?: (id: number, position: ContractDocumentListPosition) => void;
+    onOpenInvoiceEditor?: (id: number, position: ContractDocumentListPosition) => void;
+    initialDocumentListPosition?: ContractDocumentListPosition;
   }) => (
     <section data-testid="contract-detail">
       contract {contractId}
       <button type="button" onClick={onBack}>back from contract</button>
       <button type="button" onClick={() => onOpenMoneyEditor?.(146, 'Income', { scope: 'test', page: 2, type: 'Income' })}>open contract payment</button>
       {initialPaymentListPosition && <span>{initialPaymentListPosition.type} page {initialPaymentListPosition.page}</span>}
+      <button type="button" onClick={() => onOpenActEditor?.(201, { tab: 'acts', scope: 'test', page: 2, relatedScope: 'clients' })}>open contract act</button>
+      <button type="button" onClick={() => onOpenInvoiceEditor?.(87, { tab: 'invoices', scope: 'test', page: 3,
+        relatedScope: 'contract', outstandingType: 'Expense' })}>open contract invoice</button>
+      {initialDocumentListPosition && <span>{initialDocumentListPosition.tab} {initialDocumentListPosition.relatedScope} page {initialDocumentListPosition.page}</span>}
       {onOpenCaseDocuments && <button type="button" onClick={() => onOpenCaseDocuments(42)}>open contract case documents</button>}
     </section>
   ),
@@ -895,6 +913,24 @@ describe('App calendar client navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'finish employee payment' }));
     expect((await screen.findByTestId('contract-detail')).textContent).toContain('contract 77');
     expect(screen.getByText('Income page 2')).toBeTruthy();
+    expect(window.location.pathname).toBe('/contracts/77');
+  });
+
+  it('returns from an act to the previous contract document list', async () => {
+    window.history.replaceState({}, '', '/contracts/77');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open contract act' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'back from act 201' }));
+    expect(await screen.findByText('acts clients page 2')).toBeTruthy();
+    expect(window.location.pathname).toBe('/contracts/77');
+  });
+
+  it('returns from an invoice to the previous contract document list', async () => {
+    window.history.replaceState({}, '', '/contracts/77');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open contract invoice' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'back from invoice 87' }));
+    expect(await screen.findByText('invoices contract page 3')).toBeTruthy();
     expect(window.location.pathname).toBe('/contracts/77');
   });
 

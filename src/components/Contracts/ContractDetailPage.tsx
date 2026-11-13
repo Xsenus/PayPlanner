@@ -39,15 +39,21 @@ import { ContractAddendumDialog } from './ContractAddendumDialog';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 export type ContractPaymentListPosition = { scope: string; page: number; type: Payment['type'] | null };
+export type ContractDocumentListPosition = {
+  scope: string;
+  page: number;
+  relatedScope: RelatedDocumentsScope;
+} & ({ tab: 'invoices'; outstandingType: Invoice['type'] | null } | { tab: 'acts' });
 
 interface Props {
   contractId: number;
   onBack: () => void;
   onOpenClient?: (clientId: number) => void;
-  onOpenInvoiceEditor?: (invoiceId: number) => void;
-  onOpenActEditor?: (actId: number) => void;
+  onOpenInvoiceEditor?: (invoiceId: number, position: ContractDocumentListPosition) => void;
+  onOpenActEditor?: (actId: number, position: ContractDocumentListPosition) => void;
   onOpenMoneyEditor?: (paymentId: number, type: Payment['type'], position: ContractPaymentListPosition) => void;
   initialPaymentListPosition?: ContractPaymentListPosition;
+  initialDocumentListPosition?: ContractDocumentListPosition;
   onOpenTask?: (taskId: number) => void;
   onOpenCaseDocuments?: (caseId: number) => void;
 }
@@ -191,6 +197,7 @@ export function ContractDetailPage({
   onOpenActEditor,
   onOpenMoneyEditor,
   initialPaymentListPosition,
+  initialDocumentListPosition,
   onOpenTask,
   onOpenCaseDocuments,
 }: Props) {
@@ -246,7 +253,14 @@ export function ContractDetailPage({
   const paymentListScope = JSON.stringify([detailScope, rolePermissions.payments]);
   const paymentReturn = canViewPayments && initialPaymentListPosition?.scope === paymentListScope
     ? initialPaymentListPosition : undefined;
-  const [activeTab, setActiveTab] = useState<Tab>(() => paymentReturn ? 'money' : 'overview');
+  const invoiceListScope = JSON.stringify([detailScope, rolePermissions.accounts]);
+  const actListScope = JSON.stringify([detailScope, rolePermissions.acts]);
+  const invoiceReturn = canViewInvoices && initialDocumentListPosition?.tab === 'invoices'
+    && initialDocumentListPosition.scope === invoiceListScope ? initialDocumentListPosition : undefined;
+  const actReturn = canViewActs && initialDocumentListPosition?.tab === 'acts'
+    && initialDocumentListPosition.scope === actListScope ? initialDocumentListPosition : undefined;
+  const [activeTab, setActiveTab] = useState<Tab>(() => paymentReturn ? 'money'
+    : invoiceReturn ? 'invoices' : actReturn ? 'acts' : 'overview');
   const [settlementRevision, setSettlementRevision] = useState(0);
   const [settlement, setSettlement] = useState<{ key: string; result: SettlementResult } | null>(null);
   const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
@@ -460,28 +474,38 @@ export function ContractDetailPage({
     minColumnWidth: 110,
   });
 
-  const [invoicePage, setInvoicePage] = useState(1);
+  const [invoicePosition, setInvoicePosition] = useState(() => ({
+    scope: invoiceListScope, page: invoiceReturn?.page ?? 1,
+    relatedScope: invoiceReturn?.relatedScope ?? 'contract' as RelatedDocumentsScope,
+    outstandingType: invoiceReturn?.outstandingType ?? null,
+  }));
+  const invoicePage = invoicePosition.scope === invoiceListScope ? invoicePosition.page : 1;
+  const invoiceScope = invoicePosition.scope === invoiceListScope ? invoicePosition.relatedScope : 'contract';
+  const outstandingInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.outstandingType : null;
+  const setInvoicePage = (page: number) => setInvoicePosition({
+    scope: invoiceListScope, page, relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
+  });
   const [invoiceState, setInvoiceState] = useState<TabListState<Invoice>>(() => createTabListState());
-  const [invoiceScope, setInvoiceScope] = useState<RelatedDocumentsScope>('contract');
-  const [invoiceBalanceFilter, setInvoiceBalanceFilter] = useState<{ scope: string; type: Invoice['type'] } | null>(null);
-  const invoiceBalanceScope = JSON.stringify([detailScope, canViewInvoices, rolePermissions.accounts.viewScope]);
-  const outstandingInvoiceType = invoiceScope === 'contract' && invoiceBalanceFilter?.scope === invoiceBalanceScope
-    ? invoiceBalanceFilter.type
-    : null;
 
   const showInvoices = (scope: RelatedDocumentsScope, outstandingType: Invoice['type'] | null = null) => {
     if (invoiceScope !== scope || invoicePage !== 1 || outstandingInvoiceType !== outstandingType || activeTab !== 'invoices') {
       setInvoiceState({ ...createTabListState<Invoice>(), loading: true });
     }
-    setInvoiceScope(scope);
-    setInvoicePage(1);
-    setInvoiceBalanceFilter(outstandingType ? { scope: invoiceBalanceScope, type: outstandingType } : null);
+    setInvoicePosition({ scope: invoiceListScope, page: 1, relatedScope: scope, outstandingType });
     setActiveTab('invoices');
   };
 
-  const [actPage, setActPage] = useState(1);
+  const [actPosition, setActPosition] = useState(() => ({
+    scope: actListScope, page: actReturn?.page ?? 1, relatedScope: actReturn?.relatedScope ?? 'contract' as RelatedDocumentsScope,
+  }));
+  const actPage = actPosition.scope === actListScope ? actPosition.page : 1;
+  const actScope = actPosition.scope === actListScope ? actPosition.relatedScope : 'contract';
+  const setActPage = (page: number) => setActPosition({ scope: actListScope, page, relatedScope: actScope });
+  const setActScope = (relatedScope: RelatedDocumentsScope) => {
+    if (actScope === relatedScope) return;
+    setActPosition({ scope: actListScope, page: 1, relatedScope });
+  };
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
-  const [actScope, setActScope] = useState<RelatedDocumentsScope>('contract');
   const financialListHeading = useRef<HTMLHeadingElement>(null);
   const focusFinancialList = useRef<Tab | null>(null);
 
@@ -489,8 +513,7 @@ export function ContractDetailPage({
     if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts') {
       setActState({ ...createTabListState<Act>(), loading: true });
     }
-    setActScope('contract');
-    setActPage(1);
+    setActPosition({ scope: actListScope, page: 1, relatedScope: 'contract' });
     setActiveTab('acts');
   };
 
@@ -624,11 +647,6 @@ export function ContractDetailPage({
   );
 
   useEffect(() => {
-    setInvoicePage(1);
-    setActPage(1);
-  }, [contract?.id, contractClientIdsQuery]);
-
-  useEffect(() => {
     setSettingsOpen(false);
   }, [activeTab]);
 
@@ -637,22 +655,6 @@ export function ContractDetailPage({
       setActiveTab('overview');
     }
   }, [activeTab, visibleTabs]);
-
-  useEffect(() => {
-    setInvoicePage(1);
-  }, [invoicePageSize]);
-
-  useEffect(() => {
-    setInvoicePage(1);
-  }, [invoiceScope]);
-
-  useEffect(() => {
-    setActPage(1);
-  }, [actPageSize]);
-
-  useEffect(() => {
-    setActPage(1);
-  }, [actScope]);
 
   useEffect(() => {
     if (activeTab !== 'invoices' || !canViewInvoices) {
@@ -684,6 +686,12 @@ export function ContractDetailPage({
 
         if (cancel) return;
 
+        const lastPage = Math.max(1, Math.ceil(response.total / invoicePageSize));
+        if (invoicePage > lastPage) {
+          setInvoicePosition({ scope: invoiceListScope, page: lastPage, relatedScope: invoiceScope, outstandingType: outstandingInvoiceType });
+          return;
+        }
+
         setInvoiceState({
           items: response.items ?? [],
           total: response.total ?? 0,
@@ -706,7 +714,7 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, canViewInvoices, contract?.id, contractClientIdsQuery, invoiceBalanceScope, invoicePage, invoicePageSize,
+  }, [activeTab, canViewInvoices, contract?.id, contractClientIdsQuery, invoiceListScope, invoicePage, invoicePageSize,
     invoiceScope, outstandingInvoiceType]);
 
   useEffect(() => {
@@ -738,6 +746,12 @@ export function ContractDetailPage({
 
         if (cancel) return;
 
+        const lastPage = Math.max(1, Math.ceil(response.total / actPageSize));
+        if (actPage > lastPage) {
+          setActPosition({ scope: actListScope, page: lastPage, relatedScope: actScope });
+          return;
+        }
+
         setActState({
           items: response.items ?? [],
           total: response.total ?? 0,
@@ -760,7 +774,7 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, actPage, actPageSize, actScope, canViewActs, contract?.id, contractClientIdsQuery]);
+  }, [activeTab, actListScope, actPage, actPageSize, actScope, canViewActs, contract?.id, contractClientIdsQuery]);
 
   useEffect(() => {
     if (activeTab !== 'money' || !canViewPayments) {
@@ -2038,7 +2052,7 @@ export function ContractDetailPage({
                     <span>Строк на странице</span>
                     <SystemSelect
                       value={invoicePageSize}
-                      onChange={(event) => setInvoicePageSize(Number(event.target.value) || invoicePageSize)}
+                      onChange={(event) => { setInvoicePage(1); setInvoicePageSize(Number(event.target.value) || invoicePageSize); }}
                       className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-sm text-slate-700"
                     >
                       {PAGE_SIZE_OPTIONS.map((size) => (
@@ -2135,7 +2149,10 @@ export function ContractDetailPage({
                           {column.key === 'number' ? (
                             <button
                               className="text-blue-700 hover:underline"
-                              onClick={() => canViewInvoices && onOpenInvoiceEditor?.(item.id)}
+                              onClick={() => canViewInvoices && onOpenInvoiceEditor?.(item.id, {
+                                tab: 'invoices', scope: invoiceListScope, page: invoicePage,
+                                relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
+                              })}
                             >
                               {item.number}
                             </button>
@@ -2177,7 +2194,7 @@ export function ContractDetailPage({
             pageSize={invoicePageSize}
             pageSizeOptions={PAGE_SIZE_OPTIONS}
             onPageChange={setInvoicePage}
-            onPageSizeChange={setInvoicePageSize}
+            onPageSizeChange={size => { setInvoicePage(1); setInvoicePageSize(size); }}
           />
         </div>
       )}
@@ -2246,7 +2263,7 @@ export function ContractDetailPage({
                     <span>Строк на странице</span>
                     <SystemSelect
                       value={actPageSize}
-                      onChange={(event) => setActPageSize(Number(event.target.value) || actPageSize)}
+                      onChange={(event) => { setActPage(1); setActPageSize(Number(event.target.value) || actPageSize); }}
                       className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-sm text-slate-700"
                     >
                       {PAGE_SIZE_OPTIONS.map((size) => (
@@ -2343,7 +2360,9 @@ export function ContractDetailPage({
                           {column.key === 'number' ? (
                             <button
                               className="text-blue-700 hover:underline"
-                              onClick={() => canViewActs && onOpenActEditor?.(item.id)}
+                              onClick={() => canViewActs && onOpenActEditor?.(item.id, {
+                                tab: 'acts', scope: actListScope, page: actPage, relatedScope: actScope,
+                              })}
                             >
                               {item.number}
                             </button>
@@ -2386,7 +2405,7 @@ export function ContractDetailPage({
             pageSize={actPageSize}
             pageSizeOptions={PAGE_SIZE_OPTIONS}
             onPageChange={setActPage}
-            onPageSizeChange={setActPageSize}
+            onPageSizeChange={size => { setActPage(1); setActPageSize(size); }}
           />
         </div>
       )}

@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Contract, Payment } from '../../types';
+import type { Act, Contract, Payment } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
-import { ContractDetailPage, type ContractPaymentListPosition } from './ContractDetailPage';
+import { ContractDetailPage, type ContractDocumentListPosition, type ContractPaymentListPosition } from './ContractDetailPage';
 import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFixtures';
 import { documentCopyTestSession } from '../../test/documentCopySession';
 
@@ -385,7 +385,29 @@ describe('ContractDetailPage integration', () => {
     expect(row.getByText('Частично оплачен')).toBeTruthy();
     expect(row.getByText('ООО Контрагент')).toBeTruthy();
     fireEvent.click(invoice);
-    expect(openInvoice).toHaveBeenCalledExactlyOnceWith(87);
+    expect(openInvoice).toHaveBeenCalledExactlyOnceWith(87, expect.objectContaining({
+      tab: 'invoices', relatedScope: 'contract', page: 1, outstandingType: null,
+    }));
+  });
+
+  it('restores the client acts page after opening an act', async () => {
+    const openAct = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
+    const act = { id: 201, number: 'А-201', date: '2026-11-12', amount: 100, status: 'Signed' } as Act;
+    const list = vi.mocked(apiService.getActs);
+    list.mockResolvedValue({ items: [act], total: 11, page: 1, pageSize: 10 });
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenActEditor={openAct} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть акты договора' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Все акты клиентов' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'А-201' }));
+    const position = openAct.mock.calls[0][1];
+    expect(position).toMatchObject({ tab: 'acts', relatedScope: 'clients', page: 2 });
+    view.unmount();
+
+    list.mockClear();
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
+    expect(await screen.findByRole('heading', { name: 'Акты клиентов договора' })).toBeTruthy();
+    expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientIds: '10,20', page: 2 }));
   });
 
   it('switches the acts tab between contract documents and all client acts', async () => {
