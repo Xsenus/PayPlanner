@@ -656,7 +656,7 @@ describe('AccountingOverview', () => {
     ]);
   });
 
-  it('pages only the supplier payments available to the current role', async () => {
+  it.each([undefined, 'entity:12'])('pages only visible supplier payments for group key %s', async groupKey => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     const onOpenPayment = vi.fn();
@@ -665,7 +665,7 @@ describe('AccountingOverview', () => {
       return {
         totalOutstanding: 8000, overdueOutstanding: 0, upcomingOutstanding: 0,
         supplierCount: 1, paymentCount: 8, dueBuckets: [],
-        suppliers: [{ supplierId: 12, supplierName: 'Поставщик', totalOutstanding: 8000,
+        suppliers: [{ groupKey, supplierId: groupKey ? undefined : 12, supplierName: 'Поставщик', totalOutstanding: 8000,
           overdueOutstanding: 0, paymentCount: 8, visiblePaymentCount: 6, caseCount: 0, documentPage: page,
           outstandingPayments: [{ id: page === 1 ? 201 : 206, supplierName: 'Поставщик',
             dueDate: '2026-11-18', outstandingAmount: 1000 }] }],
@@ -678,7 +678,8 @@ describe('AccountingOverview', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Платёж № 206' }));
     expect(onOpenPayment).toHaveBeenCalledWith(206, 'Expense');
     expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({
-      supplierPage: 1, includeOutstandingPayments: true, documentSupplierId: 12, documentSupplierName: 'Поставщик', documentPage: 2,
+      supplierPage: 1, includeOutstandingPayments: true, documentPage: 2,
+      ...(groupKey ? { documentSupplierGroup: groupKey } : { documentSupplierId: 12, documentSupplierName: 'Поставщик' }),
     }, { signal: expect.any(AbortSignal) });
     expect(within(screen.getByRole('navigation', { name: 'Страницы документов: Платежи поставщику' }))
       .getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);

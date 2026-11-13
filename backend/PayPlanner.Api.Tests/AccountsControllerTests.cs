@@ -976,6 +976,52 @@ public class AccountsControllerTests
     }
 
     [Fact]
+    public async Task GetPayablesDashboard_KeepsSameNameLegalSuppliersSeparate()
+    {
+        await using var db = await CreateContextAsync();
+        var first = new LegalEntity { ShortName = "Shared supplier", FullName = "First registered company" };
+        var second = new LegalEntity { ShortName = "Shared supplier", FullName = "Second registered company" };
+        var expenseClient = new Client { Name = "Client of the expense" };
+        db.LegalEntities.AddRange(first, second);
+        db.Clients.Add(expenseClient);
+        await db.SaveChangesAsync();
+
+        var due = DateTime.UtcNow.Date.AddDays(3);
+        var firstPayments = Enumerable.Range(1, 6).Select(index =>
+        {
+            var payment = CreatePayment(due, 100m, $"First supplier payment {index}");
+            payment.Type = PaymentType.Expense;
+            payment.LegalEntityId = first.Id;
+            payment.ExpenseClientId = expenseClient.Id;
+            return payment;
+        }).ToArray();
+        var secondPayment = CreatePayment(due, 200m, "Second supplier payment");
+        secondPayment.Type = PaymentType.Expense;
+        secondPayment.LegalEntityId = second.Id;
+        db.Payments.AddRange(firstPayments);
+        db.Payments.Add(secondPayment);
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        var firstKey = $"entity:{first.Id}";
+        var result = await controller.GetPayablesDashboard(null, null, null, includeOutstandingPayments: true,
+            documentSupplierGroup: firstKey, documentPage: 2);
+        var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(2, dashboard.SupplierCount);
+        Assert.Equal(800m, dashboard.TotalOutstanding);
+        Assert.All(dashboard.UpcomingPayments, row => Assert.Equal(first.ShortName, row.SupplierName));
+        var firstGroup = Assert.Single(dashboard.Suppliers, group => group.GroupKey == firstKey);
+        var secondGroup = Assert.Single(dashboard.Suppliers, group => group.GroupKey == $"entity:{second.Id}");
+        Assert.Equal(2, firstGroup.DocumentPage);
+        Assert.Equal(firstPayments.Max(payment => payment.Id), Assert.Single(firstGroup.OutstandingPayments).Id);
+        Assert.Equal(secondPayment.Id, Assert.Single(secondGroup.OutstandingPayments).Id);
+
+        var filteredResult = await controller.GetPayablesDashboard(null, null, "second registered");
+        var filtered = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(filteredResult.Result).Value);
+        Assert.Equal(secondGroup.GroupKey, Assert.Single(filtered.Suppliers).GroupKey);
+    }
+
+    [Fact]
     public async Task GetPayablesDashboard_UsesProfileTimeZoneForTodayBucket()
     {
         await using var db = await CreateContextAsync();

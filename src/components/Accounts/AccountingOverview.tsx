@@ -117,10 +117,12 @@ const loadPayables = ({ includeOutstandingPayments }: { includeOutstandingPaymen
 const loadUpcomingPaymentsPage = ({ page }: { page: number }, signal: AbortSignal) =>
   apiService.getPayablesDashboard({ upcomingPage: page }, { signal });
 const loadSupplierPage = ({ page, includeOutstandingPayments, documents }: {
-  page: number; includeOutstandingPayments: boolean; documents?: { supplierId?: number; supplierName: string; page: number };
+  page: number; includeOutstandingPayments: boolean; documents?: SupplierDocumentSelection & { page: number };
 }, signal: AbortSignal) => apiService.getPayablesDashboard({
   supplierPage: page, ...(includeOutstandingPayments && { includeOutstandingPayments: true }),
-  ...(documents && { documentSupplierId: documents.supplierId, documentSupplierName: documents.supplierName, documentPage: documents.page }),
+  ...(documents && { documentPage: documents.page, ...(documents.supplierGroup
+    ? { documentSupplierGroup: documents.supplierGroup }
+    : { documentSupplierId: documents.supplierId, documentSupplierName: documents.supplierName }) }),
 }, { signal });
 const loadReceivables = ({ page, documents }: {
   page: number; documents?: { groupKey: string; page: number };
@@ -130,8 +132,9 @@ const loadReceivables = ({ page, documents }: {
 });
 type DebtDocument = { id: number; title: string; date: string; outstandingAmount: number };
 type DebtDocumentPage = { rows: DebtDocument[]; total: number; page: number };
+type SupplierDocumentSelection = { supplierId?: number; supplierName: string; supplierGroup?: string };
 type DebtDocumentRequest = { groupPage: number; page: number } &
-  ({ groupKey: string } | { supplierId?: number; supplierName: string });
+  ({ groupKey: string } | SupplierDocumentSelection);
 
 const mapSupplierPayments = (supplier: PayablesSupplierGroup): DebtDocument[] =>
   (supplier.outstandingPayments ?? []).map(payment => ({
@@ -149,10 +152,11 @@ async function loadDebtDocuments(request: DebtDocumentRequest, signal: AbortSign
       total: group?.invoiceCount ?? 0, page: group?.documentPage ?? 1,
     };
   }
-  const { groupPage, supplierId, supplierName, page } = request;
+  const { groupPage, supplierId, supplierName, supplierGroup, page } = request;
   const result = await loadSupplierPage({ page: groupPage, includeOutstandingPayments: true,
-    documents: { supplierId, supplierName, page } }, signal);
-  const group = result.suppliers.find(item => (item.supplierId ?? undefined) === supplierId && item.supplierName === supplierName);
+    documents: { supplierId, supplierName, supplierGroup, page } }, signal);
+  const group = result.suppliers.find(item => supplierGroup ? item.groupKey === supplierGroup
+    : (item.supplierId ?? undefined) === supplierId && item.supplierName === supplierName);
   return {
     rows: group ? mapSupplierPayments(group) : [],
     total: group?.visiblePaymentCount ?? 0, page: group?.documentPage ?? 1,
@@ -488,7 +492,7 @@ function RecentOperations({ rows, onOpenOperation, onOpenPayment }: {
 }
 
 function DebtDocuments({ label, rows, total, onOpen, expanded, onToggle, page, onPageChange,
-  groupKey, supplierId, supplierName, groupPage, snapshot }: {
+  groupKey, supplierId, supplierName, supplierGroup, groupPage, snapshot }: {
   label: string;
   rows: Array<{ id: number; title: string; date: string; outstandingAmount: number }>;
   total: number;
@@ -500,6 +504,7 @@ function DebtDocuments({ label, rows, total, onOpen, expanded, onToggle, page, o
   groupKey?: string;
   supplierId?: number;
   supplierName?: string;
+  supplierGroup?: string;
   groupPage: number;
   snapshot: { from: string; refreshCount: number };
 }) {
@@ -508,8 +513,8 @@ function DebtDocuments({ label, rows, total, onOpen, expanded, onToggle, page, o
   const requestedPage = page ?? 1;
   const request = useMemo(() => ({
     groupPage, page: requestedPage, snapshot, retry,
-    ...(groupKey === undefined ? { supplierId, supplierName: supplierName ?? '' } : { groupKey }),
-  }), [groupPage, requestedPage, snapshot, retry, groupKey, supplierId, supplierName]);
+    ...(groupKey === undefined ? { supplierId, supplierName: supplierName ?? '', supplierGroup } : { groupKey }),
+  }), [groupPage, requestedPage, snapshot, retry, groupKey, supplierId, supplierName, supplierGroup]);
   const paged = expanded && requestedPage > 1;
   const result = useOverviewData(paged, request, loadDebtDocuments);
   const loaded = result && 'data' in result ? result.data : null;
@@ -587,7 +592,7 @@ function SupplierDebts({ suppliers, total, onOpenPayment, expandedGroups, onTogg
     <>
       <ul className="divide-y divide-slate-100 text-sm">
         {rows.map(supplier => {
-          const groupKey = JSON.stringify([supplier.supplierId ?? null, supplier.supplierName]);
+          const groupKey = supplier.groupKey ?? JSON.stringify([supplier.supplierId ?? null, supplier.supplierName]);
           return (
               <li key={groupKey}
                 className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
@@ -602,6 +607,7 @@ function SupplierDebts({ suppliers, total, onOpenPayment, expandedGroups, onTogg
                   page={supplier.documentPage == null ? undefined : documentPages?.[groupKey] ?? 1}
                   onPageChange={page => onDocumentPage(groupKey, page)}
                   supplierId={supplier.supplierId ?? undefined} supplierName={supplier.supplierName}
+                  supplierGroup={supplier.groupKey ?? undefined}
                   groupPage={groupPage} snapshot={snapshot}
                   expanded={expandedGroups.includes(groupKey)} onToggle={() => onToggle(groupKey)}
                   rows={mapSupplierPayments(supplier)}

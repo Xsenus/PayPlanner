@@ -561,7 +561,8 @@ public class AccountsController : ControllerBase
         [FromQuery] int? supplierPage = null,
         [FromQuery] int? documentSupplierId = null,
         [FromQuery] string? documentSupplierName = null,
-        [FromQuery] int documentPage = 1)
+        [FromQuery] int documentPage = 1,
+        [FromQuery] string? documentSupplierGroup = null)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null)
@@ -634,6 +635,8 @@ public class AccountsController : ControllerBase
                 (payment.CounterpartyName != null && payment.CounterpartyName.ToLower().Contains(term)) ||
                 (payment.Client != null && payment.Client.Name != null && payment.Client.Name.ToLower().Contains(term)) ||
                 (payment.Client != null && payment.Client.Company != null && payment.Client.Company.ToLower().Contains(term)) ||
+                (payment.LegalEntity != null && (payment.LegalEntity.ShortName.ToLower().Contains(term) ||
+                    (payment.LegalEntity.FullName != null && payment.LegalEntity.FullName.ToLower().Contains(term)))) ||
                 (payment.ExpenseClient != null && payment.ExpenseClient.Name != null && payment.ExpenseClient.Name.ToLower().Contains(term)) ||
                 (payment.ExpenseClient != null && payment.ExpenseClient.Company != null && payment.ExpenseClient.Company.ToLower().Contains(term)) ||
                 (payment.ClientCase != null && payment.ClientCase.Title != null && payment.ClientCase.Title.ToLower().Contains(term)));
@@ -663,10 +666,16 @@ public class AccountsController : ControllerBase
                 var closed = payment.DocumentKind == DocumentKind.Invoice && payment.InvoiceId is int invoiceId
                     ? closedAmounts.GetValueOrDefault(invoiceId) : 0m;
                 var outstanding = Math.Round(payment.Amount - payment.PaidAmount - closed, 2);
+                var supplierName = new[] { payment.LegalEntity?.ShortName, payment.LegalEntity?.FullName,
+                    payment.Client?.Name, payment.CounterpartyName }
+                    .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name))?.Trim();
+                var supplierKey = payment.LegalEntityId is int entityId ? $"entity:{entityId}"
+                    : payment.ClientId is int clientKey ? $"client:{clientKey}" : $"name:{supplierName}";
                 return new PayablesDashboardPaymentRow(
                     payment.Id,
                     payment.ClientId,
-                    payment.Client?.Name ?? payment.CounterpartyName ?? "Без поставщика",
+                    supplierKey,
+                    supplierName ?? "Без поставщика",
                     payment.Account,
                     dueDate,
                     outstanding,
@@ -692,15 +701,15 @@ public class AccountsController : ControllerBase
                 .Skip((upcomingPage - 1) * upcomingPageSize).Take(upcomingPageSize)
                 .Select(ToPayable)
                 .ToList(),
-            SupplierCount = rows.Select(row => row.SupplierId).Distinct().Count(),
             PaymentCount = rows.Count,
             DueBuckets = BuildPayablesDueBuckets(rows, today),
             Suppliers = rows
-                .GroupBy(row => new { row.SupplierId, row.SupplierName })
+                .GroupBy(row => row.SupplierKey)
                 .Select(group => new PayablesSupplierGroupDto
                 {
-                    SupplierId = group.Key.SupplierId,
-                    SupplierName = group.Key.SupplierName,
+                    SupplierId = group.Min(row => row.SupplierId),
+                    GroupKey = group.Key,
+                    SupplierName = group.Select(row => row.SupplierName).Min(StringComparer.Ordinal)!,
                     TotalOutstanding = group.Sum(row => row.OutstandingAmount),
                     OverdueOutstanding = group.Where(row => row.DueDate < today).Sum(row => row.OutstandingAmount),
                     NearestDueDate = group.Min(row => row.DueDate),
@@ -715,12 +724,25 @@ public class AccountsController : ControllerBase
                 .ThenBy(group => group.NearestDueDate ?? DateTime.MaxValue)
                 .ThenByDescending(group => group.TotalOutstanding)
                 .ThenBy(group => group.SupplierName, StringComparer.Ordinal)
-                .ThenBy(group => group.SupplierId)
+                .ThenBy(group => group.GroupKey, StringComparer.Ordinal)
                 .ToList(),
         };
 
         const int supplierPageSize = 5;
+        response.SupplierCount = response.Suppliers.Count;
         response.SupplierGroupCount = response.Suppliers.Count;
+        var requestedGroup = documentSupplierGroup;
+        if (includeOutstandingPayments && requestedGroup is null && documentSupplierName is not null)
+        {
+            var matches = response.Suppliers
+                .Where(supplier => supplier.SupplierId == documentSupplierId && supplier.SupplierName == documentSupplierName)
+                .Take(2).ToArray();
+            if (matches.Length == 1)
+            {
+                requestedGroup = matches[0].GroupKey;
+            }
+        }
+
         if (supplierPage.HasValue)
         {
             var page = Math.Clamp(supplierPage.Value, 1, Math.Max(1, (int)Math.Ceiling(response.Suppliers.Count / (double)supplierPageSize)));
@@ -731,11 +753,11 @@ public class AccountsController : ControllerBase
         if (includeOutstandingPayments
             && await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct) is { } paymentVisibility)
         {
-            var paymentsBySupplier = rows.ToLookup(row => (row.SupplierId, row.SupplierName));
+            var paymentsBySupplier = rows.ToLookup(row => row.SupplierKey);
             var candidates = response.Suppliers.Take(supplierPageSize).Select(supplier => new
             {
                 Supplier = supplier,
-                Rows = paymentsBySupplier[(supplier.SupplierId, supplier.SupplierName)].ToArray(),
+                Rows = paymentsBySupplier[supplier.GroupKey!].ToArray(),
             }).ToArray();
             var candidateIds = candidates.SelectMany(group => group.Rows).Select(row => row.Id).ToArray();
             if (candidateIds.Length > 0)
@@ -745,7 +767,7 @@ public class AccountsController : ControllerBase
                 foreach (var candidate in candidates)
                 {
                     var allowed = candidate.Rows.Where(row => allowedIds.Contains(row.Id)).ToArray();
-                    var page = candidate.Supplier.SupplierId == documentSupplierId && candidate.Supplier.SupplierName == documentSupplierName
+                    var page = candidate.Supplier.GroupKey == requestedGroup
                         ? Math.Clamp(documentPage, 1, Math.Max(1, (allowed.Length - 1) / supplierPageSize + 1))
                         : 1;
                     candidate.Supplier.DocumentPage = page;
@@ -1923,6 +1945,7 @@ public class AccountsController : ControllerBase
     private sealed record PayablesDashboardPaymentRow(
         int Id,
         int? SupplierId,
+        string SupplierKey,
         string SupplierName,
         string? AccountNumber,
         DateTime DueDate,

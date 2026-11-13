@@ -3047,7 +3047,7 @@ export function Accounts({
                         </div>
                         <div className="max-h-80 divide-y divide-slate-100 overflow-auto">
                           {(payablesDashboard?.suppliers ?? []).slice(0, 8).map((supplier) => (
-                            <div key={`${supplier.supplierId ?? 'none'}:${supplier.supplierName}`} className="px-4 py-3 text-sm">
+                            <div key={supplier.groupKey ?? `${supplier.supplierId ?? 'none'}:${supplier.supplierName}`} className="px-4 py-3 text-sm">
                               <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0">
                                   <p className="truncate font-medium text-slate-800">

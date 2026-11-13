@@ -39,6 +39,8 @@ public class PayablesDueBucketDto
 
 public class PayablesSupplierGroupDto
 {
+    public string? GroupKey { get; set; }
+
     public int? SupplierId { get; set; }
 
     public string SupplierName { get; set; } = string.Empty;

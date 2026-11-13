@@ -4440,6 +4440,7 @@ export interface MoneyExpenseSlice {
 }
 
 export interface PayablesSupplierGroup {
+  groupKey?: string | null;
   supplierId?: number | null;
   supplierName: string;
   totalOutstanding: number;

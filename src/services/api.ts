@@ -4926,6 +4926,7 @@ export class ApiService {
     supplierPage?: number;
     documentSupplierId?: number;
     documentSupplierName?: string;
+    documentSupplierGroup?: string;
     documentPage?: number;
     from?: string;
     to?: string;
