@@ -1801,10 +1801,13 @@ function CaseDetailScreen({
   const [caseDiskFolderLinked, setCaseDiskFolderLinked] = useState(false);
   const [copyUploadedDocumentToDisk, setCopyUploadedDocumentToDisk] = useState(false);
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
+  const [pendingDiskCopies, setPendingDiskCopies] = useState<{ id: number; fileName: string; error: string }[]>([]);
   const handleCaseDiskFolderLinked = useCallback((linked: boolean) => {
     setCaseDiskFolderLinked(linked);
     if (!linked) setCopyUploadedDocumentToDisk(false);
   }, []);
+  const clearPendingDiskCopy = (documentId: number) =>
+    setPendingDiskCopies(copies => copies.filter(copy => copy.id !== documentId));
   const [documentSourceType, setDocumentSourceType] = useState<DocumentSourceType>('case');
   const [documentSourceId, setDocumentSourceId] = useState('');
   const documentSourceAccessRef = useRef(taskAccessKey);
@@ -3058,14 +3061,7 @@ function CaseDetailScreen({
       setActiveTab('documents');
       setDocumentReloadToken((value) => value + 1);
       if (caseDiskFolderLinked && copyUploadedDocumentToDisk) {
-        try {
-          await awaitOwnedUiResult(() => apiService.uploadCaseDocumentToBoundDiskFolder(caseItem.id, uploaded.id), operation.isCurrent);
-          setDiskFolderRevision(value => value + 1);
-          setNotice(`Документ «${fileName}» сохранён в CRM и в папке дела на Яндекс.Диске.`);
-        } catch (err) {
-          if (operation.isCurrent() && !(err instanceof StaleUiOperationError))
-            setError(`Документ сохранён в CRM. Яндекс.Диск: ${extractDisplayErrorMessage(err, 'не удалось подтвердить выгрузку.')}`);
-        }
+        await copyDocumentToBoundFolder(caseItem.id, uploaded.id, fileName, operation.isCurrent);
       } else {
         setNotice(`Документ «${fileName}» загружен.`);
       }
@@ -3076,6 +3072,34 @@ function CaseDetailScreen({
         setUploadingDocument(false);
         setUploadRevision((value) => value + 1);
       }
+      operation.finish();
+    }
+  };
+
+  const copyDocumentToBoundFolder = async (id: number, documentId: number, fileName: string, isCurrent: () => boolean) => {
+    try {
+      const result = await awaitOwnedUiResult(() => apiService.uploadCaseDocumentToBoundDiskFolder(id, documentId), isCurrent);
+      if (!result.success) throw new Error('не удалось подтвердить выгрузку.');
+      setDiskFolderRevision(value => value + 1);
+      clearPendingDiskCopy(documentId);
+      setNotice(`Документ «${fileName}» сохранён в CRM и в папке дела на Яндекс.Диске.`);
+    } catch (err) {
+      if (!isCurrent() || err instanceof StaleUiOperationError) return;
+      const error = extractDisplayErrorMessage(err, 'не удалось подтвердить выгрузку.');
+      setPendingDiskCopies(copies => [...copies.filter(copy => copy.id !== documentId), { id: documentId, fileName, error }]);
+      setDiskFolderRevision(value => value + 1);
+    }
+  };
+
+  const retryDiskCopy = async (id: number) => {
+    const copy = pendingDiskCopies.find(item => item.id === id);
+    if (!caseItem || !canManageDocuments || !caseDiskFolderLinked || !copy) return;
+    const operation = childCaseOwner.begin('document:retryDiskCopy');
+    if (!operation) return;
+    setNotice(null);
+    try {
+      await copyDocumentToBoundFolder(caseItem.id, copy.id, copy.fileName, operation.isCurrent);
+    } finally {
       operation.finish();
     }
   };
@@ -3247,6 +3271,7 @@ function CaseDetailScreen({
       }), operation.isCurrent);
       if (!approved) return;
       await awaitOwnedUiResult(() => apiService.deleteCaseDocument(caseItem.id, caseDocument.id), operation.isCurrent);
+      clearPendingDiskCopy(caseDocument.id);
       setNotice(`Документ «${caseDocument.originalFileName}» удален.`);
       setReloadToken((value) => value + 1);
     } catch (err) {
@@ -5316,8 +5341,19 @@ function CaseDetailScreen({
                   </label>}
                 </fieldset>
               ) : null}
+              {canManageDocuments && pendingDiskCopies.map(copy => (
+                <div key={copy.id} className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+                  <p role="alert">Документ «{copy.fileName}» сохранён в CRM. Яндекс.Диск: {copy.error}</p>
+                  {caseDiskFolderLinked ? (
+                    <button type="button" disabled={childCaseOwner.busy} onClick={() => void retryDiskCopy(copy.id)}
+                      aria-label={`Повторить отправку на Яндекс.Диск: ${copy.fileName}`}
+                      className="font-semibold underline disabled:opacity-50">Повторить отправку на Яндекс.Диск</button>
+                  ) : <p>Для повторной отправки привяжите папку дела на Яндекс.Диске.</p>}
+                </div>
+              ))}
               <CaseDiskFolder caseId={caseItem.id} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
-                documents={documents} owner={childCaseOwner} revision={diskFolderRevision} onLinked={handleCaseDiskFolderLinked} />
+                documents={documents} owner={childCaseOwner} revision={diskFolderRevision}
+                onLinked={handleCaseDiskFolderLinked} onCopied={clearPendingDiskCopy} />
               {canManageDocuments ? <CaseDocumentUploadStatusPanel key={caseItem.id} caseId={caseItem.id} revision={uploadRevision}
                 actionOwner={childCaseOwner}
                 onPublished={(signal) => refreshPublishedDocuments(signal, captureScreen())} /> : null}

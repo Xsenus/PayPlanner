@@ -14,9 +14,10 @@ type Props = {
   owner: CaseOperationParent;
   revision: number;
   onLinked: (value: boolean) => void;
+  onCopied?: (documentId: number) => void;
 };
 
-export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner, revision, onLinked }: Props) {
+export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner, revision, onLinked, onCopied }: Props) {
   const [open, setOpen] = useState(false);
   const [binding, setBinding] = useState<CaseDiskFolderState | null>(null);
   const [connections, setConnections] = useState<YandexDiskConnectionDto[] | null>(null);
@@ -186,8 +187,10 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
             </label>
             <button type="button" disabled={busy || !documents.some(document => String(document.id) === documentId)}
               className="rounded-md border px-3 py-1.5 disabled:opacity-50" onClick={() => void run(async current => {
-                await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId));
+                const result = await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId));
                 if (!current()) return;
+                if (!result.success) throw new Error('Яндекс.Диск не подтвердил отправку документа.');
+                onCopied?.(Number(documentId));
                 navigate('');
                 setMessage('Документ сохранён в папке дела.');
               })}>Сохранить в папку дела</button>
