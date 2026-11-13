@@ -92,6 +92,25 @@ describe('bank import row search requests', () => {
     expect(JSON.parse(String(options.body))).toEqual(operation);
   });
 
+  it('submits the operation version and exact shares together', async () => {
+    localStorage.setItem('pp_token', 'synthetic-token');
+    const result = { operationId: 44, shares: [{ invoiceId: 33, amount: 40.05 }, { invoiceId: 34, amount: 60.1 }] };
+    const payload = {
+      expectedUpdatedAt: '2026-04-20T08:00:00.1234567Z',
+      shares: result.shares.map(share => ({ ...share, expectedOutstanding: 75 })),
+    };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(result), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await apiService.distributeMoneyOperationInvoices(44, payload)).toEqual(result);
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/money-operations\/44\/distribute-invoices$/);
+    expect(options.method).toBe('POST');
+    expect(JSON.parse(String(options.body))).toEqual(payload);
+  });
+
   it('encodes bank import row search as literal query data and forwards cancellation', async () => {
     localStorage.setItem('pp_token', 'synthetic-token');
     const payload = { id: 17, rowsSearch: "Ёжик &%_?\\'", rowsMatched: 0, rows: [] };

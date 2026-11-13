@@ -60,6 +60,7 @@ const {
   setActiveTabMock,
   updateCashOrderMock,
   updateMoneyOperationMock,
+  distributeMoneyOperationInvoicesMock,
   upsertUserSettingMock,
 } = vi.hoisted(() => {
   const toastErrorMock = vi.fn();
@@ -121,6 +122,7 @@ const {
     setActiveTabMock: vi.fn(),
     updateCashOrderMock: vi.fn(),
     updateMoneyOperationMock: vi.fn(),
+    distributeMoneyOperationInvoicesMock: vi.fn(),
     upsertUserSettingMock: vi.fn(),
   };
 });
@@ -266,6 +268,7 @@ vi.mock('../../services/api', () => ({
     rollbackBankStatementImport: rollbackBankStatementImportMock,
     updateCashOrder: updateCashOrderMock,
     updateMoneyOperation: updateMoneyOperationMock,
+    distributeMoneyOperationInvoices: distributeMoneyOperationInvoicesMock,
     upsertUserSetting: upsertUserSettingMock,
   },
 }));
@@ -478,6 +481,7 @@ describe('MoneyOperations integration', () => {
     setActiveTabMock.mockReset();
     updateCashOrderMock.mockReset();
     updateMoneyOperationMock.mockReset();
+    distributeMoneyOperationInvoicesMock.mockReset();
     upsertUserSettingMock.mockReset();
     permissionsState.accountsCanView = true;
     permissionsState.clientsCanView = true;
@@ -2916,6 +2920,56 @@ describe('MoneyOperations integration', () => {
         matchComment: 'Оплата по выписке',
       }),
     );
+  }, 15000);
+
+  it('distributes exact amounts and keeps them for reconfirmation when invoice balances change', async () => {
+    const user = userEvent.setup();
+    operations = [createOperation({
+      id: 8, moneyAccountId: 101, direction: 'Income', amount: 100.15, isAdvancePayment: false,
+      updatedAt: '2026-04-20T08:00:00.1234567Z',
+    })];
+    const candidates = [
+      { invoiceId: 33, paymentId: 330, invoiceNumber: 'А-33', amount: 50, paidAmount: 0, outstandingAmount: 50, score: 100 },
+      { invoiceId: 34, paymentId: 340, invoiceNumber: 'А-34', amount: 75, paidAmount: 0, outstandingAmount: 75, score: 100 },
+    ];
+    getMoneyOperationInvoiceCandidatesMock.mockResolvedValueOnce(candidates)
+      .mockResolvedValueOnce([candidates[0], { ...candidates[1], paidAmount: 5, outstandingAmount: 70 }]);
+    distributeMoneyOperationInvoicesMock
+      .mockRejectedValueOnce(new Error('HTTP 412 Precondition Failed - Остаток по счёту изменился.'))
+      .mockResolvedValueOnce({ operationId: 8, shares: [{ invoiceId: 33, amount: 40.05 }, { invoiceId: 34, amount: 60.1 }] });
+    render(<MoneyOperations source="Bank" />);
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    await user.click(screen.getByRole('button', { name: 'Распределить по нескольким счетам' }));
+    await user.click(await screen.findByRole('button', { name: /Счёт А-33/ }));
+    await user.click(screen.getByRole('button', { name: /Счёт А-34/ }));
+    await user.type(screen.getByLabelText('Сумма для счёта А-33'), '40,05');
+    const second = screen.getByLabelText('Сумма для счёта А-34');
+    await user.type(second, '80');
+    expect(screen.getByText('Сумма выше остатка счёта.')).toBeTruthy();
+    const submit = () => screen.getByRole('button', { name: 'Подтвердить распределение' });
+    expect(submit()).toHaveProperty('disabled', true);
+    await user.clear(second);
+    await user.type(second, '60,10');
+    expect(screen.getByText(/Осталось распределить 0,00 ₽/)).toBeTruthy();
+    await user.click(submit());
+    await screen.findByText('Остаток по счёту изменился.');
+    expect(second).toHaveProperty('value', '60,10');
+    expect(submit()).toHaveProperty('disabled', true);
+    await user.click(await screen.findByRole('button', { name: /Счёт А-34.*Остаток 70,00/ }));
+    expect(submit()).toHaveProperty('disabled', true);
+    await user.click(screen.getByRole('button', { name: /Счёт А-33/ }));
+    await user.click(submit());
+
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Операция распределена по счетам.', 'Деньги'));
+    expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(2);
+    expect(distributeMoneyOperationInvoicesMock).toHaveBeenLastCalledWith(8, {
+      expectedUpdatedAt: '2026-04-20T08:00:00.1234567Z',
+      shares: [
+        { invoiceId: 33, amount: 40.05, expectedOutstanding: 50 },
+        { invoiceId: 34, amount: 60.1, expectedOutstanding: 70 },
+      ],
+    });
+    expect(updateMoneyOperationMock).not.toHaveBeenCalled();
   }, 15000);
 
   it('keeps a stale draft open and reloads the journal for the next edit', async () => {

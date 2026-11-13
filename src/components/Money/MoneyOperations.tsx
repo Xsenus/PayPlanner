@@ -76,6 +76,7 @@ import type {
   PaymentKind,
 } from '../../types';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { exactMoneyCents } from '../../utils/lineItemMoney';
 import { requestPaymentAdvanceReviewFilter } from '../../utils/paymentAdvanceReview';
 import { canEditMoneyAccountHistory, canUseMoneyAccountForNewOperation, initialMoneyAccount, moneyAccountLabel } from '../../utils/moneyAccountSelection';
 import { formatConfirmedMoney, isCashBookCurrencyConfirmed, moneyBalanceComparisonKey, moneyBalanceCurrencyLabel } from '../../utils/moneyBalanceIdentity';
@@ -1725,7 +1726,10 @@ function CashOrdersPanel({
 }
 
 type InvoiceCandidatePagePosition = { operation: MoneyOperation | null; cursor: string | null; previousCursors: (string | null)[] };
-type MoneyOperationDraft = MoneyOperation & { expectedInvoiceOutstanding?: number };
+type InvoiceDistributionShare = { invoiceId: number; amount: number; expectedOutstanding: number };
+type InvoiceDistributionRow = { candidate: MoneyOperationInvoiceCandidate; amount: string; needsReview?: boolean };
+type MoneyOperationDraft = MoneyOperation & { expectedInvoiceOutstanding?: number; invoiceDistribution?: InvoiceDistributionShare[] };
+const MAX_INVOICES_PER_DISTRIBUTION = 20;
 
 function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId }: {
   operationId: number;
@@ -1808,6 +1812,8 @@ function MoneyOperationModal({
   const [error, setError] = useState<string | null>(null);
   const [invoiceCandidates, setInvoiceCandidates] = useState<MoneyOperationInvoiceCandidate[]>([]);
   const [selectedInvoiceCandidate, setSelectedInvoiceCandidate] = useState<MoneyOperationInvoiceCandidate | null>(null);
+  const [distribution, setDistribution] = useState<InvoiceDistributionRow[] | null>(null);
+  const openedForm = useRef<MoneyOperation | null>(null);
   const [invoiceSelectionNeedsConfirmation, setInvoiceSelectionNeedsConfirmation] = useState(false);
   const [invoiceCandidatesLoading, setInvoiceCandidatesLoading] = useState(false);
   const [invoiceCandidateSearch, setInvoiceCandidateSearch] = useState('');
@@ -1818,7 +1824,9 @@ function MoneyOperationModal({
   const [invoiceCandidatePageShown, setInvoiceCandidatePageShown] = useState<(InvoiceCandidatePagePosition & { hasMore: boolean; nextCursor: string | null }) | null>(null);
   const operationDialogRef = useRef<HTMLDivElement>(null);
   const operationCloseRef = useRef<HTMLButtonElement>(null);
-  const handleOperationKeyDown = useModalFocusTrap(operationDialogRef, open, onClose, operationCloseRef);
+  const distributionSaving = isSaving && distribution !== null;
+  const closeOperation = () => { if (!distributionSaving) onClose(); };
+  const handleOperationKeyDown = useModalFocusTrap(operationDialogRef, open, closeOperation, operationCloseRef);
   const editorSession = useRef<{ source: MoneyOperationSource; initialData?: MoneyOperation | null } | null>(null);
   const activeMoneyAccounts = useMemo(
     () => (moneyAccounts ?? []).filter(canUseMoneyAccountForNewOperation),
@@ -1842,6 +1850,21 @@ function MoneyOperationModal({
   const operationCurrency = form.currency?.trim().toUpperCase() || null;
   const invoiceCurrencyConfirmed = operationCurrency === 'RUB';
   const invoiceMatchingLocked = financialFieldsLocked || !invoiceCurrencyConfirmed;
+  const canDistribute = Boolean(initialData && initialData.id > 0 && initialData.source === 'Bank' && initialData.accountingType === 'Fact'
+    && !initialData.linkedInvoiceId && !initialData.isAdvancePayment && !initialData.isInternalTransfer
+    && (initialData.matchStatus == null || initialData.matchStatus === 'None' || initialData.matchStatus === 'ClarificationRequired')
+    && (initialData.direction === 'Income' || initialData.direction === 'Expense') && !invoiceMatchingLocked);
+  const hasDraftEdits = openedForm.current !== null && JSON.stringify(form) !== JSON.stringify(openedForm.current);
+  const distributionActive = distribution !== null;
+  const distributionAmounts = distribution?.map(row => Number(row.amount.trim().replace(',', '.'))) ?? [];
+  const distributedCents = distributionAmounts.reduce((sum, amount) => sum + (exactMoneyCents(amount) ?? 0n), 0n);
+  const operationCents = exactMoneyCents(initialData?.amount ?? 0);
+  const distributionValid = canDistribute && !hasDraftEdits && distribution != null && distribution.length >= 2
+    && operationCents === distributedCents && distribution.every((row, index) => {
+      const amount = distributionAmounts[index];
+      return !row.needsReview && /^\d+(?:[,.]\d{1,2})?$/.test(row.amount.trim())
+        && exactMoneyCents(amount) !== null && amount > 0 && amount <= row.candidate.outstandingAmount;
+    });
   const needsInvoicePreview = Boolean(initialData && form.linkedInvoiceId != null
     && form.linkedInvoiceId !== initialData.linkedInvoiceId && !selectedInvoiceCandidate);
   const validInvoiceId = Number.isInteger(form.linkedInvoiceId) && (form.linkedInvoiceId ?? 0) > 0
@@ -1866,6 +1889,7 @@ function MoneyOperationModal({
       if (editorSession.current?.source === source && editorSession.current.initialData === initialData) return;
       editorSession.current = { source, initialData };
       const nextForm = mapMoneyOperationToForm(source, initialData);
+      openedForm.current = nextForm;
       const defaultAccount = initialMoneyAccount(sourceMoneyAccounts, preferredMoneyAccountId);
       setForm(
         !initialData && defaultAccount
@@ -1885,6 +1909,7 @@ function MoneyOperationModal({
       setInvoiceCandidatesError(null);
       setInvoiceCandidates([]);
       setSelectedInvoiceCandidate(null);
+      setDistribution(null);
       setInvoiceSelectionNeedsConfirmation(false);
       setInvoiceCandidatePageRequest(previous => previous.operation === initialData && previous.cursor === null && previous.previousCursors.length === 0
         ? previous : { operation: initialData ?? null, cursor: null, previousCursors: [] });
@@ -2044,6 +2069,24 @@ function MoneyOperationModal({
   };
 
   const handleSubmit = async () => {
+    if (distribution !== null) {
+      if (!distributionValid) return;
+      setError(null);
+      try {
+        await onSave({ ...form, invoiceDistribution: distribution.map((row, index) => ({
+          invoiceId: row.candidate.invoiceId,
+          amount: distributionAmounts[index],
+          expectedOutstanding: row.candidate.outstandingAmount,
+        })) });
+      } catch (err) {
+        if (isHttpErrorStatus(err, 412)) {
+          setDistribution(rows => rows?.map(row => ({ ...row, needsReview: true })) ?? null);
+          searchInvoiceCandidates(appliedInvoiceCandidateSearch);
+        }
+        setError(extractDisplayErrorMessage(err, 'Не удалось распределить операцию.'));
+      }
+      return;
+    }
     if (needsInvoicePreview || selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation) return;
     setError(null);
     if (historicalReadOnly) {
@@ -2092,6 +2135,15 @@ function MoneyOperationModal({
   };
 
   const handleSelectInvoiceCandidate = (candidate: MoneyOperationInvoiceCandidate) => {
+    if (distribution !== null) {
+      setDistribution(rows => {
+        if (!rows) return rows;
+        const existing = rows.find(row => row.candidate.invoiceId === candidate.invoiceId);
+        if (existing) return rows.map(row => row === existing ? { candidate, amount: row.amount } : row);
+        return rows.length < MAX_INVOICES_PER_DISTRIBUTION ? [...rows, { candidate, amount: '' }] : rows;
+      });
+      return;
+    }
     setSelectedInvoiceCandidate(candidate);
     setInvoiceSelectionNeedsConfirmation(false);
     setForm((prev) => ({
@@ -2129,7 +2181,8 @@ function MoneyOperationModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeOperation}
+            disabled={distributionSaving}
             ref={operationCloseRef}
             className="text-slate-400 hover:text-slate-600"
             aria-label="Закрыть форму денежной операции">
@@ -2138,7 +2191,7 @@ function MoneyOperationModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-        <fieldset disabled={historicalReadOnly} className="m-0 min-w-0 space-y-3 border-0 p-3">
+        <fieldset disabled={historicalReadOnly || distributionSaving} className="m-0 min-w-0 space-y-3 border-0 p-3">
           {preserveBankFact && <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
             Сумма, дата, направление и денежный счёт взяты из выписки. Здесь можно уточнить описание, категорию или выбрать счёт для сверки.
           </p>}
@@ -2409,7 +2462,7 @@ function MoneyOperationModal({
                         setForm(prev => ({ ...prev, linkedInvoiceId: invoiceId,
                           matchStatus: invoiceId && !initialData ? 'Matched' : prev.matchStatus === 'Matched' ? 'None' : prev.matchStatus }));
                       }}
-                      disabled={invoiceMatchingLocked || Boolean(initialData && !invoiceCandidatesMatchContext)}
+                      disabled={distributionActive || invoiceMatchingLocked || Boolean(initialData && !invoiceCandidatesMatchContext)}
                       className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none"
                       placeholder="Например 33"
                     />
@@ -2435,7 +2488,7 @@ function MoneyOperationModal({
                           setField('linkedInvoiceId', null);
                         }
                       }}
-                      disabled={financialFieldsLocked}
+                      disabled={distributionActive || financialFieldsLocked}
                       className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none">
                       <option value="None">Не сверено</option>
                       <option value="ClarificationRequired">Уточнить</option>
@@ -2446,6 +2499,48 @@ function MoneyOperationModal({
                     </SystemSelect>
                   </label>
                 </div>
+                {canDistribute && (
+                  <button type="button" disabled={isSaving || (!distributionActive && hasDraftEdits)}
+                    onClick={() => { setDistribution(distributionActive ? null : []); setError(null); }}
+                    className="mt-3 rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm text-blue-900 disabled:opacity-50">
+                    {distributionActive ? 'Вернуться к сверке с одним счётом' : 'Распределить по нескольким счетам'}
+                  </button>
+                )}
+                {canDistribute && hasDraftEdits && (
+                  <p role="status" className="mt-2 text-xs text-slate-700">Сначала сохраните изменения операции, затем откройте её для распределения.</p>
+                )}
+                {distribution && (
+                  <section aria-label="Распределение по счетам" className="mt-3 space-y-2 rounded-lg border border-blue-100 bg-white p-3 text-sm">
+                    <p>Выберите от 2 до {MAX_INVOICES_PER_DISTRIBUTION} счетов и укажите сумму для каждого.</p>
+                    {distribution.map((row, index) => (
+                      <div key={row.candidate.invoiceId} className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-2">
+                        <label className="flex flex-col gap-1">
+                          Сумма для счёта {row.candidate.invoiceNumber}
+                          <input inputMode="decimal" value={row.amount} maxLength={22}
+                            aria-invalid={distributionAmounts[index] > row.candidate.outstandingAmount}
+                            onChange={event => setDistribution(rows => rows?.map((item, i) => i === index
+                              ? { ...item, amount: event.target.value } : item) ?? null)}
+                            className="w-36 rounded-lg border border-slate-200 px-3 py-2" />
+                        </label>
+                        <span className="text-slate-600">Доступно {formatMoney(row.candidate.outstandingAmount)} ₽</span>
+                        {distributionAmounts[index] > row.candidate.outstandingAmount && (
+                          <span className="text-red-700">Сумма выше остатка счёта.</span>
+                        )}
+                        {row.needsReview && <span className="text-amber-800">Найдите и выберите счёт ещё раз.</span>}
+                        <button type="button" aria-label={`Убрать счёт ${row.candidate.invoiceNumber}`}
+                          onClick={() => setDistribution(rows => rows?.filter(item => item.candidate.invoiceId !== row.candidate.invoiceId) ?? null)}
+                          className="rounded-lg border border-slate-200 px-3 py-2">Убрать</button>
+                      </div>
+                    ))}
+                    {operationCents !== null && (
+                      <p role="status" className="font-medium">
+                        {distributedCents > operationCents ? 'Сверх суммы операции' : 'Осталось распределить'}
+                        {' '}{formatMoney(Number(distributedCents > operationCents
+                          ? distributedCents - operationCents : operationCents - distributedCents) / 100)} ₽
+                      </p>
+                    )}
+                  </section>
+                )}
                 {needsInvoicePreview && (
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-blue-800">
                     <button type="button" disabled={invoiceMatchingLocked || invoiceCandidatesLoading || !validInvoiceId}
@@ -2535,7 +2630,9 @@ function MoneyOperationModal({
                     </p>
                   )}
                   {invoiceCandidatesMatchContext && invoiceCandidates.map((candidate) => {
-                    const isSelected = form.linkedInvoiceId === candidate.invoiceId && !needsInvoicePreview
+                    const distributionRow = distribution?.find(row => row.candidate.invoiceId === candidate.invoiceId);
+                    const isSelected = distributionActive ? Boolean(distributionRow && !distributionRow.needsReview)
+                      : form.linkedInvoiceId === candidate.invoiceId && !needsInvoicePreview
                       && (!selectedInvoiceCandidate || !invoiceSelectionNeedsConfirmation
                         && selectedInvoiceCandidate.outstandingAmount === candidate.outstandingAmount);
                     const operationCents = Math.round(form.amount * 100);
@@ -2547,7 +2644,8 @@ function MoneyOperationModal({
                         key={`${candidate.invoiceId}-${candidate.paymentId}`}
                         aria-pressed={isSelected}
                         onClick={() => handleSelectInvoiceCandidate(candidate)}
-                        disabled={invoiceMatchingLocked || invoiceCandidatesLoading}
+                        disabled={invoiceMatchingLocked || invoiceCandidatesLoading
+                          || Boolean(distribution && (!canDistribute || distribution.length >= MAX_INVOICES_PER_DISTRIBUTION && !distributionRow))}
                         className={`w-full rounded-lg border bg-white px-3 py-2 text-left transition hover:border-blue-400 ${
                           isSelected ? 'border-blue-500 ring-2 ring-blue-100' : 'border-blue-100'
                         } disabled:cursor-not-allowed disabled:opacity-60`}>
@@ -2567,7 +2665,7 @@ function MoneyOperationModal({
                         <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-700">
                           <span>Сумма счёта {formatMoney(candidate.amount)} ₽</span>
                           <span>Уже оплачено {formatMoney(candidate.paidAmount)} ₽</span>
-                          {operationCents > 0 && (remainingCents >= 0 ? (
+                          {!distributionActive && operationCents > 0 && (remainingCents >= 0 ? (
                             <span>Остаток после привязки {formatMoney(remainingCents / 100)} ₽</span>
                           ) : (
                             <span className="font-medium text-amber-800">
@@ -2619,13 +2717,15 @@ function MoneyOperationModal({
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isSaving || historicalReadOnly || needsInvoicePreview || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation)}
+            disabled={isSaving || historicalReadOnly || (distributionActive ? !distributionValid
+              : needsInvoicePreview || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation))}
             className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
-            {isSaving ? 'Сохранение...' : 'Сохранить'}
+            {isSaving ? 'Сохранение...' : distributionActive ? 'Подтвердить распределение' : 'Сохранить'}
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeOperation}
+            disabled={distributionSaving}
             className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:border-slate-300">
             Отменить
           </button>
@@ -4547,7 +4647,21 @@ export function MoneyOperations({
 
     setSaving(true);
     try {
-      if (editingOperation) {
+      if (editingOperation && prepared.invoiceDistribution) {
+        const result = await apiService.distributeMoneyOperationInvoices(editingOperation.id, {
+          expectedUpdatedAt: editingOperation.updatedAt ?? null,
+          shares: prepared.invoiceDistribution,
+        });
+        if (result?.operationId !== editingOperation.id || !Array.isArray(result.shares)
+          || result.shares.length !== prepared.invoiceDistribution.length
+          || !prepared.invoiceDistribution.every(share => result.shares.some(saved => saved?.invoiceId === share.invoiceId && saved.amount === share.amount))) {
+          throw new Error('Не удалось подтвердить результат. Повторите запрос с теми же счетами и суммами.');
+        }
+        if (!isCurrentImportEditor()) return;
+        await reload();
+        if (!isCurrentImportEditor()) return;
+        toast.success('Операция распределена по счетам.', 'Деньги');
+      } else if (editingOperation) {
         await apiService.updateMoneyOperation(editingOperation.id, {
           ...prepared,
           updatedAt: editingOperation.updatedAt ?? null,
@@ -4632,6 +4746,10 @@ export function MoneyOperations({
   };
 
   const handleSave = async (payload: MoneyOperationDraft) => {
+    if (payload.invoiceDistribution) {
+      await savePreparedMoneyOperation(payload);
+      return;
+    }
     const prepared = prepareMoneyOperationForSave(payload);
     if (isUnallocatedAdvanceMoneyOperation(prepared) && !prepared.isAdvancePayment) {
       setPendingUnallocatedAdvanceOperation(prepared);

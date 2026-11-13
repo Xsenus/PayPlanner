@@ -9771,6 +9771,15 @@ export class ApiService {
     });
   }
 
+  async distributeMoneyOperationInvoices(id: number, payload: {
+    expectedUpdatedAt: string | null;
+    shares: { invoiceId: number; amount: number; expectedOutstanding: number }[];
+  }) {
+    return this.request<{ operationId: number; shares: { invoiceId: number; amount: number }[] }>(
+      `/money-operations/${id}/distribute-invoices`, { method: 'POST', body: JSON.stringify(payload) },
+    );
+  }
+
   async updateMoneyOperation(id: number, payload: MoneyOperation & { expectedInvoiceOutstanding?: number }) {
     const { expectedInvoiceOutstanding, ...operation } = payload;
     const query = buildQuery({ checkVersion: true, expectedInvoiceOutstanding });
