@@ -1394,7 +1394,7 @@ public partial class MoneyOperationsController : ControllerBase
                 await ApplyMoneyOperationToInvoicePaymentAsync(model, model.LinkedInvoiceId.Value, ct);
                 await _db.SaveChangesAsync(ct);
             }
-            await SyncCashOrderAsync(model, lease.Accounts[model.MoneyAccountId!.Value]);
+            await SyncCashOrderAsync(model, lease.Accounts[model.MoneyAccountId!.Value], ct);
             if (await RefreshMoneyMutationAccessAsync(lease.Accounts.Values, static permission => permission.CanCreate, ct) is { } finalAccess)
                 return finalAccess;
             if (model.LinkedInvoiceId.HasValue && !await CanAccessMoneyInvoiceAsync(model, model.LinkedInvoiceId.Value, forWrite: true, ct)) return Forbid();
@@ -1524,8 +1524,8 @@ public partial class MoneyOperationsController : ControllerBase
             return changedAccess;
         _db.MoneyOperations.AddRange(sourceOperation, targetOperation);
         await _db.SaveChangesAsync(ct);
-        await SyncCashOrderAsync(sourceOperation, sourceAccount);
-        await SyncCashOrderAsync(targetOperation, targetAccount);
+        await SyncCashOrderAsync(sourceOperation, sourceAccount, ct);
+        await SyncCashOrderAsync(targetOperation, targetAccount, ct);
         if (await RefreshMoneyMutationAccessAsync(accounts, static permission => permission.CanCreate, ct) is { } finalAccess)
             return finalAccess;
         await mutation.CommitAsync(ct);
@@ -2274,7 +2274,7 @@ public partial class MoneyOperationsController : ControllerBase
             entity.UpdatedAt = DateTime.UtcNow;
 
             await _db.SaveChangesAsync(ct);
-            await SyncCashOrderAsync(entity, lease.Accounts[entity.MoneyAccountId!.Value]);
+            await SyncCashOrderAsync(entity, lease.Accounts[entity.MoneyAccountId!.Value], ct);
             if (await RefreshMoneyMutationAccessAsync(lease.Accounts.Values, static permission => permission.CanEdit, ct) is { } finalAccess)
                 return finalAccess;
             if (!preserveInvoiceLink && entity.LinkedInvoiceId.HasValue
@@ -2330,12 +2330,12 @@ public partial class MoneyOperationsController : ControllerBase
     private static bool IsAppliedToInvoice(MoneyOperation operation)
         => operation.LinkedInvoiceId.HasValue && operation.MatchStatus == MoneyOperationMatchStatus.Matched;
 
-    private async Task SyncCashOrderAsync(MoneyOperation operation, MoneyAccount account)
+    private async Task SyncCashOrderAsync(MoneyOperation operation, MoneyAccount account, CancellationToken ct)
     {
         var existing = await _db.CashOrders
             .Where(order => order.MoneyOperationId == operation.Id && order.Status != CashOrderStatus.Cancelled)
             .OrderByDescending(order => order.Id)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(ct);
 
         if (!ShouldHaveCashOrder(operation))
         {
@@ -2343,7 +2343,7 @@ public partial class MoneyOperationsController : ControllerBase
             {
                 existing.Status = CashOrderStatus.Cancelled;
                 existing.UpdatedAt = DateTime.UtcNow;
-                await _db.SaveChangesAsync();
+                await _db.SaveChangesAsync(ct);
             }
 
             return;
@@ -2367,7 +2367,7 @@ public partial class MoneyOperationsController : ControllerBase
         {
             _db.CashOrders.Add(new CashOrder
             {
-                Number = await GenerateCashOrderNumberAsync(type, operation.Date),
+                Number = await CashOrderNumbering.FindNextAsync(_db, type, operation.Date, ct),
                 Type = type,
                 Status = CashOrderStatus.Posted,
                 Date = operation.Date.Date,
@@ -2401,7 +2401,7 @@ public partial class MoneyOperationsController : ControllerBase
             existing.UpdatedAt = DateTime.UtcNow;
         }
 
-        await _db.SaveChangesAsync();
+        await _db.SaveChangesAsync(ct);
     }
 
     private static bool ShouldHaveCashOrder(MoneyOperation operation)
@@ -2908,14 +2908,6 @@ public partial class MoneyOperationsController : ControllerBase
     private static TEnum ParseEnum<TEnum>(string value)
         where TEnum : struct, Enum
         => Enum.TryParse<TEnum>(value, out var parsed) ? parsed : default;
-
-    private async Task<string> GenerateCashOrderNumberAsync(CashOrderType type, DateTime date)
-    {
-        var prefix = type == CashOrderType.Incoming ? "ПКО" : "РКО";
-        var yearPrefix = $"{prefix}-{date:yyyy}-";
-        var count = await _db.CashOrders.CountAsync(order => order.Number.StartsWith(yearPrefix));
-        return $"{yearPrefix}{count + 1:0000}";
-    }
 
     private static string BuildCashOrderBasis(MoneyOperation operation)
     {

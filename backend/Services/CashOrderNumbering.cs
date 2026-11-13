@@ -12,7 +12,7 @@ internal static class CashOrderNumbering
         var prefix = (type == CashOrderType.Incoming ? "ПКО-" : "РКО-")
             + date.ToString("yyyy", CultureInfo.InvariantCulture) + "-";
         // Archived numbers stay reserved by the unique index.
-        var series = db.CashOrders.IgnoreQueryFilters().AsNoTracking()
+        var series = ReservedOrders(db)
             .Where(order => order.Number.StartsWith(prefix));
         var pending = db.ChangeTracker.Entries<CashOrder>()
             .Where(entry => entry.State == EntityState.Added && entry.Entity.Number.StartsWith(prefix, StringComparison.Ordinal))
@@ -27,4 +27,12 @@ internal static class CashOrderNumbering
             sequence++;
         }
     }
+
+    internal static async Task<bool> IsReservedAsync(PaymentContext db, string number, int? excludedOrderId, CancellationToken ct)
+        => db.ChangeTracker.Entries<CashOrder>().Any(entry =>
+                entry.State == EntityState.Added && entry.Entity.Number == number)
+            || await ReservedOrders(db).AnyAsync(order => order.Number == number && order.Id != excludedOrderId, ct);
+
+    private static IQueryable<CashOrder> ReservedOrders(PaymentContext db)
+        => db.CashOrders.IgnoreQueryFilters().AsNoTracking();
 }

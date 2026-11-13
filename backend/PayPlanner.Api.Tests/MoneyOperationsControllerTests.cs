@@ -2597,6 +2597,16 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var nextMoneyAccount = await CreateRegisteredMoneyAccountAsync(db, companyId, MoneyOperationSource.Cash, "Основная касса", "RUB");
         var controller = (await CreateAuthorizedJournalControllerAsync(db));
 
+        db.CashOrders.Add(new CashOrder
+        {
+            Number = "ПКО-2026-0002",
+            Type = CashOrderType.Incoming,
+            Status = CashOrderStatus.Posted,
+            Date = new DateTime(2026, 4, 28),
+            Amount = 100m,
+        });
+        await db.SaveChangesAsync();
+
         var createAction = await controller.Create(new MoneyOperation
         {
             MoneyAccountId = moneyAccount.Id,
@@ -2614,14 +2624,14 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
 
         var created = Assert.IsType<CreatedResult>(createAction);
         var operation = Assert.IsType<MoneyOperation>(created.Value);
-        var createdOrder = await db.CashOrders.SingleAsync();
+        var createdOrder = await db.CashOrders.SingleAsync(order => order.MoneyOperationId == operation.Id);
         Assert.Equal(operation.Id, createdOrder.MoneyOperationId);
         Assert.Equal(moneyAccount.Id, createdOrder.MoneyAccountId);
         Assert.Equal(companyId, createdOrder.CompanyId);
         Assert.Equal(CashOrderType.Incoming, createdOrder.Type);
         Assert.Equal(CashOrderStatus.Posted, createdOrder.Status);
         Assert.Equal(25_000m, createdOrder.Amount);
-        Assert.StartsWith("ПКО-2026-", createdOrder.Number);
+        Assert.Equal("ПКО-2026-0003", createdOrder.Number);
 
         var pageAction = await controller.GetPaged(
             from: new DateTime(2026, 1, 1),
@@ -2653,7 +2663,8 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         });
         Assert.IsType<OkObjectResult>(updateAction);
 
-        var syncedOrder = await db.CashOrders.SingleAsync();
+        var syncedOrder = await db.CashOrders.SingleAsync(order => order.MoneyOperationId == operation.Id);
+        Assert.Equal("ПКО-2026-0003", syncedOrder.Number);
         Assert.Equal(30_000m, syncedOrder.Amount);
         Assert.Equal(new DateTime(2026, 4, 30), syncedOrder.Date);
         Assert.Equal("Основная касса", syncedOrder.Account);

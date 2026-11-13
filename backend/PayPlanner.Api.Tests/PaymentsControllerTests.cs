@@ -1702,8 +1702,10 @@ public class PaymentsControllerTests
         Assert.Equal(installment.Amount, editedOrder.Amount);
     }
 
-    [Fact]
-    public async Task UpdateInvoiceManaged_WhenCashOrderNumberIsAlreadyUsed_GeneratesFreeNumber()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateInvoiceManaged_WhenCashOrderNumberIsAlreadyUsed_GeneratesFreeNumber(bool archived)
     {
         await using var db = await CreateContextAsync();
 
@@ -1726,6 +1728,14 @@ public class PaymentsControllerTests
                 Account = "Main cash",
             });
         await db.SaveChangesAsync();
+
+        if (archived)
+        {
+            var order = await db.CashOrders.SingleAsync(item => item.Number == occupiedNumber);
+            db.CashOrders.Remove(order);
+            await db.SaveChangesAsync();
+            Assert.False(await db.CashOrders.AnyAsync(item => item.Number == occupiedNumber));
+        }
 
         var representative = CreatePayment(invoice.Date, 200_000m, "Invoice 34");
         representative.DocumentKind = DocumentKind.Invoice;
@@ -1767,7 +1777,7 @@ public class PaymentsControllerTests
         Assert.StartsWith("\u041f\u041a\u041e-2026-", updated.PaymentOrderNumber);
 
         db.ChangeTracker.Clear();
-        Assert.Equal(1, await db.CashOrders.CountAsync(order => order.Number == occupiedNumber));
+        Assert.Equal(1, await db.CashOrders.IgnoreQueryFilters().CountAsync(order => order.Number == occupiedNumber));
         var linkedOrder = await db.CashOrders.AsNoTracking().SingleAsync(order => order.PaymentId == installment.Id);
         Assert.Equal(updated.PaymentOrderNumber, linkedOrder.Number);
         Assert.Equal(CashOrderType.Incoming, linkedOrder.Type);

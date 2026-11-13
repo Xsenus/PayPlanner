@@ -3480,29 +3480,20 @@ public class PaymentsController : ControllerBase
         CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(requestedNumber) &&
-            !await IsCashOrderNumberUsedByAnotherOrderAsync(requestedNumber, currentOrderId, ct))
+            !await CashOrderNumbering.IsReservedAsync(_db, requestedNumber, currentOrderId, ct))
         {
             return requestedNumber;
         }
 
         var normalizedCurrentNumber = Normalize(currentOrderNumber);
         if (!string.IsNullOrWhiteSpace(normalizedCurrentNumber) &&
-            !await IsCashOrderNumberUsedByAnotherOrderAsync(normalizedCurrentNumber, currentOrderId, ct))
+            !await CashOrderNumbering.IsReservedAsync(_db, normalizedCurrentNumber, currentOrderId, ct))
         {
             return normalizedCurrentNumber;
         }
 
         return await GenerateCashOrderNumberAsync(type, date, ct);
     }
-
-    private Task<bool> IsCashOrderNumberUsedByAnotherOrderAsync(
-        string number,
-        int? currentOrderId,
-        CancellationToken ct)
-        => _db.CashOrders.AnyAsync(order =>
-            order.Number == number &&
-            (!currentOrderId.HasValue || order.Id != currentOrderId.Value),
-            ct);
 
     private static string BuildPaymentCashOrderBasis(Payment payment)
     {
