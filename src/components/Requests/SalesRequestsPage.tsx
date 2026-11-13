@@ -53,17 +53,22 @@ const listPageSize = 50;
 const stagePageSize = 10;
 type StageQuery = Parameters<typeof apiService.getSalesRequestStageCounts>[0];
 
-function SalesRequestStage({ title, statusId, total, query, onOpen, userName }: {
+function SalesRequestStage({ title, statusId, total, query, savedPage, onPageChange, onOpen, userName }: {
   title: string;
   statusId: number;
   total: number;
   query: StageQuery;
+  savedPage: number;
+  onPageChange: (statusId: number, page: number) => void;
   onOpen: (id: number) => void;
   userName: (id: number) => string;
 }) {
-  const [page, setPage] = useState(1);
+  const page = Math.min(savedPage, Math.max(1, Math.ceil(total / stagePageSize)));
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{ page: number; retry: number; items: SalesRequestItem[]; total: number; error?: string }>();
+  useEffect(() => {
+    if (page !== savedPage) onPageChange(statusId, page);
+  }, [onPageChange, page, savedPage, statusId]);
   useEffect(() => {
     if (total === 0) return;
     const controller = new AbortController();
@@ -71,14 +76,14 @@ function SalesRequestStage({ title, statusId, total, query, onOpen, userName }: 
       .then(data => {
         if (controller.signal.aborted) return;
         const lastPage = Math.max(1, Math.ceil(data.total / stagePageSize));
-        if (page > lastPage) setPage(lastPage);
+        if (page > lastPage) onPageChange(statusId, lastPage);
         else setResult({ ...data, page, retry });
       })
       .catch(error => {
         if (!controller.signal.aborted) setResult({ page, retry, items: [], total, error: extractDisplayErrorMessage(error, 'Не удалось загрузить этап.') });
       });
     return () => controller.abort();
-  }, [page, query, retry, statusId, total]);
+  }, [onPageChange, page, query, retry, statusId, total]);
   const current = result?.page === page && result.retry === retry ? result : null;
   const currentTotal = current?.total ?? total;
   return (
@@ -109,10 +114,10 @@ function SalesRequestStage({ title, statusId, total, query, onOpen, userName }: 
           ))}
         </ul>}
       {(page > 1 || currentTotal > stagePageSize) && <nav aria-label={`Страницы этапа «${title}»`} className="flex flex-wrap items-center gap-2 text-xs">
-        <button type="button" className="underline disabled:opacity-50" disabled={page <= 1} onClick={() => setPage(page - 1)}>Назад</button>
+        <button type="button" className="underline disabled:opacity-50" disabled={page <= 1} onClick={() => onPageChange(statusId, page - 1)}>Назад</button>
         <span>Страница {page}</span>
         <button type="button" className="underline disabled:opacity-50" disabled={!current || Boolean(current.error) || page * stagePageSize >= currentTotal}
-          onClick={() => setPage(page + 1)}>Далее</button>
+          onClick={() => onPageChange(statusId, page + 1)}>Далее</button>
       </nav>}
     </section>
   );
@@ -179,6 +184,14 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     q: filters.q.trim() || undefined,
     closed: filters.closed,
   }), [filters.statusId, filters.source, filters.responsibleUserId, filters.q, filters.closed]);
+  const stagePageScope = useMemo(() => ({ stageQuery, currentUserId }), [stageQuery, currentUserId]);
+  const [stagePages, setStagePages] = useState<{ scope: typeof stagePageScope; pages: Record<number, number> }>();
+  const changeStagePage = useCallback((statusId: number, page: number) => {
+    setStagePages(previous => ({
+      scope: stagePageScope,
+      pages: { ...(previous?.scope === stagePageScope ? previous.pages : {}), [statusId]: page },
+    }));
+  }, [stagePageScope]);
   const boardKey = useMemo(() => ({ stageQuery, currentUserId, revision, boardRetry }), [stageQuery, currentUserId, revision, boardRetry]);
   const [boardResult, setBoardResult] = useState<{
     key: typeof boardKey; data?: Awaited<ReturnType<typeof apiService.getSalesRequestStageCounts>>; error?: string;
@@ -572,7 +585,9 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
               <button type="button" className="underline" onClick={() => setBoardRetry(value => value + 1)}>Повторить загрузку доски</button>
             </div> : boardColumns.length ? <div className="flex gap-2 overflow-x-auto pb-2">
               {boardColumns.map(column => <SalesRequestStage key={column.id} title={column.title} statusId={column.id}
-                total={column.total} query={stageQuery} onOpen={id => void openDetail(id)} userName={userName} />)}
+                total={column.total} query={stageQuery}
+                savedPage={stagePages?.scope === stagePageScope ? stagePages.pages[column.id] ?? 1 : 1}
+                onPageChange={changeStagePage} onOpen={id => void openDetail(id)} userName={userName} />)}
             </div> : <p className="py-3 text-sm text-slate-500">Заявок нет.</p>}
         </section>
       ) : !currentListStatus ? <p role="status" className="text-sm text-slate-500">Загрузка заявок…</p>

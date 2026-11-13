@@ -151,6 +151,36 @@ describe('SalesRequestsPage', () => {
     await waitFor(() => expect(apiService.getSalesRequests).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, source: 'Call' })));
   });
 
+  it('restores a stage page after saving a request and resets it when the filter changes', async () => {
+    let summary = 'До правки';
+    vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({ total: 11, stageCounts: [{ statusId: 1, total: 11 }] });
+    vi.mocked(apiService.getSalesRequests).mockImplementation(async query => ({
+      total: 11, page: query.page ?? 1, pageSize: query.pageSize ?? 10,
+      items: [request({ id: query.page === 2 ? 92 : 91, summary: query.page === 2 ? summary : 'Первая страница' })],
+    }));
+    vi.mocked(apiService.getSalesRequest).mockImplementation(async id => detail(request({ id, summary })));
+    vi.mocked(apiService.updateSalesRequest).mockImplementation(async (id, patch) => {
+      summary = patch.summary ?? '';
+      return request({ id, summary });
+    });
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const stage = () => within(screen.getByRole('region', { name: 'Новая' }));
+    await screen.findByRole('button', { name: /№91/ });
+    await userEvent.click(stage().getByRole('button', { name: 'Далее' }));
+    await userEvent.click(await stage().findByRole('button', { name: /№92.*До правки/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Изменить данные заявки' }));
+    const edit = screen.getByLabelText('Суть запроса (правка)');
+    await userEvent.clear(edit);
+    await userEvent.type(edit, 'После правки');
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить правки' }));
+    expect(await screen.findByRole('button', { name: /№92.*После правки/ })).toBeTruthy();
+    expect(stage().getByText('Страница 2')).toBeTruthy();
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Источник' }), 'Call');
+    expect(await screen.findByRole('button', { name: /№91/ })).toBeTruthy();
+    expect(stage().getByText('Страница 1')).toBeTruthy();
+  });
+
   it('opens the request from a task link', async () => {
     render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} initialRequestId={7} />);
 
