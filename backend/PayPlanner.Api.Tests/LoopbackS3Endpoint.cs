@@ -23,9 +23,11 @@ internal sealed class LoopbackS3Endpoint : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly string _root;
     private int _putCount;
+    private volatile bool _rejectReads;
     public Uri Address { get; private set; } = null!;
     public int PutCount => Volatile.Read(ref _putCount);
     public bool Available { get; set; } = true;
+    public bool RejectReads { get => _rejectReads; set => _rejectReads = value; }
     public S3StorageConnectionSettings Connection => new()
     {
         Id = ConnectionId,
@@ -105,6 +107,7 @@ internal sealed class LoopbackS3Endpoint : IAsyncDisposable
         if (HttpMethods.IsHead(context.Request.Method) || HttpMethods.IsGet(context.Request.Method))
         {
             if (!_objects.TryGetValue(path, out var stored)) { context.Response.StatusCode = 404; return; }
+            if (RejectReads) { context.Response.StatusCode = 503; return; }
             context.Response.ContentLength = stored.Bytes.Length;
             context.Response.ContentType = stored.Type;
             context.Response.Headers.ETag = '"' + Convert.ToHexString(MD5.HashData(stored.Bytes)).ToLowerInvariant() + '"';

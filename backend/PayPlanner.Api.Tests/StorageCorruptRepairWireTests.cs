@@ -1,4 +1,8 @@
 using System.Security.Cryptography;
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
@@ -8,6 +12,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Storage;
 using Xunit;
@@ -16,6 +21,86 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class StorageCorruptRepairWireTests
 {
+    [Fact]
+    public async Task CaseDocumentReadsVerifiedS3BytesAfterLocalLossAndRetriesVerificationWithoutSecondPut()
+    {
+        await using var endpoint = await LoopbackS3Endpoint.StartAsync();
+        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(secondCopy: endpoint);
+        using var login = await runtime.Client.PostAsJsonAsync("/api/auth/login", new { email = runtime.Email, password = runtime.Password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var authentication = Assert.IsType<LoginResponse>(await login.Content.ReadFromJsonAsync<LoginResponse>());
+        runtime.Client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authentication.Token);
+        await using var db = runtime.OpenDatabase();
+        var monitor = new SyntheticFixedOptions<StorageOrchestrationOptions>(runtime.Configuration
+            .GetSection(StorageOrchestrationOptions.SectionName).Get<StorageOrchestrationOptions>()!);
+        var protection = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(runtime.Root, "keys")),
+            builder => builder.SetApplicationName(Path.GetFileName(runtime.Root)));
+        var s3 = new S3StorageProvider(new S3StorageService(db, new S3StorageClientFactory(runtime.Configuration), protection,
+            new S3EndpointSecurityPolicy(new SyntheticFixedOptions<S3EndpointSecurityOptions>(new()
+            { AllowHttp = true, AllowedHosts = ["127.0.0.1"] }))));
+        var local = new LocalStorageProvider(new OwnedEnvironment(runtime.Root), runtime.Configuration);
+        var registry = new StorageProviderRegistry([local, s3]);
+        var policies = new StoragePolicyService(monitor, registry);
+        var storage = new StorageObjectService(db, policies, registry, monitor);
+        var processor = new StorageOperationProcessor(db, registry, monitor, TimeProvider.System, NullLogger<StorageOperationProcessor>.Instance);
+
+        var bytes = Encoding.UTF8.GetBytes("Резервная копия документа дела");
+        var document = new ClientCaseDocument
+        {
+            ClientCase = new ClientCase
+            {
+                Client = new Client { Name = "Синтетический клиент", ResponsibleUserId = authentication.User.Id },
+                Title = "Проверка резервной копии", ResponsibleUserId = authentication.User.Id,
+            },
+            DocumentKey = "owned-s3-case", DocumentType = "Документ", Status = "Подготовлен",
+            OriginalFileName = "evidence.txt", StoredFileName = "evidence.txt", StoragePath = "missing/evidence.txt",
+            ContentType = "text/plain", SizeBytes = bytes.Length,
+        };
+        db.ClientCaseDocuments.Add(document);
+        await db.SaveChangesAsync();
+
+        const string source = LegacyStorageSources.CaseDocuments;
+        var dataClass = LegacyStorageSources.GetDataClass(source);
+        using var content = new MemoryStream(bytes);
+        var write = await storage.WriteAsync(new(dataClass, dataClass, document.Id.ToString(CultureInfo.InvariantCulture),
+            document.OriginalFileName, document.ContentType, content, "owned-case-s3-proof"), default);
+        Assert.Equal("pending", write.Status);
+        var binding = new ProductStorageBindingService(db, policies);
+        var request = new ProductStorageBindingRequest(source, document.Id, write.ObjectId, document.OriginalFileName, document.ContentType, 0);
+
+        endpoint.RejectReads = true;
+        Assert.Equal(0, (await processor.ProcessBatchAsync("owned-case-s3", default)).Succeeded);
+        Assert.Equal(1, endpoint.PutCount);
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            Assert.Equal("notReady", (await binding.PublishAsync(request, default)).Status);
+            await transaction.RollbackAsync();
+        }
+
+        endpoint.RejectReads = false;
+        await db.StorageOperations.Where(operation => operation.StorageObjectId == write.ObjectId
+                && operation.OperationType == StorageOperationTypes.Replicate)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(operation => operation.NextAttemptAt, DateTime.UtcNow.AddSeconds(-1)));
+        Assert.Equal(1, (await processor.ProcessBatchAsync("owned-case-s3", default)).Succeeded);
+        Assert.Equal(1, endpoint.PutCount);
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            Assert.True((await binding.PublishAsync(request, default)).Published);
+            await transaction.CommitAsync();
+        }
+        var localLocator = await db.StorageReplicas.AsNoTracking().Where(replica => replica.ProviderKey == "local"
+            && replica.StorageObjectGeneration.StorageObjectId == write.ObjectId).Select(replica => replica.Locator).SingleAsync();
+        Assert.Equal(StorageOperationStatus.Succeeded, (await local.DeleteAsync(localLocator, default)).Status);
+
+        var path = $"/api/v2/cases/{document.ClientCaseId}/documents";
+        var listed = Assert.Single((await runtime.Client.GetFromJsonAsync<ClientCaseDocumentDto[]>(path))!);
+        Assert.Equal(document.Id, listed.Id);
+        Assert.NotNull(listed.S3CopyVerifiedAt);
+        Assert.Equal(bytes, await runtime.Client.GetByteArrayAsync($"{path}/{document.Id}/download"));
+        Assert.Equal(1, endpoint.PutCount);
+        runtime.AssertNoServerErrors();
+    }
+
     [Fact]
     public async Task NativeS3ReadRejectsChangedBytesAndFallsBackToLocal()
     {
