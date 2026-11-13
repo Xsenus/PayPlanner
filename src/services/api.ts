@@ -6743,8 +6743,8 @@ export class ApiService {
     return response.blob();
   }
 
-  async getSalesRequestStatuses() {
-    return this.request<SalesRequestStatusItem[]>('/requests/statuses');
+  async getSalesRequestStatuses(includeInactive = false) {
+    return this.request<SalesRequestStatusItem[]>(includeInactive ? '/requests/statuses?includeInactive=true' : '/requests/statuses');
   }
 
   async getSalesRequests(params: { statusId?: number; source?: string; responsibleUserId?: number; q?: string; closed?: boolean; page?: number; pageSize?: number }, options?: { signal?: AbortSignal }) {

@@ -304,6 +304,7 @@ export interface SalesRequestStatusItem {
   title: string;
   sortOrder: number;
   finalKind: SalesRequestFinalKind;
+  isActive?: boolean;
   autoAdvanceToStatusId?: number | null;
   slaMinutes?: number | null;
   rules: Array<{ id: number; title: string; assigneeUserId?: number | null; dueInMinutes: number; amountGreaterThan?: number | null; source?: string | null; requestType?: string | null }>;

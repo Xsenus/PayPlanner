@@ -774,6 +774,12 @@ public sealed class SalesRequestService : ISalesRequestService
                     return SalesRequestResult<SalesRequestStatus>.Fail("В этом статусе есть заявки в работе — сначала переведите их.", 409);
                 }
 
+                if (await _db.SalesRequestStatuses.AnyAsync(item => item.Id != status.Id && item.IsActive
+                    && item.AutoAdvanceToStatusId == status.Id, ct))
+                {
+                    return SalesRequestResult<SalesRequestStatus>.Fail("Сначала измените автопереходы, которые ведут в этот этап.", 409);
+                }
+
                 // В воронке всегда остаются начальный статус, успешный финал и провальный финал.
                 var remaining = await _db.SalesRequestStatuses.Where(item => item.IsActive && item.Id != status.Id).Select(item => item.FinalKind).ToListAsync(ct);
                 if (status.FinalKind != SalesRequestFinalKinds.None && !remaining.Contains(status.FinalKind))
@@ -785,6 +791,11 @@ public sealed class SalesRequestService : ISalesRequestService
                 {
                     return SalesRequestResult<SalesRequestStatus>.Fail("Нельзя отключить последний рабочий статус.", 409);
                 }
+            }
+            else if (status.AutoAdvanceToStatusId is int targetId
+                && !await _db.SalesRequestStatuses.AnyAsync(item => item.Id == targetId && item.IsActive, ct))
+            {
+                return SalesRequestResult<SalesRequestStatus>.Fail("Сначала включите этап, в который ведёт автопереход, или сбросьте автопереход.", 409);
             }
 
             status.IsActive = isActive.Value;

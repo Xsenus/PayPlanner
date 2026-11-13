@@ -503,6 +503,43 @@ describe('SalesRequestFunnelSettings', () => {
 });
 
 describe('SalesRequestFunnelSettings auto advance', () => {
+  it('keeps a disabled final stage visible in closed requests and lets an admin enable it again', async () => {
+    vi.clearAllMocks();
+    const final = { ...statuses[1], id: 9, title: 'Закрыто вручную', sortOrder: 9, isActive: true };
+    let current = final;
+    vi.mocked(apiService.getSalesRequestStatuses).mockImplementation(async () => [...statuses, current]);
+    vi.mocked(apiService.saveSalesRequestStatus).mockImplementation(async (_id, patch) => {
+      current = { ...current, isActive: patch.isActive ?? current.isActive };
+      return current;
+    });
+    vi.mocked(apiService.getTaskJournalAssignees).mockResolvedValue([]);
+    vi.mocked(apiService.getSalesRequests).mockImplementation(async query => ({
+      total: 1, page: 1, pageSize: 50, items: [query.closed ? request({ statusId: 9, finalKind: 'Success' }) : request()],
+    }));
+    vi.mocked(apiService.getSalesRequest).mockResolvedValue(detail());
+    vi.mocked(apiService.getSalesRequestStageCounts).mockImplementation(async query => ({
+      total: 1, stageCounts: [{ statusId: query.closed ? 9 : 1, total: 1 }],
+    }));
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} allowConfigure />);
+    await userEvent.click(screen.getByRole('button', { name: 'Настройка воронки' }));
+    const settings = within(screen.getByTestId('sales-request-funnel-settings'));
+    await userEvent.click(await settings.findByRole('button', { name: /^Закрыто вручную/ }));
+    await userEvent.click(settings.getByRole('button', { name: 'Отключить этап' }));
+    expect(await settings.findByRole('button', { name: 'Включить этап' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const board = within(screen.getByRole('region', { name: 'Доска заявок' }));
+    await userEvent.click(await board.findByRole('button', { name: /№7 · Иванов Иван/ }));
+    const card = within(await screen.findByTestId('sales-request-detail'));
+    expect(card.queryByRole('button', { name: 'Закрыто вручную' })).toBeNull();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Закрытые' }));
+    const historical = within(await board.findByRole('region', { name: final.title }));
+    expect(await historical.findByRole('button', { name: /№7 · Иванов Иван/ })).toBeTruthy();
+    await userEvent.click(settings.getByRole('button', { name: 'Включить этап' }));
+    expect(await settings.findByRole('button', { name: 'Отключить этап' })).toBeTruthy();
+    expect(apiService.saveSalesRequestStatus).toHaveBeenNthCalledWith(1, 9, { isActive: false });
+    expect(apiService.saveSalesRequestStatus).toHaveBeenNthCalledWith(2, 9, { isActive: true });
+  });
+
   it('renames a stage on the board and in an open request after a successful save', async () => {
     vi.clearAllMocks();
     const original = { ...statuses[0], rules: [{ id: 5, title: 'Принять заявку', dueInMinutes: 30 }] };

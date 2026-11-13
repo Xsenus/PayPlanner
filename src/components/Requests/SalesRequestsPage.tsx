@@ -189,7 +189,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     const counts = new Map(currentBoard.data.stageCounts.map(stage => [stage.statusId, stage.total]));
     const columns = new Map<number, { id: number; title: string; total: number }>();
     for (const status of [...statuses].sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id)) {
-      if ((!filters.statusId || status.id === Number(filters.statusId))
+      if ((status.isActive !== false || counts.has(status.id)) && (!filters.statusId || status.id === Number(filters.statusId))
         && (filters.closed ? status.finalKind !== 'None' : status.finalKind === 'None')) {
         columns.set(status.id, { id: status.id, title: status.title, total: counts.get(status.id) ?? 0 });
       }
@@ -245,7 +245,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
 
   const loadStatuses = useCallback(() => {
     const sequence = ++statusesSequence.current;
-    void apiService.getSalesRequestStatuses().then(items => {
+    void apiService.getSalesRequestStatuses(true).then(items => {
       if (sequence === statusesSequence.current) setStatuses(items);
     }).catch(() => {
       if (sequence === statusesSequence.current) toast.error('Не удалось загрузить этапы воронки.', 'Заявки');
@@ -477,7 +477,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       }
     }, 'Не удалось сменить статус.');
 
-  const openStatuses = detail ? statuses.filter((item) => item.id !== detail.request.statusId) : [];
+  const openStatuses = detail ? statuses.filter((item) => item.id !== detail.request.statusId && item.isActive !== false) : [];
   const finalClosed = detail ? detail.request.finalKind !== 'None' : false;
 
   return (
@@ -519,10 +519,10 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         </div>
       </div>
       {settingsOpen && allowConfigure ? <SalesRequestFunnelSettings statuses={statuses} assignees={assignees} onChanged={loadStatuses}
-        onStageSaved={({ id, title, sortOrder }) => {
+        onStageSaved={({ id, title, sortOrder, isActive }) => {
           statusesSequence.current++;
           setStatuses(previous => previous
-            .map(status => status.id === id ? { ...status, title, sortOrder } : status)
+            .map(status => status.id === id ? { ...status, title, sortOrder, isActive: isActive ?? status.isActive } : status)
             .sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id));
         }} /> : null}
       {report ? <p className="rounded-lg bg-slate-50 p-2 text-sm text-slate-700" data-testid="sales-requests-report">{report}</p> : null}

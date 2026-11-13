@@ -10,7 +10,7 @@ interface SalesRequestFunnelSettingsProps {
   statuses: SalesRequestStatusItem[];
   assignees: TaskJournalAssignee[];
   onChanged: () => void;
-  onStageSaved: (status: Pick<SalesRequestStatusItem, 'id' | 'title' | 'sortOrder'>) => void;
+  onStageSaved: (status: Pick<SalesRequestStatusItem, 'id' | 'title' | 'sortOrder' | 'isActive'>) => void;
 }
 
 const FINAL_LABELS: Record<string, string> = { None: '', Success: ' · финал: успех', Failure: ' · финал: провал' };
@@ -72,11 +72,18 @@ export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onS
             <div className="flex items-center justify-between gap-2">
               <button type="button" className="text-left font-medium text-slate-800 hover:underline" onClick={() => (openId === status.id ? setOpenId(null) : open(status))}>
                 {status.title}
+                {status.isActive === false && <span className="text-xs font-normal text-slate-500"> · отключён</span>}
                 <span className="text-xs font-normal text-slate-500">{FINAL_LABELS[status.finalKind]} · правил: {status.rules.length}</span>
               </button>
             </div>
             {openId === status.id ? (
               <div className="mt-2 space-y-2">
+                <button type="button" disabled={busy} className="rounded-lg border border-slate-200 px-2 py-1 disabled:opacity-50"
+                  onClick={() => void run(async () => {
+                    onStageSaved(await apiService.saveSalesRequestStatus(status.id, { isActive: status.isActive === false }));
+                  }, 'Не удалось изменить доступность этапа.')}>
+                  {status.isActive === false ? 'Включить этап' : 'Отключить этап'}
+                </button>
                 <form key={status.title} className="flex flex-wrap items-end gap-2" onSubmit={event => {
                   event.preventDefault();
                   if (busy) return;
@@ -182,7 +189,7 @@ export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onS
                     >
                       <option value="">не переходить</option>
                       {statuses
-                        .filter((item) => item.id !== status.id)
+                        .filter((item) => item.id !== status.id && (item.isActive !== false || item.id === status.autoAdvanceToStatusId))
                         .map((item) => (
                           <option key={item.id} value={item.id}>{item.title}</option>
                         ))}

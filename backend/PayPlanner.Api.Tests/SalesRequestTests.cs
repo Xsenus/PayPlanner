@@ -1172,6 +1172,35 @@ public class SalesRequestTests
     }
 
     [Fact]
+    public async Task SaveStatus_RequiresRemovingIncomingAutoAdvanceBeforeDisablingStage()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        await f.Service.EnsureDefaultsAsync(default);
+        var calculation = StatusId(db, "calculation");
+        var approval = StatusId(db, "approval");
+        Assert.True((await f.Service.SaveStatusAsync(calculation, null, null, null, null, default, approval)).Ok);
+
+        var refused = await f.Service.SaveStatusAsync(approval, null, null, null, false, default);
+        Assert.Equal(409, refused.Status);
+        Assert.Contains("автопереходы", refused.Error);
+        Assert.True((await f.Service.SaveStatusAsync(calculation, null, null, null, null, default, clearAutoAdvance: true)).Ok);
+        var disabled = await f.Service.SaveStatusAsync(approval, null, null, null, false, default);
+        Assert.True(disabled.Ok);
+        Assert.False(disabled.Value!.IsActive);
+
+        var controller = ControllerFor(db, f.Manager);
+        var activeOnly = await controller.Statuses(default);
+        var withHistory = await controller.Statuses(default, includeInactive: true);
+        Assert.DoesNotContain(Assert.IsType<List<SalesRequestStatusDto>>(Assert.IsType<OkObjectResult>(activeOnly.Result).Value),
+            stage => stage.Id == approval);
+        var historical = Assert.Single(Assert.IsType<List<SalesRequestStatusDto>>(Assert.IsType<OkObjectResult>(withHistory.Result).Value),
+            stage => stage.Id == approval);
+        Assert.False(historical.IsActive);
+        Assert.Empty(historical.Rules);
+    }
+
+    [Fact]
     public async Task SaveStatus_AppendsNewStageWhenLastOrderIsAtTheIntegerLimit()
     {
         var f = await CreateAsync();

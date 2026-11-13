@@ -15,7 +15,10 @@ public sealed record SalesRequestDto(
     bool LinkedCaseWasClosed, string Type, string Summary, int StatusId, DateTime StatusEnteredAt, int ResponsibleUserId,
     decimal? Amount, string? Comment, string FinalKind, DateTime? ClosedAt, int? PaidPaymentId, int? ResultClientCaseId, int Version, DateTime? SlaDueAt = null);
 
-public sealed record SalesRequestStatusDto(int Id, string Key, string Title, int SortOrder, string FinalKind, int? AutoAdvanceToStatusId, int? SlaMinutes, IReadOnlyList<SalesRequestRuleDto> Rules);
+public sealed record SalesRequestStatusDto(int Id, string Key, string Title, int SortOrder, string FinalKind, int? AutoAdvanceToStatusId, int? SlaMinutes, IReadOnlyList<SalesRequestRuleDto> Rules)
+{
+    public bool IsActive { get; init; } = true;
+}
 
 public sealed record SalesRequestRuleDto(int Id, string Title, int? AssigneeUserId, int DueInMinutes, decimal? AmountGreaterThan, string? Source, string? RequestType);
 
@@ -141,7 +144,7 @@ public class SalesRequestsController : ControllerBase
     private ActionResult Denied() => User.GetUserId().HasValue ? Forbid() : Unauthorized();
 
     [HttpGet("statuses")]
-    public async Task<ActionResult<List<SalesRequestStatusDto>>> Statuses(CancellationToken ct)
+    public async Task<ActionResult<List<SalesRequestStatusDto>>> Statuses(CancellationToken ct, [FromQuery] bool includeInactive = false)
     {
         if (await AccessAsync(ct) is not { } access || !Allowed(access, p => p.CanView))
         {
@@ -149,11 +152,15 @@ public class SalesRequestsController : ControllerBase
         }
 
         await _service.EnsureDefaultsAsync(ct);
-        var statuses = await _db.SalesRequestStatuses.AsNoTracking().Where(item => item.IsActive)
+        var canReadInactiveRules = includeInactive && access.Visibility.IsAdmin;
+        var statuses = await _db.SalesRequestStatuses.AsNoTracking().Where(item => item.IsActive || includeInactive)
             .OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToListAsync(ct);
         var rules = await _db.SalesRequestStatusTaskRules.AsNoTracking().Where(item => item.IsActive).ToListAsync(ct);
-        return Ok(statuses.Select(item => new SalesRequestStatusDto(item.Id, item.Key, item.Title, item.SortOrder, item.FinalKind, item.AutoAdvanceToStatusId, item.SlaMinutes,
-            rules.Where(rule => rule.StatusId == item.Id).Select(rule => new SalesRequestRuleDto(rule.Id, rule.Title, rule.AssigneeUserId, rule.DueInMinutes, rule.ConditionAmountGreaterThan, rule.ConditionSource, rule.ConditionType)).ToList())).ToList());
+        return Ok(statuses.Select(item => new SalesRequestStatusDto(item.Id, item.Key, item.Title, item.SortOrder, item.FinalKind,
+            item.IsActive || canReadInactiveRules ? item.AutoAdvanceToStatusId : null,
+            item.IsActive || canReadInactiveRules ? item.SlaMinutes : null,
+            rules.Where(rule => (item.IsActive || canReadInactiveRules) && rule.StatusId == item.Id).Select(rule => new SalesRequestRuleDto(rule.Id, rule.Title, rule.AssigneeUserId, rule.DueInMinutes, rule.ConditionAmountGreaterThan, rule.ConditionSource, rule.ConditionType)).ToList())
+            { IsActive = item.IsActive }).ToList());
     }
 
     [HttpPost("statuses")]
@@ -200,7 +207,8 @@ public class SalesRequestsController : ControllerBase
         }
 
         return result.Ok
-            ? Ok(new SalesRequestStatusDto(result.Value!.Id, result.Value.Key, result.Value.Title, result.Value.SortOrder, result.Value.FinalKind, result.Value.AutoAdvanceToStatusId, result.Value.SlaMinutes, []))
+            ? Ok(new SalesRequestStatusDto(result.Value!.Id, result.Value.Key, result.Value.Title, result.Value.SortOrder, result.Value.FinalKind, result.Value.AutoAdvanceToStatusId, result.Value.SlaMinutes, [])
+                { IsActive = result.Value.IsActive })
             : StatusCode(result.Status, new { message = result.Error });
     }
 
