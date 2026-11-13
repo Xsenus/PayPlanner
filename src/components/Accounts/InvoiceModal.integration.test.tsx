@@ -170,7 +170,7 @@ vi.mock('../../services/api', () => ({
     getLegalEntitiesPaged: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 }),
     getClientBalance: vi.fn().mockResolvedValue({ clientId: 1, balance: 0 }),
     getLegalEntityBalance: vi.fn().mockResolvedValue({ clientId: null, legalEntityId: 1, balance: 0 }),
-    getNextInvoiceNumber: vi.fn().mockResolvedValue('24'),
+    getNextInvoiceNumber: vi.fn().mockResolvedValue({ nextNumber: '24' }),
     getPayment: vi.fn(),
     getMoneyOperationsPaged: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20, summary: createEmptyMoneyOperationsSummary() }),
     createContract: vi.fn(),
@@ -324,6 +324,18 @@ async function selectPickerOption(name: string): Promise<void> {
 describe('InvoiceModal integration', () => {
   const referenceProps = () => ({ open: true, mode: 'create' as const, invoice: null, onClose: vi.fn(), onSubmit: vi.fn().mockResolvedValue(undefined), submitting: false,
     clients: [], responsibles: [], lookupsLoading: false, relatedPayments: [] });
+
+  it.each(['', 'ЯНВ-24'])('uses the preview only as a hint and saves the entered number %j', async (number) => {
+    const props = { ...referenceProps(), clients: [createTestClient(1, 'Клиент счёта')], defaultClientId: 1 };
+    render(<InvoiceModal {...props} />);
+    const field = await screen.findByPlaceholderText('Предварительно №24');
+    expect(field).toHaveProperty('value', '');
+    if (number) fireEvent.change(field, { target: { value: number } });
+    fireEvent.change(screen.getByLabelText('Цена'), { target: { value: '1000' } });
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ number })));
+    expect(props.onSubmit.mock.lastCall?.[0].assignNumberOnSave).toBe(number ? undefined : true);
+  });
   function seedReferenceServices() {
     serviceCategoriesMock.push({ id: 1, name: 'Текущая категория', description: '', colorHex: '', createdAt: '', isActive: true });
     servicesMock.push({ id: 1, name: 'Услуга из каталога', description: '', colorHex: '', createdAt: '', isActive: true, categoryId: 1, unit: 'усл.', defaultPrice: 9999 });

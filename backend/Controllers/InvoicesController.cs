@@ -1632,7 +1632,14 @@ public class InvoicesController : ControllerBase
             return forbidden;
         }
 
+        var number = Normalize(request.Number);
+        var assignNumber = request.AssignNumberOnSave && number is null && !request.AllowDuplicateNumberOnImport;
+        if (request.AssignNumberOnSave && !assignNumber)
+            return BadRequest("Для автоматической нумерации оставьте номер счёта пустым.");
+
         var missingCreate = await _formRequirements.GetMissingFieldsAsync("contract-invoices", request, ct);
+        if (assignNumber)
+            missingCreate.RemoveAll(field => field.Equals(nameof(request.Number), StringComparison.OrdinalIgnoreCase));
         if (missingCreate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingCreate });
 
         if (!ModelState.IsValid)
@@ -1668,8 +1675,7 @@ public class InvoicesController : ControllerBase
             return contractValidationError;
         }
 
-        var number = Normalize(request.Number);
-        if (string.IsNullOrEmpty(number))
+        if (number is null && !assignNumber)
         {
             return BadRequest("Invoice number is required.");
         }
@@ -1708,9 +1714,20 @@ public class InvoicesController : ControllerBase
             .ToList();
         await using var createTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         await LockInvoiceJournalNumberYearAsync(invoiceDate.Year, ct);
-        var (resolvedNumber, numberError) = await ResolveInvoiceNumberForSaveAsync(number, invoiceDate, null, request.AllowDuplicateNumberOnImport, ct);
-        if (numberError is not null) return numberError;
-        number = resolvedNumber;
+        if (number is null)
+        {
+            var (startNumber, allocationStrategy) = await GetInvoiceNumberingSettingsAsync(GetUserId(User), ct);
+            var next = await GetNextInvoiceNumberAsync(invoiceDate, startNumber, allocationStrategy, ct);
+            if (next == 0)
+                return BadRequest("В годовой серии нет следующего номера. Укажите свободный номер вручную.");
+            number = next.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            var (resolvedNumber, numberError) = await ResolveInvoiceNumberForSaveAsync(number, invoiceDate, null, request.AllowDuplicateNumberOnImport, ct);
+            if (numberError is not null) return numberError;
+            number = resolvedNumber;
+        }
 
         if (_db.Database.IsNpgsql() && billingTaskIds.Count > 0)
         {
@@ -1874,6 +1891,9 @@ public class InvoicesController : ControllerBase
         {
             return forbidden;
         }
+
+        if (request.AssignNumberOnSave)
+            return BadRequest("Автоматическая нумерация доступна при создании счёта.");
 
         var missingUpdate = await _formRequirements.GetMissingFieldsAsync("contract-invoices", request, ct);
         if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });
@@ -2461,19 +2481,13 @@ public class InvoicesController : ControllerBase
         }
 
         var targetDate = date?.Date ?? await ResolveInvoiceTodayAsync(ct);
-        var settings = await _db.UserSettings
-            .AsNoTracking()
-            .Where(x => x.UserId == userId.Value && (x.Key == InvoiceNumberStartSettingKey || x.Key == InvoiceNumberStrategySettingKey))
-            .ToListAsync(ct);
-
-        var startNumber = ParseStartNumber(settings.FirstOrDefault(x => x.Key == InvoiceNumberStartSettingKey)?.Value);
-        var allocationStrategy = ParseAllocationStrategy(settings.FirstOrDefault(x => x.Key == InvoiceNumberStrategySettingKey)?.Value);
+        var (startNumber, allocationStrategy) = await GetInvoiceNumberingSettingsAsync(userId, ct);
         var nextNumber = await GetNextInvoiceNumberAsync(targetDate, startNumber, allocationStrategy, ct);
 
         return Ok(new
         {
             year = targetDate.Year,
-            nextNumber = nextNumber.ToString(),
+            nextNumber = nextNumber == 0 ? string.Empty : nextNumber.ToString(CultureInfo.InvariantCulture),
             startNumber,
             allocationStrategy,
         });
@@ -6757,6 +6771,7 @@ public class InvoicesController : ControllerBase
             var usedSet = usedNumbers.ToHashSet();
             while (usedSet.Contains(candidate))
             {
+                if (candidate == int.MaxValue) return 0;
                 candidate++;
             }
 
@@ -6764,7 +6779,7 @@ public class InvoicesController : ControllerBase
         }
 
         var max = usedNumbers.Count > 0 ? usedNumbers.Max() : startNumber - 1;
-        return Math.Max(startNumber, max + 1);
+        return max == int.MaxValue ? 0 : Math.Max(startNumber, max + 1);
     }
 
     private async Task LockInvoiceJournalNumberYearAsync(int year, CancellationToken ct)
@@ -6970,8 +6985,12 @@ public class InvoicesController : ControllerBase
         CancellationToken ct)
     {
         var next = await GetNextInvoiceNumberAsync(invoiceDate, startNumber, allocationStrategy, ct);
+        if (next == 0)
+            throw new InvalidOperationException("Нет свободного номера счёта для переноса.");
         while (reservedInvoiceNumbers.Contains(BuildReservedInvoiceNumberKey(next.ToString(), invoiceDate)))
         {
+            if (next == int.MaxValue)
+                throw new InvalidOperationException("Нет свободного номера счёта для переноса.");
             next++;
         }
 

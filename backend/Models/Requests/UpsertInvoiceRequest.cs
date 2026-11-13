@@ -11,9 +11,9 @@ public class UpsertInvoiceRequest
     [Range(1, int.MaxValue)]
     public int? SellerBranchId { get; set; }
 
-    [Required]
     [MaxLength(120)]
-    public string Number { get; set; } = string.Empty;
+    public string? Number { get; set; }
+    public bool AssignNumberOnSave { get; set; }
 
     [Required]
     public DateTime Date { get; set; }

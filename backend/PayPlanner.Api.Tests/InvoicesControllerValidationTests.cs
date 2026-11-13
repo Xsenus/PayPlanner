@@ -117,7 +117,28 @@ public class InvoicesControllerValidationTests
     }
 
     [Fact]
-    public async Task Create_PostgreSqlConcurrentRequestsCanUseAnAnnualNumberOnlyOnce()
+    public async Task Create_AssignsNumberFromDocumentYearAtSave()
+    {
+        await using var db = await CreateContextAsync();
+        var clientId = await CreateClientAsync(db, "Тестовый клиент");
+        await CreateActiveInvoiceAsync(db, "33", new DateTime(2026, 12, 31), clientId);
+        var controller = CreateController(db, isAdmin: true, userId: null);
+        var january = new DateTime(2027, 1, 1);
+
+        var first = CreateRequest("", clientId, january);
+        first.AssignNumberOnSave = true;
+        var second = CreateRequest("", clientId, january.AddDays(1));
+        second.AssignNumberOnSave = true;
+        var createdFirst = Assert.IsType<CreatedResult>((await controller.Create(first, default)).Result);
+        var createdSecond = Assert.IsType<CreatedResult>((await controller.Create(second, default)).Result);
+        Assert.Equal("1", Assert.IsType<InvoiceDto>(createdFirst.Value).Number);
+        Assert.Equal("2", Assert.IsType<InvoiceDto>(createdSecond.Value).Number);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Create_PostgreSqlConcurrentRequestsCanUseAnAnnualNumberOnlyOnce(bool assignOnSave)
     {
         await using var template = new PostgreSqlModelTemplate();
         await template.InitializeAsync();
@@ -133,13 +154,26 @@ public class InvoicesControllerValidationTests
         await using var first = new PostgreSqlPaymentContext(options);
         await using var second = new PostgreSqlPaymentContext(options);
         var january = new DateTime(2027, 1, 1);
+        var firstRequest = CreateRequest(assignOnSave ? "" : "1", clientId, january);
+        var secondRequest = CreateRequest(assignOnSave ? "" : "1", clientId, january.AddDays(1));
+        firstRequest.AssignNumberOnSave = assignOnSave;
+        secondRequest.AssignNumberOnSave = assignOnSave;
         var results = await Task.WhenAll(
-            CreateController(first, isAdmin: true, userId: null).Create(CreateRequest("1", clientId, january), default),
-            CreateController(second, isAdmin: true, userId: null).Create(CreateRequest("1", clientId, january.AddDays(1)), default));
+            CreateController(first, isAdmin: true, userId: null).Create(firstRequest, default),
+            CreateController(second, isAdmin: true, userId: null).Create(secondRequest, default));
 
-        Assert.Single(results, result => result.Result is CreatedResult);
-        var rejected = Assert.Single(results.Select(result => result.Result).OfType<BadRequestObjectResult>());
-        Assert.Equal("Номер счета '1' уже занят в 2027 году.", rejected.Value);
+        if (assignOnSave)
+        {
+            var assigned = results.Select(result => Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(result.Result).Value).Number)
+                .OrderBy(number => number).ToArray();
+            Assert.Equal(new[] { "1", "2" }, assigned);
+        }
+        else
+        {
+            Assert.Single(results, result => result.Result is CreatedResult);
+            var rejected = Assert.Single(results.Select(result => result.Result).OfType<BadRequestObjectResult>());
+            Assert.Equal("Номер счета '1' уже занят в 2027 году.", rejected.Value);
+        }
         var numbers = await seed.Invoices.AsNoTracking().Where(invoice => invoice.Number == "1")
             .OrderBy(invoice => invoice.Date).Select(invoice => invoice.Date.Year).ToListAsync();
         Assert.Equal(new[] { 2026, 2027 }, numbers);

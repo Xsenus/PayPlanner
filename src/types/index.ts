@@ -4378,6 +4378,7 @@ export interface InvoiceLineItem {
 
 export interface InvoiceInput extends DocumentSellerCreateSelection {
   number: string;
+  assignNumberOnSave?: boolean;
   date: string;
   dueDate?: string | null;
   amount: number;

@@ -6,7 +6,7 @@ import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog'
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 import { VatRateSelect } from '../Documents/VatRateSelect';
 import { SystemSelect } from '../ui/SystemSelect';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, ChevronDown, Copy, Download, FileText, Link2, List, Loader2, Pencil, Plus, Printer, Send, Trash2, UploadCloud, UserRoundSearch, X } from 'lucide-react';
 import type {
   Act,
@@ -1044,7 +1044,8 @@ export function InvoiceModal({
   const [actsLoading, setActsLoading] = useState(false);
   const [actsError, setActsError] = useState<string | null>(null);
   const [invoiceRules, setInvoiceRules] = useState({ maxClientCasesPerInvoice: 1, maxActsPerInvoice: 1 });
-  const [numberEditedManually, setNumberEditedManually] = useState(false);
+  const [invoiceNumberHint, setInvoiceNumberHint] = useState<{ date: string; number: string } | null>(null);
+  const invoiceNumberHelpId = useId();
   const contractPreviewRequestRef = useRef(0);
   const paymentPreviewRequestRef = useRef(0);
   const visibleRelatedPayments = useMemo(
@@ -2025,7 +2026,7 @@ export function InvoiceModal({
     setInstallmentPlan(cloneInstallmentPlan(restoredDraft?.installmentPlan ?? relatedInstallmentPlan));
     setInstallmentModalOpen(false);
     setInstallmentPlanTouched(Boolean(restoredDraft?.installmentPlan));
-    setNumberEditedManually(Boolean(restoredDraft?.form?.number));
+    setInvoiceNumberHint(null);
     setPageViewMode(presentation === 'page' && mode === 'edit' ? restoredDraft?.pageViewMode ?? true : false);
   }, [open, editorDraftOwner.scope, editorSource, editorSourceKey, editorContentKey, serverPlanKey,
     applyEditorContent, resumeDraft, invoice, relatedInstallmentPlan, presentation, mode]);
@@ -2130,18 +2131,17 @@ export function InvoiceModal({
   }, [localError, toast]);
 
   useEffect(() => {
-    if (!open || mode !== 'create' || numberEditedManually) return;
+    if (!open || mode !== 'create' || !form.date || form.number.trim()) return;
 
     let cancelled = false;
 
     async function loadNextNumber() {
       try {
         const next = await apiService.getNextInvoiceNumber(fromInputToApiDate(form.date) ?? form.date);
-        if (!cancelled) {
-          setForm((prev) => ({ ...prev, number: next.nextNumber || prev.number }));
-        }
+        if (!cancelled && next.nextNumber)
+          setInvoiceNumberHint({ date: form.date, number: next.nextNumber });
       } catch {
-        // noop: оставляем номер как есть
+        // The final number is assigned on save even if the preview is unavailable.
       }
     }
 
@@ -2149,7 +2149,7 @@ export function InvoiceModal({
     return () => {
       cancelled = true;
     };
-  }, [open, mode, form.date, numberEditedManually]);
+  }, [open, mode, editorDraftOwner.scope, form.date, form.number]);
 
   const closeContractPreview = useCallback(() => {
     contractPreviewRequestRef.current += 1;
@@ -2707,9 +2707,6 @@ export function InvoiceModal({
     event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>,
   ) => {
     const value = event.target.value;
-    if (field === 'number') {
-      setNumberEditedManually(true);
-    }
     setForm((prev) => {
       if (
         field === 'date'
@@ -3085,7 +3082,7 @@ export function InvoiceModal({
       }
 
       const number = form.number.trim();
-      if (!number) {
+      if (!number && mode === 'edit') {
         setLocalError(t('invoiceNumber') ?? 'Номер счёта обязателен');
         return;
       }
@@ -3177,6 +3174,7 @@ export function InvoiceModal({
       try {
         const payload = buildInvoicePayload({ dueDateOverride: dueDateResolution.dueDateOverride });
         payload.number = number;
+        if (mode === 'create' && !number) payload.assignNumberOnSave = true;
 
         if (
           mode === 'edit'
@@ -4645,16 +4643,23 @@ export function InvoiceModal({
                             </div>
 
                             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                              <label className="flex flex-col gap-1 text-sm">
-                                <span className="flex min-h-7 items-center font-medium text-slate-700">{t('invoiceNumber') ?? 'Номер счёта'}</span>
-                                <input
-                                  type="text"
-                                  value={form.number}
-                                  onChange={handleChange('number')}
-                                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
-                                  required
-                                />
-                              </label>
+                              <div className="flex flex-col gap-1 text-sm">
+                                <label className="flex flex-col gap-1">
+                                  <span className="flex min-h-7 items-center font-medium text-slate-700">{t('invoiceNumber') ?? 'Номер счёта'}</span>
+                                  <input
+                                    type="text"
+                                    value={form.number}
+                                    onChange={handleChange('number')}
+                                    placeholder={mode === 'create' && invoiceNumberHint?.date === form.date
+                                      ? `Предварительно №${invoiceNumberHint.number}`
+                                      : undefined}
+                                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                                    required={mode === 'edit'}
+                                    aria-describedby={mode === 'create' ? invoiceNumberHelpId : undefined}
+                                  />
+                                </label>
+                                {mode === 'create' && <p id={invoiceNumberHelpId} className="text-xs text-slate-500">Оставьте поле пустым, чтобы присвоить номер при сохранении.</p>}
+                              </div>
                               <label className="flex flex-col gap-1 text-sm">
                                 <span className="flex min-h-7 items-center justify-between gap-2 font-medium text-slate-700">
                                   {t('invoiceAmount') ?? 'Сумма'}
