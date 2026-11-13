@@ -1292,6 +1292,9 @@ public partial class MoneyOperationsController : ControllerBase
 
             if (IsAppliedToInvoice(operation))
             {
+                if (await _db.MoneyOperationInvoiceAllocations.AsNoTracking().AnyAsync(allocation =>
+                    allocation.MoneyOperationId == id && allocation.InvoiceId != operation.LinkedInvoiceId, ct))
+                    return Conflict("Операция распределена по нескольким счетам. Проверьте историю распределения.");
                 return operation.LinkedInvoiceId == request.InvoiceId
                     ? Ok(operation)
                     : BadRequest("Связанную со счётом денежную операцию нельзя перенести на другой счёт без операции сторно.");

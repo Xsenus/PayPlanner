@@ -1763,7 +1763,7 @@ function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId }: {
           <ul className="mt-2 max-h-56 divide-y divide-slate-100 overflow-auto">
             {history.items.map(item => (
               <li key={item.paymentId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
-                <span>Платёж №{item.paymentId} · по плану {formatDate(item.plannedDate)}</span>
+                <span>{item.invoiceNumber && <>Счёт {item.invoiceNumber} · </>}Платёж №{item.paymentId} · по плану {formatDate(item.plannedDate)}</span>
                 <span>Зачтено {formatDate(item.createdAtUtc, timeZoneId)}</span>
                 <span className="font-medium">{formatMoney(item.amount)} {moneyBalanceCurrencyLabel(item.currency)}</span>
               </li>

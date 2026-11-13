@@ -2764,8 +2764,8 @@ describe('MoneyOperations integration', () => {
     getMoneyOperationInvoiceAllocationsMock.mockResolvedValueOnce({
       invoiceId: 33,
       items: [
-        { paymentId: 101, plannedDate: '2026-04-20', amount: 600, currency: 'RUB', createdAtUtc: '2026-04-20T08:00:00Z' },
-        { paymentId: 102, plannedDate: '2026-05-20', amount: 400, currency: 'RUB', createdAtUtc: '2026-04-20T08:00:00Z' },
+        { invoiceId: 33, invoiceNumber: 'А-33', paymentId: 101, plannedDate: '2026-04-20', amount: 600, currency: 'RUB', createdAtUtc: '2026-04-20T08:00:00Z' },
+        { invoiceId: 34, invoiceNumber: 'А-34', paymentId: 102, plannedDate: '2026-05-20', amount: 400, currency: 'RUB', createdAtUtc: '2026-04-20T08:00:00Z' },
       ],
       overpayment: 50,
     });
@@ -2773,8 +2773,8 @@ describe('MoneyOperations integration', () => {
     expect(getMoneyOperationInvoiceAllocationsMock).not.toHaveBeenCalled();
     await user.click(await screen.findByRole('button', { name: 'Изменить' }));
     const history = within(await screen.findByRole('region', { name: 'История распределения' }));
-    expect(await history.findByText(/Платёж №101.*20\.04\.2026/)).toBeTruthy();
-    expect(history.getByText(/Платёж №102.*20\.05\.2026/)).toBeTruthy();
+    expect(await history.findByText(/Счёт А-33.*Платёж №101.*20\.04\.2026/)).toBeTruthy();
+    expect(history.getByText(/Счёт А-34.*Платёж №102.*20\.05\.2026/)).toBeTruthy();
     expect(history.getByText(/600,00 ₽/)).toBeTruthy();
     expect(history.getByText(/400,00 ₽/)).toBeTruthy();
     expect(history.getByText(/переплата 50,00 ₽/)).toBeTruthy();

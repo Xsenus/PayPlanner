@@ -1108,6 +1108,11 @@ public class InvoicesController : ControllerBase
             return BadRequest("Подтвердите актуальный график и сумму закрываемого остатка в карточке договора.");
 
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
+        if (request.CancellationScope == InvoiceCancellationScope.All
+            && await _db.MoneyOperationInvoiceAllocations.AsNoTracking().AnyAsync(allocation =>
+                allocation.InvoiceId == invoiceEntityId.Value && _db.MoneyOperationInvoiceAllocations.Any(other =>
+                    other.MoneyOperationId == allocation.MoneyOperationId && other.InvoiceId != allocation.InvoiceId), ct))
+            return Conflict(new { message = "Оплата распределена между несколькими счетами. Для аннулирования сначала требуется сторно распределения." });
         if (hasExpectedSchedule)
         {
             await _db.Entry(payment).ReloadAsync(ct);
@@ -3251,7 +3256,9 @@ public class InvoicesController : ControllerBase
         var linkedMoneyOperationCount = invoiceEntityIds.Count == 0
             ? 0
             : await _db.MoneyOperations
-                .CountAsync(operation => operation.LinkedInvoiceId.HasValue && invoiceEntityIds.Contains(operation.LinkedInvoiceId.Value), ct);
+                .CountAsync(operation => (operation.LinkedInvoiceId.HasValue && invoiceEntityIds.Contains(operation.LinkedInvoiceId.Value))
+                    || _db.MoneyOperationInvoiceAllocations.Any(allocation => allocation.MoneyOperationId == operation.Id
+                        && invoiceEntityIds.Contains(allocation.InvoiceId)), ct);
         var linkedTaskCount = await _db.TaskJournalItems
             .CountAsync(task => task.BillingInvoiceId.HasValue && paymentIds.Contains(task.BillingInvoiceId.Value), ct);
 

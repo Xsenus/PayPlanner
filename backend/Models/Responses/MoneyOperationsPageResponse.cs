@@ -144,7 +144,7 @@ public sealed record MoneyOperationInvoiceAllocationHistoryDto(
     int InvoiceId, IReadOnlyList<MoneyOperationInvoiceAllocationItemDto> Items, decimal? Overpayment);
 
 public sealed record MoneyOperationInvoiceAllocationItemDto(
-    int PaymentId, DateOnly PlannedDate, decimal Amount, string Currency, DateTime CreatedAtUtc);
+    int PaymentId, DateOnly PlannedDate, decimal Amount, string Currency, DateTime CreatedAtUtc, int InvoiceId, string? InvoiceNumber);
 
 public sealed class MoneyOperationInvoiceCandidateDto
 {

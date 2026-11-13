@@ -28,9 +28,9 @@ public partial class MoneyOperationsController
         var companyId = invoiceAccess.CompanyId;
 
         var allocations = await _db.MoneyOperationInvoiceAllocations.AsNoTracking()
-            .Where(row => row.MoneyOperationId == id && row.InvoiceId == invoiceId && row.CompanyId == companyId)
-            .OrderBy(row => row.CreatedAtUtc).ThenBy(row => row.PaymentId)
-            .Select(row => new { row.PaymentId, row.AmountInKopecks, row.Currency, row.CreatedAtUtc })
+            .Where(row => row.MoneyOperationId == id && row.CompanyId == companyId)
+            .OrderBy(row => row.InvoiceId).ThenBy(row => row.CreatedAtUtc).ThenBy(row => row.PaymentId)
+            .Select(row => new { row.InvoiceId, row.PaymentId, row.AmountInKopecks, row.Currency, row.CreatedAtUtc })
             .ToListAsync(ct);
 
         var overpaymentKey = $"money-operation-overpayment:{id}";
@@ -49,25 +49,31 @@ public partial class MoneyOperationsController
             || !await HasVisibleInvoiceAsync(freshInvoiceAccess, current, invoiceId, ct))
             return NotFound();
 
-        var plannedDates = new Dictionary<int, DateTime>();
+        var payments = new Dictionary<int, Payment>();
         if (allocations.Count > 0)
         {
+            var invoiceIds = allocations.Select(row => row.InvoiceId).Distinct().ToArray();
+            foreach (var allocatedInvoiceId in invoiceIds)
+                if (!await HasVisibleInvoiceAsync(freshInvoiceAccess, current, allocatedInvoiceId, ct)) return NotFound();
             var paymentIds = allocations.Select(row => row.PaymentId).ToArray();
             var visiblePayments = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(freshInvoiceAccess.Section.Visibility)
-                .Where(payment => paymentIds.Contains(payment.Id) && payment.InvoiceId == invoiceId
-                    && payment.SellerCompanyId == companyId).ToListAsync(ct);
-            if (visiblePayments.Count != paymentIds.Length) return NotFound();
-            plannedDates = visiblePayments.ToDictionary(payment => payment.Id, InvoicePaymentStateService.EffectivePlannedDate);
+                .Where(payment => paymentIds.Contains(payment.Id) && payment.SellerCompanyId == companyId)
+                .Include(payment => payment.Invoice).ToListAsync(ct);
+            payments = visiblePayments.ToDictionary(payment => payment.Id);
+            if (allocations.Any(row => !payments.TryGetValue(row.PaymentId, out var payment) || payment.InvoiceId != row.InvoiceId))
+                return NotFound();
         }
 
         return Ok(new MoneyOperationInvoiceAllocationHistoryDto(
             invoiceId,
             allocations.Select(row => new MoneyOperationInvoiceAllocationItemDto(
                 row.PaymentId,
-                DateOnly.FromDateTime(plannedDates[row.PaymentId]),
+                DateOnly.FromDateTime(InvoicePaymentStateService.EffectivePlannedDate(payments[row.PaymentId])),
                 row.AmountInKopecks / 100m,
                 row.Currency,
-                DateTime.SpecifyKind(row.CreatedAtUtc, DateTimeKind.Utc))).ToArray(),
+                DateTime.SpecifyKind(row.CreatedAtUtc, DateTimeKind.Utc),
+                row.InvoiceId,
+                payments[row.PaymentId].Invoice?.Number)).ToArray(),
             overpayment));
     }
 }

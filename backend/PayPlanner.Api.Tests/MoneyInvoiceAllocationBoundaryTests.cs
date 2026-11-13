@@ -203,6 +203,65 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
     }
 
     [Fact]
+    public async Task DistributionRouteReplaysSavedSharesAndChecksEveryInvoice()
+    {
+        await using var db = await SqliteTestContextFactory.CreateAsync();
+        var f = await SeedAsync(db, amount: 100m);
+        var second = await InvoiceReconciliationBoundaryTests.AddGraphAsync(db, f.Payment);
+        var otherPayments = await db.Payments.Where(payment => payment.InvoiceId == second.InvoiceId).ToArrayAsync();
+        foreach (var payment in otherPayments) payment.SellerCompanyId = f.CompanyId;
+        await db.SaveChangesAsync();
+
+        var request = new MoneyOperationsController.InvoiceDistributionRequest(null,
+            [new(second.InvoiceId, 60m, 75m), new(f.Payment.InvoiceId, 40m, 100m)]);
+        Task<IActionResult> Submit(MoneyOperationsController.InvoiceDistributionRequest input)
+            => Controller(db, f.Payment.ActorId).DistributeInvoices(f.OperationId, input, default);
+        var baseline = await SnapshotAsync(db);
+
+        var accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
+        accounts.ViewScope = "own";
+        foreach (var payment in await db.Payments.Where(row => row.InvoiceId == f.Payment.InvoiceId).ToArrayAsync())
+            payment.Responsibles.Add(new PaymentResponsible { UserId = f.Payment.ActorId });
+        await db.SaveChangesAsync();
+        Assert.IsType<ForbidResult>(await Submit(request));
+        Assert.Equal(baseline, await SnapshotAsync(db));
+
+        accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
+        accounts.ViewScope = "all";
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await Submit(request with { ExpectedUpdatedAt = DateTime.UtcNow }));
+        var stale = Assert.IsType<ObjectResult>(await Submit(request with
+        {
+            Shares = [new(second.InvoiceId, 60m, 80m), new(f.Payment.InvoiceId, 40m, 100m)],
+        }));
+        Assert.Equal(StatusCodes.Status412PreconditionFailed, stale.StatusCode);
+        Assert.Equal(baseline, await SnapshotAsync(db));
+
+        var result = Assert.IsType<MoneyOperationsController.InvoiceDistributionResult>(
+            Assert.IsType<OkObjectResult>(await Submit(request)).Value);
+        Assert.Equal(f.OperationId, result.OperationId);
+        Assert.Equal(new[] { 40m, 60m }, result.Shares.Select(share => share.Amount));
+        var committed = await SnapshotAsync(db);
+        Assert.IsType<OkObjectResult>(await Submit(request with { Shares = request.Shares!.Reverse().ToArray() }));
+        Assert.IsType<ConflictObjectResult>(await Submit(request with
+        {
+            Shares = [new(second.InvoiceId, 55m, 75m), new(f.Payment.InvoiceId, 45m, 100m)],
+        }));
+        Assert.Equal(committed, await SnapshotAsync(db));
+
+        var history = Assert.IsType<MoneyOperationInvoiceAllocationHistoryDto>(Assert.IsType<OkObjectResult>(
+            await Controller(db, f.Payment.ActorId).GetInvoiceAllocations(f.OperationId, default)).Value);
+        Assert.Equal(new[] { f.Payment.InvoiceId, second.InvoiceId }, history.Items.Select(item => item.InvoiceId));
+        Assert.Equal(new[] { 40m, 60m }, history.Items.Select(item => item.Amount));
+
+        accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
+        accounts.ViewScope = "own";
+        await db.SaveChangesAsync();
+        Assert.IsType<ForbidResult>(await Submit(request));
+        Assert.IsType<NotFoundResult>(await Controller(db, f.Payment.ActorId).GetInvoiceAllocations(f.OperationId, default));
+    }
+
+    [Fact]
     public async Task AllocationHistoryRequiresInvoiceVisibilityAndSeparatesOverpayment()
     {
         await using var db = await SqliteTestContextFactory.CreateAsync();

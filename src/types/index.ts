@@ -2302,6 +2302,8 @@ export interface MoneyBalanceReconciliationRunResult {
 export interface MoneyOperationInvoiceAllocationHistory {
   invoiceId: number;
   items: {
+    invoiceId?: number;
+    invoiceNumber?: string | null;
     paymentId: number;
     plannedDate: string;
     amount: number;
