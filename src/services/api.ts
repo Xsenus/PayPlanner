@@ -1,6 +1,7 @@
 import { acknowledgePaymentCreate, assertPaymentCreateOwner, fencePaymentCreateAdoption, createPaymentGuarded, inspectPaymentCreate, openCommittedPaymentCreate, paymentCreateTokenMatches,
   type PaymentCreateContext, type PaymentCreateOwner, type PaymentCreatePorts, type PendingPaymentCreate } from './paymentCreateAttempts';
 import { createClientRequestId } from '../utils/clientRequestId';
+import { getInvoiceCreationScope, readPendingInvoiceCreations, setPendingInvoiceCreation } from '../utils/invoiceCreationRecovery';
 import { balanceApplicationInspectionPath, parseBalanceApplicationInspection, parseManagedBalanceApplicationResult, prepareBalanceApplicationCommand, type BalanceApplicationOwnerKind } from './balanceApplicationInspection';
 import { API_BASE_URL } from './apiBaseUrl';
 import { parseCompanyBankBindingReceipt, parseCompanyBankMatchReport } from './companyBankBindings';
@@ -4826,7 +4827,24 @@ export class ApiService {
   }
 
   async createInvoice(payload: InvoiceInput) {
-    return this.request<Invoice>('/invoices', { method: 'POST', body: JSON.stringify(payload) });
+    const options = { method: 'POST', body: JSON.stringify(payload) };
+    const requestId = payload.createRequestId;
+    if (!requestId) return this.request<Invoice>('/invoices', options);
+
+    const scope = getInvoiceCreationScope();
+    const previouslyPending = readPendingInvoiceCreations(scope).includes(requestId);
+    setPendingInvoiceCreation(scope, requestId, true);
+    try {
+      const saved = await this.request<Invoice>('/invoices', options);
+      if (!Number.isSafeInteger(saved?.id) || saved.id <= 0)
+        throw new Error('Сохранение счёта не подтверждено. Проверьте результат в журнале счетов.');
+      setPendingInvoiceCreation(scope, requestId, false);
+      return saved;
+    } catch (error) {
+      if (!previouslyPending && error instanceof ApiHttpFailure && (error.status === 400 || error.status === 422))
+        setPendingInvoiceCreation(scope, requestId, false);
+      throw error;
+    }
   }
 
   async getInvoiceCreationResult(requestId: string) {

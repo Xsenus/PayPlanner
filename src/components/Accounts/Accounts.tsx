@@ -656,7 +656,7 @@ export function Accounts({
     user?.id, user?.role?.id, modalOpen, pageEditingInvoiceId, routeInvoiceId, canCreate, canEdit, permissions.accounts.canView,
   ]));
   const submitting = invoiceSaveOwner.busy;
-  const invoiceCreationScope = getInvoiceCreationScope(user?.id);
+  const invoiceCreationScope = getInvoiceCreationScope();
   const recoveryOwner = useDocumentDeliveryOwner(JSON.stringify([
     invoiceCreationScope, permissions.accounts.canView, modalOpen, pageEditingInvoiceId, routeInvoiceId,
   ]));
@@ -1534,16 +1534,8 @@ export function Accounts({
         toast.success('Изменения по счету сохранены.', 'Счет обновлен');
         void refreshAccounts();
       } else {
-        if (payload.createRequestId) {
-          setPendingInvoiceCreation(invoiceCreationScope, payload.createRequestId, true);
-          setRecoveryRevision(revision => revision + 1);
-        }
         const saved = await apiService.createInvoice(payload);
         if (!operation.isCurrent()) return;
-        if (payload.createRequestId) {
-          setPendingInvoiceCreation(invoiceCreationScope, payload.createRequestId, false);
-          setRecoveryRevision(revision => revision + 1);
-        }
         if (payload.billingTaskIds?.length) {
           window.dispatchEvent(new CustomEvent(TASK_JOURNAL_EVENT, { detail: { bulkBillingIds: payload.billingTaskIds } }));
         }

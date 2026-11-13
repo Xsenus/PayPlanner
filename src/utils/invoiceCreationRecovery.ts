@@ -1,12 +1,13 @@
-import { getAuthSessionEpoch } from '../services/authService';
+import { captureAuthSessionIdentity } from '../services/authService';
 
 const prefix = 'pp.invoice-creation.v1:';
 
-export function getInvoiceCreationScope(userId: number | undefined): string | null {
-  if (!userId) return null;
+export function getInvoiceCreationScope(): string | null {
   try {
-    const epoch = getAuthSessionEpoch();
-    return epoch ? `${prefix}${userId}:${epoch}:` : null;
+    const { epoch, actor, authenticated } = captureAuthSessionIdentity();
+    if (!authenticated || !epoch || !actor) return null;
+    const [, userId] = JSON.parse(actor) as [string, string];
+    return /^[1-9]\d*$/.test(userId) ? `${prefix}${userId}:${epoch}:` : null;
   } catch {
     return null;
   }

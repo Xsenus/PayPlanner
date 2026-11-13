@@ -1579,6 +1579,7 @@ export function InvoiceModal({
   const resumeDraftConsumed = useRef(false);
   const activeResumeDraft = useRef<InvoiceEditorDraftState | null>(null);
   const createRequestId = useRef<string | undefined>(undefined);
+  const copyRequestId = useRef<string | undefined>(undefined);
   const sameDraftOwner = hydratedEditor.current?.scope === editorDraftOwner.scope;
   const metadataConflict = sameDraftOwner && mode === 'edit' && hydratedEditor.current!.source !== editorSourceKey
     && editorContentKey !== hydratedEditor.current!.source && editorContentKey !== editorSourceKey;
@@ -1995,6 +1996,7 @@ export function InvoiceModal({
       hydratedEditor.current = null;
       activeResumeDraft.current = null;
       createRequestId.current = undefined;
+      copyRequestId.current = undefined;
       return;
     }
     const previous = hydratedEditor.current;
@@ -2014,6 +2016,7 @@ export function InvoiceModal({
     resumeDraftConsumed.current = true;
     activeResumeDraft.current = restoredDraft;
     createRequestId.current = mode === 'create' ? restoredDraft?.createRequestId : undefined;
+    copyRequestId.current = undefined;
     applyEditorContent(restoredDraft ? { ...restoredDraft,
       form: { ...restoredDraft.form, workflowStatus: restoredDraft.form.workflowStatus ?? 'Draft' },
     } : editorSource);
@@ -3574,7 +3577,10 @@ export function InvoiceModal({
         });
         payload.number = `${form.number || 'Счёт'} (копия)`;
         if (!operation.isCurrent()) return;
+        copyRequestId.current ??= createClientRequestId();
+        payload.createRequestId = copyRequestId.current;
         await awaitOwnedUiResult(() => apiService.createInvoice(payload), operation.isCurrent);
+        copyRequestId.current = undefined;
         await refreshAfterInvoiceWrite(operation);
         toast.success('Создана копия текущего счета.', 'Копия создана');
         return;

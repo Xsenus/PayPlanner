@@ -701,17 +701,11 @@ describe('Accounts integration', () => {
   });
 
   it('recovers a saved invoice after reload without submitting another create request', async () => {
-    localStorage.setItem('pp_token', 'test-session');
+    localStorage.setItem('pp_token', `header.${btoa(JSON.stringify({ sub: '7' }))}.signature`);
     localStorage.setItem('pp.auth-session-epoch.v1', 'invoice-recovery-session');
     const requestId = 'b5ab1bcf-68bb-432f-b50d-8f59eaad96ee';
-    const draft = { mode: 'create', presentation: 'modal', pageViewMode: false,
-      form: { type: 'Income' }, lineItems: [], selectedActs: [], selectedClientCaseIds: [] } as unknown as InvoiceEditorDraftState;
-    createInvoiceMock.mockRejectedValueOnce(new Error('Соединение прервано'));
-    const editor = render(<Accounts defaultType="Income" initialCreateDraft={{ key: 1, draft }} />);
-    await screen.findByTestId('invoice-modal');
-    const props = invoiceModalPropsSpy.mock.lastCall?.[0] as { onSubmit: (payload: unknown) => Promise<void> };
-    await act(async () => props.onSubmit({ type: 'Income', createRequestId: requestId }));
-    editor.unmount();
+    const pendingKey = `pp.invoice-creation.v1:7:invoice-recovery-session:${requestId}`;
+    sessionStorage.setItem(pendingKey, '1');
 
     localStorage.setItem('pp.auth-session-epoch.v1', 'another-session');
     const otherSession = render(<Accounts defaultType="Income" />);
@@ -728,8 +722,8 @@ describe('Accounts integration', () => {
     fireEvent.click(check);
     await waitFor(() => expect(routeChange).toHaveBeenCalledWith(882));
     expect(getInvoiceCreationResultMock.mock.calls).toEqual([[requestId], [requestId]]);
-    expect(createInvoiceMock).toHaveBeenCalledOnce();
-    expect(sessionStorage.getItem(`pp.invoice-creation.v1:7:invoice-recovery-session:${requestId}`)).toBeNull();
+    expect(createInvoiceMock).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
   });
 
   it.each([true, false])('refreshes the task queue only after invoice creation succeeds: %s', async (success) => {

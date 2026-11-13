@@ -643,6 +643,33 @@ describe('apiService accounts registry', () => {
 });
 
 describe('apiService invoices', () => {
+  it('tracks an interrupted creation from the shared API and clears it on acknowledged replay', async () => {
+    const requestId = '7d7841ac-ef92-4f4a-bbf9-463d5a57f2ef';
+    const payload = { createRequestId: requestId, number: '', assignNumberOnSave: true,
+      date: '2027-01-02', amount: 100, type: 'Income', status: 'Pending' } as const;
+    localStorage.setItem('pp_token', `header.${btoa(JSON.stringify({ sub: '7' }))}.signature`);
+    localStorage.setItem('pp.auth-session-epoch.v1', 'invoice-api-test');
+    const key = `pp.invoice-creation.v1:7:invoice-api-test:${requestId}`;
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Connection interrupted'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 44, number: '1' }), {
+        headers: { 'content-type': 'application/json' },
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(apiService.createInvoice(payload)).rejects.toThrow();
+      expect(sessionStorage.getItem(key)).toBe('1');
+      await expect(apiService.createInvoice(payload)).resolves.toMatchObject({ id: 44, number: '1' });
+      expect(fetchMock.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).createRequestId))
+        .toEqual([requestId, requestId]);
+      expect(sessionStorage.getItem(key)).toBeNull();
+    } finally {
+      sessionStorage.removeItem(key);
+      localStorage.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('passes abort signals to the invoice list and summary requests', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url) => new Response(JSON.stringify(
       String(url).includes('/summary')
