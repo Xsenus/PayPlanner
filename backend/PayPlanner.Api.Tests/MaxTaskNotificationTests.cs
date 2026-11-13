@@ -1,6 +1,9 @@
+using System.Globalization;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Notifications;
 using Xunit;
 
@@ -35,7 +38,14 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     private static MaxQueueRequest TaskRequest(Fixture fixture, TaskJournalItem task, string type = UserNotificationTypes.TaskAssigned) =>
-        fixture.Request() with { NotificationType = type, ActionUrl = $"https://crm.example.test/tasks/{task.Id}", ActionText = "Открыть задачу" };
+        fixture.Request() with
+        {
+            NotificationType = type,
+            ActionUrl = $"https://crm.example.test/tasks/{task.Id}",
+            ActionText = "Открыть задачу",
+            EventKey = type == UserNotificationTypes.TaskReminder
+                ? FormattableString.Invariant($"task:{task.Id}:reminder:atDue:{task.DueAt:yyyyMMddHHmmss}") : fixture.Request().EventKey,
+        };
 
     [Theory]
     [InlineData(" done ", "assignee", true, false)]
@@ -48,6 +58,9 @@ public sealed partial class MaxOutboxServiceTests
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
+        task.DueAt = fixture.Now.AddMinutes(-1);
+        task.ChannelsJson = """["inApp"]""";
+        task.RemindersJson = """["atDue"]""";
         (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
         await fixture.Db.SaveChangesAsync();
         var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder), CancellationToken.None);
@@ -61,6 +74,83 @@ public sealed partial class MaxOutboxServiceTests
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
         Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
+    }
+
+    [Theory]
+    [InlineData("before15m")]
+    [InlineData("dailyOverdue")]
+    public async Task TaskReminder_DeliversWhenTheOriginalScheduleIsStillCurrent(string reminder)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        task.DueAt = reminder == "dailyOverdue" ? fixture.Now.AddDays(-2) : fixture.Now.AddMinutes(5);
+        task.ChannelsJson = """["inApp"]""";
+        task.RemindersJson = JsonSerializer.Serialize(new[] { reminder });
+        if (reminder == "dailyOverdue")
+        {
+            fixture.MoveTimeTo(new DateTimeOffset(2026, 7, 31, 18, 30, 0, TimeSpan.Zero));
+            fixture.Db.UserSettings.Add(new UserSetting
+            {
+                UserId = fixture.UserId,
+                Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+                Value = "Asia/Novosibirsk",
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+
+        var keyDate = reminder == "dailyOverdue"
+            ? CalendarTimeZoneHelper.ToUserLocal(fixture.Now,
+                CalendarTimeZoneHelper.ResolveTimeZone("Asia/Novosibirsk")).ToString("yyyyMMdd", CultureInfo.InvariantCulture)
+            : task.DueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with
+        {
+            EventKey = FormattableString.Invariant($"task:{task.Id}:reminder:{reminder}:{keyDate}"),
+        }, CancellationToken.None);
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+        Assert.Single(api.Messages);
+        Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
+    }
+
+    [Theory]
+    [InlineData("due-date-changed")]
+    [InlineData("reminder-removed")]
+    [InlineData("channel-disabled")]
+    [InlineData("expired-before-due")]
+    [InlineData("old-overdue-day")]
+    [InlineData("different-task")]
+    [InlineData("missing-event")]
+    public async Task TaskReminder_CancelsAQueuedReminderWhenItsScheduleIsNoLongerCurrent(string change)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        task.DueAt = change == "old-overdue-day" ? fixture.Now.AddDays(-2) : fixture.Now.AddMinutes(5);
+        task.ChannelsJson = """["inApp"]""";
+        task.RemindersJson = """["before15m","dailyOverdue"]""";
+        await fixture.Db.SaveChangesAsync();
+
+        var taskId = change == "different-task" ? task.Id + 1 : task.Id;
+        var eventKey = change switch
+        {
+            "old-overdue-day" => FormattableString.Invariant($"task:{taskId}:reminder:dailyOverdue:{fixture.Now.AddDays(-1):yyyyMMdd}"),
+            "missing-event" => "legacy-reminder-without-schedule",
+            _ => FormattableString.Invariant($"task:{taskId}:reminder:before15m:{task.DueAt:yyyyMMddHHmmss}"),
+        };
+        var message = await fixture.Outbox.QueueAsync(
+            TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with { EventKey = eventKey }, CancellationToken.None);
+
+        if (change == "due-date-changed") task.DueAt = task.DueAt.AddMinutes(1);
+        if (change == "reminder-removed") task.RemindersJson = "[]";
+        if (change == "channel-disabled") task.ChannelsJson = """["email"]""";
+        if (change == "expired-before-due") fixture.MoveTimeTo(fixture.Now.AddMinutes(6));
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+        Assert.Empty(api.Messages);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
+        Assert.Equal("task-reminder-no-longer-current", message.LastErrorCode);
     }
 
     [Fact]

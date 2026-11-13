@@ -604,15 +604,16 @@ public sealed class MaxOutboxProcessor(
                             string? title = null;
                             if (access?.Permission?.CanView == true)
                             {
-                                var tasks = db.TaskJournalItems.AsNoTracking().Where(task => task.Id == taskId)
-                                    .ApplyTaskVisibility(access.Visibility, db);
-                                if (notificationType == UserNotificationTypes.TaskReminder)
-                                    tasks = tasks.ForCurrentAssignee(message.RecipientUserId.Value);
-                                title = await tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
+                                var tasks = db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(access.Visibility, db);
+                                title = notificationType == UserNotificationTypes.TaskReminder
+                                    ? await TaskReminderDeliveryGuard.ReadCurrentMaxTitleAsync(db, tasks, taskId,
+                                        message.RecipientUserId.Value, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct)
+                                    : await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct);
                             }
                             if (title is null)
                             {
-                                await CancelAsync(message, "task-access-revoked", ct);
+                                await CancelAsync(message, notificationType == UserNotificationTypes.TaskReminder
+                                    ? "task-reminder-no-longer-current" : "task-access-revoked", ct);
                                 continue;
                             }
                             text = MaxTaskNotificationPresentation.Render(title, notificationType, actionUrl!);

@@ -183,7 +183,7 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
 
                 foreach (var reminder in DeserializeList(task.RemindersJson))
                 {
-                    if (!IsReminderDue(task, reminder, nowUtc, assigneeTimeZone))
+                    if (!IsReminderDue(task.DueAt, reminder, nowUtc, assigneeTimeZone))
                     {
                         continue;
                     }
@@ -286,13 +286,13 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
         return taskJournalChanged;
     }
 
-    private static bool IsReminderDue(
-        TaskJournalItem task,
+    internal static bool IsReminderDue(
+        DateTime taskDueAt,
         string reminderKey,
         DateTime nowUtc,
         TimeZoneInfo assigneeTimeZone)
     {
-        var dueAt = DateTime.SpecifyKind(task.DueAt, DateTimeKind.Utc);
+        var dueAt = DateTime.SpecifyKind(taskDueAt, DateTimeKind.Utc);
         return reminderKey switch
         {
             "before7d" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromDays(7)),

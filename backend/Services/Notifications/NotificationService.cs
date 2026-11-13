@@ -681,7 +681,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
             var recipientTimeZone = recipientTimeZones[recipientUserId];
             var eventKey = reminderKey == "dailyOverdue"
-                ? $"task:{task.Id}:reminder:{reminderKey}:{CalendarTimeZoneHelper.ToUserLocal(nowUtc, recipientTimeZone):yyyyMMdd}"
+                ? FormattableString.Invariant($"task:{task.Id}:reminder:{reminderKey}:{CalendarTimeZoneHelper.ToUserLocal(nowUtc, recipientTimeZone):yyyyMMdd}")
                 : $"task:{task.Id}:reminder:{reminderKey}:{dueAtKey}";
             var reminderSubject = BuildTaskReminderSubject(task, reminderKey, nowUtc);
             var reminderBody = BuildTaskReminderBody(task, reminderKey, nowUtc, recipientTimeZone);
