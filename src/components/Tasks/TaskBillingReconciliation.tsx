@@ -152,6 +152,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [invoiceId, setInvoiceId] = useState<number | null>(null);
   const [linkedTasksExpanded, setLinkedTasksExpanded] = useState(false);
   const [reload, setReload] = useState(0);
+  const [taskListRetry, setTaskListRetry] = useState(0);
   const [invoiceListRetry, setInvoiceListRetry] = useState(0);
   const [invoiceDetailRetry, setInvoiceDetailRetry] = useState(0);
   const [search, setSearch] = useState('');
@@ -247,6 +248,11 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
       search: taskSearch || undefined }, { signal: controller.signal })
       .then(page => {
         if (controller.signal.aborted) return;
+        const lastPage = Math.max(1, Math.ceil(page.total / taskPageSize));
+        if (taskPage > lastPage) {
+          setTaskPage(lastPage);
+          return;
+        }
         const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
           && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled'
           && (!contractFilter || task.billingContractId === contractFilter.id));
@@ -259,7 +265,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskPage, taskSearch, reload]);
+  }, [clientId, legalEntityId, contractFilter, taskPage, taskSearch, reload, taskListRetry]);
 
   useEffect(() => {
     if (!selectionToRefresh) return;
@@ -379,6 +385,12 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setWriteError(''); setResult(''); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
+  const retryTaskList = () => {
+    if (taskActionsDisabled || saving.current || bulk.busy) return;
+    setSelectionToRefresh(selection.size ? [...selection.keys()] : null);
+    setRefreshNotice('');
+    setTaskListRetry(value => value + 1);
+  };
   const linkSelected = async () => {
     if (saving.current || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
     saving.current = true;
@@ -449,7 +461,11 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                 <button type="button" className="underline" disabled={busy} onClick={() => filterByContract(null)}>Все договоры</button>
               </div>
             )}
-            {taskError ? <p role="alert" className="text-sm text-rose-700">{taskError}</p> : null}
+            {taskError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
+              <p>{taskError}</p>
+              <button type="button" disabled={taskActionsDisabled} className="font-medium underline"
+                onClick={retryTaskList}>Повторить загрузку задач</button>
+            </div> : null}
             {!tasks && !taskError ? <p role="status" className="text-sm">Загружаем задачи…</p> : null}
             {tasks?.items.length === 0 ? <p className="text-sm">{taskSearch && tasks.total === 0
               ? 'По этому запросу задач без счёта не найдено.' : 'На этой странице задач без счёта нет.'}</p> : null}

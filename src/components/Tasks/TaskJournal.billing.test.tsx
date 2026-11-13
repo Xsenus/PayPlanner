@@ -554,6 +554,43 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
+  it('retries a failed task page, removes work already invoiced, and keeps the open invoice', async () => {
+    const first = createTask({ id: 700, title: 'Работа уже учтена', billingStatus: 'unbilled' });
+    const second = createTask({ ...first, id: 701, title: 'Работа ещё без счёта' });
+    const tasks = [first, second, ...Array.from({ length: 99 }, (_, i) => ({ ...first, id: 702 + i, title: `Работа ${i + 1}` }))];
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Completed',
+      clientId: first.clientId, clientCaseId: first.clientCaseId, description: 'Состав для сверки' };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
+    fireEvent.click(await screen.findByRole('button', { name: '101 задача без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа уже учтена' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: /Работа ещё без счёта/ }));
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    await dialog.findByText('Состав для сверки');
+    const invoiceReads = apiMock.getInvoices.mock.calls.length;
+    apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('Задачи временно недоступны'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Следующие задачи' }));
+    const retry = await dialog.findByRole('button', { name: 'Повторить загрузку задач' });
+    const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
+    expect(link).toHaveProperty('disabled', true);
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    tasks[0] = { ...first, billingStatus: 'invoiced', billingInvoiceId: invoice.id };
+    fireEvent.click(retry);
+    expect(await dialog.findByText(/Сняты отметки с задач, которых больше нет в сверке: 1/)).toBeTruthy();
+    expect(await dialog.findByRole('checkbox', { name: /Работа ещё без счёта/ })).toHaveProperty('checked', true);
+    expect(dialog.queryByRole('button', { name: 'Следующие задачи' })).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(dialog.getByText('Состав для сверки')).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
+    expect(apiMock.getInvoice).toHaveBeenCalledTimes(1);
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    expect(link).toHaveProperty('disabled', false);
+  });
+
   it('refreshes both sides after a rejected link and retries only with current tasks and invoice', async () => {
     const first = createTask({ id: 341, title: 'Работа для сверки', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа уже учтена' });
