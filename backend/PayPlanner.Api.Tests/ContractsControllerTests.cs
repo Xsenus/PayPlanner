@@ -25,6 +25,38 @@ namespace PayPlanner.Api.Tests;
 public class ContractsControllerTests
 {
     [Fact]
+    public async Task Comments_RequireContractVisibilityAndEditPermissionForPosting()
+    {
+        await using var db = await CreateContextAsync();
+        var (contractId, hiddenViewer) = await CreateHiddenContractDocumentFixtureAsync(db, "comments");
+        var editor = await CreateContractUserAsync(db, "comments-editor", canCreate: false, canEdit: true, canDelete: false);
+        var reader = await CreateContractUserAsync(db, "comments-reader", canCreate: false, canEdit: false, canDelete: false);
+        var editorController = CreateControllerForUser(db, editor.Id);
+        var readerController = CreateControllerForUser(db, reader.Id);
+        var hiddenController = CreateControllerForUser(db, hiddenViewer.Id);
+        var request = new CreateContractCommentRequest { Text = "  Согласовано с бухгалтерией.  " };
+
+        Assert.IsType<NotFoundResult>((await hiddenController.GetComments(contractId)).Result);
+        Assert.IsType<NotFoundResult>((await hiddenController.CreateComment(contractId, request, CancellationToken.None)).Result);
+        Assert.IsType<ForbidResult>((await readerController.CreateComment(contractId, request, CancellationToken.None)).Result);
+        var invalid = Assert.IsType<ObjectResult>((await editorController.CreateComment(contractId,
+            new CreateContractCommentRequest { Text = " " }, CancellationToken.None)).Result);
+        Assert.Equal(StatusCodes.Status400BadRequest, invalid.StatusCode);
+
+        var saved = Assert.IsType<ObjectResult>((await editorController.CreateComment(contractId, request, CancellationToken.None)).Result);
+        Assert.Equal(StatusCodes.Status201Created, saved.StatusCode);
+        var comment = Assert.IsType<ContractCommentDto>(saved.Value);
+        Assert.Equal(editor.FullName, comment.AuthorName);
+        Assert.Equal("Согласовано с бухгалтерией.", comment.Text);
+        var list = Assert.IsType<OkObjectResult>((await readerController.GetComments(contractId)).Result);
+        var page = Assert.IsType<PagedResponse<ContractCommentDto>>(list.Value);
+        Assert.Equal(1, page.Total);
+        var persisted = Assert.Single(page.Items);
+        Assert.Equal(comment.Id, persisted.Id);
+        Assert.Equal(DateTimeKind.Utc, persisted.CreatedAt.Kind);
+    }
+
+    [Fact]
     public async Task Get_ForbidsAuthenticatedUserWithoutContractsView()
     {
         await using var db = await CreateContextAsync();

@@ -2039,6 +2039,14 @@ export interface SpreadsheetImportBatchDetailDto extends SpreadsheetImportBatchS
   operationsPageSize?: number;
 }
 
+export interface ContractCommentDto {
+  id: number;
+  contractId: number;
+  authorName: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface ObjectAuditEventDto {
   id: number;
   objectType: string;
@@ -3791,6 +3799,17 @@ export class ApiService {
       pageSize: params?.pageSize ?? 20,
     });
     return this.request<PagedResult<Contract>>(`/contracts${q}`, { signal: options?.signal });
+  }
+
+  async getContractComments(id: number, page: number, options?: Pick<RequestInit, 'signal'>) {
+    return this.request<PagedResult<ContractCommentDto>>(`/contracts/${id}/comments${buildQuery({ page })}`, options);
+  }
+
+  async createContractComment(id: number, text: string) {
+    return this.request<ContractCommentDto>(`/contracts/${id}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
   }
 
   async getContract(id: number) {

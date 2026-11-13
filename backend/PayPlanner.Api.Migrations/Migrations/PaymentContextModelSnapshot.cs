@@ -4611,6 +4611,40 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractActs", (string)null);
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractComment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AuthorName")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("AuthorUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ContractId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AuthorUserId");
+
+                    b.HasIndex("ContractId", "CreatedAt", "Id");
+
+                    b.ToTable("ContractComments", (string)null);
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractInvoice", b =>
                 {
                     b.Property<int>("ContractId")
@@ -14667,6 +14701,20 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Act");
 
                     b.Navigation("Contract");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractComment", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("AuthorUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("PayPlanner.Api.Models.Contract", null)
+                        .WithMany()
+                        .HasForeignKey("ContractId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractInvoice", b =>

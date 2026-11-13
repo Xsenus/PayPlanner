@@ -122,6 +122,8 @@ vi.mock('../../services/api', () => ({
     getPaymentsV2: vi.fn(),
     getTaskJournalItems: vi.fn(),
     getObjectAuditHistory: vi.fn(),
+    getContractComments: vi.fn(),
+    createContractComment: vi.fn(),
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
     cancelInvoice: vi.fn(),
@@ -198,6 +200,8 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getPaymentsV2).mockReset();
     vi.mocked(apiService.getTaskJournalItems).mockReset();
     vi.mocked(apiService.getObjectAuditHistory).mockReset().mockResolvedValue([]);
+    vi.mocked(apiService.getContractComments).mockReset().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
+    vi.mocked(apiService.createContractComment).mockReset();
     vi.mocked(apiService.getClientsV2).mockReset();
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
     vi.mocked(apiService.terminateContract).mockReset();
@@ -522,6 +526,33 @@ describe('ContractDetailPage integration', () => {
     expect(screen.queryByRole('button', { name: 'История' })).toBeNull();
     expect(screen.queryByText('Первоначальная редакция договора')).toBeNull();
     expect(apiService.getObjectAuditHistory).toHaveBeenCalledOnce();
+  });
+
+  it('loads comments on demand, keeps failed text and displays the saved comment', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const saved = { id: 1, contractId: 77, authorName: 'Бухгалтер', text: 'Сверили оплату', createdAt: '2026-11-13T08:00:00Z' };
+    vi.mocked(apiService.createContractComment).mockRejectedValueOnce(new Error('Не удалось сохранить запись'))
+      .mockResolvedValueOnce(saved);
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const tab = await screen.findByRole('button', { name: 'Комментарии' });
+    expect(apiService.getContractComments).not.toHaveBeenCalled();
+    fireEvent.click(tab);
+    expect(await screen.findByText('Комментариев пока нет.')).toBeTruthy();
+    const input = screen.getByLabelText('Новый комментарий');
+    fireEvent.change(input, { target: { value: saved.text } });
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить комментарий' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось сохранить запись');
+    expect(input).toHaveProperty('value', saved.text);
+
+    vi.mocked(apiService.getContractComments).mockResolvedValue({ items: [saved], total: 1, page: 1, pageSize: 25 });
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить комментарий' }));
+    expect(await screen.findByText(saved.text)).toBeTruthy();
+    expect(apiService.createContractComment).toHaveBeenLastCalledWith(77, saved.text);
+    expect(input).toHaveProperty('value', '');
+    rolePermissionsResult.contracts.canEdit = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    expect(await screen.findByText(saved.text)).toBeTruthy();
+    expect(screen.queryByLabelText('Новый комментарий')).toBeNull();
   });
 
   it('opens on the overview with amounts and settlement terms, then switches to the working lists', async () => {

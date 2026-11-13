@@ -456,6 +456,15 @@ public class PaymentContext : DbContext
         });
 
         // ------------------ Contract ------------------
+        modelBuilder.Entity<ContractComment>(entity =>
+        {
+            entity.Property(item => item.AuthorName).HasMaxLength(256).IsRequired();
+            entity.Property(item => item.Text).HasMaxLength(ContractComment.MaximumTextLength).IsRequired();
+            entity.HasOne<Contract>().WithMany().HasForeignKey(item => item.ContractId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<User>().WithMany().HasForeignKey(item => item.AuthorUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(item => new { item.ContractId, item.CreatedAt, item.Id });
+        });
+
         modelBuilder.Entity<Contract>(entity =>
         {
             entity.HasKey(e => e.Id);
@@ -4411,6 +4420,8 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<ContractInvoice>()
             .HasQueryFilter(item => Contracts.Any(parent => parent.Id == item.ContractId)
                 && Payments.Any(parent => parent.Id == item.InvoiceId));
+        modelBuilder.Entity<ContractComment>()
+            .HasQueryFilter(item => Contracts.Any(parent => parent.Id == item.ContractId));
         modelBuilder.Entity<ContractPayment>()
             .HasQueryFilter(item => Contracts.Any(parent => parent.Id == item.ContractId)
                 && Payments.Any(parent => parent.Id == item.PaymentId));
@@ -5414,6 +5425,7 @@ public class PaymentContext : DbContext
     /// Договоры с клиентами.
     /// </summary>
     public DbSet<Contract> Contracts { get; set; }
+    public DbSet<ContractComment> ContractComments { get; set; }
 
     /// <summary>
     /// Связи клиентов и договоров.

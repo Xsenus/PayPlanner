@@ -31,6 +31,7 @@ import { ElectronicSignatureModal } from '../Documents/ElectronicSignatureModal'
 import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog';
 import { ContractTerminationDialog, type ContractTerminationInput } from './ContractTerminationDialog';
 import { ContractTasksPanel } from './ContractTasksPanel';
+import { ContractCommentsPanel } from './ContractCommentsPanel';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 interface Props {
@@ -43,7 +44,7 @@ interface Props {
   onOpenTask?: (taskId: number) => void;
 }
 
-type Tab = 'overview' | 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'history';
+type Tab = 'overview' | 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'comments' | 'history';
 
 type ClientTableColumnKey = 'name' | 'company' | 'comment';
 type InvoiceTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'status';
@@ -118,6 +119,7 @@ const tabLabels: Record<Tab, string> = {
   money: 'Деньги',
   documents: 'Документы',
   tasks: 'Задачи',
+  comments: 'Комментарии',
   history: 'История',
 };
 
@@ -2430,6 +2432,10 @@ export function ContractDetailPage({
           contractId={contract.id}
           onOpenTask={onOpenTask}
         />
+      )}
+
+      {activeTab === 'comments' && (
+        <ContractCommentsPanel key={editOwner.scope} contractId={contract.id} canPost={canEditContract} />
       )}
 
       {activeTab === 'history' && canViewAudit && (

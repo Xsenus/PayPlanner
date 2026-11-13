@@ -374,6 +374,73 @@ public class ContractsController : ControllerBase
         return dto is null ? NotFound() : Ok(dto);
     }
 
+    [HttpGet("{id:int}/comments")]
+    public async Task<ActionResult<PagedResponse<ContractCommentDto>>> GetComments(
+        int id, [FromQuery] int page = 1, CancellationToken ct = default)
+    {
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+
+        var visibleContract = BuildContractsListCountQuery(visibility).Where(contract => contract.Id == id);
+        if (!await visibleContract.AnyAsync(ct)) return NotFound();
+
+        const int pageSize = 25;
+        var query = _db.ContractComments.AsNoTracking()
+            .Where(comment => comment.ContractId == id && visibleContract.Any());
+        var total = await query.CountAsync(ct);
+        page = Math.Clamp(page, 1, Math.Max(1, (total - 1) / pageSize + 1));
+        var comments = await query.OrderByDescending(comment => comment.CreatedAt).ThenByDescending(comment => comment.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(comment => new ContractCommentDto(comment.Id, comment.ContractId, comment.AuthorName, comment.Text, comment.CreatedAt))
+            .ToListAsync(ct);
+        return Ok(new PagedResponse<ContractCommentDto>
+        {
+            Items = comments.Select(comment => comment with { CreatedAt = DateTime.SpecifyKind(comment.CreatedAt, DateTimeKind.Utc) }).ToArray(),
+            Total = total,
+            Page = page,
+            PageSize = pageSize,
+        });
+    }
+
+    [HttpPost("{id:int}/comments")]
+    public async Task<ActionResult<ContractCommentDto>> CreateComment(
+        int id, [FromBody] CreateContractCommentRequest request, CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        if (!userId.HasValue) return Unauthorized();
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+        {
+            return forbidden;
+        }
+
+        if (!await BuildContractsListCountQuery(visibility).AnyAsync(contract => contract.Id == id, ct)) return NotFound();
+        var text = Normalize(request.Text);
+        if (text is null) return ValidationError(nameof(request.Text), "Введите текст комментария.");
+        if (text.Length > ContractComment.MaximumTextLength)
+        {
+            return ValidationError(nameof(request.Text), $"Комментарий не должен превышать {ContractComment.MaximumTextLength} символов.");
+        }
+
+        var authorName = await _db.Users.AsNoTracking()
+            .Where(user => user.Id == userId.Value && user.IsActive && user.IsApproved)
+            .Select(user => user.FullName).SingleOrDefaultAsync(ct);
+        if (authorName is null) return Forbid();
+        var comment = new ContractComment
+        {
+            ContractId = id,
+            AuthorUserId = userId.Value,
+            AuthorName = authorName,
+            Text = text,
+            CreatedAt = DateTime.UtcNow,
+        };
+        _db.ContractComments.Add(comment);
+        await _db.SaveChangesAsync(ct);
+        return StatusCode(StatusCodes.Status201Created,
+            new ContractCommentDto(comment.Id, comment.ContractId, comment.AuthorName, comment.Text, comment.CreatedAt));
+    }
+
     [HttpGet("{id:int}/image-print-defaults")]
     public async Task<ActionResult<DocumentImagePrintOptions>> GetImagePrintDefaults(int id, CancellationToken ct)
     {
