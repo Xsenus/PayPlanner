@@ -142,6 +142,44 @@ describe('SalesRequestsPage', () => {
     expect(apiService.getSalesRequestStageCounts).toHaveBeenCalledTimes(1);
   });
 
+  it('moves a request between working columns with its current version and reloads after a conflict', async () => {
+    const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация' };
+    const disabled = { ...consultation, id: 10, key: 'archived', title: 'Отключённый этап', isActive: false };
+    let current = request({ version: 2 });
+    vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValue([...statuses, consultation, disabled]);
+    vi.mocked(apiService.getSalesRequestStageCounts).mockImplementation(async () => ({
+      total: 1, stageCounts: [{ statusId: current.statusId, total: 1 }],
+    }));
+    vi.mocked(apiService.getSalesRequests).mockImplementation(async query => ({
+      total: 1, page: 1, pageSize: query.pageSize ?? 10, items: [current],
+    }));
+    vi.mocked(apiService.transitionSalesRequest).mockImplementationOnce(async () => {
+      current = { ...current, version: 3 };
+      throw new Error('Заявку уже изменили. Обновите карточку.');
+    }).mockImplementationOnce(async () => {
+      current = { ...current, statusId: 9, version: 4 };
+      return current;
+    });
+    const props = { allowCreate: false, allowEdit: true, allowAnalytics: false };
+    const page = render(<SalesRequestsPage {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const picker = await screen.findByRole('combobox', { name: 'Новый этап заявки №7' });
+    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['Выберите этап', 'Консультация']);
+    await userEvent.selectOptions(picker, '9');
+    await userEvent.click(screen.getByRole('button', { name: 'Перевести заявку №7' }));
+    await waitFor(() => expect(apiService.getSalesRequestStageCounts).toHaveBeenCalledTimes(2));
+    const refreshedPicker = await screen.findByRole('combobox', { name: 'Новый этап заявки №7' });
+    await userEvent.selectOptions(refreshedPicker, '9');
+    await userEvent.click(screen.getByRole('button', { name: 'Перевести заявку №7' }));
+    const target = within(await screen.findByRole('region', { name: 'Консультация' }));
+    expect(await target.findByRole('button', { name: /№7 · Иванов Иван/ })).toBeTruthy();
+    expect(apiService.transitionSalesRequest).toHaveBeenNthCalledWith(1, 7, { toStatusId: 9, version: 2, forceCloseTasks: undefined });
+    expect(apiService.transitionSalesRequest).toHaveBeenNthCalledWith(2, 7, { toStatusId: 9, version: 3, forceCloseTasks: undefined });
+    expect(apiService.getSalesRequest).not.toHaveBeenCalled();
+    page.rerender(<SalesRequestsPage {...props} allowEdit={false} />);
+    expect(screen.queryByRole('combobox', { name: 'Новый этап заявки №7' })).toBeNull();
+  });
+
   it('opens the next page and resets pagination when filtering', async () => {
     vi.mocked(apiService.getSalesRequests).mockResolvedValue({ total: 51, page: 1, pageSize: 50, items: [request()] });
     render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} />);

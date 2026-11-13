@@ -53,7 +53,7 @@ const listPageSize = 50;
 const stagePageSize = 10;
 type StageQuery = Parameters<typeof apiService.getSalesRequestStageCounts>[0];
 
-function SalesRequestStage({ title, statusId, total, query, savedPage, onPageChange, onOpen, userName }: {
+function SalesRequestStage({ title, statusId, total, query, savedPage, onPageChange, onOpen, userName, moveTargets, moveDisabled, onMove }: {
   title: string;
   statusId: number;
   total: number;
@@ -62,6 +62,9 @@ function SalesRequestStage({ title, statusId, total, query, savedPage, onPageCha
   onPageChange: (statusId: number, page: number) => void;
   onOpen: (id: number) => void;
   userName: (id: number) => string;
+  moveTargets: SalesRequestStatusItem[];
+  moveDisabled: boolean;
+  onMove: (item: SalesRequestItem, target: SalesRequestStatusItem) => void;
 }) {
   const page = Math.min(savedPage, Math.max(1, Math.ceil(total / stagePageSize)));
   const [retry, setRetry] = useState(0);
@@ -99,9 +102,9 @@ function SalesRequestStage({ title, statusId, total, query, savedPage, onPageCha
           <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Повторить загрузку этапа</button>
         </div> : <ul className="space-y-2">
           {current.items.map(item => (
-            <li key={item.id}>
+            <li key={item.id} className="rounded border border-slate-200 bg-white">
               <button type="button" onClick={() => onOpen(item.id)}
-                className="block w-full space-y-1 rounded border border-slate-200 bg-white p-2 text-left text-sm hover:border-blue-400">
+                className="block w-full space-y-1 rounded p-2 text-left text-sm hover:bg-slate-50">
                 <span className="block break-words font-medium">№{item.id} · {item.clientName}</span>
                 {item.summary && <span className="line-clamp-2 break-words text-slate-700">{item.summary}</span>}
                 <span className="block break-words text-xs text-slate-600">
@@ -110,6 +113,23 @@ function SalesRequestStage({ title, statusId, total, query, savedPage, onPageCha
                 {item.slaDueAt && new Date(item.slaDueAt).getTime() < Date.now()
                   ? <span className="block text-xs text-rose-700">Этап просрочен</span> : null}
               </button>
+              {item.finalKind === 'None' && moveTargets.length > 0 && (
+                <form className="flex gap-1 px-2 pb-2 text-xs" onSubmit={event => {
+                  event.preventDefault();
+                  if (moveDisabled) return;
+                  const targetId = Number(new FormData(event.currentTarget).get('target'));
+                  const target = moveTargets.find(stage => stage.id === targetId);
+                  if (target) onMove(item, target);
+                }}>
+                  <select name="target" aria-label={`Новый этап заявки №${item.id}`} required disabled={moveDisabled}
+                    className="min-w-0 flex-1 rounded border border-slate-300 px-1 py-1">
+                    <option value="">Выберите этап</option>
+                    {moveTargets.map(stage => <option key={stage.id} value={stage.id}>{stage.title}</option>)}
+                  </select>
+                  <button type="submit" disabled={moveDisabled} aria-label={`Перевести заявку №${item.id}`}
+                    className="rounded border px-1 py-1 disabled:opacity-50">Перевести</button>
+                </form>
+              )}
             </li>
           ))}
         </ul>}
@@ -174,6 +194,8 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const caseNavigationPending = useRef(false);
   const caseNavigationContext = useRef({ currentUserId, onOpenCaseTasks, busy });
   caseNavigationContext.current = { currentUserId, onOpenCaseTasks, busy };
+  const canEditRequest = useRef(allowEdit);
+  canEditRequest.current = allowEdit;
 
   const statusById = useMemo(() => new Map(statuses.map((item) => [item.id, item])), [statuses]);
   const currentListStatus = listStatus?.filters === filters && listStatus.actorId === currentUserId ? listStatus : null;
@@ -459,21 +481,27 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       await openDetail(created.id);
     }, 'Не удалось создать заявку.');
 
-  const transition = (target: SalesRequestStatusItem, force = false) =>
+  const transition = (request: SalesRequestItem, target: SalesRequestStatusItem) =>
     run(async () => {
-      if (!detail) return;
+      if (!allowEdit || busy || request.finalKind !== 'None' || target.isActive === false || request.statusId === target.id) return;
       const sequence = detailSequence.current;
-      try {
-        const updated = await apiService.transitionSalesRequest(detail.request.id, {
-          toStatusId: target.id,
-          version: detail.request.version,
-          forceCloseTasks: force || undefined,
+      const actorId = currentUserId;
+      const isCurrentActor = () => actorId === caseNavigationContext.current.currentUserId;
+      const isOpenRequest = () => isCurrentActor() && sequence === detailSequence.current && detail?.request.id === request.id;
+      const applyTransition = async (forceCloseTasks?: true) => {
+        const updated = await apiService.transitionSalesRequest(request.id, {
+          toStatusId: target.id, version: request.version, forceCloseTasks,
         });
+        if (!isCurrentActor()) return;
         setRevision(value => value + 1);
-        if (sequence === detailSequence.current) await openDetail(updated.id);
+        if (isOpenRequest()) await openDetail(updated.id);
+      };
+      try {
+        await applyTransition();
       } catch (error) {
+        if (!isCurrentActor()) return;
         const message = error instanceof Error ? error.message : '';
-        if (target.finalKind !== 'Success' && !force && message.includes('незакрытые задачи')) {
+        if (target.finalKind === 'Failure' && message.includes('незакрытые задачи')) {
           const confirmed = await dialog.confirm({
             title: 'По заявке есть незакрытые задачи',
             description: 'Принудительно закрытые задачи будут отмечены как отменённые, а не выполненные. Закрыть заявку?',
@@ -481,10 +509,12 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
             cancelLabel: 'Отмена',
             variant: 'danger',
           });
-          if (confirmed) {
-            await transition(target, true);
-          }
+          if (confirmed && isOpenRequest() && canEditRequest.current) await applyTransition(true);
           return;
+        }
+        if (message.includes('уже изменили')) {
+          setRevision(value => value + 1);
+          if (isOpenRequest()) setConflict(true);
         }
         throw error;
       }
@@ -587,7 +617,10 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
               {boardColumns.map(column => <SalesRequestStage key={column.id} title={column.title} statusId={column.id}
                 total={column.total} query={stageQuery}
                 savedPage={stagePages?.scope === stagePageScope ? stagePages.pages[column.id] ?? 1 : 1}
-                onPageChange={changeStagePage} onOpen={id => void openDetail(id)} userName={userName} />)}
+                onPageChange={changeStagePage} onOpen={id => void openDetail(id)} userName={userName}
+                moveTargets={allowEdit ? statuses.filter(stage => stage.isActive !== false && stage.finalKind === 'None' && stage.id !== column.id) : []}
+                moveDisabled={busy || Boolean(editing) || creating}
+                onMove={(item, target) => void transition(item, target)} />)}
             </div> : <p className="py-3 text-sm text-slate-500">Заявок нет.</p>}
         </section>
       ) : !currentListStatus ? <p role="status" className="text-sm text-slate-500">Загрузка заявок…</p>
@@ -811,7 +844,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
                   key={item.id}
                   type="button"
                   disabled={busy}
-                  onClick={() => void transition(item)}
+                  onClick={() => void transition(detail.request, item)}
                   className={`rounded-lg border px-2 py-1 disabled:opacity-50 ${item.finalKind === 'Failure' ? 'border-rose-300 text-rose-700' : item.finalKind === 'Success' ? 'border-emerald-300 text-emerald-700' : 'border-slate-200 text-slate-700'}`}
                 >
                   {item.title}
