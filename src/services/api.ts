@@ -9765,10 +9765,12 @@ export class ApiService {
     });
   }
 
-  async updateMoneyOperation(id: number, payload: MoneyOperation) {
-    return this.request<MoneyOperation>(`/money-operations/${id}?checkVersion=true`, {
+  async updateMoneyOperation(id: number, payload: MoneyOperation & { expectedInvoiceOutstanding?: number }) {
+    const { expectedInvoiceOutstanding, ...operation } = payload;
+    const query = buildQuery({ checkVersion: true, expectedInvoiceOutstanding });
+    return this.request<MoneyOperation>(`/money-operations/${id}${query}`, {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(operation),
     });
   }
 

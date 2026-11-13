@@ -73,6 +73,25 @@ describe('bank import row search requests', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(payload);
   });
 
+  it('passes the selected invoice remainder as a save precondition', async () => {
+    localStorage.setItem('pp_token', 'synthetic-token');
+    const operation: MoneyOperation = {
+      id: 44, source: 'Bank', direction: 'Income', accountingType: 'Fact', linkedInvoiceId: 33,
+      amount: 100, isAdvancePayment: false, date: '2026-04-20', createdAt: '2026-04-20T08:00:00Z',
+    };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(operation), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await apiService.updateMoneyOperation(44, { ...operation, expectedInvoiceOutstanding: 250.15 });
+
+    const [url, options] = fetchMock.mock.calls[0];
+    const request = new URL(String(url), 'http://fixture.local');
+    expect([...request.searchParams]).toEqual([['checkVersion', 'true'], ['expectedInvoiceOutstanding', '250.15']]);
+    expect(JSON.parse(String(options.body))).toEqual(operation);
+  });
+
   it('encodes bank import row search as literal query data and forwards cancellation', async () => {
     localStorage.setItem('pp_token', 'synthetic-token');
     const payload = { id: 17, rowsSearch: "Ёжик &%_?\\'", rowsMatched: 0, rows: [] };

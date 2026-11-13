@@ -2936,8 +2936,44 @@ describe('MoneyOperations integration', () => {
         linkedInvoiceId: 33,
         paidInvoiceNumber: '33',
         matchStatus: 'Matched',
+        expectedInvoiceOutstanding: 35000,
       }),
     );
+  }, 15000);
+
+  it('refreshes a changed invoice remainder and requires a new selection before applying it', async () => {
+    const user = userEvent.setup();
+    operations = [createOperation({
+      id: 8, moneyAccountId: 101, direction: 'Income', amount: 25000, matchStatus: 'ClarificationRequired',
+    })];
+    const candidate = {
+      invoiceId: 33, paymentId: 330, invoiceNumber: '33', invoiceDate: '2026-04-20T00:00:00',
+      amount: 35000, paidAmount: 0, outstandingAmount: 35000, status: 'Pending', clientId: 74, score: 180,
+    };
+    getMoneyOperationInvoiceCandidatesMock
+      .mockResolvedValueOnce([candidate])
+      .mockResolvedValueOnce([{ ...candidate, paidAmount: 15000, outstandingAmount: 20000, status: 'Processing' }]);
+    const message = 'Остаток по счёту изменился. Проверьте новую сумму и выберите счёт заново.';
+    updateMoneyOperationMock.mockRejectedValueOnce(new Error(`HTTP 412 Precondition Failed at /api/money-operations/8 - ${message}`));
+    render(<MoneyOperations source="Bank" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    await user.click(await screen.findByRole('button', { name: /Счёт 33/ }));
+    await user.click(getLastButton('Сохранить'));
+
+    await screen.findByText(message);
+    const refreshed = await screen.findByRole('button', { name: /Переплата 5\s000,00 ₽/ });
+    expect(refreshed.getAttribute('aria-pressed')).toBe('false');
+    expect(getLastButton('Сохранить')).toHaveProperty('disabled', true);
+    expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(8, expect.objectContaining({
+      linkedInvoiceId: 33, expectedInvoiceOutstanding: 35000,
+    }));
+    await user.click(refreshed);
+    expect(getLastButton('Сохранить')).toHaveProperty('disabled', false);
+    await user.click(getLastButton('Сохранить'));
+    await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenLastCalledWith(8, expect.objectContaining({
+      linkedInvoiceId: 33, expectedInvoiceOutstanding: 20000,
+    })));
   }, 15000);
 
   it.each(['Income', 'Expense'] as const)('requires an explicit invoice choice before saving multiple candidates (%s)', async (direction) => {

@@ -63,6 +63,36 @@ public sealed class MoneyInvoiceAllocationPostgresTests(PostgreSqlModelTemplate 
         await MoneyOperationInvoiceAllocationService.ApplyAsync(stale, operation, f.Payment.InvoiceId); await transaction.CommitAsync(); stale.ChangeTracker.Clear(); var payments = await stale.Payments.ToArrayAsync(); Assert.All(payments, p => Assert.Equal(50m, p.PaidAmount)); Assert.All(payments, p => Assert.Contains("Later synthetic receipt note", p.SystemNotes));
     }
     [Fact]
+    public async Task AllocationChecksExpectedRemainderAgainstLockedPaymentRows()
+    {
+        await using var database = await template.CreateDatabaseAsync();
+        await using var stale = Open(database.ConnectionString);
+        var fixture = await MoneyInvoiceAllocationBoundaryTests.SeedAsync(stale);
+        var before = await stale.Payments.AsNoTracking().SingleAsync(payment => payment.Id == fixture.Payment.ChildId);
+        await using (var current = Open(database.ConnectionString))
+        {
+            foreach (var payment in await current.Payments.ToArrayAsync())
+            {
+                payment.PaidAmount = 25m;
+                payment.Status = PaymentStatus.Processing;
+            }
+            await current.SaveChangesAsync();
+        }
+
+        var operation = await stale.MoneyOperations.SingleAsync(row => row.Id == fixture.OperationId);
+        await using var transaction = await stale.Database.BeginTransactionAsync();
+        await Assert.ThrowsAsync<MoneyInvoiceOutstandingChangedException>(() =>
+            MoneyOperationInvoiceAllocationService.ApplyAsync(stale, operation, fixture.Payment.InvoiceId,
+                expectedOutstanding: before.Amount));
+        Assert.False(stale.ChangeTracker.HasChanges());
+        await transaction.RollbackAsync();
+
+        await using var verified = Open(database.ConnectionString);
+        Assert.All(await verified.Payments.AsNoTracking().ToArrayAsync(), payment => Assert.Equal(25m, payment.PaidAmount));
+        Assert.Null((await verified.MoneyOperations.AsNoTracking().SingleAsync()).LinkedInvoiceId);
+    }
+
+    [Fact]
     public async Task HiddenInvoiceDoesNotDiscloseItsPaymentLock()
     {
         await using var database = await template.CreateDatabaseAsync(); await using var db = Open(database.ConnectionString); var f = await MoneyInvoiceAllocationBoundaryTests.SeedAsync(db); (await db.RolePermissions.SingleAsync(p => p.Section == "accounts")).CanView = false; await db.SaveChangesAsync(); await using var busy = Open(database.ConnectionString); await using var transaction = await busy.Database.BeginTransactionAsync(); await busy.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"Payments\" WHERE \"Id\" = {f.Payment.HeaderId} FOR UPDATE");

@@ -2125,7 +2125,7 @@ public partial class MoneyOperationsController : ControllerBase
 
     [HttpPut("{id:int}")]
     public async Task<IActionResult> Update(int id, [FromBody] MoneyOperation model, CancellationToken ct = default,
-        [FromQuery] bool checkVersion = false)
+        [FromQuery] bool checkVersion = false, [FromQuery] decimal? expectedInvoiceOutstanding = null)
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanEdit, ct) is { } forbidden)
         {
@@ -2273,7 +2273,7 @@ public partial class MoneyOperationsController : ControllerBase
             // Editing the money description is not a new document allocation.
             if (!preserveInvoiceLink && model.LinkedInvoiceId.HasValue)
             {
-                var validation = await ValidateInvoiceLinkAsync(entity, model.LinkedInvoiceId.Value, ct);
+                var validation = await ValidateInvoiceLinkAsync(entity, model.LinkedInvoiceId.Value, ct, expectedInvoiceOutstanding);
                 if (validation.Error is not null) return BadRequest(validation.Error);
                 var invoice = validation.Invoice!;
 
@@ -2284,7 +2284,7 @@ public partial class MoneyOperationsController : ControllerBase
                 entity.MatchedAt = entity.MatchedAt ?? DateTime.UtcNow;
                 if (!originalLinkedInvoiceId.HasValue || originalMatchStatus != MoneyOperationMatchStatus.Matched)
                 {
-                    await ApplyMoneyOperationToInvoicePaymentAsync(entity, invoice.Id);
+                    await ApplyMoneyOperationToInvoicePaymentAsync(entity, invoice.Id, ct, expectedInvoiceOutstanding);
                 }
             }
             else if (!preserveInvoiceLink)
@@ -3083,7 +3083,8 @@ public partial class MoneyOperationsController : ControllerBase
     private async Task<InvoiceLinkValidationResult> ValidateInvoiceLinkAsync(
         MoneyOperation operation,
         int invoiceId,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        decimal? expectedOutstanding = null)
     {
         if (operation.Direction is not (MoneyOperationDirection.Income or MoneyOperationDirection.Expense))
             return new(null, "Со счётом можно сверить приходную или расходную денежную операцию.");
@@ -3110,6 +3111,8 @@ public partial class MoneyOperationsController : ControllerBase
             ? Math.Round(statusSourcePayments.Sum(InvoicePaymentStateService.ResolveOutstandingAmount), 2, MidpointRounding.AwayFromZero)
             : CalculateOutstandingAmount(invoicePayment.Amount, invoicePayment.PaidAmount, invoicePayment.Status);
         outstandingAmount -= closedAmount;
+        if (expectedOutstanding.HasValue && outstandingAmount != expectedOutstanding.Value)
+            throw new MoneyInvoiceOutstandingChangedException();
         if (outstandingAmount <= 0m && closedAmount > 0m)
             return new(invoice, "Неоплаченный остаток счёта закрыт. Привязка денежной операции недоступна.");
         if (outstandingAmount <= 0m)
@@ -3127,8 +3130,9 @@ public partial class MoneyOperationsController : ControllerBase
     private Task ApplyMoneyOperationToInvoicePaymentAsync(
         MoneyOperation operation,
         int invoiceId,
-        CancellationToken ct = default)
-        => MoneyOperationInvoiceAllocationService.ApplyAsync(_db, operation, invoiceId, ct);
+        CancellationToken ct = default,
+        decimal? expectedOutstanding = null)
+        => MoneyOperationInvoiceAllocationService.ApplyAsync(_db, operation, invoiceId, ct, expectedOutstanding: expectedOutstanding);
 
     private sealed class BankStatementAutoImportSettings
     {

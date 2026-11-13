@@ -25,7 +25,8 @@ public static class MoneyOperationInvoiceAllocationService
         MoneyOperation operation,
         int invoiceId,
         CancellationToken ct = default,
-        IReadOnlyCollection<Payment>? loadedPayments = null)
+        IReadOnlyCollection<Payment>? loadedPayments = null,
+        decimal? expectedOutstanding = null)
     {
         if (operation.Direction is not (MoneyOperationDirection.Income or MoneyOperationDirection.Expense) || operation.Amount <= 0m)
         {
@@ -77,6 +78,11 @@ public static class MoneyOperationInvoiceAllocationService
         if (directClosure > 0m && payments.Any(payment => payment.Id != representative.Id
             && !InvoiceManagedPaymentRules.IsDirectInvoiceRemainder(payment)))
             throw new MoneyInvoiceAllocationException("Состав счёта с закрытым остатком изменился. Требуется сверка платежей.");
+        if (expectedOutstanding.HasValue
+            && Math.Round(sources.Sum(InvoicePaymentStateService.ResolveOutstandingAmount), 2, MidpointRounding.AwayFromZero)
+                - directClosure != expectedOutstanding.Value)
+            throw new MoneyInvoiceOutstandingChangedException();
+
         var remaining = Math.Round(operation.Amount, 2, MidpointRounding.AwayFromZero);
         var applied = 0m;
         Payment? lastApplied = null;
@@ -181,3 +187,6 @@ public static class MoneyOperationInvoiceAllocationService
 }
 
 public sealed class MoneyInvoiceAllocationException(string message) : InvalidOperationException(message);
+
+public sealed class MoneyInvoiceOutstandingChangedException()
+    : InvalidOperationException("Остаток по счёту изменился. Проверьте новую сумму и выберите счёт заново.");

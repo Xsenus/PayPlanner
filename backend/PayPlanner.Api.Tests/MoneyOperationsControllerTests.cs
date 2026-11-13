@@ -4627,6 +4627,70 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
     }
 
     [Fact]
+    public async Task Update_RequiresFreshInvoiceRemainderBeforeCreditingAnOverpayment()
+    {
+        await using var db = await CreateContextAsync();
+        var companyId = await RegisterAccountCompanyAsync(db);
+        var account = await CreateRegisteredMoneyAccountAsync(db, companyId, MoneyOperationSource.Bank, "Расчётный счёт");
+        var date = new DateTime(2026, 4, 29);
+        var invoice = new Invoice { Number = "33", Date = date, CreatedAt = date };
+        var payment = new Payment
+        {
+            SellerCompanyId = companyId,
+            Invoice = invoice,
+            Client = new Client { Name = "Клиент для сверки", IsActive = true, CreatedAt = date },
+            Account = invoice.Number,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Status = PaymentStatus.Pending,
+            Amount = 350m,
+            Date = date,
+            CreatedAt = date,
+        };
+        MoneyOperation Draft(int? invoiceId = null) => new()
+        {
+            MoneyAccountId = account.Id,
+            Currency = "RUB",
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Income,
+            AccountingType = MoneyOperationAccountingType.Fact,
+            Amount = 250m,
+            Date = date,
+            CreatedAt = date,
+            Purpose = "Оплата по счёту №33",
+            LinkedInvoiceId = invoiceId,
+        };
+        var operation = Draft();
+        db.AddRange(payment, operation);
+        await db.SaveChangesAsync();
+        var controller = await CreateAuthorizedJournalControllerAsync(db);
+
+        var response = await controller.GetInvoiceCandidates(operation.Id, default, "33");
+        var candidate = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>(
+            Assert.IsType<OkObjectResult>(response.Result).Value));
+        Assert.Equal(350m, candidate.OutstandingAmount);
+        payment.PaidAmount = 150m;
+        payment.Status = PaymentStatus.Processing;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var stale = await controller.Update(operation.Id, Draft(invoice.Id), checkVersion: true,
+            expectedInvoiceOutstanding: candidate.OutstandingAmount);
+        Assert.Equal(412, Assert.IsType<ObjectResult>(stale).StatusCode);
+        Assert.Null((await db.MoneyOperations.AsNoTracking().SingleAsync()).LinkedInvoiceId);
+        Assert.Equal(150m, (await db.Payments.AsNoTracking().SingleAsync()).PaidAmount);
+        Assert.Empty(await db.ClientBalanceTransactions.AsNoTracking().ToListAsync());
+
+        db.ChangeTracker.Clear();
+        var confirmed = await controller.Update(operation.Id, Draft(invoice.Id), checkVersion: true,
+            expectedInvoiceOutstanding: 200m);
+        Assert.IsType<OkObjectResult>(confirmed);
+        Assert.Equal(invoice.Id, (await db.MoneyOperations.AsNoTracking().SingleAsync()).LinkedInvoiceId);
+        Assert.Equal(350m, (await db.Payments.AsNoTracking().SingleAsync()).PaidAmount);
+        Assert.Equal(50m, (await db.ClientBalanceTransactions.AsNoTracking().SingleAsync()).Amount);
+    }
+
+    [Fact]
     public async Task GetInvoiceCandidates_ReturnsCandidateMatchedByContractNumber()
     {
         await using var db = await CreateContextAsync();

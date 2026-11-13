@@ -31,6 +31,7 @@ public partial class MoneyOperationsController
             }
             return response;
         }
+        catch (MoneyInvoiceOutstandingChangedException error) { return StatusCode(StatusCodes.Status412PreconditionFailed, error.Message); }
         catch (MoneyInvoiceAllocationException error) { return BadRequest(error.Message); }
         catch (Exception error) when (!ct.IsCancellationRequested && BalanceApplicationLease.IsConflict(error)
             && (lease?.CommitStarted != true || BalanceApplicationLease.IsDefiniteDatabaseAbort(error)))

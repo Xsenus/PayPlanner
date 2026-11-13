@@ -1724,6 +1724,7 @@ function CashOrdersPanel({
 }
 
 type InvoiceCandidatePagePosition = { operation: MoneyOperation | null; cursor: string | null; previousCursors: (string | null)[] };
+type MoneyOperationDraft = MoneyOperation & { expectedInvoiceOutstanding?: number };
 
 function MoneyOperationModal({
   source,
@@ -1746,13 +1747,15 @@ function MoneyOperationModal({
   categoryOptions?: MoneyOperationCategoryOption[];
   open: boolean;
   onClose: () => void;
-  onSave: (payload: MoneyOperation) => Promise<void>;
+  onSave: (payload: MoneyOperationDraft) => Promise<void>;
   isSaving: boolean;
   preserveBankFact?: boolean;
 }) {
   const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData));
   const [error, setError] = useState<string | null>(null);
   const [invoiceCandidates, setInvoiceCandidates] = useState<MoneyOperationInvoiceCandidate[]>([]);
+  const [selectedInvoiceCandidate, setSelectedInvoiceCandidate] = useState<MoneyOperationInvoiceCandidate | null>(null);
+  const [invoiceSelectionNeedsConfirmation, setInvoiceSelectionNeedsConfirmation] = useState(false);
   const [invoiceCandidatesLoading, setInvoiceCandidatesLoading] = useState(false);
   const [invoiceCandidateSearch, setInvoiceCandidateSearch] = useState('');
   const [appliedInvoiceCandidateSearch, setAppliedInvoiceCandidateSearch] = useState('');
@@ -1824,6 +1827,8 @@ function MoneyOperationModal({
       setAppliedInvoiceCandidateSearch('');
       setInvoiceCandidatesError(null);
       setInvoiceCandidates([]);
+      setSelectedInvoiceCandidate(null);
+      setInvoiceSelectionNeedsConfirmation(false);
       setInvoiceCandidatePageRequest(previous => previous.operation === initialData && previous.cursor === null && previous.previousCursors.length === 0
         ? previous : { operation: initialData ?? null, cursor: null, previousCursors: [] });
       setInvoiceCandidatePageShown(null);
@@ -1903,6 +1908,7 @@ function MoneyOperationModal({
   };
 
   const handleDirectionChange = (direction: MoneyOperationDirection) => {
+    if (direction !== form.direction) setSelectedInvoiceCandidate(null);
     setForm((prev) => {
       const selectedCategory = findCategoryOption(categoryOptions, direction, prev.categoryName);
       const resetInvoiceSelection = direction === 'Transfer'
@@ -1923,6 +1929,7 @@ function MoneyOperationModal({
   };
 
   const applyAccountableAdvancePreset = () => {
+    setSelectedInvoiceCandidate(null);
     setForm((prev) => {
       const selectedCategory = findCategoryOption(categoryOptions, 'Expense', ACCOUNTABLE_ADVANCE_CATEGORY);
 
@@ -1956,6 +1963,7 @@ function MoneyOperationModal({
   const handleMoneyAccountChange = (value: string) => {
     const accountId = Number(value);
     const account = sourceMoneyAccounts.find((item) => item.id === accountId);
+    if ((account?.id ?? null) !== form.moneyAccountId) setSelectedInvoiceCandidate(null);
     setForm((prev) => {
       const resetInvoiceSelection = (account?.id ?? null) !== prev.moneyAccountId
         && prev.linkedInvoiceId !== initialData?.linkedInvoiceId;
@@ -1979,6 +1987,7 @@ function MoneyOperationModal({
   };
 
   const handleSubmit = async () => {
+    if (selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation) return;
     setError(null);
     if (historicalReadOnly) {
       setError('Историческая операция доступна только для просмотра. Её счёт и принадлежность сохраняются.');
@@ -2009,16 +2018,25 @@ function MoneyOperationModal({
     try {
       await onSave({
         ...form,
+        expectedInvoiceOutstanding: selectedInvoiceCandidate && form.linkedInvoiceId === selectedInvoiceCandidate.invoiceId
+          ? selectedInvoiceCandidate.outstandingAmount
+          : undefined,
         date: fromInputToApiDate(form.date) ?? form.date,
         recognitionDate: fromInputToApiDate(form.recognitionDate) ?? '',
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Не удалось сохранить операцию.';
+      if (isHttpErrorStatus(err, 412)) {
+        setInvoiceSelectionNeedsConfirmation(true);
+        searchInvoiceCandidates(appliedInvoiceCandidateSearch);
+      }
+      const message = extractDisplayErrorMessage(err, 'Не удалось сохранить операцию.');
       setError(message);
     }
   };
 
   const handleSelectInvoiceCandidate = (candidate: MoneyOperationInvoiceCandidate) => {
+    setSelectedInvoiceCandidate(candidate);
+    setInvoiceSelectionNeedsConfirmation(false);
     setForm((prev) => ({
       ...prev,
       linkedInvoiceId: candidate.invoiceId,
@@ -2330,6 +2348,7 @@ function MoneyOperationModal({
                       value={form.linkedInvoiceId ?? ''}
                       onChange={(event) => {
                         const invoiceId = event.target.value ? Number(event.target.value) : null;
+                        setSelectedInvoiceCandidate(null);
                         setForm(prev => ({ ...prev, linkedInvoiceId: invoiceId,
                           matchStatus: invoiceId ? 'Matched' : prev.matchStatus === 'Matched' ? 'None' : prev.matchStatus }));
                       }}
@@ -2355,6 +2374,7 @@ function MoneyOperationModal({
                         const value = event.target.value as MoneyOperation['matchStatus'];
                         setField('matchStatus', value);
                         if (value !== 'Matched') {
+                          setSelectedInvoiceCandidate(null);
                           setField('linkedInvoiceId', null);
                         }
                       }}
@@ -2437,7 +2457,9 @@ function MoneyOperationModal({
                     </p>
                   )}
                   {invoiceCandidatesMatchContext && invoiceCandidates.map((candidate) => {
-                    const isSelected = form.linkedInvoiceId === candidate.invoiceId;
+                    const isSelected = form.linkedInvoiceId === candidate.invoiceId
+                      && (!selectedInvoiceCandidate || !invoiceSelectionNeedsConfirmation
+                        && selectedInvoiceCandidate.outstandingAmount === candidate.outstandingAmount);
                     const operationCents = Math.round(form.amount * 100);
                     const outstandingCents = Math.round(candidate.outstandingAmount * 100);
                     const remainingCents = outstandingCents - operationCents;
@@ -2519,7 +2541,7 @@ function MoneyOperationModal({
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isSaving || historicalReadOnly}
+            disabled={isSaving || historicalReadOnly || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation)}
             className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
             {isSaving ? 'Сохранение...' : 'Сохранить'}
           </button>
@@ -4435,7 +4457,7 @@ export function MoneyOperations({
     }
   }, [page, source, totalPages]);
 
-  const savePreparedMoneyOperation = async (prepared: MoneyOperation) => {
+  const savePreparedMoneyOperation = async (prepared: MoneyOperationDraft) => {
     const importEditor = bankImportOperationEditorRef.current;
     const isCurrentImportEditor = () => !importEditor || (bankImportOperationEditorRef.current === importEditor
       && editingOperation?.id === importEditor.operationId && isCurrentBankImportScope(importEditor.scope));
@@ -4501,13 +4523,13 @@ export function MoneyOperations({
       if (editingOperation && isHttpErrorStatus(error, 409)) {
         await reload();
       }
-      throw new Error(message);
+      throw error;
     } finally {
       setSaving(false);
     }
   };
 
-  const prepareMoneyOperationForSave = (payload: MoneyOperation): MoneyOperation => {
+  const prepareMoneyOperationForSave = (payload: MoneyOperationDraft): MoneyOperationDraft => {
     const normalizedRecognitionDate =
       payload.recognitionDate && payload.recognitionDate.trim() !== '' ? payload.recognitionDate : null;
     const normalizedDate = fromInputToApiDate(payload.date) ?? payload.date;
@@ -4531,7 +4553,7 @@ export function MoneyOperations({
     };
   };
 
-  const handleSave = async (payload: MoneyOperation) => {
+  const handleSave = async (payload: MoneyOperationDraft) => {
     const prepared = prepareMoneyOperationForSave(payload);
     if (isUnallocatedAdvanceMoneyOperation(prepared) && !prepared.isAdvancePayment) {
       setPendingUnallocatedAdvanceOperation(prepared);
