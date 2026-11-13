@@ -2660,6 +2660,77 @@ public partial class NotificationServiceTests
         Assert.False(notification.IsArchived);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task NotifyTaskChangedAsync_SeparatesCompletionFromOtherChanges(bool disableCompletion, bool changeDeadline)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateUserAsync(db, "completion-author@example.test");
+        var actor = await CreateUserAsync(db, "completion-actor@example.test");
+        var observer = await CreateUserAsync(db, "completion-observer@example.test");
+        var role = await db.Roles.SingleAsync(item => item.Id == author.RoleId);
+        role.Name = "admin";
+        if (disableCompletion)
+        {
+            db.UserSettings.Add(new UserSetting
+            {
+                UserId = author.Id,
+                Key = UserNotificationPreferenceSettings.SettingKey,
+                Value = """{"disabledTypes":["taskCompleted"]}""",
+            });
+        }
+        var task = new TaskJournalItem
+        {
+            Title = "Проверить договор",
+            ObjectName = "Дело клиента",
+            AuthorUserId = author.Id,
+            AuthorName = author.FullName,
+            AssigneeUserId = actor.Id,
+            AssigneeName = actor.FullName,
+            Status = "done",
+            Result = "Проверен",
+            DueAt = DateTime.UtcNow.AddHours(2),
+            ChannelsJson = "[\"inApp\"]",
+            Participants = [new TaskJournalParticipant { UserId = observer.Id, Role = "observer", DisplayName = observer.FullName }],
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService());
+        var labels = new List<string> { "Статус: Новая -> Выполнена", "Результат: — -> Проверен" };
+        if (changeDeadline) labels.Add("Срок: перенесён");
+        await service.NotifyTaskChangedAsync(task, labels, actor.FullName, actor.Id, hasCompletionEvent: true);
+        await service.NotifyTaskCompletedAsync(task);
+
+        var observerMessage = await db.UserNotifications.AsNoTracking().SingleAsync(item => item.RecipientUserId == observer.Id);
+        Assert.Equal(UserNotificationTypes.TaskChanged, observerMessage.Type);
+        Assert.Contains("Результат:", observerMessage.BodyPreview, StringComparison.Ordinal);
+        var messages = await db.UserNotifications.AsNoTracking().Where(item => item.RecipientUserId == author.Id).ToListAsync();
+        if (disableCompletion)
+        {
+            var change = Assert.Single(messages);
+            Assert.Equal(UserNotificationTypes.TaskChanged, change.Type);
+            Assert.Contains("Результат:", change.BodyPreview, StringComparison.Ordinal);
+            return;
+        }
+
+        var completion = Assert.Single(messages, item => item.Type == UserNotificationTypes.TaskCompleted);
+        Assert.Contains("Проверен", completion.BodyPreview, StringComparison.Ordinal);
+        if (changeDeadline)
+        {
+            var change = Assert.Single(messages, item => item.Type == UserNotificationTypes.TaskChanged);
+            Assert.Contains("Срок:", change.BodyPreview, StringComparison.Ordinal);
+            Assert.DoesNotContain("Статус:", change.BodyPreview, StringComparison.Ordinal);
+            Assert.DoesNotContain("Результат:", change.BodyPreview, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Single(messages);
+        }
+    }
+
     [Fact]
     public async Task NotifyTaskChangedAsync_NotifiesPreviousAuthorAfterAuthorReplacement()
     {

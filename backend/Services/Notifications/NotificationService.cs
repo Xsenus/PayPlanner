@@ -4063,7 +4063,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         int actorUserId,
         string? comment = null,
         CancellationToken cancellationToken = default,
-        IReadOnlyCollection<int>? additionalRecipientUserIds = null)
+        IReadOnlyCollection<int>? additionalRecipientUserIds = null,
+        bool hasCompletionEvent = false)
     {
         var channels = ResolveTaskMessageChannels(task);
         var recipients = ResolveTaskNotificationUserIds(task, actorUserId)
@@ -4071,6 +4072,18 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             .Where(userId => userId > 0 && userId != actorUserId)
             .Distinct()
             .ToList();
+        var completionAuthor = hasCompletionEvent && HasTaskChannel(task, NotificationChannels.InApp)
+            && task.AuthorUserId is int authorId && recipients.Contains(authorId)
+            && await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskCompleted, NotificationChannels.InApp, cancellationToken)
+            && await IsDurableTaskRecipientCurrentAsync(task, authorId, true, cancellationToken)
+            ? authorId : (int?)null;
+        var otherChanges = completionAuthor.HasValue
+            ? changeLabels.Where(label => !label.StartsWith("Статус:", StringComparison.OrdinalIgnoreCase)
+                && !label.StartsWith("Результат:", StringComparison.OrdinalIgnoreCase)).ToArray()
+            : null;
+        if (completionAuthor is int completionRecipient && otherChanges?.Length == 0 && string.IsNullOrWhiteSpace(comment))
+            recipients.Remove(completionRecipient);
+
         if (recipients.Count == 0)
         {
             return Array.Empty<NotificationDelivery>();
@@ -4109,7 +4122,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         foreach (var userId in recipients)
         {
             var recipientTimeZone = recipientTimeZones[userId];
-            var recipientChangeLabels = FormatTaskChangeLabels(changeLabels, recipientTimeZone);
+            var relevantChanges = userId == completionAuthor ? otherChanges ?? changeLabels : changeLabels;
+            var recipientChangeLabels = FormatTaskChangeLabels(relevantChanges, recipientTimeZone);
             var taskChangedBody = BuildTaskChangedBody(task, recipientChangeLabels, actorName, comment, recipientTimeZone);
             var message = RenderTemplate(
                 templateDefinition,
@@ -4137,7 +4151,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     tone,
                     task,
-                    new { actorUserId, actorName, changeLabels, hasDueAtChange },
+                    new { actorUserId, actorName, changeLabels = relevantChanges, hasDueAtChange },
                     cancellationToken,
                     recipientNotificationChannels[userId]);
             }

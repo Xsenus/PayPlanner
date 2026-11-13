@@ -4295,7 +4295,8 @@ public class TasksController : ControllerBase
             }
             else
             {
-                await _notificationService.NotifyTaskChangedAsync(entity, changeLabels, access.DisplayName, access.UserId, changeComment, ct, formerAuthorRecipientIds);
+                await _notificationService.NotifyTaskChangedAsync(entity, changeLabels, access.DisplayName, access.UserId, changeComment, ct, formerAuthorRecipientIds,
+                    hasCompletionEvent: statusNotification?.EventType == "completion");
             }
         }
         else if (userComment is not null)
@@ -4534,7 +4535,8 @@ public class TasksController : ControllerBase
                 }
                 else
                 {
-                    await _notificationService.NotifyTaskChangedAsync(entity, changeLabels, access.DisplayName, access.UserId, null, ct);
+                    await _notificationService.NotifyTaskChangedAsync(entity, changeLabels, access.DisplayName, access.UserId, null, ct,
+                        hasCompletionEvent: statusNotification?.EventType == "completion");
                 }
             }
         }
@@ -4873,7 +4875,8 @@ public class TasksController : ControllerBase
                     access.DisplayName,
                     access.UserId,
                     null,
-                    ct);
+                    ct,
+                    hasCompletionEvent: notification.StatusNotification?.EventType == "completion");
             }
 
             if (notification.StatusNotification is not null && _notificationService is IDurableTaskStatusNotificationService durableNotifications)
