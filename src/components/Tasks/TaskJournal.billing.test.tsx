@@ -576,8 +576,8 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(dialog.queryByRole('checkbox', { name: new RegExp(first.title) })).toBeNull());
   });
 
-  it('filters invoices by date without losing selected tasks', async () => {
-    const task = createTask({ id: 341, title: 'Работа по старому счёту', billingStatus: 'unbilled' });
+  it('combines invoice date and case filters without losing selected tasks', async () => {
+    const task = createTask({ id: 341, title: 'Работа по старому счёту', clientCaseTitle: 'Дело для сверки', billingStatus: 'unbilled' });
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Completed',
       clientId: task.clientId, clientCaseId: task.clientCaseId, description: 'Состав старого счёта' };
     apiMock.getInvoices.mockImplementation(async query => ({
@@ -603,13 +603,24 @@ describe('TaskJournal', () => {
     expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
       from: '2026-10-01', to: '2026-10-31', sortBy: 'date', sortDir: 'desc', page: 1, activeOnly: true,
     }), expect.anything());
+    const taskReads = apiMock.getTaskJournalItems.mock.calls.length;
+    fireEvent.click(dialog.getByRole('button', { name: 'Показать счета по делу: Дело для сверки' }));
+    expect(dialog.getByText('Счета по делу «Дело для сверки»')).toBeTruthy();
+    await waitFor(() => expect(picker).toHaveProperty('disabled', false));
+    expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      from: '2026-10-01', to: '2026-10-31', caseId: task.clientCaseId, page: 1,
+    }), expect.anything());
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(taskReads);
     fireEvent.click(picker);
     fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
     await dialog.findByText('Состав старого счёта');
+    fireEvent.click(dialog.getByRole('button', { name: 'Снять отбор по делу' }));
+    await waitFor(() => expect(apiMock.getInvoices).toHaveBeenLastCalledWith(
+      expect.objectContaining({ from: '2026-10-01', to: '2026-10-31', caseId: undefined, page: 1 }), expect.anything()));
+    expect(dialog.queryByText('Состав старого счёта')).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Сбросить поиск счетов' }));
     await waitFor(() => expect(apiMock.getInvoices).toHaveBeenLastCalledWith(
       expect.objectContaining({ from: undefined, to: undefined, page: 1 }), expect.anything()));
-    expect(dialog.queryByText('Состав старого счёта')).toBeNull();
     expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
   });
 

@@ -227,6 +227,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [taskSearchInput, setTaskSearchInput] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
   const [contractFilter, setContractFilter] = useState<{ id: number; number: string } | null>(null);
+  const [invoiceCaseFilter, setInvoiceCaseFilter] = useState<{ id: number; name: string } | null>(null);
   const [showAllOwnerInvoices, setShowAllOwnerInvoices] = useState(false);
   const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
@@ -388,6 +389,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setInvoiceError('');
     void apiService.getInvoices({ type: 'Income', activeOnly: true, clientRole: 'counterparty', clientId: clientId ?? undefined,
       legalEntityId: legalEntityId ?? undefined, contractId: showAllOwnerInvoices ? undefined : contractFilter?.id,
+      caseId: invoiceCaseFilter?.id,
       page: invoicePage, pageSize: invoicePageSize,
       search: invoiceFilters.search || undefined, from: invoiceFilters.from || undefined,
       to: invoiceFilters.to || undefined, sortBy: 'date', sortDir: 'desc' }, { signal: controller.signal })
@@ -408,7 +410,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
       })
       .catch(error => { if (!controller.signal.aborted) setInvoiceError(extractDisplayErrorMessage(error, 'Не удалось загрузить счета.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoicePage, invoiceFilters, reload, invoiceListRetry]);
+  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoiceCaseFilter?.id, invoicePage, invoiceFilters, reload, invoiceListRetry]);
 
   useEffect(() => {
     if (invoiceId === null) return;
@@ -417,14 +419,17 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     void apiService.getInvoice(invoiceId, { signal: controller.signal }).then(item => {
       if (controller.signal.aborted) return;
       if (item.id !== invoiceId || !isActiveIncomeInvoice(item) || (item.clientId ?? null) !== (clientId ?? null)
-          || (item.legalEntityId ?? null) !== (legalEntityId ?? null)) {
+          || (item.legalEntityId ?? null) !== (legalEntityId ?? null)
+          || (invoiceCaseFilter && item.clientCaseId !== invoiceCaseFilter.id
+            && !item.clientCaseIds?.includes(invoiceCaseFilter.id)
+            && !item.clientCases?.some(link => link.id === invoiceCaseFilter.id))) {
         setDetailError('Счёт изменился или недоступен. Выберите счёт заново.');
         return;
       }
       setInvoice(item);
     }).catch(error => { if (!controller.signal.aborted) setDetailError(extractDisplayErrorMessage(error, 'Не удалось загрузить состав счёта.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, invoiceId, reload, invoiceDetailRetry]);
+  }, [clientId, legalEntityId, invoiceId, invoiceCaseFilter, reload, invoiceDetailRetry]);
 
   const selectTasks = (items: TaskJournalItem[]) => setSelection(previous => {
     const next = new Map(previous);
@@ -447,6 +452,11 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setLinkedTasksExpanded(false);
     setLinkedTaskPosition(initialLinkedTaskPosition);
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
+  };
+  const filterInvoicesByCase = (nextCase: typeof invoiceCaseFilter) => {
+    if (nextCase?.id === invoiceCaseFilter?.id) return;
+    changeInvoicePage(1);
+    setInvoiceCaseFilter(nextCase);
   };
   const filterByContract = (contract: typeof contractFilter) => {
     changeTaskPage(1);
@@ -578,6 +588,13 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                         Только договор №{billingContractNumber || billingContractId}
                       </button>
                     )}
+                    {clientCaseId && clientCaseId !== invoiceCaseFilter?.id ? (
+                      <button type="button" className="underline" disabled={busy || bulk.busy}
+                        aria-label={`Показать счета по делу: ${groupName}`}
+                        onClick={() => filterInvoicesByCase({ id: clientCaseId, name: caseName })}>
+                        Счета по делу
+                      </button>
+                    ) : null}
                     {group.length > 1 ? <button type="button" className="underline" aria-label={`${allSelected ? 'Снять отметки' : 'Выбрать все задачи'}: ${groupName} на странице`}
                       disabled={taskActionsDisabled} onClick={() => allSelected ? unselectTasks(group.map(task => task.id)) : selectTasks(group)}>
                       {allSelected ? 'Снять отметки' : 'Выбрать все'}
@@ -618,8 +635,13 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                 changeInvoicePage(1);
                 setShowAllOwnerInvoices(event.target.checked);
               }} />
-              Искать среди всех счетов контрагента
+              {invoiceCaseFilter ? 'Искать счета дела по всем договорам' : 'Искать среди всех счетов контрагента'}
             </label>}
+            {invoiceCaseFilter && <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span>Счета по делу «{invoiceCaseFilter.name}»</span>
+              <button type="button" className="underline" disabled={busy || bulk.busy}
+                onClick={() => filterInvoicesByCase(null)}>Снять отбор по делу</button>
+            </div>}
             <form className="space-y-2" onSubmit={event => {
               event.preventDefault();
               if (busy || invalidInvoicePeriod) return;
