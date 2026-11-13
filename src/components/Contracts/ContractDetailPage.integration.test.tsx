@@ -1631,7 +1631,10 @@ describe('ContractDetailPage integration', () => {
       />,
     );
 
-    fireEvent.click((await openContractDocuments()).getByRole('button', { name: label }));
+    const overview = within(await screen.findByRole('region', { name: 'Обзор договора' }));
+    fireEvent.click(overview.getByRole('button', { name: 'Открыть соглашение о расторжении' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Документы договора' })).getByRole('button', { name: label }));
 
     await waitFor(() => {
       expect(apiService.downloadContractTerminationAgreement).toHaveBeenCalledWith(77, format);

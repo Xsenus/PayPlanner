@@ -512,7 +512,8 @@ export function ContractDetailPage({
   };
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
   const financialListHeading = useRef<HTMLHeadingElement>(null);
-  const focusFinancialList = useRef<Tab | null>(null);
+  const focusOpenedSection = useRef<Tab | null>(null);
+  const terminationAgreementHeading = useRef<HTMLHeadingElement>(null);
 
   const showContractActs = () => {
     if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts') {
@@ -523,8 +524,11 @@ export function ContractDetailPage({
   };
 
   useEffect(() => {
-    if (focusFinancialList.current === activeTab) financialListHeading.current?.focus();
-    focusFinancialList.current = null;
+    if (focusOpenedSection.current === activeTab) {
+      if (activeTab === 'documents') terminationAgreementHeading.current?.focus();
+      else financialListHeading.current?.focus();
+    }
+    focusOpenedSection.current = null;
   }, [activeTab]);
 
   const accountingTrigger = useRef<HTMLButtonElement>(null);
@@ -588,7 +592,7 @@ export function ContractDetailPage({
 
   const openFinancialList = (tab: 'invoices' | 'acts' | 'money', type?: Invoice['type']) => {
     if (!visibleTabs.includes(tab)) return;
-    focusFinancialList.current = tab;
+    focusOpenedSection.current = tab;
     if (tab === 'invoices') showInvoices('contract', type);
     else if (tab === 'acts') showContractActs();
     else showContractPayments(type);
@@ -1635,6 +1639,15 @@ export function ContractDetailPage({
                 </div>
               ))}
             </dl>
+            {canCreateTerminationAgreement && canExport && (
+              <button type="button" className="mt-3 text-sm font-medium text-blue-700 hover:underline"
+                onClick={() => {
+                  focusOpenedSection.current = 'documents';
+                  setActiveTab('documents');
+                }}>
+                Открыть соглашение о расторжении
+              </button>
+            )}
           </div>
         )}
         <section aria-labelledby="contract-parties-heading" className="rounded border bg-white p-3">
@@ -2781,7 +2794,7 @@ export function ContractDetailPage({
           </div>
           {canCreateTerminationAgreement && (
             <div className="border-t border-slate-100 pt-3">
-              <h3 className="mb-2 text-sm font-medium">Соглашение о расторжении</h3>
+              <h3 ref={terminationAgreementHeading} tabIndex={-1} className="mb-2 text-sm font-medium">Соглашение о расторжении</h3>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
