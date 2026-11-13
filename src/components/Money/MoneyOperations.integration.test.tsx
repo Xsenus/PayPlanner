@@ -2870,10 +2870,10 @@ describe('MoneyOperations integration', () => {
         paymentId: 330,
         invoiceNumber: '33',
         invoiceDate: '2026-04-20T00:00:00',
-        amount: 25000,
-        paidAmount: 0,
-        outstandingAmount: 25000,
-        status: 'Pending',
+        amount: 50000,
+        paidAmount: 10000,
+        outstandingAmount: 35000,
+        status: 'Processing',
         clientId: 74,
         clientName: 'Ахмедова Айтан Рафик Кызы',
         counterpartyName: 'Ахмедова Айтан Рафик Кызы',
@@ -2889,7 +2889,14 @@ describe('MoneyOperations integration', () => {
     await user.click(screen.getByRole('button', { name: 'Изменить' }));
     await screen.findByText('Подходящие счета');
     await screen.findByText(/Счёт 33 от 20\.04\.2026/);
-    await user.click(screen.getByRole('button', { name: /Счёт 33/ }));
+    const candidate = screen.getByRole('button', { name: /Счёт 33/ });
+    expect(candidate.textContent).toMatch(/Сумма счёта 50\s000,00 ₽/);
+    expect(candidate.textContent).toMatch(/Уже оплачено 10\s000,00 ₽/);
+    expect(candidate.textContent).toMatch(/Остаток 35\s000,00 ₽/);
+    expect(candidate.textContent).toMatch(/Остаток после привязки 10\s000,00 ₽/);
+    expect(candidate.getAttribute('aria-pressed')).toBe('false');
+    await user.click(candidate);
+    expect(candidate.getAttribute('aria-pressed')).toBe('true');
     await user.click(getLastButton('Сохранить'));
 
     await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1));
@@ -2921,7 +2928,7 @@ describe('MoneyOperations integration', () => {
     getMoneyOperationInvoiceCandidatesMock.mockResolvedValueOnce([
       {
         invoiceId: 33, paymentId: 330, invoiceNumber: '33', invoiceDate: '2026-04-20T00:00:00',
-        amount: 25000, paidAmount: 0, outstandingAmount: 25000, status: 'Pending',
+        amount: 20000, paidAmount: 0, outstandingAmount: 20000, status: 'Pending', clientId: direction === 'Income' ? 74 : undefined,
         counterpartyName: 'Ручной выбор бухгалтера', matchReason: 'номер и сумма совпадают', score: 160,
       },
       {
@@ -2934,6 +2941,9 @@ describe('MoneyOperations integration', () => {
     await screen.findByText('Ручной выбор бухгалтера');
     await user.click(screen.getByRole('button', { name: 'Изменить' }));
     await screen.findByRole('button', { name: /Счёт 33 от 21\.04\.2026/ });
+    const smallerInvoice = screen.getByRole('button', { name: /Счёт 33 от 20\.04\.2026/ });
+    expect(smallerInvoice.textContent).toMatch(direction === 'Income'
+      ? /Переплата 5\s000,00 ₽/ : /Сумма операции выше остатка на 5\s000,00 ₽/);
     expect(getMoneyOperationInvoiceCandidatesMock).toHaveBeenCalledWith(8, undefined, expect.any(AbortSignal));
     expect(screen.getByLabelText('ID счёта')).toHaveProperty('value', '');
     expect(operations[0].linkedInvoiceId).toBeNull();

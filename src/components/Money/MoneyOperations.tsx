@@ -2438,10 +2438,14 @@ function MoneyOperationModal({
                   )}
                   {invoiceCandidatesMatchContext && invoiceCandidates.map((candidate) => {
                     const isSelected = form.linkedInvoiceId === candidate.invoiceId;
+                    const operationCents = Math.round(form.amount * 100);
+                    const outstandingCents = Math.round(candidate.outstandingAmount * 100);
+                    const remainingCents = outstandingCents - operationCents;
                     return (
                       <button
                         type="button"
                         key={`${candidate.invoiceId}-${candidate.paymentId}`}
+                        aria-pressed={isSelected}
                         onClick={() => handleSelectInvoiceCandidate(candidate)}
                         disabled={invoiceMatchingLocked || invoiceCandidatesLoading}
                         className={`w-full rounded-lg border bg-white px-3 py-2 text-left transition hover:border-blue-400 ${
@@ -2459,6 +2463,19 @@ function MoneyOperationModal({
                         <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                           <span>{candidate.clientName || candidate.counterpartyName || 'Контрагент не указан'}</span>
                           {candidate.matchReason && <span>{candidate.matchReason}</span>}
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-700">
+                          <span>Сумма счёта {formatMoney(candidate.amount)} ₽</span>
+                          <span>Уже оплачено {formatMoney(candidate.paidAmount)} ₽</span>
+                          {operationCents > 0 && (remainingCents >= 0 ? (
+                            <span>Остаток после привязки {formatMoney(remainingCents / 100)} ₽</span>
+                          ) : (
+                            <span className="font-medium text-amber-800">
+                              {form.direction === 'Income' && candidate.clientId
+                                ? `Переплата ${formatMoney(-remainingCents / 100)} ₽`
+                                : `Сумма операции выше остатка на ${formatMoney(-remainingCents / 100)} ₽`}
+                            </span>
+                          ))}
                         </div>
                       </button>
                     );
