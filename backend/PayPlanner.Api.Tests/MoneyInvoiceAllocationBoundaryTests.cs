@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using Xunit;
 
@@ -133,6 +134,29 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         if (transaction) { await using var lease = await db.Database.BeginTransactionAsync(); Assert.IsType<ConflictObjectResult>(await LinkAsync(db, f)); Assert.Same(lease, db.Database.CurrentTransaction); await lease.RollbackAsync(); }
         else { var user = await db.Users.SingleAsync(); user.FullName = "Unrelated pending user edit"; Assert.IsType<ConflictObjectResult>(await LinkAsync(db, f)); Assert.Equal(Microsoft.EntityFrameworkCore.EntityState.Modified, db.Entry(user).State); }
     }
+    [Fact]
+    public async Task AllocationHistoryRequiresInvoiceVisibilityAndSeparatesOverpayment()
+    {
+        await using var db = await SqliteTestContextFactory.CreateAsync();
+        var f = await SeedAsync(db, amount: 150m);
+        Assert.IsType<OkObjectResult>(await LinkAsync(db, f));
+        async Task<IActionResult> Read() => await Controller(db, f.Payment.ActorId).GetInvoiceAllocations(f.OperationId, default);
+
+        var history = Assert.IsType<MoneyOperationInvoiceAllocationHistoryDto>(Assert.IsType<OkObjectResult>(await Read()).Value);
+        var item = Assert.Single(history.Items);
+        Assert.Equal(f.Payment.InvoiceId, history.InvoiceId);
+        Assert.Equal(f.Payment.ChildId, item.PaymentId);
+        Assert.Equal(100m, item.Amount);
+        Assert.Equal("RUB", item.Currency);
+        Assert.Equal(DateTimeKind.Utc, item.CreatedAtUtc.Kind);
+        Assert.Equal(50m, history.Overpayment);
+
+        var permission = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
+        permission.CanView = false;
+        await db.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>(await Read());
+    }
+
     [Fact]
     public async Task FileImportReleasesCompletedPaymentGraphsBetweenRows()
     {

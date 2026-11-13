@@ -140,6 +140,12 @@ public sealed class MoneyBalanceReconciliationRunResultDto
         Array.Empty<MoneyBalanceReconciliationResultDto>();
 }
 
+public sealed record MoneyOperationInvoiceAllocationHistoryDto(
+    int InvoiceId, IReadOnlyList<MoneyOperationInvoiceAllocationItemDto> Items, decimal? Overpayment);
+
+public sealed record MoneyOperationInvoiceAllocationItemDto(
+    int PaymentId, DateOnly PlannedDate, decimal Amount, string Currency, DateTime CreatedAtUtc);
+
 public sealed class MoneyOperationInvoiceCandidateDto
 {
     public int InvoiceId { get; init; }

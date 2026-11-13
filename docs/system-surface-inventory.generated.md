@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 56.
-- Backend-контроллеров: 111.
-- HTTP endpoints: 993; с прямой тестовой связью: 708.
-- HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 537.
+- Backend-контроллеров: 112.
+- HTTP endpoints: 994; с прямой тестовой связью: 709.
+- HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 538.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 30; с найденной тестовой связью: 22.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -96,7 +96,7 @@
 | ContractTerminationDialog | src/components/Contracts/ContractTerminationDialog.tsx | 168 | нет | нет |
 | DocumentImagePrintDialog | src/components/Documents/DocumentImagePrintDialog.tsx | 93 | да | docs/payplanner-company-roadmap-2026-10-14.md |
 | LegalEntityModal | src/components/LegalEntities/LegalEntityModal.tsx | 4057 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-autofill-ownership-checkpoint-2026-11-01.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-branch-version-checkpoint-2026-10-31.md, docs/company-branches-ui-checkpoint-2026-10-30.md, docs/company-deletion-atomicity-checkpoint-2026-10-30.md, docs/company-finance-ownership-checkpoint-2026-10-31.md, docs/company-images-remaining-audit-2026-10-30.md, docs/company-payment-write-ownership-checkpoint-2026-10-31.md, docs/company-profile-concurrency-checkpoint-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/development-profile-max-planning-final-gate-2026-10-23.md, docs/full-project-audit-2026-06-10.md, docs/invoice-case-ownership-checkpoint-2026-10-31.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-access-security-roadmap-2026-10-14.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-work-order-2026-10-21.md |
-| MoneyOperations | src/components/Money/MoneyOperations.tsx | 6563 | да | docs/bank-integrations-api-verification-2026-10-09.md, docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/deployment-manual-2026-10-22.md, docs/development-bank-import-verification-2026-10-16.md, docs/development-client-detail-visual-2026-10-24.md, docs/development-performance-audit-2026-10-23.md, docs/development-performance-implementation-2026-10-23.md, docs/development-roadmap-release-integration-2026-10-28.md, docs/development-test-speed-drafts-2026-10-24.md, docs/financial-cash-access-acceptance-report-2026-06-16.md, docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md, docs/max-finance-provenance-review-2026-10-15.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/max-today-reply-drafts-2026-10-14.md, docs/payplanner-bank-import-guide-2026-10-24.md, docs/payplanner-bank-roadmap-2026-10-14.md |
+| MoneyOperations | src/components/Money/MoneyOperations.tsx | 6620 | да | docs/bank-integrations-api-verification-2026-10-09.md, docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/deployment-manual-2026-10-22.md, docs/development-bank-import-verification-2026-10-16.md, docs/development-client-detail-visual-2026-10-24.md, docs/development-performance-audit-2026-10-23.md, docs/development-performance-implementation-2026-10-23.md, docs/development-roadmap-release-integration-2026-10-28.md, docs/development-test-speed-drafts-2026-10-24.md, docs/financial-cash-access-acceptance-report-2026-06-16.md, docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md, docs/max-finance-provenance-review-2026-10-15.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/max-today-reply-drafts-2026-10-14.md, docs/payplanner-bank-import-guide-2026-10-24.md, docs/payplanner-bank-roadmap-2026-10-14.md |
 | MoneyTransferPairDialog | src/components/Money/MoneyTransferPairDialog.tsx | 83 | нет | нет |
 | ClientPortalPage | src/components/Public/ClientPortalPage.tsx | 223 | да | нет |
 | RoleModal | src/components/Roles/RoleModal.tsx | 121 | нет | docs/full-project-audit-2026-06-10.md |
@@ -235,6 +235,7 @@
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.cs | 28 | [Authorize] | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.DocumentAccess.cs | 0 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceAccess.cs | 0 | не задано | да |
+| MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceAllocationHistory.cs | 1 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceCandidateCursor.cs | 0 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceMutation.cs | 0 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.TransferPairs.cs | 3 | не задано | да |
@@ -1039,6 +1040,7 @@
 | POST | api/money-operations/bank-statement/imports/{batchId:int}/reprocess | MoneyOperationsController | ReprocessBankStatementImport | backend/Controllers/MoneyOperationsController.cs:2075 | [Authorize] | да | нет |
 | PUT | api/money-operations/{id:int} | MoneyOperationsController | Update | backend/Controllers/MoneyOperationsController.cs:2137 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
 | DELETE | api/money-operations/{id:int} | MoneyOperationsController | Delete | backend/Controllers/MoneyOperationsController.cs:2325 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
+| GET | {id:int}/invoice-allocations | MoneyOperationsController | GetInvoiceAllocations | backend/Controllers/MoneyOperationsController.InvoiceAllocationHistory.cs:12 | не задано | да | нет |
 | GET | {id:int}/transfer-candidates | MoneyOperationsController | GetTransferCandidates | backend/Controllers/MoneyOperationsController.TransferPairs.cs:12 | не задано | да | нет |
 | POST | transfer-pairs | MoneyOperationsController | ConfirmTransferPair | backend/Controllers/MoneyOperationsController.TransferPairs.cs:64 | не задано | да | нет |
 | POST | transfer-pairs/unlink | MoneyOperationsController | UnlinkTransferPair | backend/Controllers/MoneyOperationsController.TransferPairs.cs:68 | не задано | да | нет |

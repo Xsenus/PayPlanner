@@ -63,6 +63,7 @@ import type {
   MoneyOperationDailyBalance,
   MoneyOperationDirection,
   MoneyOperationInvoiceCandidate,
+  MoneyOperationInvoiceAllocationHistory,
   MoneyOperationJournalStatus,
   MoneyOperationSource,
   ActResponsible,
@@ -1726,6 +1727,57 @@ function CashOrdersPanel({
 type InvoiceCandidatePagePosition = { operation: MoneyOperation | null; cursor: string | null; previousCursors: (string | null)[] };
 type MoneyOperationDraft = MoneyOperation & { expectedInvoiceOutstanding?: number };
 
+function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId }: {
+  operationId: number;
+  invoiceId: number;
+  timeZoneId?: string | null;
+}) {
+  const [history, setHistory] = useState<MoneyOperationInvoiceAllocationHistory | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const request = new AbortController();
+    apiService.getMoneyOperationInvoiceAllocations(operationId, request.signal)
+      .then(result => {
+        if (request.signal.aborted) return;
+        if (result.invoiceId !== invoiceId || !Array.isArray(result.items)) {
+          setFailed(true);
+          return;
+        }
+        setHistory(result);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setFailed(true);
+      });
+    return () => request.abort();
+  }, [invoiceId, operationId]);
+
+  return (
+    <section aria-label="История распределения" className="mt-3 rounded-lg border border-blue-100 bg-white p-3 text-sm text-slate-700">
+      <h3 className="font-semibold text-slate-900">История распределения</h3>
+      {failed && <p role="status" className="mt-1">История распределения недоступна.</p>}
+      {!failed && !history && <p role="status" className="mt-1">Загружаем историю распределения…</p>}
+      {history?.items.length === 0 && <p className="mt-1">По этой операции нет сохранённой разбивки по платежам.</p>}
+      {history && history.items.length > 0 && (
+        <>
+          <ul className="mt-2 max-h-56 divide-y divide-slate-100 overflow-auto">
+            {history.items.map(item => (
+              <li key={item.paymentId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
+                <span>Платёж №{item.paymentId} · по плану {formatDate(item.plannedDate)}</span>
+                <span>Зачтено {formatDate(item.createdAtUtc, timeZoneId)}</span>
+                <span className="font-medium">{formatMoney(item.amount)} {moneyBalanceCurrencyLabel(item.currency)}</span>
+              </li>
+            ))}
+          </ul>
+          {history.overpayment != null && history.overpayment > 0 && (
+            <p className="mt-2 font-medium">Зачислено на баланс клиента как переплата {formatMoney(history.overpayment)} ₽</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 function MoneyOperationModal({
   source,
   initialData,
@@ -1751,6 +1803,7 @@ function MoneyOperationModal({
   isSaving: boolean;
   preserveBankFact?: boolean;
 }) {
+  const timeZoneId = useUserTimeZone();
   const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData));
   const [error, setError] = useState<string | null>(null);
   const [invoiceCandidates, setInvoiceCandidates] = useState<MoneyOperationInvoiceCandidate[]>([]);
@@ -2421,6 +2474,10 @@ function MoneyOperationModal({
                       ? 'Связь с документом сохранена. Его реквизиты недоступны; можно изменить описание или категорию своей операции.'
                       : 'Операция уже зачтена в счёте. Чтобы изменить сумму или связь со счётом, нужна отдельная операция сторно.'}
                   </p>
+                )}
+                {initialData && !initialData.isInvoiceLinkProtected && isAppliedToInvoice(initialData) && initialData.linkedInvoiceId && (
+                  <InvoiceAllocationHistory key={`${initialData.id}:${initialData.linkedInvoiceId}`} operationId={initialData.id}
+                    invoiceId={initialData.linkedInvoiceId} timeZoneId={timeZoneId} />
                 )}
                 {!invoiceCurrencyConfirmed && <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                   Для новой сверки с рублёвым счётом нужна подтверждённая валюта RUB. Текущая валюта операции: {operationCurrency ?? 'не указана'}.

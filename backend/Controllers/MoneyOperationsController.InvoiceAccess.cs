@@ -40,9 +40,13 @@ public partial class MoneyOperationsController
     private async Task<bool> CanAccessMoneyInvoiceAsync(MoneyOperation operation, int invoiceId, bool forWrite, CancellationToken ct)
     {
         var access = await ResolveMoneyInvoiceAccessAsync(operation, forWrite, ct);
-        if (access is null) return false;
+        return access is not null && await HasVisibleInvoiceAsync(access, operation, invoiceId, ct);
+    }
+
+    private Task<bool> HasVisibleInvoiceAsync(MoneyInvoiceAccess access, MoneyOperation operation, int invoiceId, CancellationToken ct)
+    {
         var paymentType = operation.Direction == MoneyOperationDirection.Expense ? PaymentType.Expense : PaymentType.Income;
-        return await InvoicePaymentAccess.ScopeHeaders(_db, access.Section, access.CompanyId)
+        return InvoicePaymentAccess.ScopeHeaders(_db, access.Section, access.CompanyId)
             .AnyAsync(payment => payment.InvoiceId == invoiceId && payment.Type == paymentType, ct);
     }
 }

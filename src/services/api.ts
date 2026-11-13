@@ -9725,6 +9725,12 @@ export class ApiService {
     return this.request<MoneyOperation>(`/money-operations/${id}`, { signal, cache: 'no-store' });
   }
 
+  async getMoneyOperationInvoiceAllocations(id: number, signal: AbortSignal) {
+    return this.request<MoneyOperationInvoiceAllocationHistory>(`/money-operations/${id}/invoice-allocations`, {
+      signal, cache: 'no-store',
+    });
+  }
+
   async getMoneyOperationInvoiceCandidates(id: number, search?: string, signal?: AbortSignal) {
     const term = search?.trim();
     const suffix = term ? `/search?${new URLSearchParams({ search: term })}` : '';
@@ -10298,6 +10304,7 @@ import type {
   MoneyBalanceReconciliationRunResult,
   MoneyOperationDailyBalance,
   MoneyOperationInvoiceCandidate,
+  MoneyOperationInvoiceAllocationHistory,
   MoneyOperationInvoiceCandidatePage,
   MoneyOperationsSummary,
   PaymentsListSummary,

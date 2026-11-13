@@ -2299,6 +2299,18 @@ export interface MoneyBalanceReconciliationRunResult {
   items: MoneyBalanceReconciliationResult[];
 }
 
+export interface MoneyOperationInvoiceAllocationHistory {
+  invoiceId: number;
+  items: {
+    paymentId: number;
+    plannedDate: string;
+    amount: number;
+    currency: string;
+    createdAtUtc: string;
+  }[];
+  overpayment?: number | null;
+}
+
 export interface MoneyOperationInvoiceCandidate {
   invoiceId: number;
   paymentId: number;

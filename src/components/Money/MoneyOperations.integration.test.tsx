@@ -37,6 +37,7 @@ const {
   getMoneyBalanceReconciliationResultsMock,
   getMoneyOperationInvoiceCandidatesMock,
   getMoneyOperationInvoiceCandidatePageMock,
+  getMoneyOperationInvoiceAllocationsMock,
   getMoneyOperationMock,
   getMoneyOperationsPagedMock,
   getMoneyOperationsPrintHtmlMock,
@@ -97,6 +98,7 @@ const {
     getMoneyBalanceReconciliationResultsMock: vi.fn(),
     getMoneyOperationInvoiceCandidatesMock: vi.fn(),
     getMoneyOperationInvoiceCandidatePageMock: vi.fn(),
+    getMoneyOperationInvoiceAllocationsMock: vi.fn(),
     getMoneyOperationMock: vi.fn(),
     getMoneyOperationsPagedMock: vi.fn(),
     getMoneyOperationsPrintHtmlMock: vi.fn(),
@@ -247,6 +249,7 @@ vi.mock('../../services/api', () => ({
     getMoneyBalanceReconciliationResults: getMoneyBalanceReconciliationResultsMock,
     getMoneyOperationInvoiceCandidates: getMoneyOperationInvoiceCandidatesMock,
     getMoneyOperationInvoiceCandidatePage: getMoneyOperationInvoiceCandidatePageMock,
+    getMoneyOperationInvoiceAllocations: getMoneyOperationInvoiceAllocationsMock,
     getMoneyOperation: getMoneyOperationMock,
     getMoneyOperationsPaged: getMoneyOperationsPagedMock,
     getMoneyOperationsPrintHtml: getMoneyOperationsPrintHtmlMock,
@@ -444,6 +447,11 @@ describe('MoneyOperations integration', () => {
     getMoneyBalanceReconciliationResultsMock.mockReset();
     getMoneyOperationInvoiceCandidatesMock.mockReset();
     getMoneyOperationInvoiceCandidatePageMock.mockReset();
+    getMoneyOperationInvoiceAllocationsMock.mockReset();
+    getMoneyOperationInvoiceAllocationsMock.mockImplementation(async (id: number) => ({
+      invoiceId: operations.find(item => item.id === id)?.linkedInvoiceId,
+      items: [],
+    }));
     getMoneyOperationInvoiceCandidatePageMock.mockImplementation(async (id, search, cursor, signal) => ({
       items: await getMoneyOperationInvoiceCandidatesMock(id, search, signal), search: search ?? null,
       cursor: cursor ?? null, nextCursor: null, hasMore: false,
@@ -2737,6 +2745,7 @@ describe('MoneyOperations integration', () => {
     expect(screen.getByLabelText('ID счёта')).toHaveProperty('disabled', true);
     expect(screen.getByLabelText('Банковский счёт')).toHaveProperty('disabled', true);
     expect(getMoneyOperationInvoiceCandidatesMock).not.toHaveBeenCalled();
+    expect(getMoneyOperationInvoiceAllocationsMock).not.toHaveBeenCalled();
     await user.clear(screen.getByLabelText(/^Назначение$/));
     await user.type(screen.getByLabelText(/^Назначение$/), 'Уточнённое описание своей операции');
     await user.click(getLastButton('Сохранить'));
@@ -2748,6 +2757,47 @@ describe('MoneyOperations integration', () => {
     }));
     expect(createMoneyOperationMock).not.toHaveBeenCalled();
   });
+
+  it('shows saved amounts by installment and the separate overpayment in the operation card', async () => {
+    const user = userEvent.setup();
+    operations = [createOperation({ id: 8, moneyAccountId: 101, direction: 'Income', linkedInvoiceId: 33, matchStatus: 'Matched' })];
+    getMoneyOperationInvoiceAllocationsMock.mockResolvedValueOnce({
+      invoiceId: 33,
+      items: [
+        { paymentId: 101, plannedDate: '2026-04-20', amount: 600, currency: 'RUB', createdAtUtc: '2026-04-20T08:00:00Z' },
+        { paymentId: 102, plannedDate: '2026-05-20', amount: 400, currency: 'RUB', createdAtUtc: '2026-04-20T08:00:00Z' },
+      ],
+      overpayment: 50,
+    });
+    render(<MoneyOperations source="Bank" />);
+    expect(getMoneyOperationInvoiceAllocationsMock).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    const history = within(await screen.findByRole('region', { name: 'История распределения' }));
+    expect(await history.findByText(/Платёж №101.*20\.04\.2026/)).toBeTruthy();
+    expect(history.getByText(/Платёж №102.*20\.05\.2026/)).toBeTruthy();
+    expect(history.getByText(/600,00 ₽/)).toBeTruthy();
+    expect(history.getByText(/400,00 ₽/)).toBeTruthy();
+    expect(history.getByText(/переплата 50,00 ₽/)).toBeTruthy();
+    expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledExactlyOnceWith(8, expect.any(AbortSignal));
+    expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+  }, 15000);
+
+  it('discards a late allocation history after closing the operation card', async () => {
+    const user = userEvent.setup();
+    operations = [createOperation({ id: 8, moneyAccountId: 101, linkedInvoiceId: 33, matchStatus: 'Matched' })];
+    let finish!: (history: { invoiceId: number; items: [] }) => void;
+    getMoneyOperationInvoiceAllocationsMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<MoneyOperations source="Bank" />);
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    await screen.findByText('Загружаем историю распределения…');
+    const signal = getMoneyOperationInvoiceAllocationsMock.mock.calls[0][1] as AbortSignal;
+    await user.click(screen.getByRole('button', { name: 'Закрыть форму денежной операции' }));
+    expect(signal.aborted).toBe(true);
+    await act(async () => { finish({ invoiceId: 33, items: [] }); });
+    expect(screen.queryByRole('region', { name: 'История распределения' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Изменить' }));
+    expect(await screen.findByText('По этой операции нет сохранённой разбивки по платежам.')).toBeTruthy();
+  }, 15000);
 
   it('does not apply an unallocated historical invoice pointer when only its description changes', async () => {
     const user = userEvent.setup();
