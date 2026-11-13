@@ -5232,6 +5232,9 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         }
 
         var preferences = await GetUserNotificationPreferencesAsync(recipientUserId, cancellationToken);
+        if (type == UserNotificationTypes.TaskCompleted && channel == NotificationChannels.Toast
+            && UserNotificationPreferenceSettings.IsChannelEnabled(preferences, type, NotificationChannels.ForcedModal))
+            return false;
         return UserNotificationPreferenceSettings.IsChannelEnabled(preferences, type, channel)
                && !await IsUserNotificationChannelMutedAsync(recipientUserId, type, channel, cancellationToken);
     }

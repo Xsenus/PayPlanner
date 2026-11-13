@@ -81,7 +81,7 @@ public class NotificationInboxControllerTests
         Assert.Equal(NotificationPriorities.Normal, completedTask.ToastPriority);
         Assert.Equal(NotificationPriorities.Normal, completedTask.PushPriority);
         Assert.Equal(60, completedTask.GroupingWindowSeconds);
-        Assert.Equal(new[] { NotificationChannels.InApp, NotificationChannels.Toast, NotificationChannels.Max }, completedTask.Channels);
+        Assert.Equal(new[] { NotificationChannels.InApp, NotificationChannels.Toast, NotificationChannels.ForcedModal, NotificationChannels.Max }, completedTask.Channels);
 
         Assert.Contains(types, item => item.Key == UserNotificationTypes.PaymentAssigned && item.Domain == UserNotificationDomains.Payment && item.DomainLabel == "Платежи");
         Assert.Contains(types, item => item.Key == UserNotificationTypes.InvoiceChanged && item.Domain == UserNotificationDomains.Invoice && item.DomainLabel == "Счета");
@@ -127,6 +127,48 @@ public class NotificationInboxControllerTests
         Assert.False(item.ForcedModalEnabled);
         Assert.True(item.ToastEnabled);
         Assert.False(item.IsRead);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetNotifications_UsesOnePopupChannelForTaskCompletion(bool disableModal)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "completion-channel@example.test");
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = user.RoleId,
+            Section = RolePermissionCatalog.Tasks,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        var task = CreateTask(user.Id, "Проверить договор");
+        task.Status = "done";
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var notification = CreateNotification(user.Id, "task:1:completed", UserNotificationTypes.TaskCompleted);
+        notification.TaskJournalItemId = task.Id;
+        notification.ObjectType = "task";
+        notification.ObjectId = task.Id;
+        db.UserNotifications.Add(notification);
+        if (disableModal)
+        {
+            db.UserSettings.Add(new UserSetting
+            {
+                UserId = user.Id,
+                Key = UserNotificationPreferenceSettings.SettingKey,
+                Value = """{"disabledChannels":{"taskCompleted":["forcedModal"]}}""",
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db, user.Id);
+        var result = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null, requiresAction: true);
+        var page = Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        var item = Assert.Single(page.Items);
+        Assert.Equal(!disableModal, item.ForcedModalEnabled);
+        Assert.Equal(disableModal, item.ToastEnabled);
     }
 
     [Fact]

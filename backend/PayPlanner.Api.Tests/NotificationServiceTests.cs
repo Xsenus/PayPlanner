@@ -1610,11 +1610,22 @@ public partial class NotificationServiceTests
         }
     }
 
-    [Fact]
-    public async Task NotifyTaskCompletedAsync_ShowsPersistentToastWithoutSendingExternalMessage()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NotifyTaskCompletedAsync_UsesToastOnlyWhenModalIsDisabled(bool disableModal)
     {
         await using var db = await CreateContextAsync();
         var author = await CreateUserAsync(db, "completed-author@example.test");
+        if (disableModal)
+        {
+            db.UserSettings.Add(new UserSetting
+            {
+                UserId = author.Id,
+                Key = UserNotificationPreferenceSettings.SettingKey,
+                Value = """{"disabledChannels":{"taskCompleted":["forcedModal"]}}""",
+            });
+        }
         var assignee = new User
         {
             Email = "completed-assignee@example.test",
@@ -1654,7 +1665,7 @@ public partial class NotificationServiceTests
         var notification = Assert.Single(await db.UserNotifications.ToListAsync());
         Assert.Equal(author.Id, notification.RecipientUserId);
         Assert.Equal(UserNotificationTypes.TaskCompleted, notification.Type);
-        Assert.True(Assert.Single(realtime.ToastEnabledValues));
+        Assert.Equal(disableModal, Assert.Single(realtime.ToastEnabledValues));
         Assert.Empty(email.Messages);
         Assert.Empty(telegram.Messages);
         Assert.Empty(webPush.Notifications);

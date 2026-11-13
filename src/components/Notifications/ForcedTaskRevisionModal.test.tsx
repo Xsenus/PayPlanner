@@ -155,6 +155,7 @@ function mockNotificationPages(
   deadlineChanges: UserNotificationDto[] = [],
   approvalRequests: UserNotificationDto[] = [],
   courtHearings: UserNotificationDto[] = [],
+  completions: UserNotificationDto[] = [],
 ) {
   apiMock.getUserNotifications.mockImplementation(async (params?: { type?: string }) => {
     if (params?.type === 'courtHearing') {
@@ -171,6 +172,10 @@ function mockNotificationPages(
 
     if (params?.type === 'taskApproved') {
       return createPage(approvals);
+    }
+
+    if (params?.type === 'taskCompleted') {
+      return createPage(completions);
     }
 
     if (params?.type === 'taskRevisionRequested') {
@@ -273,7 +278,7 @@ describe('ForcedTaskRevisionModal', () => {
         await act(async () => { pending.splice(0).forEach(finish => finish()); });
       }
       expect(await screen.findByText('Свежий результат')).toBeTruthy();
-      expect(calls).toBe(10);
+      expect(calls).toBe(12);
       expect(maximumPending).toBe(2);
       expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
     } finally { view.unmount(); }
@@ -319,7 +324,7 @@ describe('ForcedTaskRevisionModal', () => {
       }
       expect(await screen.findByText('current')).toBeTruthy();
       expect(screen.queryByText('previous')).toBeNull();
-      expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(7);
+      expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(8);
       expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
     } finally { view.unmount(); }
   });
@@ -344,7 +349,7 @@ describe('ForcedTaskRevisionModal', () => {
       expect(calls).toBe(2);
       await act(async () => { finishPending(); });
       expect(await screen.findByText('После восстановления')).toBeTruthy();
-      expect(calls).toBe(7);
+      expect(calls).toBe(8);
       expect(debug).toHaveBeenCalled();
       expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
     } finally { view.unmount(); debug.mockRestore(); }
@@ -359,8 +364,8 @@ describe('ForcedTaskRevisionModal', () => {
     }));
     const { unmount } = render(<ForcedTaskRevisionModal onOpenTask={vi.fn()} />);
     try {
-      for (let completed = 0; completed < 5;) {
-        const batchSize = Math.min(2, 5 - completed);
+      for (let completed = 0; completed < 6;) {
+        const batchSize = Math.min(2, 6 - completed);
         await waitFor(() => expect(pending).toHaveLength(batchSize));
         expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(completed + batchSize);
         await act(async () => { pending.splice(0).forEach(finish => finish()); });
@@ -368,7 +373,7 @@ describe('ForcedTaskRevisionModal', () => {
       }
       expect(maximumPending).toBe(2);
       expect(apiMock.getUserNotifications.mock.calls.map(([params]) => params.type)).toEqual([
-        'courtHearing', 'taskApprovalRequested', 'taskDeadlineChangeRequested', 'taskRevisionRequested', 'taskApproved',
+        'courtHearing', 'taskApprovalRequested', 'taskDeadlineChangeRequested', 'taskRevisionRequested', 'taskApproved', 'taskCompleted',
       ]);
       for (const [params] of apiMock.getUserNotifications.mock.calls)
         expect(params).toEqual(expect.objectContaining({ status: 'unread', requiresAction: true, page: 1, pageSize: 25 }));
@@ -515,15 +520,15 @@ describe('ForcedTaskRevisionModal', () => {
     fireEvent.click(within(prompt).getByRole('button', { name: '10 мин' }));
     await waitFor(() => expect(screen.queryByTestId('forced-task-approval-prompt')).toBeNull());
     const original = window.localStorage.getItem(getForcedTaskSnoozeStorageKey(7)!);
-    await waitFor(() => expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(10));
+    await waitFor(() => expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(12));
 
     view.rerender(<ForcedTaskRevisionModal key="reload" />);
-    await waitFor(() => expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(15));
+    await waitFor(() => expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(18));
     expect(screen.queryByTestId('forced-task-approval-prompt')).toBeNull();
     authState.user = null;
     view.rerender(<ForcedTaskRevisionModal key="reload" />);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(15);
+    expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(18);
 
     authState.user = { id: 8 };
     mockNotificationPages([], [], [], [createApprovalRequestNotification({ id: 62, metadataJson: '{"currentApproverId":702}' })]);
@@ -573,7 +578,7 @@ describe('ForcedTaskRevisionModal', () => {
       window.dispatchEvent(new StorageEvent('storage', { key: getForcedTaskSnoozeStorageKey(8) }));
       window.dispatchEvent(new Event(USER_NOTIFICATIONS_EVENT));
     });
-    await waitFor(() => expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(calls + 5));
+    await waitFor(() => expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(calls + 6));
     await waitFor(() => expect(apiMock.getTaskJournalItem).toHaveBeenCalledTimes(taskReads + 1));
     await waitFor(() => expect((within(screen.getByTestId('forced-task-approval-prompt')).getByLabelText('Комментарий для возврата на доработку') as HTMLTextAreaElement).disabled).toBe(false));
     expect((within(screen.getByTestId('forced-task-approval-prompt')).getByLabelText('Комментарий для возврата на доработку') as HTMLTextAreaElement).value)
@@ -609,7 +614,7 @@ describe('ForcedTaskRevisionModal', () => {
     expect(await screen.findByText('Текущий сотрудник')).toBeTruthy();
     await act(async () => { previous.forEach(finish => finish()); });
     expect(screen.queryByText('Прежний сотрудник')).toBeNull();
-    expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(7);
+    expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(8);
     expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
   });
 
@@ -640,6 +645,24 @@ describe('ForcedTaskRevisionModal', () => {
 
     await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledWith(41));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it.each(['Понятно', 'К задаче'])('acknowledges a completed task from the central window via %s', async action => {
+    const onOpenTask = vi.fn();
+    const completion = createNotification({
+      id: 42, type: 'taskCompleted', title: 'Задача выполнена: Проверить договор',
+      bodyPreview: 'Договор проверен.', taskId: 202, forcedModalEnabled: true,
+    });
+    mockNotificationPages([], [], [], [], [], [completion, { ...completion, id: 43, forcedModalEnabled: false }]);
+    render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
+    expect(dialog.getByText('Проверить договор')).toBeTruthy();
+    expect(dialog.getByText('Договор проверен.')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: action }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    expect(onOpenTask.mock.calls).toEqual(action === 'К задаче' ? [[202]] : []);
   });
 
   it('loads configured forced notifications into one queue and keeps the oldest item first', async () => {

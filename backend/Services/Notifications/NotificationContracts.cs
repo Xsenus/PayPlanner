@@ -273,6 +273,7 @@ public static class UserNotificationTypes
 
     private static readonly IReadOnlySet<string> ForcedModalPreferenceTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
+        TaskCompleted,
         TaskApprovalRequested,
         TaskApproved,
         TaskRevisionRequested,
@@ -339,6 +340,7 @@ public static class UserNotificationTypes
     [
         TaskAssigned,
         TaskReminder,
+        TaskCompleted,
         TaskCancelled,
         TaskScheduleConflict,
         TaskApprovalRequested,

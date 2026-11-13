@@ -31,7 +31,7 @@ type ForcedTaskRevisionModalProps = {
   onOpenCaseTasks?: (caseId: number) => void;
 };
 
-type ForcedTaskDecisionKind = 'revision' | 'completedApproval' | 'deadlineChangeRequest' | 'approvalRequest' | 'courtHearing';
+type ForcedTaskDecisionKind = 'revision' | 'completion' | 'completedApproval' | 'deadlineChangeRequest' | 'approvalRequest' | 'courtHearing';
 type ForcedTaskQueueAction = 'acknowledge' | 'deadlineChangeDecision' | 'approvalDecision';
 
 type ForcedTaskNotificationRule = {
@@ -170,6 +170,10 @@ function getDecisionKind(notification: UserNotificationDto): ForcedTaskDecisionK
     return 'revision';
   }
 
+  if (notification.type === 'taskCompleted') {
+    return notification.taskId && notification.forcedModalEnabled === true ? 'completion' : null;
+  }
+
   if (notification.type !== 'taskApproved') {
     return null;
   }
@@ -207,6 +211,11 @@ const FORCED_TASK_NOTIFICATION_RULES: ForcedTaskNotificationRule[] = [
   },
   {
     type: 'taskApproved',
+    action: 'acknowledge',
+    resolveDecisionKind: getDecisionKind,
+  },
+  {
+    type: 'taskCompleted',
     action: 'acknowledge',
     resolveDecisionKind: getDecisionKind,
   },
@@ -262,6 +271,10 @@ function getRevisionText(notification: UserNotificationDto): string {
 }
 
 function getDecisionText(notification: UserNotificationDto, kind: ForcedTaskDecisionKind): string {
+  if (kind === 'completion') {
+    return notification.bodyPreview || 'Исполнитель завершил задачу.';
+  }
+
   if (kind === 'completedApproval') {
     return notification.bodyPreview || 'Задача согласована и завершена. Работа принята, задача закрыта.';
   }
@@ -277,6 +290,7 @@ function getTaskTitle(notification: UserNotificationDto): string {
 
   return title
     .replace(/^Запрос переноса срока:\s*/i, '')
+    .replace(/^Задача выполнена:\s*/i, '')
     .replace(/^Задача возвращена на доработку:\s*/i, '')
     .replace(/^Задача согласована и завершена:\s*/i, '')
     .replace(/^Задача согласована:\s*/i, '')
@@ -1414,24 +1428,27 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     );
   }
 
+  const isCompletion = decisionKind === 'completion';
   const isCompletedApproval = decisionKind === 'completedApproval';
-  const modalTitle = isCompletedApproval ? 'Задача согласована и завершена' : 'Задача вернулась на доработку';
+  const isCompletionNotice = isCompletion || isCompletedApproval;
+  const modalTitle = isCompletion ? 'Задача выполнена'
+    : isCompletedApproval ? 'Задача согласована и завершена' : 'Задача вернулась на доработку';
   const modalDescription = isCompletedApproval
     ? 'Задача согласована, работа принята и задача закрыта. Ознакомьтесь с решением.'
     : 'Прочитайте рецензию. После исправления можно повторно направить задачу на согласование.';
-  const detailsTitle = isCompletedApproval ? 'Решение' : 'Что исправить';
+  const detailsTitle = isCompletion ? 'Результат' : isCompletedApproval ? 'Решение' : 'Что исправить';
   const infoText = isCompletedApproval
     ? 'Дополнительных действий по задаче не требуется. Сообщение закроется после подтверждения.'
     : 'Уже согласовавшие участники повторно в маршруте не участвуют. Исправьте замечания и отправьте задачу на согласование еще раз.';
-  const primaryButtonText = isCompletedApproval ? 'Ознакомлен' : 'Информация прочитана';
+  const primaryButtonText = isCompletion ? 'Понятно' : isCompletedApproval ? 'Ознакомлен' : 'Информация прочитана';
   const modalEyebrow = isCompletedApproval ? 'Согласование завершено' : 'Задача на доработку';
   const modalEyebrowClassName = isCompletedApproval
     ? 'text-xs font-semibold uppercase tracking-[0.16em] text-emerald-600'
     : 'text-xs font-semibold uppercase tracking-[0.16em] text-orange-600';
-  const infoClassName = isCompletedApproval
+  const infoClassName = isCompletionNotice
     ? 'mt-2 text-sm leading-6 text-emerald-700'
     : 'mt-2 text-sm leading-6 text-slate-500';
-  const buttonClassName = isCompletedApproval
+  const buttonClassName = isCompletionNotice
     ? 'w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto'
     : 'w-full rounded-xl bg-orange-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto';
   const queueCountText = items.length > 1 ? `Еще обязательных уведомлений: ${items.length - 1}` : null;
@@ -1441,7 +1458,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
       <div className="max-h-[calc(100vh-2rem)] w-full max-w-[min(42rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-6">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className={modalEyebrowClassName}>{modalEyebrow}</p>
+            {!isCompletion && <p className={modalEyebrowClassName}>{modalEyebrow}</p>}
             <h2 id="forced-task-revision-title" className="mt-2 text-xl font-semibold text-slate-900">
               {modalTitle}
             </h2>
@@ -1451,9 +1468,9 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
               </p>
             ) : null}
             <p className="mt-2 line-clamp-2 text-sm text-slate-500">{getTaskTitle(current)}</p>
-            <p className="mt-2 text-sm leading-6 text-slate-600">
+            {!isCompletion && <p className="mt-2 text-sm leading-6 text-slate-600">
               {modalDescription}
-            </p>
+            </p>}
           </div>
           <SnoozeMenu disabled={acknowledgingId === current.id} onSnooze={snoozeCurrent} />
         </div>
@@ -1465,9 +1482,9 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
         <div className="mt-2 max-h-[40vh] min-h-[120px] overflow-y-auto whitespace-pre-wrap rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm leading-6 text-slate-700 shadow-sm sm:min-h-[150px]" data-testid="forced-task-message-box">
           {decisionText}
         </div>
-        <p className={infoClassName}>
+        {!isCompletion && <p className={infoClassName}>
           {infoText}
-        </p>
+        </p>}
 
         <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-end">
           {current.taskId && onOpenTask ? (
@@ -1478,7 +1495,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
               className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 sm:w-auto"
             >
               <ExternalLink className="h-4 w-4" />
-              Открыть задачу
+              {isCompletion ? 'К задаче' : 'Открыть задачу'}
             </button>
           ) : null}
           <button

@@ -871,6 +871,11 @@ public class NotificationInboxController : ControllerBase
         var effectivePreferences = preferences ?? UserNotificationPreferenceSettings.Empty;
         var effectiveQuietHours = quietHours ?? UserNotificationDoNotDisturbSettings.Disabled;
         var effectiveTimeZone = timeZone ?? TimeZoneInfo.Utc;
+        var popupMuted = UserNotificationDoNotDisturbSettings.IsChannelMuted(
+            effectiveQuietHours, type, NotificationChannels.Toast, DateTime.UtcNow, effectiveTimeZone);
+        var forcedModalEnabled = type?.PreferenceChannels.Contains(NotificationChannels.ForcedModal, StringComparer.OrdinalIgnoreCase) == true
+            && UserNotificationPreferenceSettings.IsChannelEnabled(effectivePreferences, item.Type, NotificationChannels.ForcedModal)
+            && (item.Type != UserNotificationTypes.TaskCompleted || item.TaskJournalItemId is > 0 && !popupMuted);
         return new UserNotificationDto
         {
             Id = item.Id,
@@ -880,22 +885,14 @@ public class NotificationInboxController : ControllerBase
             Title = item.Title,
             BodyPreview = item.BodyPreview,
             Tone = item.Tone,
-            ToastEnabled = type?.EffectiveChannels.Contains(NotificationChannels.Toast, StringComparer.OrdinalIgnoreCase) != false
+            ToastEnabled = !(item.Type == UserNotificationTypes.TaskCompleted && forcedModalEnabled)
+                && type?.EffectiveChannels.Contains(NotificationChannels.Toast, StringComparer.OrdinalIgnoreCase) != false
                 && UserNotificationPreferenceSettings.IsChannelEnabled(
                 effectivePreferences,
                 item.Type,
                 NotificationChannels.Toast)
-                && !UserNotificationDoNotDisturbSettings.IsChannelMuted(
-                    effectiveQuietHours,
-                    type,
-                    NotificationChannels.Toast,
-                    DateTime.UtcNow,
-                    effectiveTimeZone),
-            ForcedModalEnabled = type?.PreferenceChannels.Contains(NotificationChannels.ForcedModal, StringComparer.OrdinalIgnoreCase) == true
-                && UserNotificationPreferenceSettings.IsChannelEnabled(
-                    effectivePreferences,
-                    item.Type,
-                    NotificationChannels.ForcedModal),
+                && !popupMuted,
+            ForcedModalEnabled = forcedModalEnabled,
             ObjectType = item.ObjectType,
             ObjectId = item.ObjectId,
             TaskId = item.TaskJournalItemId,
