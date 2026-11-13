@@ -3,7 +3,7 @@ import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, T
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
-import type { ContractStatus, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption } from '../../types';
+import type { ContractStatus, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -231,6 +231,31 @@ function RecentOperations({ rows }: { rows: MoneyOperation[] }) {
   );
 }
 
+function SupplierDebts({ suppliers }: { suppliers: PayablesSupplierGroup[] }) {
+  if (!suppliers.length) return <p className="text-sm text-slate-600">Открытых долгов перед поставщиками нет.</p>;
+
+  const rows = suppliers.slice(0, 5);
+  return (
+    <>
+      <ul className="divide-y divide-slate-100 text-sm">
+        {rows.map(supplier => (
+          <li key={JSON.stringify([supplier.supplierId ?? null, supplier.supplierName])}
+            className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+            <div className="min-w-0">
+              <p className="break-words font-medium text-slate-900">{supplier.supplierName}</p>
+              {supplier.overdueOutstanding > 0 && (
+                <p className="text-xs text-rose-700">Просрочено {money(supplier.overdueOutstanding, 'RUB')}</p>
+              )}
+            </div>
+            <span className="whitespace-nowrap font-medium tabular-nums">{money(supplier.totalOutstanding, 'RUB')}</span>
+          </li>
+        ))}
+      </ul>
+      {suppliers.length > rows.length && <p className="mt-2 text-xs text-slate-600">Показано {rows.length} из {suppliers.length} позиций.</p>}
+    </>
+  );
+}
+
 function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
   const [selectedCurrency, setSelectedCurrency] = useState('');
   const byCurrency = useMemo(() => {
@@ -411,12 +436,8 @@ export default function AccountingOverview({
         {canViewAccounts && (
           <Panel title="Предстоящие расходные платежи" result={payables}>{summary => (
             <>
-              <p className="mb-3 text-sm text-slate-600">Задолженность на сегодня по всем доступным платежам.</p>
               <Metrics rows={[
                 ['К оплате сегодня и в следующие 7 дней', money(summary.upcomingOutstanding, 'RUB')],
-                ['Всего к оплате', money(summary.totalOutstanding, 'RUB')],
-                ['Просрочено', money(summary.overdueOutstanding, 'RUB')],
-                ['Платежей с остатком', summary.paymentCount],
               ]} />
               {summary.upcomingPayments && (
                 summary.upcomingPayments.length > 0 ? (
@@ -442,7 +463,19 @@ export default function AccountingOverview({
                   </div>
                 ) : <p className="mt-3 text-sm text-slate-600">Нет платежей со сроком на ближайшие 7 дней, включая сегодня.</p>
               )}
-              {open('accountsExpense', 'Открыть расходные счета и кредиторку')}
+            </>
+          )}</Panel>
+        )}
+        {canViewAccounts && (
+          <Panel title="Мы должны" result={payables}>{summary => (
+            <>
+              <p className="mb-3 text-sm text-slate-600">Задолженность на сегодня по всем доступным расходным платежам.</p>
+              <Metrics rows={[
+                ['Всего к оплате', money(summary.totalOutstanding, 'RUB')],
+                ['Просрочено', money(summary.overdueOutstanding, 'RUB')],
+              ]} />
+              <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} /></div>
+              {open('accountsExpense', 'Перейти к расходным счетам')}
             </>
           )}</Panel>
         )}

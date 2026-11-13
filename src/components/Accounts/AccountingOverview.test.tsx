@@ -171,7 +171,30 @@ describe('AccountingOverview', () => {
     expect(row.getByText(/Счёт № А-52/)).toBeTruthy();
     expect(row.getByText(/^1 250 ₽$/)).toBeTruthy();
     expect(screen.getByText('Показано 1 из 6 платежей.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Открыть расходные счета и кредиторку' }));
+  });
+
+  it('shows supplier debt on the current date without loading a second payables report', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 7500, overdueOutstanding: 1250, upcomingOutstanding: 0,
+      supplierCount: 6, paymentCount: 6, dueBuckets: [], upcomingPayments: [],
+      suppliers: Array.from({ length: 6 }, (_, index) => ({
+        supplierId: index + 1, supplierName: `Поставщик ${index + 1}`, totalOutstanding: 1250,
+        overdueOutstanding: index === 0 ? 1250 : 0, paymentCount: 1, caseCount: 0,
+      })),
+    });
+    render(<AccountingOverview {...props} canViewAccounts />);
+    const panel = within((await screen.findByRole('heading', { name: 'Мы должны' })).closest('section')!);
+    expect(await panel.findByText(/^7 500 ₽$/)).toBeTruthy();
+    const row = within(panel.getByText('Поставщик 1').closest('li')!);
+    expect(row.getByText(/^1 250 ₽$/)).toBeTruthy();
+    expect(row.getByText(/^Просрочено 1 250 ₽$/)).toBeTruthy();
+    expect(panel.queryByText('Поставщик 6')).toBeNull();
+    expect(panel.getByText('Показано 5 из 6 позиций.')).toBeTruthy();
+    expect(apiService.getPayablesDashboard).toHaveBeenCalledOnce();
+    expect(apiService.getPayablesDashboard).toHaveBeenCalledWith(undefined, { signal: expect.any(AbortSignal) });
+    fireEvent.click(panel.getByRole('button', { name: 'Перейти к расходным счетам' }));
     expect(props.onNavigate).toHaveBeenCalledWith('accountsExpense');
   });
 
