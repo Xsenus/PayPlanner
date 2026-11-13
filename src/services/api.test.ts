@@ -2500,6 +2500,7 @@ describe('apiService case calendar', () => {
       metric: 'highPriority',
       clientId: 10,
       clientCaseId: 100,
+      billingContractId: 77,
       todayFrom: '2026-08-05T00:00:00.000Z',
       todayTo: '2026-08-06T00:00:00.000Z',
       includeDeadlineChangeRequests: true,
@@ -2519,6 +2520,7 @@ describe('apiService case calendar', () => {
     expect(itemsQuery.get('approvalScope')).toBe('true');
     expect(itemsQuery.get('metric')).toBe('highPriority');
     expect(itemsQuery.get('clientCaseId')).toBe('100');
+    expect(itemsQuery.get('billingContractId')).toBe('77');
     expect(itemsQuery.get('page')).toBe('2');
     expect(itemsQuery.get('pageSize')).toBe('25');
     expect(itemsQuery.get('sortBy')).toBe('author');

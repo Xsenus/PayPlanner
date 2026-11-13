@@ -217,9 +217,11 @@ public class TasksController : ControllerBase
         [FromQuery] string? sortDir = null,
         [FromQuery] string? billingStatus = null,
         [FromQuery] bool untriaged = false,
+        [FromQuery] int? billingContractId = null,
         CancellationToken ct = default)
     {
-        var access = await GetTaskAccessAsync(ct, calendarView ? RolePermissionCatalog.Calendar : RolePermissionCatalog.Tasks);
+        var access = await GetTaskAccessAsync(ct,
+            calendarView && !billingContractId.HasValue ? RolePermissionCatalog.Calendar : RolePermissionCatalog.Tasks);
         if (access is null)
         {
             return Unauthorized();
@@ -252,6 +254,23 @@ public class TasksController : ControllerBase
             billingStatus);
 
         query = ApplyTaskUntriagedFilter(query, untriaged);
+
+        if (billingContractId.HasValue)
+        {
+            var contractAccess = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
+            if (contractAccess is null)
+            {
+                return Forbid();
+            }
+
+            var visibleContracts = _db.Contracts.AsNoTracking().ApplyContractVisibility(contractAccess);
+            if (!await visibleContracts.AnyAsync(contract => contract.Id == billingContractId.Value, ct))
+            {
+                return NotFound();
+            }
+
+            query = query.Where(task => task.BillingContractId == billingContractId.Value);
+        }
 
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 200);

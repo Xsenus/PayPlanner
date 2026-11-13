@@ -2053,6 +2053,7 @@ function AppContent() {
                   openInvoicePage(id, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } })
                 }
                 onOpenActEditor={(id) => openActDetail(id, { tab: 'contractDetail', contractId: selectedContractId })}
+                onOpenTask={permissions.tasks.canView ? (id) => openTaskDetail(id, { returnTo: 'contractDetail' }) : undefined}
               />
             )
           : renderNoAccess('Раздел договоров недоступен для вашей роли.');

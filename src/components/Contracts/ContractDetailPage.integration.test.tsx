@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Contract } from '../../types';
+import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { ContractDetailPage } from './ContractDetailPage';
 import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFixtures';
 import { documentCopyTestSession } from '../../test/documentCopySession';
@@ -18,6 +19,7 @@ const { dialogConfirmMock, dialogPromptMock, rolePermissionsResult, authState, d
     accounts: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     acts: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     payments: { canView: true, canCreate: false, canEdit: false, canDelete: false },
+    tasks: { canView: false, viewScope: 'own' },
     contracts: { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: true, viewScope: 'all' },
   },
 }));
@@ -98,10 +100,6 @@ vi.mock('../ui/TableColumnSettings', () => ({
   TableColumnSettings: () => <div data-testid="table-column-settings" />,
 }));
 
-vi.mock('../ui/TablePagination', () => ({
-  TablePagination: () => <div data-testid="table-pagination" />,
-}));
-
 vi.mock('../ui/ObjectAuditModal', () => ({
   ObjectAuditLauncher: () => null,
 }));
@@ -125,6 +123,7 @@ vi.mock('../../services/api', () => ({
     getInvoices: vi.fn(),
     getActs: vi.fn(),
     getPaymentsV2: vi.fn(),
+    getTaskJournalItems: vi.fn(),
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
     cancelInvoice: vi.fn(),
@@ -186,11 +185,13 @@ describe('ContractDetailPage integration', () => {
     Object.assign(rolePermissionsResult.accounts, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.acts, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.payments, { canView: true, canCreate: false, canEdit: false, canDelete: false });
+    Object.assign(rolePermissionsResult.tasks, { canView: false, viewScope: 'own' });
     vi.mocked(apiService.getContract).mockReset();
     vi.mocked(apiService.getContractRulesSettings).mockReset();
     vi.mocked(apiService.getInvoices).mockReset();
     vi.mocked(apiService.getActs).mockReset();
     vi.mocked(apiService.getPaymentsV2).mockReset();
+    vi.mocked(apiService.getTaskJournalItems).mockReset();
     vi.mocked(apiService.getClientsV2).mockReset();
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
     vi.mocked(apiService.terminateContract).mockReset();
@@ -423,9 +424,43 @@ describe('ContractDetailPage integration', () => {
     expect(screen.queryByRole('button', { name: 'Счета' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Акты' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Деньги' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Задачи' })).toBeNull();
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getActs).not.toHaveBeenCalled();
     expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
+    expect(apiService.getTaskJournalItems).not.toHaveBeenCalled();
+  });
+
+  it('opens contract tasks on demand and uses the existing task navigation', async () => {
+    rolePermissionsResult.tasks.canView = true;
+    const onOpenTask = vi.fn();
+    const task = {
+      id: 1272, title: 'Подготовить заявление', clientCaseTitle: 'Дело клиента',
+      assigneeName: 'Исполнитель', dueAt: '2026-11-13T08:00:00Z', status: 'done',
+    } as TaskJournalItem;
+    vi.mocked(apiService.getTaskJournalItems)
+      .mockResolvedValueOnce({ items: [task], total: 26, page: 1, pageSize: 25 })
+      .mockResolvedValueOnce({ items: [{ ...task, id: 1273, title: 'Проверить документы' }], total: 26, page: 2, pageSize: 25 });
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenTask={onOpenTask} />);
+    const tab = await screen.findByRole('button', { name: 'Задачи' });
+    expect(apiService.getTaskJournalItems).not.toHaveBeenCalled();
+    fireEvent.click(tab);
+    fireEvent.click(await screen.findByRole('button', { name: 'Подготовить заявление' }));
+    expect(onOpenTask).toHaveBeenCalledWith(1272);
+    expect(screen.getByText('Готово')).toBeTruthy();
+    expect(apiService.getTaskJournalItems).toHaveBeenNthCalledWith(1,
+      { billingContractId: 77, page: 1, pageSize: 25, sortBy: 'dueAt', sortDir: 'desc' },
+      { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole('button', { name: 'Вперёд' }));
+    await screen.findByRole('button', { name: 'Проверить документы' });
+    expect(apiService.getTaskJournalItems).toHaveBeenNthCalledWith(2,
+      expect.objectContaining({ billingContractId: 77, page: 2 }),
+      { signal: expect.any(AbortSignal) });
+
+    rolePermissionsResult.tasks.canView = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenTask={onOpenTask} />);
+    expect(screen.queryByRole('heading', { name: 'Задачи по договору' })).toBeNull();
+    expect(screen.queryByText('Проверить документы')).toBeNull();
   });
 
   it('keeps contract clients as plain text when clients section is hidden', async () => {

@@ -28,6 +28,7 @@ import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDelive
 import { ElectronicSignatureModal } from '../Documents/ElectronicSignatureModal';
 import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog';
 import { ContractTerminationDialog, type ContractTerminationInput } from './ContractTerminationDialog';
+import { ContractTasksPanel } from './ContractTasksPanel';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 interface Props {
@@ -37,9 +38,10 @@ interface Props {
   onOpenInvoiceEditor?: (invoiceId: number) => void;
   onOpenActEditor?: (actId: number) => void;
   onOpenMoneyEditor?: (paymentId: number) => void;
+  onOpenTask?: (taskId: number) => void;
 }
 
-type Tab = 'clients' | 'invoices' | 'acts' | 'money';
+type Tab = 'clients' | 'invoices' | 'acts' | 'money' | 'tasks';
 
 type ClientTableColumnKey = 'name' | 'company' | 'comment';
 type InvoiceTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'status';
@@ -111,6 +113,7 @@ const tabLabels: Record<Tab, string> = {
   invoices: 'Счета',
   acts: 'Акты',
   money: 'Деньги',
+  tasks: 'Задачи',
 };
 
 function createTabListState<T>(): TabListState<T> {
@@ -174,6 +177,7 @@ export function ContractDetailPage({
   onOpenInvoiceEditor,
   onOpenActEditor,
   onOpenMoneyEditor,
+  onOpenTask,
 }: Props) {
   const { user } = useAuth();
   const isAdmin = (user?.role?.name ?? '').toLowerCase() === 'admin';
@@ -187,6 +191,7 @@ export function ContractDetailPage({
   const canViewInvoices = rolePermissions.accounts.canView;
   const canViewActs = rolePermissions.acts.canView;
   const canViewPayments = rolePermissions.payments.canView;
+  const canViewTasks = rolePermissions.tasks.canView;
   const allowedCounterpartyScopes = useMemo<CounterpartyKind[]>(() => {
     const scopes: CounterpartyKind[] = [];
     if (canViewClients) scopes.push('client');
@@ -257,9 +262,10 @@ export function ContractDetailPage({
         if (tab === 'invoices') return canViewInvoices;
         if (tab === 'acts') return canViewActs;
         if (tab === 'money') return canViewPayments;
+        if (tab === 'tasks') return canViewTasks;
         return true;
       }),
-    [canViewActs, canViewInvoices, canViewPayments],
+    [canViewActs, canViewInvoices, canViewPayments, canViewTasks],
   );
 
   const {
@@ -1499,7 +1505,7 @@ export function ContractDetailPage({
         </div>
       ) : null}
 
-      <div className="mb-3 flex gap-2">
+      <div className="mb-3 flex flex-wrap gap-2">
         {visibleTabs.map((tab) => (
           <button
             key={tab}
@@ -2312,6 +2318,14 @@ export function ContractDetailPage({
             onPageSizeChange={setPaymentPageSize}
           />
         </div>
+      )}
+
+      {activeTab === 'tasks' && canViewTasks && (
+        <ContractTasksPanel
+          key={JSON.stringify([editOwner.scope, rolePermissions.tasks.viewScope])}
+          contractId={contract.id}
+          onOpenTask={onOpenTask}
+        />
       )}
 
       <CounterpartyPickerModal

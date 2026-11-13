@@ -128,6 +128,7 @@ import {
 import {
   isTaskJournalActive,
   TASK_JOURNAL_EVENT,
+  TASK_JOURNAL_STATUS_LABELS,
   type TaskJournalAssignee,
   type TaskJournalCaseAutomationCandidate,
   type TaskJournalCaseAutomationSummary,
@@ -349,17 +350,8 @@ function buildAutomationSummaryRequestKey(settings: TaskJournalSettingsDto, sear
   ].join('|');
 }
 
-const STATUS_OPTIONS: Array<{ value: TaskJournalStatus; label: string }> = [
-  { value: 'new', label: 'Новая' },
-  { value: 'inProgress', label: 'В работе' },
-  { value: 'waiting', label: 'Ожидает' },
-  { value: 'onApproval', label: 'На согласовании' },
-  { value: 'approved', label: 'Согласовано' },
-  { value: 'revision', label: 'На доработке' },
-  { value: 'overdueApproval', label: 'Просрочено на согласовании' },
-  { value: 'done', label: 'Готово' },
-  { value: 'cancelled', label: 'Отменена' },
-];
+const STATUS_OPTIONS = (Object.keys(TASK_JOURNAL_STATUS_LABELS) as TaskJournalStatus[])
+  .map(value => ({ value, label: TASK_JOURNAL_STATUS_LABELS[value] }));
 
 const PRIORITY_OPTIONS: Array<{ value: TaskJournalPriority; label: string }> = [
   { value: 'low', label: 'Низкий' },

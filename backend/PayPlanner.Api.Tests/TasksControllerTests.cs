@@ -1963,6 +1963,57 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task GetTasks_ByBillingContract_ChecksBothScopesBeforePagination()
+    {
+        await using var db = await CreateContextAsync();
+        var current = await CreateTaskUserAsync(db, "contract-tasks@example.test", "Исполнитель договора", canEdit: false);
+        var other = await CreateAdminUserAsync(db, "contract-tasks-other@example.test", "Другой исполнитель");
+        var client = await CreateClientAsync(db, "Клиент договора");
+        var otherClient = await CreateClientAsync(db, "Чужой клиент");
+        client.ResponsibleUserId = current.Id;
+        otherClient.ResponsibleUserId = other.Id;
+        var contract = new Contract { Number = "ДОГ-1", Date = DateTime.UtcNow.Date };
+        var sibling = new Contract { Number = "ДОГ-2", Date = DateTime.UtcNow.Date };
+        var hidden = new Contract { Number = "ДОГ-3", Date = DateTime.UtcNow.Date };
+        contract.ClientContracts.Add(new ClientContract { ClientId = client.Id });
+        sibling.ClientContracts.Add(new ClientContract { ClientId = client.Id });
+        hidden.ClientContracts.Add(new ClientContract { ClientId = otherClient.Id });
+        db.Contracts.AddRange(contract, sibling, hidden);
+        await db.SaveChangesAsync();
+
+        var ownTask = await CreateTaskAsync(db, current.Id, client.Id, current.Id, status: "done");
+        ownTask.BillingContractId = contract.Id;
+        var foreignTask = await CreateTaskAsync(db, other.Id, client.Id, other.Id);
+        foreignTask.BillingContractId = contract.Id;
+        var siblingTask = await CreateTaskAsync(db, current.Id, client.Id, current.Id);
+        siblingTask.BillingContractId = sibling.Id;
+        await CreateTaskAsync(db, current.Id, client.Id, current.Id);
+        var hiddenContractTask = await CreateTaskAsync(db, current.Id, otherClient.Id, current.Id);
+        hiddenContractTask.BillingContractId = hidden.Id;
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, new RecordingNotificationService(), current);
+
+        var noContractPermission = await controller.GetTasks(null, null, null, null, null, null, billingContractId: contract.Id);
+        Assert.IsType<ForbidResult>(noContractPermission.Result);
+
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = current.RoleId,
+            Section = RolePermissionCatalog.Contracts,
+            CanView = true,
+            ViewScope = DataVisibilityScope.Own,
+        });
+        await db.SaveChangesAsync();
+
+        var result = await controller.GetTasks(null, null, null, null, null, null, pageSize: 1, billingContractId: contract.Id);
+        var page = Assert.IsType<PagedResponse<TaskJournalItemDto>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(1, page.Total);
+        Assert.Equal(ownTask.Id, Assert.Single(page.Items).Id);
+        var inaccessibleContract = await controller.GetTasks(null, null, null, null, null, null, billingContractId: hidden.Id);
+        Assert.IsType<NotFoundResult>(inaccessibleContract.Result);
+    }
+
+    [Fact]
     public async Task TaskBillingClassificationBackfill_DistributesLegacyTasksByOwnerAndContract()
     {
         await using var db = await CreateContextAsync();

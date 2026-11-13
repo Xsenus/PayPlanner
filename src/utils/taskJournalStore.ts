@@ -9,6 +9,18 @@ export type TaskJournalStatus =
   | 'done'
   | 'cancelled';
 export type TaskJournalPriority = 'low' | 'normal' | 'high' | 'urgent';
+export const TASK_JOURNAL_STATUS_LABELS: Record<TaskJournalStatus, string> = {
+  new: 'Новая',
+  inProgress: 'В работе',
+  waiting: 'Ожидает',
+  onApproval: 'На согласовании',
+  approved: 'Согласовано',
+  revision: 'На доработке',
+  overdueApproval: 'Просрочено на согласовании',
+  done: 'Готово',
+  cancelled: 'Отменена',
+};
+
 export type TaskJournalType =
   | 'task'
   | 'budget'
