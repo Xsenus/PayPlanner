@@ -359,6 +359,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const [items, setItems] = useState<ForcedTaskQueueItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [acknowledgingId, setAcknowledgingId] = useState<number | null>(null);
+  const [acknowledgeError, setAcknowledgeError] = useState<{ id: number; message: string } | null>(null);
   const [snoozeError, setSnoozeError] = useState<string | null>(null);
   const [timeZoneId, setTimeZoneId] = useState(() => normalizeUserTimeZoneId());
   const [deadlineChangeDueAt, setDeadlineChangeDueAt] = useState('');
@@ -396,12 +397,13 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
       do {
         state.refreshRequested = false;
         try {
-          const pages: PagedResult<UserNotificationDto>[] = [];
+          const pages = new Map<string, PagedResult<UserNotificationDto>>();
           // Leave room for other startup reads, including recovery of stored toasts.
           // Each rule keeps its own page and filters; queue ordering is unchanged.
           for (let offset = 0; offset < FORCED_TASK_NOTIFICATION_RULES.length; offset += 2) {
             if (!state.mounted) return;
-            const batch = await Promise.allSettled(FORCED_TASK_NOTIFICATION_RULES.slice(offset, offset + 2).map((rule) =>
+            const rules = FORCED_TASK_NOTIFICATION_RULES.slice(offset, offset + 2);
+            const batch = await Promise.allSettled(rules.map((rule) =>
               apiService.getUserNotifications({
                 status: 'unread',
                 type: rule.type,
@@ -410,17 +412,21 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
                 pageSize: FORCED_TASK_QUEUE_PAGE_SIZE,
               })));
             if (!state.mounted) return;
-            // Finish the whole batch before retrying, even if one read failed early.
-            const failure = batch.find(result => result.status === 'rejected');
-            if (failure?.status === 'rejected') throw failure.reason;
-            for (const result of batch) {
-              if (result.status === 'fulfilled') pages.push(result.value);
-            }
+            batch.forEach((result, index) => {
+              if (result.status === 'fulfilled') {
+                pages.set(rules[index].type, result.value);
+              } else if (isExpectedRealtimeStartupError(result.reason)) {
+                console.debug('Mandatory task messages are unavailable; polling will retry.', result.reason);
+              } else {
+                console.error('Failed to load forced task action messages.', result.reason);
+              }
+            });
           }
 
           const nextItems = new Map<number, ForcedTaskQueueItem>();
-          pages.forEach((page, index) => {
-            const rule = FORCED_TASK_NOTIFICATION_RULES[index];
+          FORCED_TASK_NOTIFICATION_RULES.forEach((rule) => {
+            const page = pages.get(rule.type);
+            if (!page) return;
             page.items.forEach((notification) => {
               if (notification.isRead || acknowledgedIdsRef.current.has(notification.id)) {
                 return;
@@ -445,7 +451,11 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
             });
           });
 
-          setItems([...nextItems.values()].sort(sortQueueItems));
+          setItems(previous => {
+            const retained = previous.filter(item => !pages.has(item.rule.type)
+              && !acknowledgedIdsRef.current.has(item.notification.id));
+            return [...retained, ...nextItems.values()].sort(sortQueueItems);
+          });
         } catch (error) {
           if (!state.mounted) return;
           if (isExpectedRealtimeStartupError(error)) {
@@ -790,16 +800,19 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const acknowledge = async (openTask = false) => {
     if (!current || acknowledgingId) return;
 
+    setAcknowledgeError(null);
     setAcknowledgingId(current.id);
     try {
       await finishCurrentNotification('forced-task-action-read');
-      if (openTask && current.taskId && onOpenTask) {
-        onOpenTask(current.taskId);
-      }
     } catch (error) {
       console.error('Failed to acknowledge task action message.', error);
+      setAcknowledgeError({ id: current.id, message: 'Не удалось отметить уведомление прочитанным. Попробуйте ещё раз.' });
+      return;
     } finally {
       setAcknowledgingId(null);
+    }
+    if (openTask && current.taskId && onOpenTask) {
+      onOpenTask(current.taskId);
     }
   };
 
@@ -1482,6 +1495,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
         <div className="mt-2 max-h-[40vh] min-h-[120px] overflow-y-auto whitespace-pre-wrap rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm leading-6 text-slate-700 shadow-sm sm:min-h-[150px]" data-testid="forced-task-message-box">
           {decisionText}
         </div>
+        {acknowledgeError?.id === current.id ? <p role="alert" className="mt-2 text-sm text-red-700">{acknowledgeError.message}</p> : null}
         {!isCompletion && <p className={infoClassName}>
           {infoText}
         </p>}

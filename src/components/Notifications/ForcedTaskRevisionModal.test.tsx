@@ -349,7 +349,7 @@ describe('ForcedTaskRevisionModal', () => {
       expect(calls).toBe(2);
       await act(async () => { finishPending(); });
       expect(await screen.findByText('После восстановления')).toBeTruthy();
-      expect(calls).toBe(8);
+      await waitFor(() => expect(calls).toBe(12));
       expect(debug).toHaveBeenCalled();
       expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
     } finally { view.unmount(); debug.mockRestore(); }
@@ -663,6 +663,46 @@ describe('ForcedTaskRevisionModal', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
     expect(onOpenTask.mock.calls).toEqual(action === 'К задаче' ? [[202]] : []);
+  });
+
+  it('opens a completed task notification while another notification type is unavailable', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+    const completion = createNotification({
+      id: 42, type: 'taskCompleted', title: 'Задача выполнена: Проверить договор',
+      bodyPreview: 'Договор проверен.', taskId: 202, forcedModalEnabled: true,
+    });
+    apiMock.getUserNotifications.mockImplementation(({ type }) => type === 'courtHearing'
+      ? Promise.reject(new TypeError('Failed to fetch'))
+      : Promise.resolve(createPage(type === 'taskCompleted' ? [completion] : [])));
+
+    try {
+      render(<ForcedTaskRevisionModal />);
+      const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
+      expect(dialog.getByText('Договор проверен.')).toBeTruthy();
+      expect(apiMock.getUserNotifications).toHaveBeenCalledTimes(6);
+    } finally {
+      debug.mockRestore();
+    }
+  });
+
+  it('shows a read error in the completion window and opens the task after retry', async () => {
+    const onOpenTask = vi.fn();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
+    mockNotificationPages([], [], [], [], [], [completion]);
+    apiMock.markUserNotificationRead.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    try {
+      render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
+      const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
+      fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
+      expect((await dialog.findByRole('alert')).textContent).toContain('Не удалось отметить уведомление прочитанным');
+      expect(onOpenTask).not.toHaveBeenCalled();
+      fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
+      await waitFor(() => expect(onOpenTask).toHaveBeenCalledExactlyOnceWith(202));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('loads configured forced notifications into one queue and keeps the oldest item first', async () => {

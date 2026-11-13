@@ -246,6 +246,19 @@ describe('RealtimeNotificationToasts', () => {
     expect(openTask).toHaveBeenCalledWith(223);
   });
 
+  it('does not show a second popup when task completion uses the central window', async () => {
+    render(<RealtimeNotificationToasts userId={5} onOpenTask={vi.fn()} />);
+    await waitFor(() => expect(connectionState.start).toHaveBeenCalledTimes(1));
+    act(() => {
+      connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
+        id: 142, recipientUserId: 5, type: 'taskCompleted', eventKey: 'task:223:completed',
+        title: 'Задача выполнена', bodyPreview: 'Договор проверен.', tone: 'blue', toastEnabled: false,
+        objectType: 'task', objectId: 223, taskJournalItemId: 223, createdAt: '2026-09-21T10:00:00Z',
+      });
+    });
+    expect(toastMock.showToast).not.toHaveBeenCalled();
+  });
+
   it('opens case document toast actions on the documents tab', async () => {
     const openCase = vi.fn();
     const openCaseDocument = vi.fn();
