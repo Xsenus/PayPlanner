@@ -468,7 +468,14 @@ describe('TaskJournal', () => {
     expect(filter).toHaveProperty('value', 'department:1');
     first.unmount();
 
+    apiMock.getTaskJournalAssignees.mockRejectedValueOnce(new Error('HTTP 503 Service unavailable'));
+    apiMock.getCaseCalendarEvents.mockClear();
     const restored = await renderJournal(rows, options);
+    expect(await screen.findByText('Не удалось загрузить список календарей сотрудников и отделов.')).toBeTruthy();
+    expect(screen.getByLabelText(filterLabel)).toHaveProperty('value', 'department:1');
+    expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
+    expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку календарей' }));
     await waitFor(() => expect(screen.getByLabelText(filterLabel)).toHaveProperty('value', 'department:1'));
     expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
     expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
