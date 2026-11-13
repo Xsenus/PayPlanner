@@ -3823,7 +3823,10 @@ export interface ActsSummary {
   terminated: ActSummaryBucket;
   totalAmount: number;
   totalCount: number;
+  byWorkflowStatus?: DocumentWorkflowStatusCount<ActWorkflowStatus>[];
 }
+
+export type DocumentWorkflowStatusCount<T extends string> = { status: T | null; count: number };
 
 export interface ActResponsible {
   id: number;
@@ -4317,6 +4320,7 @@ export interface InvoiceSummary {
   pending: InvoiceSummaryBucket;
   paid: InvoiceSummaryBucket;
   overdue: InvoiceSummaryBucket;
+  byWorkflowStatus?: DocumentWorkflowStatusCount<InvoiceWorkflowStatus>[];
   overdueAging?: {
     day0To10: number;
     day11To30: number;

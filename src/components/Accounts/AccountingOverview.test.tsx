@@ -253,6 +253,28 @@ describe('AccountingOverview', () => {
     expect(props.onNavigate).toHaveBeenCalledWith('accountsIncome');
   });
 
+  it('shows invoice and act workflow counts with labels used in the document cards', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
+      total: empty, pending: empty, paid: empty, overdue: empty,
+      byWorkflowStatus: [{ status: 'OnApproval', count: 2 }],
+    });
+    vi.mocked(apiService.getActsSummary).mockResolvedValue({
+      created: empty, transferred: empty, signed: empty, terminated: empty, totalAmount: 0, totalCount: 4,
+      byWorkflowStatus: [{ status: 'Signed', count: 3 }, { status: null, count: 1 }],
+    });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    render(<AccountingOverview {...props} canViewAccounts canViewActs />);
+
+    const invoice = within((await screen.findByText('Статусы доходных счетов')).closest('details')!);
+    expect(invoice.getByText('На согласовании').nextElementSibling?.textContent).toBe('2');
+    const act = within((await screen.findByText('Статусы актов')).closest('details')!);
+    expect(act.getByText('Подписан клиентом').nextElementSibling?.textContent).toBe('3');
+    expect(act.getByText('Статус не распознан').nextElementSibling?.textContent).toBe('1');
+  });
+
   it('loads annual totals for the chosen company and ignores a superseded response', async () => {
     vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValue([
       { id: 4, shortName: 'Первая компания', isDefault: false, branches: [] },

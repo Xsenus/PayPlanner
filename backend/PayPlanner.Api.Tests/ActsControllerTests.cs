@@ -2361,6 +2361,16 @@ public class ActsControllerTests
                 Amount = 10_000m,
                 ClientId = client.Id,
                 Status = ActStatus.Created,
+                WorkflowStatus = ActWorkflowStatus.OnApproval,
+            },
+            new Act
+            {
+                Number = "ACT-305-5",
+                Date = new DateTime(2026, 4, 21),
+                Amount = 1_000m,
+                ClientId = client.Id,
+                Status = ActStatus.Created,
+                WorkflowStatus = ActWorkflowStatus.Draft,
             },
             new Act
             {
@@ -2405,16 +2415,20 @@ public class ActsControllerTests
         Assert.NotNull(signed);
         Assert.NotNull(terminated);
 
-        Assert.Equal(10_000m, Assert.IsType<decimal>(created.GetType().GetProperty("amount")?.GetValue(created)));
-        Assert.Equal(1, Assert.IsType<int>(created.GetType().GetProperty("count")?.GetValue(created)));
+        Assert.Equal(11_000m, Assert.IsType<decimal>(created.GetType().GetProperty("amount")?.GetValue(created)));
+        Assert.Equal(2, Assert.IsType<int>(created.GetType().GetProperty("count")?.GetValue(created)));
         Assert.Equal(11_000m, Assert.IsType<decimal>(transferred.GetType().GetProperty("amount")?.GetValue(transferred)));
         Assert.Equal(1, Assert.IsType<int>(transferred.GetType().GetProperty("count")?.GetValue(transferred)));
         Assert.Equal(12_000m, Assert.IsType<decimal>(signed.GetType().GetProperty("amount")?.GetValue(signed)));
         Assert.Equal(1, Assert.IsType<int>(signed.GetType().GetProperty("count")?.GetValue(signed)));
         Assert.Equal(13_000m, Assert.IsType<decimal>(terminated.GetType().GetProperty("amount")?.GetValue(terminated)));
         Assert.Equal(1, Assert.IsType<int>(terminated.GetType().GetProperty("count")?.GetValue(terminated)));
-        Assert.Equal(46_000m, Assert.IsType<decimal>(response.GetType().GetProperty("totalAmount")?.GetValue(response)));
-        Assert.Equal(4, Assert.IsType<int>(response.GetType().GetProperty("totalCount")?.GetValue(response)));
+        Assert.Equal(47_000m, Assert.IsType<decimal>(response.GetType().GetProperty("totalAmount")?.GetValue(response)));
+        Assert.Equal(5, Assert.IsType<int>(response.GetType().GetProperty("totalCount")?.GetValue(response)));
+        var statuses = Assert.IsAssignableFrom<IReadOnlyList<DocumentWorkflowStatusCountDto>>(
+            response.GetType().GetProperty("byWorkflowStatus")?.GetValue(response));
+        Assert.Contains(new DocumentWorkflowStatusCountDto(ActWorkflowStatus.OnApproval, 1), statuses);
+        Assert.Equal(5, statuses.Sum(row => row.Count));
     }
 
     [Fact]

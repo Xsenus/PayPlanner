@@ -24,7 +24,7 @@ import { useTranslation } from '../../hooks/useTranslation';
 import { useFormRequirements } from '../../hooks/useFormRequirements';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { fromInputToApiDate, todayYMDInTimeZone, toDateInputValue } from '../../utils/dateUtils';
-import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
+import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
@@ -147,19 +147,6 @@ const ACT_WORKFLOW_STATUS_ORDER: ActWorkflowStatus[] = [
   'Signed',
   'Cancelled',
 ];
-const DEFAULT_ACT_WORKFLOW_STATUS_LABELS: Record<ActWorkflowStatus, string> = {
-  Draft: 'Черновик',
-  NotSigned: 'Не подписан',
-  RequiresClientSignature: 'Требуется подпись клиента',
-  OnApproval: 'На согласовании',
-  Approved: 'Согласован',
-  ApprovalRejected: 'Отказ в согласовании',
-  NeedsCorrection: 'Требует исправления',
-  OnSigning: 'На подписании',
-  Signed: 'Подписан клиентом',
-  Cancelled: 'Аннулирован',
-};
-
 type CounterpartyOwner = {
   clientId: number | null;
   legalEntityId: number | null;

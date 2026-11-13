@@ -7,7 +7,10 @@ public class InvoiceSummaryDto
     public InvoiceSummaryBucketDto Paid { get; set; } = new();
     public InvoiceSummaryBucketDto Overdue { get; set; } = new();
     public InvoiceOverdueAgingDto OverdueAging { get; set; } = new();
+    public IReadOnlyList<DocumentWorkflowStatusCountDto> ByWorkflowStatus { get; set; } = [];
 }
+
+public sealed record DocumentWorkflowStatusCountDto(string? Status, int Count);
 
 public class InvoiceSummaryBucketDto
 {

@@ -81,7 +81,10 @@ public class InvoicesControllerCoverageTests
         var clientId = await CreateClientAsync(db, "Summary Client");
         var today = DateTime.UtcNow.Date;
 
-        await CreateInvoicePaymentAsync(db, "SUM-001", clientId, today.AddDays(5), 100m, PaymentStatus.Pending, PaymentType.Income);
+        var approvalId = await CreateInvoicePaymentAsync(db, "SUM-001", clientId, today.AddDays(5), 100m, PaymentStatus.Pending, PaymentType.Income);
+        var approval = await db.Payments.SingleAsync(payment => payment.Id == approvalId);
+        approval.InvoiceWorkflowStatus = InvoiceWorkflowStatus.OnApproval;
+        await db.SaveChangesAsync();
         await CreateInvoicePaymentAsync(db, "SUM-002", clientId, today.AddDays(-1), 200m, PaymentStatus.Completed, PaymentType.Income);
         await CreateInvoicePaymentAsync(db, "SUM-003", clientId, today.AddDays(-5), 300m, PaymentStatus.Overdue, PaymentType.Income);
         await CreateInvoicePaymentAsync(db, "SUM-004", clientId, today.AddDays(-20), 400m, PaymentStatus.Overdue, PaymentType.Income);
@@ -121,6 +124,8 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(600m, summary.OverdueAging.Day61To90);
         Assert.Equal(700m, summary.OverdueAging.Day91Plus);
         Assert.Equal(2_500m, summary.OverdueAging.Total);
+        Assert.Contains(new DocumentWorkflowStatusCountDto(InvoiceWorkflowStatus.OnApproval, 1), summary.ByWorkflowStatus);
+        Assert.Equal(8, summary.ByWorkflowStatus.Sum(row => row.Count));
     }
 
     [Fact]

@@ -1,4 +1,30 @@
-import type { DocumentStatusEntity } from '../types';
+import type { ActWorkflowStatus, DocumentStatusEntity, InvoiceWorkflowStatus } from '../types';
+
+const commonWorkflowLabels = {
+  Draft: 'Черновик',
+  NotSigned: 'Не подписан',
+  RequiresClientSignature: 'Требуется подпись клиента',
+  OnApproval: 'На согласовании',
+  Approved: 'Согласован',
+  ApprovalRejected: 'Отказ в согласовании',
+  NeedsCorrection: 'Требует исправления',
+  OnSigning: 'На подписании',
+};
+
+export const DEFAULT_ACT_WORKFLOW_STATUS_LABELS: Record<ActWorkflowStatus, string> = {
+  ...commonWorkflowLabels,
+  Signed: 'Подписан клиентом',
+  Cancelled: 'Аннулирован',
+};
+
+export const DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS: Record<InvoiceWorkflowStatus, string> = {
+  ...commonWorkflowLabels,
+  SignedByClient: 'Подписан клиентом',
+  Paid: 'Оплачен',
+  PartiallyPaid: 'Частично оплачен',
+  Overdue: 'Просрочен',
+  Cancelled: 'Аннулирован',
+};
 
 export type DocumentStatusKind = 'invoice' | 'act' | 'contract';
 

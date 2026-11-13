@@ -64,7 +64,7 @@ import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelect
 import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDeliveryModal';
 import { ElectronicSignatureModal } from '../Documents/ElectronicSignatureModal';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
-import { getDocumentStatusLabels } from '../../utils/documentStatusSettings';
+import { DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import {
   filterRepresentativeInvoiceWhenInstallmentsExist,
   getStatusSourcePaymentsForInvoice,
@@ -118,22 +118,6 @@ type DraftActForm = {
   date: string;
   amount: string;
   comment: string;
-};
-
-const DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS: Record<InvoiceWorkflowStatus, string> = {
-  Draft: 'Черновик',
-  NotSigned: 'Не подписан',
-  RequiresClientSignature: 'Требуется подпись клиента',
-  OnApproval: 'На согласовании',
-  Approved: 'Согласован',
-  ApprovalRejected: 'Отказ в согласовании',
-  NeedsCorrection: 'Требует исправления',
-  OnSigning: 'На подписании',
-  SignedByClient: 'Подписан клиентом',
-  Paid: 'Оплачен',
-  PartiallyPaid: 'Частично оплачен',
-  Overdue: 'Просрочен',
-  Cancelled: 'Аннулирован',
 };
 
 const INVOICE_OFFER_TEMPLATE_KEY = 'invoice-offer';

@@ -3,13 +3,13 @@ import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, T
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
-import type { ContractStatus, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
+import type { ContractStatus, DocumentWorkflowStatusCount, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { DEFAULT_CONTRACT_STATUS_LABELS, type ContractJournalFilters } from '../../utils/contracts';
-import { getDocumentStatusLabels } from '../../utils/documentStatusSettings';
+import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 
 type Period = { from: string; to: string };
 type OverviewProps = {
@@ -109,6 +109,31 @@ function Metrics({ rows }: { rows: Array<[string, number | string]> }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+function WorkflowCounts<T extends string>({ title, rows, labels }: {
+  title: string;
+  rows?: DocumentWorkflowStatusCount<T>[];
+  labels: Record<T, string>;
+}) {
+  if (!rows) return null;
+  const sorted = [...rows].sort((left, right) => right.count - left.count
+    || (left.status ?? '').localeCompare(right.status ?? ''));
+  return (
+    <details className="mt-3 text-sm">
+      <summary className="cursor-pointer font-medium text-slate-700">{title}</summary>
+      {sorted.length === 0 ? <p className="mt-2 text-slate-600">За выбранный период документов нет.</p> : (
+        <dl className="mt-2 divide-y divide-slate-100">
+          {sorted.map(row => (
+            <div key={row.status ?? 'unknown'} className="flex justify-between gap-2 py-1">
+              <dt>{row.status ? labels[row.status] ?? 'Статус не распознан' : 'Статус не распознан'}</dt>
+              <dd className="tabular-nums">{row.count}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </details>
   );
 }
 
@@ -402,8 +427,10 @@ export default function AccountingOverview({
   const receivables = useOverviewData(canViewAccounts, currentSnapshot, loadReceivables);
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
-  const statusSettings = useDocumentStatusSettings({ enabled: canViewContracts && validPeriod });
+  const statusSettings = useDocumentStatusSettings({ enabled: (canViewContracts || canViewAccounts || canViewActs) && validPeriod });
   const contractLabels = getDocumentStatusLabels(statusSettings, 'contract', DEFAULT_CONTRACT_STATUS_LABELS);
+  const invoiceLabels = getDocumentStatusLabels(statusSettings, 'invoice', DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS);
+  const actLabels = getDocumentStatusLabels(statusSettings, 'act', DEFAULT_ACT_WORKFLOW_STATUS_LABELS);
   const taxCompanies = useOverviewData(canViewTaxRegister, taxCompaniesRetry, loadTaxCompanies);
 
   const open = (tab: Tab, label: string) => (
@@ -471,6 +498,7 @@ export default function AccountingOverview({
                   ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
                 ]} />
+                <WorkflowCounts title="Статусы доходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels} />
                 {open('accountsIncome', 'Открыть доходные счета')}
               </>
             )}</Panel>
@@ -482,6 +510,7 @@ export default function AccountingOverview({
                   ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
                 ]} />
+                <WorkflowCounts title="Статусы расходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels} />
                 {open('accountsExpense', 'Открыть расходные счета')}
               </>
             )}</Panel>
@@ -567,6 +596,7 @@ export default function AccountingOverview({
                 ['Подписано', summary.signed.count],
                 ['Расторгнуто', summary.terminated.count],
               ]} />
+              <WorkflowCounts title="Статусы актов" rows={summary.byWorkflowStatus} labels={actLabels} />
               {open('acts', 'Открыть акты')}
             </>
           )}</Panel>

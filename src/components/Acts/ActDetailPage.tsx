@@ -13,7 +13,7 @@ import type { Act, ActInput, ActResponsible, ActStatus, ActWorkflowStatus, Clien
 import { normalizeAct, normalizeActResponsibleArray, normalizeClientArray } from '../../utils/acts';
 import { buildActDocumentFileName } from '../../utils/actDocumentFileName';
 import { toDateInputValue } from '../../utils/dateUtils';
-import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
+import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDeliveryModal';
@@ -47,19 +47,6 @@ const ACT_WORKFLOW_STATUS_ORDER: ActWorkflowStatus[] = [
   'Signed',
   'Cancelled',
 ];
-
-const DEFAULT_ACT_WORKFLOW_STATUS_LABELS: Record<ActWorkflowStatus, string> = {
-  Draft: 'Черновик',
-  NotSigned: 'Не подписан',
-  RequiresClientSignature: 'Требуется подпись клиента',
-  OnApproval: 'На согласовании',
-  Approved: 'Согласован',
-  ApprovalRejected: 'Отказ в согласовании',
-  NeedsCorrection: 'Требует исправления',
-  OnSigning: 'На подписании',
-  Signed: 'Подписан клиентом',
-  Cancelled: 'Аннулирован',
-};
 
 const ACT_WORKFLOW_STATUS_CLASSES: Record<ActWorkflowStatus, string> = {
   Draft: 'bg-slate-100 text-slate-700 border border-slate-200',

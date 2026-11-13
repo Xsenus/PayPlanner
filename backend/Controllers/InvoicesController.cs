@@ -511,6 +511,8 @@ public class InvoicesController : ControllerBase
                 Day91Plus = overdue91Plus,
                 Total = overdue0To10 + overdue11To30 + overdue31To60 + overdue61To90 + overdue91Plus,
             },
+            ByWorkflowStatus = items.GroupBy(item => InvoiceWorkflowStatus.Normalize(item.WorkflowStatus))
+                .Select(group => new DocumentWorkflowStatusCountDto(group.Key, group.Count())).ToList(),
         };
 
         return Ok(summary);

@@ -1003,10 +1003,11 @@ public class ActsController : ControllerBase
         }
 
         var groups = await query
-            .GroupBy(a => a.Status)
+            .GroupBy(a => new { a.Status, a.WorkflowStatus })
             .Select(g => new
             {
-                Status = g.Key,
+                g.Key.Status,
+                g.Key.WorkflowStatus,
                 Amount = g.Sum(x => x.Amount),
                 Count = g.Count(),
             })
@@ -1020,20 +1021,20 @@ public class ActsController : ControllerBase
             switch (g.Status)
             {
                 case ActStatus.Created:
-                    createdAmount = g.Amount;
-                    createdCount = g.Count;
+                    createdAmount += g.Amount;
+                    createdCount += g.Count;
                     break;
                 case ActStatus.Transferred:
-                    transferredAmount = g.Amount;
-                    transferredCount = g.Count;
+                    transferredAmount += g.Amount;
+                    transferredCount += g.Count;
                     break;
                 case ActStatus.Signed:
-                    signedAmount = g.Amount;
-                    signedCount = g.Count;
+                    signedAmount += g.Amount;
+                    signedCount += g.Count;
                     break;
                 case ActStatus.Terminated:
-                    terminatedAmount = g.Amount;
-                    terminatedCount = g.Count;
+                    terminatedAmount += g.Amount;
+                    terminatedCount += g.Count;
                     break;
             }
         }
@@ -1046,6 +1047,8 @@ public class ActsController : ControllerBase
             terminated = new { amount = terminatedAmount, count = terminatedCount },
             totalAmount = groups.Sum(g => g.Amount),
             totalCount = groups.Sum(g => g.Count),
+            byWorkflowStatus = groups.GroupBy(group => ActWorkflowStatus.Normalize(group.WorkflowStatus))
+                .Select(group => new DocumentWorkflowStatusCountDto(group.Key, group.Sum(row => row.Count))).ToList(),
         };
 
         return Ok(response);
