@@ -522,6 +522,7 @@ describe('SalesRequestsPage', () => {
       bySource: [{ source: 'Call', total: 4, succeeded: 2, conversionPercent: 50 }],
       lossByStage: [{ stage: 'Консультация', count: 1, lostAmount: 1200 }],
       successCycle: { averageMinutes: 1565, measuredCount: 2 },
+      contacts: { recordedCount: 5, contactedRequestCount: 3, repeatContactRequestCount: 2 },
       byCloser: [
         { userId: 1, name: 'Аня', succeeded: 1, failed: 0 },
         { userId: 27, succeeded: 1, failed: 0 },
@@ -538,6 +539,10 @@ describe('SalesRequestsPage', () => {
     expect(screen.getByText('1 дн. 2 ч 5 мин')).toBeTruthy();
     expect(screen.getByText('(заявок: 2)')).toBeTruthy();
     expect(screen.getByText('Нет данных')).toBeTruthy();
+    const contacts = within(screen.getByRole('region', { name: 'Контакты с клиентами' }));
+    expect(contacts.getByText('Записано контактов').nextElementSibling?.textContent).toBe('5');
+    expect(contacts.getByText('Заявок с контактом').nextElementSibling?.textContent).toBe('3');
+    expect(contacts.getByText('Заявок с повторным контактом').nextElementSibling?.textContent).toBe('2');
     const closers = within(screen.getByRole('table', { name: 'Кто закрыл заявки' }));
     expect(closers.getByRole('row', { name: 'Аня 1 1 0' })).toBeTruthy();
     expect(closers.getByRole('row', { name: 'Сотрудник №27 1 1 0' })).toBeTruthy();

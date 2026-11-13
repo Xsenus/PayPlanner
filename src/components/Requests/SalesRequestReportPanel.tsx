@@ -81,6 +81,15 @@ export function SalesRequestReportPanel({ sourceLabels }: { sourceLabels: Record
           <div><dt>Сумма заявок без результата</dt><dd>{formatAmount(report.lostAmount)}</dd></div>
         </dl>
         {report.total === 0 && <p>За выбранный период заявок нет.</p>}
+        {report.contacts && report.total > 0 && <section aria-label="Контакты с клиентами">
+          <h3 className="font-semibold">Контакты с клиентами</h3>
+          <p className="text-slate-500">За всё время по заявкам, созданным в выбранный период.</p>
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <div><dt>Записано контактов</dt><dd>{report.contacts.recordedCount}</dd></div>
+            <div><dt>Заявок с контактом</dt><dd>{report.contacts.contactedRequestCount}</dd></div>
+            <div><dt>Заявок с повторным контактом</dt><dd>{report.contacts.repeatContactRequestCount}</dd></div>
+          </dl>
+        </section>}
         {(report.successCycle || report.failureCycle) && <div>
           <h3 className="font-semibold">Среднее время от создания до закрытия</h3>
           <dl className="grid grid-cols-2 gap-2">

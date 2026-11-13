@@ -389,6 +389,7 @@ export interface SalesRequestReport {
   byCloser?: Array<{ userId?: number; name?: string; succeeded: number; failed: number }>;
   successCycle?: SalesRequestCycleReport;
   failureCycle?: SalesRequestCycleReport;
+  contacts?: { recordedCount: number; contactedRequestCount: number; repeatContactRequestCount: number };
 }
 
 export interface SalesRequestCycleReport {

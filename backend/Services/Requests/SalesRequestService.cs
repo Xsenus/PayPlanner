@@ -47,7 +47,8 @@ public sealed record SalesRequestReport(
     IReadOnlyList<SalesRequestStageLoss> LossByStage,
     IReadOnlyList<SalesRequestCloserReport> ByCloser,
     SalesRequestCycleReport? SuccessCycle,
-    SalesRequestCycleReport? FailureCycle);
+    SalesRequestCycleReport? FailureCycle,
+    SalesRequestContactReport Contacts);
 
 public sealed record SalesRequestSourceReport(string Source, int Total, int Succeeded, decimal ConversionPercent);
 
@@ -56,6 +57,8 @@ public sealed record SalesRequestStageLoss(string Stage, int Count, decimal Lost
 public sealed record SalesRequestCloserReport(int? UserId, string? Name, int Succeeded, int Failed);
 
 public sealed record SalesRequestCycleReport(int MeasuredCount, double AverageMinutes);
+
+public sealed record SalesRequestContactReport(long RecordedCount, int ContactedRequestCount, int RepeatContactRequestCount);
 
 public interface ISalesRequestService
 {
@@ -1018,6 +1021,12 @@ public sealed class SalesRequestService : ISalesRequestService
                 WHERE "ClosedAt" >= "CreatedAt"
                 """);
 
+        var contactCounts = _db.SalesRequestEvents.AsNoTracking()
+            .Where(item => item.Kind == SalesRequestEventKinds.ClientContactRecorded
+                && query.Any(request => request.Id == item.SalesRequestId))
+            .GroupBy(item => item.SalesRequestId)
+            .Select(group => new { RequestId = group.Key, Count = (long?)group.LongCount() });
+
         var requestsByStage =
             from item in query
             let lastStageId = item.FinalKind == SalesRequestFinalKinds.Failure
@@ -1030,6 +1039,8 @@ public sealed class SalesRequestService : ISalesRequestService
             from status in matchingStatuses.DefaultIfEmpty()
             join duration in cycleDurations on item.Id equals duration.Id into matchingDurations
             from duration in matchingDurations.DefaultIfEmpty()
+            join contacts in contactCounts on item.Id equals contacts.RequestId into matchingContacts
+            from contacts in matchingContacts.DefaultIfEmpty()
             select new
             {
                 item.Source,
@@ -1040,6 +1051,7 @@ public sealed class SalesRequestService : ISalesRequestService
                     ? item.ClosedByUserId
                     : null,
                 CycleMinutes = duration.Minutes,
+                ContactCount = contacts.Count,
             };
 
         var buckets = await requestsByStage
@@ -1054,6 +1066,9 @@ public sealed class SalesRequestService : ISalesRequestService
                 Amount = group.Sum(item => item.Amount) ?? 0m,
                 MeasuredCount = group.Count(item => item.CycleMinutes != null),
                 TotalMinutes = group.Sum(item => item.CycleMinutes) ?? 0d,
+                ContactCount = group.Sum(item => item.ContactCount) ?? 0L,
+                ContactedRequests = group.Count(item => item.ContactCount > 0),
+                RepeatContactRequests = group.Count(item => item.ContactCount > 1),
             })
             .ToListAsync(ct);
 
@@ -1107,7 +1122,11 @@ public sealed class SalesRequestService : ISalesRequestService
             lossByStage,
             byCloser,
             SummarizeCycle(wins.Sum(item => item.MeasuredCount), wins.Sum(item => item.TotalMinutes)),
-            SummarizeCycle(losses.Sum(item => item.MeasuredCount), losses.Sum(item => item.TotalMinutes)));
+            SummarizeCycle(losses.Sum(item => item.MeasuredCount), losses.Sum(item => item.TotalMinutes)),
+            new SalesRequestContactReport(
+                buckets.Sum(item => item.ContactCount),
+                buckets.Sum(item => item.ContactedRequests),
+                buckets.Sum(item => item.RepeatContactRequests)));
     }
 
     private sealed class SalesRequestCycleDuration

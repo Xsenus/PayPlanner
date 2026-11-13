@@ -1065,7 +1065,12 @@ public class SalesRequestTests
         db.SalesRequestEvents.AddRange(
             new SalesRequestEvent { SalesRequestId = lost.Id, FromStatusId = lastStage, ToStatusId = declined, Kind = SalesRequestEventKinds.StatusChanged, CreatedAt = start },
             new SalesRequestEvent { SalesRequestId = lost.Id, FromStatusId = firstStage, Kind = SalesRequestEventKinds.FieldsChanged, CreatedAt = start.AddMinutes(2) },
-            new SalesRequestEvent { SalesRequestId = secondLoss.Id, FromStatusId = lastStage, ToStatusId = declined, Kind = SalesRequestEventKinds.StatusChanged });
+            new SalesRequestEvent { SalesRequestId = secondLoss.Id, FromStatusId = lastStage, ToStatusId = declined, Kind = SalesRequestEventKinds.StatusChanged },
+            new SalesRequestEvent { SalesRequestId = lost.Id, Kind = SalesRequestEventKinds.ClientContactRecorded, CreatedAt = start },
+            new SalesRequestEvent { SalesRequestId = lost.Id, Kind = SalesRequestEventKinds.ClientContactRecorded, CreatedAt = start.AddMinutes(15) },
+            new SalesRequestEvent { SalesRequestId = open.Id, Kind = SalesRequestEventKinds.ClientContactRecorded, CreatedAt = start.AddDays(1) },
+            new SalesRequestEvent { SalesRequestId = foreign.Id, Kind = SalesRequestEventKinds.ClientContactRecorded, CreatedAt = start },
+            new SalesRequestEvent { SalesRequestId = before.Id, Kind = SalesRequestEventKinds.ClientContactRecorded, CreatedAt = start });
         await db.SaveChangesAsync();
 
         var report = await f.Service.BuildReportAsync(start, start, [f.Manager.Id], default);
@@ -1077,6 +1082,7 @@ public class SalesRequestTests
         Assert.Equal(20m, report.ConversionPercent);
         Assert.Equal(5.10m, report.WonAmount);
         Assert.Equal(30.60m, report.LostAmount);
+        Assert.Equal(new SalesRequestContactReport(3, 2, 1), report.Contacts);
         Assert.Collection(report.BySource,
             row => Assert.Equal(new SalesRequestSourceReport("Avito", 2, 0, 0m), row),
             row => Assert.Equal(new SalesRequestSourceReport("Call", 3, 1, 33.3m), row));
