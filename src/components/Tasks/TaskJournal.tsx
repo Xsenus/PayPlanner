@@ -7126,7 +7126,23 @@ export function TaskJournal({
         ) : null}
         {canReadReconciliation && billingReconciliation?.scope === reconciliationScope ? (
           <TaskBillingReconciliation
+            key={billingReconciliation.owner.clientId
+              ? `client:${billingReconciliation.owner.clientId}`
+              : `legal:${billingReconciliation.owner.legalEntityId}`}
             owner={billingReconciliation.owner}
+            ownerOptions={contextFilter?.clientId || contextFilter?.legalEntityId ? [] : filterCounterpartyOptions}
+            onOwnerChange={value => {
+              if (contextFilter?.clientId || contextFilter?.legalEntityId) return;
+              const option = filterCounterpartyOptions.find(item => item.value === value);
+              if (!option) return;
+              const [kind, rawId] = option.value.split(':');
+              const id = Number(rawId);
+              const owner = kind === 'client' ? { clientId: id, name: option.label } : { legalEntityId: id, name: option.label };
+              setBillingReconciliation(previous => previous?.scope !== reconciliationScope
+                || (previous.owner.clientId ?? null) === (owner.clientId ?? null)
+                && (previous.owner.legalEntityId ?? null) === (owner.legalEntityId ?? null)
+                ? previous : { owner, initialIds: [], scope: reconciliationScope });
+            }}
             initialIds={billingReconciliation.initialIds}
             identityKey={reconciliationScope}
             canLink={isAdminUser || permissions.accounts.canEdit}

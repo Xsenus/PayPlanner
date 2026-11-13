@@ -7,6 +7,7 @@ import { toRuDate } from '../../utils/dateUtils';
 import { useDialog } from '../../hooks/useDialog';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { SystemSelect } from '../ui/SystemSelect';
+import { LookupSelect, type LookupSelectOption } from '../ui/LookupSelect';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
 
 const taskPageSize = 100;
@@ -30,6 +31,8 @@ export type BillingReconciliationOwner = {
 
 type Props = {
   owner: BillingReconciliationOwner;
+  ownerOptions: LookupSelectOption[];
+  onOwnerChange: (value: string) => void;
   initialIds: number[];
   identityKey: string;
   canLink: boolean;
@@ -78,7 +81,7 @@ function ReconciliationInvoiceDetails({ invoice }: { invoice: Invoice }) {
   );
 }
 
-export function TaskBillingReconciliation({ owner, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const active = useRef(false);
@@ -250,6 +253,13 @@ export function TaskBillingReconciliation({ owner, initialIds, identityKey, canL
             <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={close}>Закрыть</button>
           </div>
         </div>
+        {ownerOptions.length > 0 && (
+          <div className="max-w-md">
+            <LookupSelect presentation="inline-search" label="Перейти к другому контрагенту" value=""
+              placeholder="Введите имя или название" options={ownerOptions} disabled={busy || bulk.busy}
+              onChange={value => { if (!saving.current && !bulk.busy) onOwnerChange(value); }} />
+          </div>
+        )}
         <div className="grid gap-3 lg:grid-cols-2">
           <section className="space-y-2 rounded-lg border p-3">
             <h3 className="font-semibold">Платные задачи без счёта{tasks ? ` (${tasks.total})` : ''}</h3>

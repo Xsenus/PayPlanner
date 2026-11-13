@@ -378,6 +378,30 @@ describe('TaskJournal', () => {
     expect(apiMock.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ clientId: task.clientId, clientRole: 'counterparty' }), expect.anything());
   });
 
+  it('changes the reconciliation counterparty and clears the previous task selection', async () => {
+    const clientTask = createTask({ id: 340, title: 'Работа для Иванова', billingStatus: 'unbilled' });
+    const legalTask = createTask({ id: 341, title: 'Работа для организации', clientId: null,
+      legalEntityId: 20, legalEntityName: 'ООО Ромашка', billingStatus: 'unbilled' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([clientTask, legalTask], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 2 клиентов' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для Иванова' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    let dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await dialog.findByText('Выбрано задач: 1')).toBeTruthy();
+    const picker = dialog.getByRole('combobox', { name: 'Перейти к другому контрагенту' });
+    fireEvent.change(picker, { target: { value: 'Ромашка' } });
+    fireEvent.click(dialog.getByRole('option', { name: 'ООО Ромашка' }));
+    dialog = within(screen.getByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await dialog.findByText(legalTask.title)).toBeTruthy();
+    expect(dialog.queryByText(clientTask.title)).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 0')).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      clientId: undefined, legalEntityId: 20, page: 1,
+    }), expect.anything());
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
   it('reviews existing invoice lines and links a confirmed group from the selected client', async () => {
     const first = createTask({ id: 341, title: 'Подготовка заявления', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled',
       updatedAt: '2026-10-24T01:02:03.1234567Z' });
