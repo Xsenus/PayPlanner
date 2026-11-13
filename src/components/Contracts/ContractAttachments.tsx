@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { apiService, type ContractAttachmentDto, type PagedResult } from '../../services/api';
+import { createClientRequestId } from '../../utils/clientRequestId';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 
@@ -86,7 +87,7 @@ export function ContractAttachments({ contractId, canEdit, canExport }: {
                 const file = event.target.files?.[0];
                 const invalid = file && (file.size === 0 || file.size > MAXIMUM_BYTES);
                 setActionError(invalid ? 'Выберите непустой файл размером до 25 МБ.' : null);
-                setSelection(file && !invalid ? { file, key: crypto.randomUUID() } : null);
+                setSelection(file && !invalid ? { file, key: createClientRequestId() } : null);
               }} />
           </label>
           <button type="submit" disabled={owner.busy || !selection} className="rounded bg-emerald-600 px-3 py-2 text-white disabled:opacity-60">
