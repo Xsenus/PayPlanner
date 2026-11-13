@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import type { CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
-import { apiService, type CaseDiskFolderPage, type CaseDiskFolderState, type YandexDiskConnectionDto } from '../../services/api';
+import { ApiHttpFailure, apiService, type CaseDiskFolderPage, type CaseDiskFolderState, type YandexDiskConnectionDto } from '../../services/api';
 import type { ClientCaseDocument } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -112,6 +112,14 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
     setListingRevision(value => value + 1);
   }
 
+  function refreshBinding() {
+    setChoosingFolder(false);
+    navigate('');
+    setMessage('');
+    onBindingStatus({ kind: 'loading' });
+    setBindingRetry(value => value + 1);
+  }
+
   async function run(action: (isCurrent: () => boolean) => Promise<void>) {
     if (busy) return;
     const operation = begin('document:caseDiskFolder');
@@ -122,7 +130,14 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
     try {
       await action(operation.isCurrent);
     } catch (failure) {
-      if (operation.isCurrent()) setError(extractDisplayErrorMessage(failure, 'Не удалось выполнить действие.'));
+      if (operation.isCurrent()) {
+        const message = extractDisplayErrorMessage(failure, 'Не удалось выполнить действие.');
+        if (failure instanceof ApiHttpFailure && failure.status === 412) {
+          onBindingStatus({ kind: 'unavailable', message });
+        } else {
+          setError(message);
+        }
+      }
     } finally {
       if (operation.isCurrent()) setBusy(false);
       operation.finish();
@@ -141,7 +156,7 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
         {bindingStatus.kind === 'unavailable' ? (
           <div>
             <p role="alert" className="text-red-700">{bindingStatus.message}</p>
-            <button type="button" className="font-medium text-indigo-700 underline" onClick={() => setBindingRetry(value => value + 1)}>
+            <button type="button" className="font-medium text-indigo-700 underline" onClick={refreshBinding}>
               Повторить проверку привязки
             </button>
           </div>
@@ -149,9 +164,10 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
         {binding && !binding.linked && <p className="text-slate-600">Папка к этому делу пока не привязана.</p>}
         {canConfigure && binding && connections && <form className="space-y-2" onSubmit={event => {
           event.preventDefault();
-          if (choosingFolder || !connectionAvailable || !folderPath.trim()) return;
+          const version = binding.version;
+          if (choosingFolder || !connectionAvailable || !folderPath.trim() || !version) return;
           void run(async current => {
-            const value = await apiService.setCaseDiskFolder(caseId, connectionId, folderPath);
+            const value = await apiService.setCaseDiskFolder(caseId, connectionId, folderPath, version);
             if (!current()) return;
             onBindingStatus({ kind: 'ready', folder: value });
             setConnectionId(value.connectionId ?? '');
@@ -179,16 +195,23 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
             <button type="button" disabled={busy || !connectionAvailable}
               aria-expanded={choosingFolder} className="rounded-md border px-3 py-1.5 disabled:opacity-50"
               onClick={() => setChoosingFolder(value => !value)}>{choosingFolder ? 'Закрыть выбор папки' : 'Выбрать папку'}</button>
-            <button type="submit" disabled={busy || choosingFolder || !connectionAvailable || !folderPath.trim()} className="rounded-md border px-3 py-1.5 disabled:opacity-50">Привязать</button>
-            {binding.linked && <button type="button" disabled={busy || choosingFolder} className="rounded-md border px-3 py-1.5 disabled:opacity-50"
-              onClick={() => void run(async current => {
-                await apiService.unbindCaseDiskFolder(caseId);
-                if (!current()) return;
-                onBindingStatus({ kind: 'ready', folder: { linked: false, connectionId: null, path: null } });
-                setFolderPath('');
-                navigate('');
-                setMessage('Привязка снята. Файлы остались на Диске.');
-              })}>Снять привязку</button>}
+            <button type="submit" disabled={busy || choosingFolder || !connectionAvailable || !folderPath.trim() || !binding.version}
+              className="rounded-md border px-3 py-1.5 disabled:opacity-50">Привязать</button>
+            {binding.linked && <button type="button" disabled={busy || choosingFolder || !binding.version} className="rounded-md border px-3 py-1.5 disabled:opacity-50"
+              onClick={() => {
+                const version = binding.version;
+                if (!version) return;
+                void run(async current => {
+                  const value = await apiService.unbindCaseDiskFolder(caseId, version);
+                  if (!current()) return;
+                  onBindingStatus({ kind: 'ready', folder: value });
+                  setFolderPath('');
+                  navigate('');
+                  setMessage('Привязка снята. Файлы остались на Диске.');
+                });
+              }}>Снять привязку</button>}
+            <button type="button" disabled={busy || choosingFolder} className="font-medium text-indigo-700 underline"
+              onClick={refreshBinding}>Обновить привязку</button>
           </div>
           {choosingFolder && <CaseDiskFolderPicker key={JSON.stringify([owner.scope, caseId, connectionId])}
             caseId={caseId} connectionId={connectionId} capture={capture} onSelect={path => {

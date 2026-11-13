@@ -1,10 +1,13 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { apiService } from '../../services/api';
+import { ApiHttpFailure, apiService } from '../../services/api';
 import { CaseDiskFolder, type CaseDiskBindingStatus } from './CaseDiskFolder';
 
 vi.mock('../../services/api', () => ({
+  ApiHttpFailure: class extends Error {
+    constructor(public readonly status: number, message: string) { super(message); }
+  },
   apiService: {
     getCaseDiskFolder: vi.fn(),
     getYandexDiskConnections: vi.fn(),
@@ -50,7 +53,7 @@ it('lets staff browse the bound folder without loading the shared connection cat
 });
 
 it('lets an administrator browse pages, select an existing folder and bind it explicitly', async () => {
-  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: false, connectionId: null, path: null });
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: false, connectionId: null, path: null, version: '"none"' });
   vi.mocked(apiService.getYandexDiskConnections).mockResolvedValue({
     connections: [{ id: 'work', name: 'Рабочий', isEnabled: true, isConfigured: true, requiresReconnect: false, rootPath: '/' }],
   });
@@ -61,7 +64,7 @@ it('lets an administrator browse pages, select an existing folder and bind it ex
     .mockResolvedValueOnce({ folders: ['Дело'], nextOffset: null })
     .mockResolvedValueOnce({ folders: [], nextOffset: null });
   const bind = vi.mocked(apiService.setCaseDiskFolder);
-  bind.mockResolvedValue({ linked: true, connectionId: 'work', path: 'Клиент/Дело' });
+  bind.mockResolvedValue({ linked: true, connectionId: 'work', path: 'Клиент/Дело', version: '"bound"' });
   render(<StaffDiskFolder administrator />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   fireEvent.change(await screen.findByLabelText('Подключение'), { target: { value: 'work' } });
@@ -75,9 +78,41 @@ it('lets an administrator browse pages, select an existing folder and bind it ex
   expect(bind).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
   expect(await screen.findByText('Папка привязана к делу.')).toBeTruthy();
-  expect(bind).toHaveBeenCalledWith(42, 'work', 'Клиент/Дело');
+  expect(bind).toHaveBeenCalledWith(42, 'work', 'Клиент/Дело', '"none"');
   expect(choices.mock.calls.map(call => call.slice(0, 4))).toEqual([
     [42, 'work', '', 0], [42, 'work', '', 100], [42, 'work', 'Клиент', 0], [42, 'work', 'Клиент/Дело', 0],
+  ]);
+});
+
+it('requires a fresh binding after a conflict and never resends the stale update', async () => {
+  const read = vi.mocked(apiService.getCaseDiskFolder);
+  read.mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Старая', version: '"old"' })
+    .mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Текущая', version: '"current"' });
+  vi.mocked(apiService.getYandexDiskConnections).mockResolvedValue({
+    connections: [{ id: 'work', name: 'Рабочий', isEnabled: true, isConfigured: true, requiresReconnect: false, rootPath: '/' }],
+  });
+  vi.mocked(apiService.listCaseDiskFolder).mockResolvedValue({ items: [], nextOffset: null, pageSize: 100 });
+  const bind = vi.mocked(apiService.setCaseDiskFolder);
+  bind.mockRejectedValueOnce(new ApiHttpFailure(412, 'Настройки папки уже изменились.'))
+    .mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Выбранная', version: '"updated"' });
+  render(<StaffDiskFolder administrator />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  const path = await screen.findByLabelText('Путь внутри подключения');
+  fireEvent.change(path, { target: { value: 'Выбранная' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
+  expect(await screen.findByText('Настройки папки уже изменились.')).toBeTruthy();
+
+  expect(screen.queryByRole('button', { name: 'Привязать' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Снять привязку' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку привязки' }));
+  expect((await screen.findByLabelText('Путь внутри подключения') as HTMLInputElement).value).toBe('Текущая');
+  expect(bind).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText('Путь внутри подключения'), { target: { value: 'Выбранная' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
+  expect(await screen.findByText('Папка привязана к делу.')).toBeTruthy();
+  expect(bind.mock.calls).toEqual([
+    [42, 'work', 'Выбранная', '"old"'],
+    [42, 'work', 'Выбранная', '"current"'],
   ]);
 });
 

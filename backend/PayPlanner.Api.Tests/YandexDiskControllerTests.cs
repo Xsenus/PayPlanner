@@ -455,13 +455,19 @@ public sealed class YandexDiskControllerTests
         Assert.Equal(100, choices.NextOffset);
         Assert.Equal("no-store", administrator.Response.Headers.CacheControl.ToString());
 
-        Assert.IsType<ForbidResult>((await employee.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case"), ct)).Result);
-        Assert.True((await administrator.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case"), ct)).Value!.Linked);
-        Assert.IsType<ConflictObjectResult>((await administrator.SetCaseFolder(hidden.Id, new("test-disk", "Clients"), ct)).Result);
+        var originalVersion = (await administrator.GetCaseFolder(visible.Id, ct)).Value!.Version;
+        var hiddenVersion = (await administrator.GetCaseFolder(hidden.Id, ct)).Value!.Version;
+        Assert.IsType<ForbidResult>((await employee.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case", originalVersion), ct)).Result);
+        var bound = (await administrator.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case", originalVersion), ct)).Value!;
+        Assert.True(bound.Linked);
+        Assert.Equal(412, Assert.IsType<ObjectResult>((await administrator.SetCaseFolder(visible.Id, new("test-disk", "Clients/Other", originalVersion), ct)).Result).StatusCode);
+        Assert.Equal(412, Assert.IsType<ObjectResult>((await administrator.UnbindCaseFolder(visible.Id, originalVersion, ct)).Result).StatusCode);
+        Assert.IsType<ConflictObjectResult>((await administrator.SetCaseFolder(hidden.Id, new("test-disk", "Clients", hiddenVersion), ct)).Result);
         var state = (await employee.GetCaseFolder(visible.Id, ct)).Value!;
         Assert.True(state.Linked);
         Assert.Null(state.ConnectionId);
         Assert.Null(state.Path);
+        Assert.Null(state.Version);
         Assert.IsType<NotFoundResult>((await employee.GetCaseFolder(hidden.Id, ct)).Result);
         Assert.IsType<NotFoundResult>((await employee.UploadBoundCaseDocument(visible.Id, 123, ct)).Result);
         Assert.IsType<BadRequestObjectResult>((await employee.ListCaseFolder(visible.Id, "../Other", 0, ct)).Result);
@@ -479,8 +485,13 @@ public sealed class YandexDiskControllerTests
         await db.SaveChangesAsync();
         Assert.False((await employee.GetCaseFolder(visible.Id, ct)).Value!.Linked);
         Assert.IsType<NotFoundResult>((await employee.ListCaseFolder(visible.Id, null, 0, ct)).Result);
-        Assert.IsType<ForbidResult>(await employee.UnbindCaseFolder(visible.Id, ct));
-        Assert.IsType<NoContentResult>(await administrator.UnbindCaseFolder(visible.Id, ct));
+        Assert.IsType<ForbidResult>((await employee.UnbindCaseFolder(visible.Id, bound.Version, ct)).Result);
+        var unbound = (await administrator.UnbindCaseFolder(visible.Id, bound.Version, ct)).Value!;
+        Assert.False(unbound.Linked);
+        Assert.NotEqual(originalVersion, unbound.Version);
+        Assert.Equal(unbound.Version, (await administrator.GetCaseFolder(visible.Id, ct)).Value!.Version);
+        Assert.Equal(412, Assert.IsType<ObjectResult>((await administrator.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case", originalVersion), ct)).Result).StatusCode);
+        Assert.True((await administrator.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case", unbound.Version), ct)).Value!.Linked);
     }
 
     [Fact]
@@ -510,7 +521,9 @@ public sealed class YandexDiskControllerTests
         var reader = new BoundFolderProductReader(document.Id);
         var controller = CreateController(db, service, CreateUserPrincipal(admin.Id), reader);
         var ct = CancellationToken.None;
-        Assert.True((await controller.SetCaseFolder(clientCase.Id, new("test-disk", "Clients/Case"), ct)).Value!.Linked);
+        var originalVersion = (await controller.GetCaseFolder(clientCase.Id, ct)).Value!.Version;
+        var bound = (await controller.SetCaseFolder(clientCase.Id, new("test-disk", "Clients/Case", originalVersion), ct)).Value!;
+        Assert.True(bound.Linked);
 
         var unavailable = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct);
         Assert.Equal(503, Assert.IsType<ObjectResult>(unavailable.Result).StatusCode);
@@ -529,7 +542,7 @@ public sealed class YandexDiskControllerTests
 
         reader.BeforeReadReturns = async () =>
         {
-            Assert.IsType<NoContentResult>(await controller.UnbindCaseFolder(clientCase.Id, ct));
+            Assert.False((await controller.UnbindCaseFolder(clientCase.Id, bound.Version, ct)).Value!.Linked);
         };
         Assert.IsType<NotFoundResult>((await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct)).Result);
         Assert.Equal(1, service.BoundUploadCount);

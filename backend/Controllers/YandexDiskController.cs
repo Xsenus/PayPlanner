@@ -1,4 +1,5 @@
 using System.Data;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text;
 using System.ComponentModel.DataAnnotations;
@@ -999,10 +1000,12 @@ public sealed class YandexDiskController : ControllerBase
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct);
         if (clientCase is null) return NotFound();
 
-        var folder = await FindCaseFolderAsync(clientCase, ct);
+        var stored = await ReadCaseFolderValueAsync(caseId, ct);
+        var folder = ReadBindingForCase(stored, clientCase);
         var admin = await _db.IsApprovedUserAdminAsync(User, ct);
         Response.Headers.CacheControl = "no-store";
-        return new CaseDiskFolderState(folder is not null, admin ? folder?.ConnectionId : null, admin ? folder?.RelativePath : null);
+        return new CaseDiskFolderState(folder is not null, admin ? folder?.ConnectionId : null, admin ? folder?.RelativePath : null,
+            admin ? CaseFolderVersion(stored) : null);
     }
 
     [HttpGet("crm/cases/{caseId:int}/folder/choices")]
@@ -1047,6 +1050,8 @@ public sealed class YandexDiskController : ControllerBase
         if (string.IsNullOrWhiteSpace(connectionId) || connectionId.Length > 100
             || !TryCaseFolderPath(request.Path?.Trim().Trim('/'), out var path) || path.Length == 0)
             return BadRequest("Укажите подключение и путь к существующей папке дела.");
+        if (request.Version != CaseFolderVersion(await ReadCaseFolderValueAsync(caseId, ct)))
+            return CaseFolderChanged();
 
         YandexDiskFolderIdentity identity;
         try
@@ -1058,11 +1063,28 @@ public sealed class YandexDiskController : ControllerBase
             return MapBoundFolderError(ex);
         }
 
+        try
+        {
+            return await SaveCaseFolderAsync(clientCase, connectionId, path, identity, request.Version, ct);
+        }
+        catch (Exception ex) when (IsCaseFolderWriteConflict(ex))
+        {
+            return CaseFolderChanged();
+        }
+    }
+
+    private async Task<ActionResult<CaseDiskFolderState>> SaveCaseFolderAsync(ClientCase clientCase, string connectionId, string path,
+        YandexDiskFolderIdentity identity, string? version, CancellationToken ct)
+    {
+        var caseId = clientCase.Id;
         await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        if (!await _db.IsApprovedUserAdminAsync(User, ct)) return Forbid();
         var currentCase = await FindVisibleDiskCaseAsync(caseId, ct);
         if (currentCase is null || currentCase.ClientId != clientCase.ClientId || currentCase.LegalEntityId != clientCase.LegalEntityId)
             return Conflict("Дело изменилось. Откройте его снова и проверьте папку.");
         var key = CaseFolderKey(caseId);
+        var row = await _db.SystemSettings.SingleOrDefaultAsync(item => item.Key == key, ct);
+        if (version != CaseFolderVersion(row?.Value)) return CaseFolderChanged();
         var otherValues = await _db.SystemSettings.AsNoTracking()
             .Where(item => item.Key.StartsWith(CaseFolderPrefix) && item.Key != key).Select(item => item.Value).ToListAsync(ct);
         if (otherValues.Select(ReadBinding).Any(binding => binding is not null
@@ -1070,30 +1092,71 @@ public sealed class YandexDiskController : ControllerBase
                 || PathsOverlap(binding.Folder.FullPath, identity.FullPath))))
             return Conflict("Эта папка или вложенная в неё папка уже связана с другим делом.");
 
-        var row = await _db.SystemSettings.SingleOrDefaultAsync(item => item.Key == key, ct);
         if (row is null)
         {
             row = new SystemSetting { Key = key };
             _db.SystemSettings.Add(row);
         }
-        row.Value = JsonSerializer.Serialize(new CaseFolderBinding(connectionId, path, identity, clientCase.ClientId, clientCase.LegalEntityId), JsonOptions);
+        row.Value = JsonSerializer.Serialize(new CaseFolderBinding(connectionId, path, identity, clientCase.ClientId, clientCase.LegalEntityId,
+            Guid.NewGuid()), JsonOptions);
         row.UpdatedAt = DateTime.UtcNow;
         await AddAuditAsync("CrmCaseFolderBound", "Папка Яндекс.Диска привязана к делу.", new { CaseId = caseId, ConnectionId = connectionId }, ct);
         await transaction.CommitAsync(ct);
-        return new CaseDiskFolderState(true, connectionId, path);
+        return new CaseDiskFolderState(true, connectionId, path, CaseFolderVersion(row.Value));
     }
 
     [HttpDelete("crm/cases/{caseId:int}/folder")]
-    public async Task<IActionResult> UnbindCaseFolder(int caseId, CancellationToken ct)
+    public async Task<ActionResult<CaseDiskFolderState>> UnbindCaseFolder(int caseId, [FromHeader(Name = "If-Match")] string? version, CancellationToken ct)
     {
+        if (!await _db.IsApprovedUserAdminAsync(User, ct)) return Forbid();
+        try
+        {
+            return await RemoveCaseFolderAsync(caseId, version, ct);
+        }
+        catch (Exception ex) when (IsCaseFolderWriteConflict(ex))
+        {
+            return CaseFolderChanged();
+        }
+    }
+
+    private async Task<ActionResult<CaseDiskFolderState>> RemoveCaseFolderAsync(int caseId, string? version, CancellationToken ct)
+    {
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         if (!await _db.IsApprovedUserAdminAsync(User, ct)) return Forbid();
         if (await FindVisibleDiskCaseAsync(caseId, ct) is null) return NotFound();
         var key = CaseFolderKey(caseId);
         var row = await _db.SystemSettings.SingleOrDefaultAsync(item => item.Key == key, ct);
-        if (row is null) return NoContent();
-        _db.SystemSettings.Remove(row);
-        await AddAuditAsync("CrmCaseFolderUnbound", "Привязка папки Яндекс.Диска к делу снята.", new { CaseId = caseId }, ct);
-        return NoContent();
+        if (version != CaseFolderVersion(row?.Value)) return CaseFolderChanged();
+        if (row is not null && !IsUnboundCaseFolderValue(row.Value))
+        {
+            // Keep a version after removal so a request from before a bind/unbind cycle is still stale.
+            row.Value = $"unbound:{Guid.NewGuid():N}";
+            row.UpdatedAt = DateTime.UtcNow;
+            await AddAuditAsync("CrmCaseFolderUnbound", "Привязка папки Яндекс.Диска к делу снята.", new { CaseId = caseId }, ct);
+        }
+        await transaction.CommitAsync(ct);
+        return new CaseDiskFolderState(false, null, null, CaseFolderVersion(row?.Value));
+    }
+
+    private static ObjectResult CaseFolderChanged()
+        => new("Настройки папки уже изменились. Обновите привязку и проверьте текущую папку.") { StatusCode = 412 };
+
+    private static string CaseFolderVersion(string? value)
+        => value is null ? "\"none\"" : $"\"{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))}\"";
+
+    private static bool IsCaseFolderWriteConflict(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is DbUpdateConcurrencyException
+                || current is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 5 or 6 }
+                || current is Microsoft.Data.Sqlite.SqliteException { SqliteExtendedErrorCode: 2067 } sqlite
+                    && sqlite.Message.Contains("SystemSettings.Key", StringComparison.Ordinal)
+                || current is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_SystemSettings_Key" }
+                || current is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.SerializationFailure
+                    or Npgsql.PostgresErrorCodes.DeadlockDetected or Npgsql.PostgresErrorCodes.LockNotAvailable }) return true;
+        }
+        return false;
     }
 
     [HttpGet("crm/cases/{caseId:int}/folder/files")]
@@ -1233,16 +1296,23 @@ public sealed class YandexDiskController : ControllerBase
     }
 
     private async Task<CaseFolderBinding?> FindCaseFolderAsync(ClientCase clientCase, CancellationToken ct)
+        => ReadBindingForCase(await ReadCaseFolderValueAsync(clientCase.Id, ct), clientCase);
+
+    private Task<string?> ReadCaseFolderValueAsync(int caseId, CancellationToken ct)
     {
-        var key = CaseFolderKey(clientCase.Id);
-        var value = await _db.SystemSettings.AsNoTracking().Where(item => item.Key == key)
-            .Select(item => item.Value).SingleOrDefaultAsync(ct);
+        var key = CaseFolderKey(caseId);
+        return _db.SystemSettings.AsNoTracking().Where(item => item.Key == key).Select(item => item.Value).SingleOrDefaultAsync(ct);
+    }
+
+    private static CaseFolderBinding? ReadBindingForCase(string? value, ClientCase clientCase)
+    {
         var binding = value is null ? null : ReadBinding(value);
         return binding?.ClientId == clientCase.ClientId && binding?.LegalEntityId == clientCase.LegalEntityId ? binding : null;
     }
 
     private static CaseFolderBinding? ReadBinding(string value)
     {
+        if (IsUnboundCaseFolderValue(value)) return null;
         try
         {
             var binding = JsonSerializer.Deserialize<CaseFolderBinding>(value, JsonOptions);
@@ -1251,6 +1321,8 @@ public sealed class YandexDiskController : ControllerBase
         }
         catch (JsonException) { return null; }
     }
+
+    private static bool IsUnboundCaseFolderValue(string value) => value.StartsWith("unbound:", StringComparison.Ordinal);
 
     private static string CaseFolderKey(int caseId) => FormattableString.Invariant($"{CaseFolderPrefix}{caseId}");
 
@@ -1267,11 +1339,12 @@ public sealed class YandexDiskController : ControllerBase
             && (relative.Length == 0 || relative.Split('/').All(part => part.Length > 0 && part == part.Trim() && part is not ("." or "..")));
     }
 
-    private sealed record CaseFolderBinding(string ConnectionId, string RelativePath, YandexDiskFolderIdentity Folder, int? ClientId, int? LegalEntityId);
+    private sealed record CaseFolderBinding(string ConnectionId, string RelativePath, YandexDiskFolderIdentity Folder, int? ClientId, int? LegalEntityId,
+        Guid? ChangeId = null);
 }
 
-public sealed record SetCaseDiskFolderRequest(string? ConnectionId, string? Path);
-public sealed record CaseDiskFolderState(bool Linked, string? ConnectionId, string? Path);
+public sealed record SetCaseDiskFolderRequest(string? ConnectionId, string? Path, string? Version);
+public sealed record CaseDiskFolderState(bool Linked, string? ConnectionId, string? Path, string? Version);
 public sealed record CaseDiskFolderChoices(IReadOnlyList<string> Folders, int? NextOffset);
 public sealed record CaseDiskFolderItem(string Name, bool IsDirectory, long? Size, DateTime? Modified);
 public sealed record CaseDiskFolderPage(IReadOnlyList<CaseDiskFolderItem> Items, int? NextOffset, int PageSize);

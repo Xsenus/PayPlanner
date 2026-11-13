@@ -704,6 +704,7 @@ export interface CaseDiskFolderState {
   linked: boolean;
   connectionId: string | null;
   path: string | null;
+  version?: string | null;
 }
 
 export interface CaseDiskFolderChoices {
@@ -3414,9 +3415,9 @@ export class ApiService {
     return this.request<CaseDiskFolderState>(`/yandex-disk/crm/cases/${caseId}/folder`, { signal, cache: 'no-store' });
   }
 
-  async setCaseDiskFolder(caseId: number, connectionId: string, path: string, signal?: AbortSignal) {
+  async setCaseDiskFolder(caseId: number, connectionId: string, path: string, version: string) {
     return this.request<CaseDiskFolderState>(`/yandex-disk/crm/cases/${caseId}/folder`, {
-      method: 'PUT', body: JSON.stringify({ connectionId, path }), signal,
+      method: 'PUT', body: JSON.stringify({ connectionId, path, version }),
     });
   }
 
@@ -3425,8 +3426,10 @@ export class ApiService {
     return this.request<CaseDiskFolderChoices>(`/yandex-disk/crm/cases/${caseId}/folder/choices${query}`, { signal, cache: 'no-store' });
   }
 
-  async unbindCaseDiskFolder(caseId: number, signal?: AbortSignal) {
-    return this.request<void>(`/yandex-disk/crm/cases/${caseId}/folder`, { method: 'DELETE', signal });
+  async unbindCaseDiskFolder(caseId: number, version: string) {
+    return this.request<CaseDiskFolderState>(`/yandex-disk/crm/cases/${caseId}/folder`, {
+      method: 'DELETE', headers: { 'If-Match': version },
+    });
   }
 
   async listCaseDiskFolder(caseId: number, path: string, offset: number, signal?: AbortSignal) {
