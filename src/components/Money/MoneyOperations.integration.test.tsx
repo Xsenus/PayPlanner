@@ -4571,11 +4571,15 @@ describe('MoneyOperations integration', () => {
     const prepare = () => {
       rowReconciliation = {};
       const original = getBankStatementImportMock.getMockImplementation()!;
-      getBankStatementImportMock.mockImplementation(async (id: number, page = 1, search?: string) => {
+      getBankStatementImportMock.mockImplementation(async (id: number, page = 1, search?: string, _signal?: AbortSignal, pendingOnly = false) => {
         const detail = await original(id);
+        const pendingCount = rowReconciliation.operationMatchStatus === 'Matched' ? 50 : 51;
         return { ...detail, companyId: 1, moneyAccountId: 101, rowsTotal: 130, rowsPage: page, rowsPageSize: 50,
-          rowsSearch: search ?? null, rowsMatched: search ? 70 : null, hasReprocessableRows: true,
-          rows: [{ ...detail.rows[0], id: page, rowNumber: page === 2 ? 51 : 1, direction: 'Expense', moneyOperationId: 44, ...rowReconciliation }] };
+          rowsSearch: search || null, rowsMatched: pendingOnly ? pendingCount : search ? 70 : null,
+          rowsPendingReconciliationOnly: pendingOnly, hasReprocessableRows: true,
+          rows: pendingOnly && (page - 1) * 50 >= pendingCount ? [] :
+            [{ ...detail.rows[0], id: page, rowNumber: page === 2 ? 51 : 1, direction: 'Expense', moneyOperationId: pendingOnly && page === 1 ? 43 : 44,
+              ...(pendingOnly && page === 1 ? { operationMatchStatus: 'None' } : rowReconciliation) }] };
       });
       getBankStatementImportsMock.mockImplementation(async () => ({ items: [await original(1)], total: 1, page: 1, pageSize: 5 }));
       importBankStatementMock.mockResolvedValueOnce({ batchId: 1, rowsRead: 130, created: 129, skipped: 1, errors: [], operations: [] });
@@ -4606,6 +4610,33 @@ describe('MoneyOperations integration', () => {
       items: candidates().map(item => ({ ...item, invoiceId: item.invoiceId + (cursor ? 100 : search ? 700 : 0),
         invoiceNumber: String(item.invoiceId + (cursor ? 100 : search ? 700 : 0)) })),
       cursor: cursor ?? null, search: search ?? null, hasMore: !cursor && !search, nextCursor: !cursor && !search ? 'page-two' : null,
+    });
+
+    it('keeps the pending reconciliation filter and returns to the last available page after saving', async () => {
+      const user = userEvent.setup();
+      const operation = prepare();
+      getMoneyOperationInvoiceCandidatePageMock.mockResolvedValue(candidatePage());
+      updateMoneyOperationMock.mockImplementation(async () => {
+        rowReconciliation = { operationMatchStatus: 'Matched' };
+        return { ...operation, linkedInvoiceId: 201, matchStatus: 'Matched' };
+      });
+      const { dialog } = await openBatch(user);
+      await user.click(within(dialog).getByRole('checkbox', { name: 'Только операции к сверке' }));
+      await within(dialog).findByText('К сверке: 51 из 130 строк.');
+      fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'ёжик' } });
+      await user.click(within(dialog).getByRole('button', { name: 'Найти' }));
+      await within(dialog).findByText('Поиск: «ёжик». Найдено: 51 из 130.');
+      await user.click(within(dialog).getByRole('button', { name: 'Далее' }));
+      await within(dialog).findByText(/Страница 2 из 2/);
+      await user.click(within(dialog).getByRole('button', { name: 'Сверить со счётом строку 51' }));
+      const editor = await screen.findByRole('dialog', { name: 'Сверка операции из выписки' });
+      await user.click(await within(editor).findByRole('button', { name: /Счёт 201/ }));
+      await user.click(within(editor).getByRole('button', { name: 'Подтвердить сверку' }));
+      const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+      await within(statement).findByText('Поиск: «ёжик». Найдено: 50 из 130.');
+      expect(within(statement).getByRole('checkbox', { name: 'Только операции к сверке' })).toHaveProperty('checked', true);
+      expect(within(statement).getByRole('button', { name: 'Сверить со счётом строку 1' })).toBeTruthy();
+      expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 1, 'ёжик', expect.any(AbortSignal), true);
     });
 
     it('confirms a transfer directly from a filtered bank statement without losing the import page', async () => {

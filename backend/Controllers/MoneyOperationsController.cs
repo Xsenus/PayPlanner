@@ -1831,7 +1831,8 @@ public partial class MoneyOperationsController : ControllerBase
 
     [HttpGet("bank-statement/imports/{batchId:int}")]
     public async Task<ActionResult<BankStatementImportBatchDetailDto>> GetBankStatementImport(int batchId, CancellationToken ct,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 50, [FromQuery] string? search = null)
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50, [FromQuery] string? search = null,
+        [FromQuery] bool pendingReconciliationOnly = false)
     {
         var access = await BankStatementImportAccess.ResolveAsync(_db, User, ct);
         if (access is null || !access.Permission.CanView) return Forbid();
@@ -1839,6 +1840,7 @@ public partial class MoneyOperationsController : ControllerBase
         if (term.Length > 200) return BadRequest(new { message = "Поисковая строка не должна превышать 200 символов." });
         if (term.Contains('\0')) return BadRequest(new { message = "Поисковая строка содержит недопустимый символ." });
         var hasSearch = term.Length > 0;
+        var hasFilter = hasSearch || pendingReconciliationOnly;
         page = Math.Clamp(page, 1, 1_000_000);
         pageSize = Math.Clamp(pageSize, 1, 100);
         var readableBatches = BankStatementImportAccess.ScopeBatches(_db, _db.BankStatementImportBatches.AsNoTracking(), access)
@@ -1875,9 +1877,10 @@ public partial class MoneyOperationsController : ControllerBase
                 RowsPage = page,
                 RowsPageSize = pageSize,
                 RowsSearch = hasSearch ? term : null,
+                RowsPendingReconciliationOnly = pendingReconciliationOnly,
                 HasReprocessableRows = item.Rows.Any(row => row.Status == BankStatementImportRowStatus.Skipped
                     || row.Status == BankStatementImportRowStatus.Error || row.Status == BankStatementImportRowStatus.RolledBack),
-                Rows = item.Rows.Where(row => !hasSearch)
+                Rows = item.Rows.Where(row => !hasFilter)
                     .OrderBy(row => row.RowNumber).ThenBy(row => row.Id)
                     .Skip((page - 1) * pageSize).Take(pageSize)
                     .Select(row => new BankStatementImportRowDto
@@ -1903,7 +1906,7 @@ public partial class MoneyOperationsController : ControllerBase
             .FirstOrDefaultAsync(ct);
 
         if (batch is null) return NotFound();
-        if (!hasSearch)
+        if (!hasFilter)
         {
             await PopulateBankImportReconciliationAsync(batch, ct);
             return Ok(batch);
@@ -1911,14 +1914,36 @@ public partial class MoneyOperationsController : ControllerBase
 
         var rows = _db.BankStatementImportRows.IgnoreQueryFilters().AsNoTracking()
             .Where(row => row.BatchId == batchId && readableBatches.Any(item => item.Id == row.BatchId));
-        var skip = (page - 1) * pageSize;
-        if (_db.Database.IsNpgsql())
+        if (pendingReconciliationOnly)
         {
-            var pattern = "%" + term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
-            rows = rows.Where(row => EF.Functions.ILike(row.CounterpartyName ?? string.Empty, pattern, "\\")
-                || EF.Functions.ILike(row.Purpose ?? string.Empty, pattern, "\\")
-                || EF.Functions.ILike(row.PaymentOrderNumber ?? string.Empty, pattern, "\\")
-                || EF.Functions.ILike(row.Message ?? string.Empty, pattern, "\\"));
+            if (batch.MoneyAccountId is not int accountId || batch.CompanyId is not int companyId
+                || !access.AllowedCompanyIds.Contains(companyId))
+                rows = rows.Where(row => false);
+            else
+            {
+                var visibleUserIds = access.Visibility.VisibleUserIds.ToArray();
+                var seesAll = access.Visibility.SeesAll;
+                var pendingOperations = BankStatementImportAccess.ScopeMoneyOperations(_db, _db.MoneyOperations.AsNoTracking(), access)
+                    .Where(operation => operation.MoneyAccountId == accountId && operation.MoneyAccount!.CompanyId == companyId
+                        && operation.Source == MoneyOperationSource.Bank && operation.AccountingType == MoneyOperationAccountingType.Fact
+                        && (operation.Direction == MoneyOperationDirection.Income || operation.Direction == MoneyOperationDirection.Expense)
+                        && !operation.InternalTransferId.HasValue && !operation.LinkedInvoiceId.HasValue
+                        && (operation.MatchStatus == MoneyOperationMatchStatus.None || operation.MatchStatus == MoneyOperationMatchStatus.ClarificationRequired)
+                        && (seesAll || operation.ResponsibleUserId.HasValue && visibleUserIds.Contains(operation.ResponsibleUserId.Value)));
+                rows = rows.Where(row => pendingOperations.Any(operation => operation.Id == row.MoneyOperationId));
+            }
+        }
+        var skip = (page - 1) * pageSize;
+        if (!hasSearch || _db.Database.IsNpgsql())
+        {
+            if (hasSearch)
+            {
+                var pattern = "%" + term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+                rows = rows.Where(row => EF.Functions.ILike(row.CounterpartyName ?? string.Empty, pattern, "\\")
+                    || EF.Functions.ILike(row.Purpose ?? string.Empty, pattern, "\\")
+                    || EF.Functions.ILike(row.PaymentOrderNumber ?? string.Empty, pattern, "\\")
+                    || EF.Functions.ILike(row.Message ?? string.Empty, pattern, "\\"));
+            }
             batch.RowsMatched = await rows.TagWith("BankImportDetail.SearchCount").CountAsync(ct);
             batch.Rows = await SelectBankImportRows(rows.OrderBy(row => row.RowNumber).ThenBy(row => row.Id)
                 .Skip(skip).Take(pageSize)).TagWith("BankImportDetail.SearchPage").ToListAsync(ct);

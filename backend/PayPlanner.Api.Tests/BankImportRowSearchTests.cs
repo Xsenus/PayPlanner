@@ -140,6 +140,14 @@ public class BankImportRowSearchTests
             Date = new DateTime(2026, 10, 28), LinkedInvoiceId = invoice.Id, MatchStatus = MoneyOperationMatchStatus.Matched,
         };
         db.MoneyOperations.Add(matchedOperation);
+        var pendingOperation = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank, MoneyAccountId = account.Id, ResponsibleUserId = user.Id,
+            BankStatementImportBatchId = batch.Id, Direction = MoneyOperationDirection.Expense,
+            AccountingType = MoneyOperationAccountingType.Fact, Currency = "RUB", Amount = 65.25m,
+            Date = new DateTime(2026, 10, 28), MatchStatus = MoneyOperationMatchStatus.ClarificationRequired,
+        };
+        db.MoneyOperations.Add(pendingOperation);
         db.Payments.Add(new Payment
         {
             InvoiceId = invoice.Id, SellerCompanyId = own.Id, Type = PaymentType.Income, DocumentKind = DocumentKind.Invoice,
@@ -147,6 +155,7 @@ public class BankImportRowSearchTests
         });
         await db.SaveChangesAsync();
         batch.Rows.Single(row => row.RowNumber == 51).MoneyOperationId = matchedOperation.Id;
+        batch.Rows.Single(row => row.RowNumber == 65).MoneyOperationId = pendingOperation.Id;
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         var before = await SnapshotAsync(db);
@@ -182,6 +191,20 @@ public class BankImportRowSearchTests
         Assert.Equal(Enumerable.Range(1, 50), first.Rows.Select(row => row.RowNumber));
         Assert.Equal("USD", first.Rows[1].Currency);
         Assert.Null(first.Rows[2].Currency);
+        async Task<BankStatementImportBatchDetailDto> ReadPendingAsync(string? search, int page = 1)
+            => Assert.IsType<BankStatementImportBatchDetailDto>(Assert.IsType<OkObjectResult>(
+                (await controller.GetBankStatementImport(batch.Id, CancellationToken.None, page, pageSize: 1, search: search,
+                    pendingReconciliationOnly: true)).Result).Value);
+        foreach (var term in new string?[] { null, "ЁЖИК" })
+        {
+            var pending = await ReadPendingAsync(term);
+            Assert.True(pending.RowsPendingReconciliationOnly);
+            Assert.Equal(1, pending.RowsMatched);
+            Assert.Equal(130, pending.RowsTotal);
+            Assert.Equal(65, Assert.Single(pending.Rows).RowNumber);
+            Assert.Empty((await ReadPendingAsync(term, page: 2)).Rows);
+        }
+        Assert.Empty((await ReadPendingAsync("ошибка ёжик")).Rows);
         var last = await ReadAsync("ёжик", 2);
         Assert.Equal(Enumerable.Range(51, 15).Concat(new[] { 80, 100, 120, 129, 130 }), last.Rows.Select(row => row.RowNumber));
         Assert.Equal(70, last.RowsMatched);

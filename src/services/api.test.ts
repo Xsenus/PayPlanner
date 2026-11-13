@@ -111,18 +111,20 @@ describe('bank import row search requests', () => {
     expect(JSON.parse(String(options.body))).toEqual(payload);
   });
 
-  it('encodes bank import row search as literal query data and forwards cancellation', async () => {
+  it.each([false, true])('encodes bank import row search and forwards cancellation with pending filter %s', async (pendingOnly) => {
     localStorage.setItem('pp_token', 'synthetic-token');
     const payload = { id: 17, rowsSearch: "Ёжик &%_?\\'", rowsMatched: 0, rows: [] };
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);
     const cancellation = new AbortController();
-    expect(await apiService.getBankStatementImport(17, 2, "  Ёжик &%_?\\'  ", cancellation.signal)).toEqual(payload);
+    expect(await apiService.getBankStatementImport(17, 2, "  Ёжик &%_?\\'  ", cancellation.signal, pendingOnly)).toEqual(payload);
     const [url, options] = fetchMock.mock.calls[0];
     const request = new URL(String(url), 'http://fixture.local');
     expect(request.pathname).toContain('/money-operations/bank-statement/imports/17');
-    expect([...request.searchParams]).toEqual([['page', '2'], ['search', "Ёжик &%_?\\'"]]);
+    expect([...request.searchParams]).toEqual([['page', '2'], ['search', "Ёжик &%_?\\'"],
+      ...(pendingOnly ? [['pendingReconciliationOnly', 'true']] : [])]);
     expect(options?.signal).toBe(cancellation.signal);
+    if (pendingOnly) expect(options?.cache).toBe('no-store');
     expect(options?.method ?? 'GET').toBe('GET');
   });
 
