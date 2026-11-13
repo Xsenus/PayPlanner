@@ -291,7 +291,12 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         var firstHeader = await db.Payments.SingleAsync(payment => payment.Id == f.Payment.HeaderId);
         firstHeader.ClientCaseId = firstCase.Id;
         var user = await db.Users.SingleAsync(item => item.Id == f.Payment.ActorId);
-        db.RolePermissions.Add(new RolePermission { RoleId = user.RoleId, Section = "reports", CanView = true, ViewScope = "all" });
+        db.RolePermissions.AddRange(new[] { "reports", "acts", "contracts" }
+            .Select(section => new RolePermission { RoleId = user.RoleId, Section = section, CanView = true, ViewScope = "all" }));
+        db.Acts.Add(new Act { Number = "Акт второй доли", Date = contract.Date, InvoiceId = secondHeader.Id, SellerCompanyId = f.CompanyId });
+        var distributedOperation = await db.MoneyOperations.SingleAsync(row => row.Id == f.OperationId);
+        distributedOperation.AccountName = "Денежный счёт распределения";
+        distributedOperation.CounterpartyName = "Получатель распределённой операции";
         await db.SaveChangesAsync();
 
         var date = (await db.MoneyOperations.AsNoTracking().SingleAsync()).Date;
@@ -314,6 +319,33 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         Assert.Equal(0m, (await CashFlow(firstCase.Id, contract.Id)).Income);
         var planFact = await Reports().PlanFact(date, date, null, null, null, null, clientCase.Id, contract.Id, null, default);
         Assert.Equal(60m, Assert.IsType<PlanFactReportDto>(Assert.IsType<OkObjectResult>(planFact.Result).Value).FactIncome);
+
+        async Task<(int Invoices, int Acts, int Contracts)> DocumentCounts(
+            MoneyOperationSource? source, string? accountName = null, string? counterpartyName = null)
+        {
+            var from = date.AddDays(-60);
+            var to = date.AddDays(1);
+            var invoices = await Reports().InvoiceStatuses(from, to, default, source, accountName, counterpartyName, caseId: clientCase.Id);
+            var acts = await Reports().ActStatuses(from, to, default, source, accountName, counterpartyName);
+            var contracts = await Reports().ContractStatuses(from, to, default, source, accountName, counterpartyName);
+            return (
+                Assert.IsType<InvoiceStatusReportDto>(Assert.IsType<OkObjectResult>(invoices.Result).Value).InvoiceCount,
+                Assert.IsType<ActStatusReportDto>(Assert.IsType<OkObjectResult>(acts.Result).Value).ActCount,
+                Assert.IsType<ContractStatusReportDto>(Assert.IsType<OkObjectResult>(contracts.Result).Value).ContractCount);
+        }
+        Assert.Equal((1, 1, 1), await DocumentCounts(MoneyOperationSource.Bank));
+        Assert.Equal((1, 1, 1), await DocumentCounts(MoneyOperationSource.Bank, "Денежный счёт распределения"));
+        Assert.Equal((1, 1, 1), await DocumentCounts(null, counterpartyName: "Получатель"));
+        Assert.Equal((0, 0, 0), await DocumentCounts(null, counterpartyName: "Другой контрагент"));
+        Assert.Equal((0, 0, 0), await DocumentCounts(MoneyOperationSource.Cash));
+        Assert.Equal((0, 0, 0), await DocumentCounts(MoneyOperationSource.Bank, "Другой денежный счёт"));
+        var moneyPermission = await db.RolePermissions.SingleAsync(row => row.Section == "payments");
+        moneyPermission.CanView = false;
+        await db.SaveChangesAsync();
+        Assert.Equal((0, 0, 0), await DocumentCounts(MoneyOperationSource.Bank));
+        Assert.Equal((1, 1, 1), await DocumentCounts(null));
+        moneyPermission.CanView = true;
+        await db.SaveChangesAsync();
 
         accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
         accounts.ViewScope = "own";

@@ -7779,6 +7779,39 @@ public class ReportsController : ControllerBase
             ? "Без номера счета"
             : paidInvoiceNumber.Trim();
 
+    private async Task<IQueryable<int?>> ReadDocumentReportInvoiceIdsAsync(
+        MoneyOperationSource? source, string? accountName, string? counterpartyName, CancellationToken ct)
+    {
+        var access = await BankStatementImportAccess.ResolveAsync(_db, User, ct);
+        if (access?.Permission.CanView != true)
+            return _db.Payments.Where(_ => false).Select(payment => payment.InvoiceId);
+
+        var targetAccountName = NormalizeOptional(accountName);
+        var targetCounterpartyName = NormalizeOptional(counterpartyName);
+        var operations = BankStatementImportAccess.ScopeMoneyOperations(_db, _db.MoneyOperations.AsNoTracking(), access)
+            .Where(operation => operation.AccountingType == MoneyOperationAccountingType.Fact
+                && (operation.Direction == MoneyOperationDirection.Income || operation.Direction == MoneyOperationDirection.Expense)
+                && (!source.HasValue || operation.Source == source.Value)
+                && (targetAccountName == null || operation.AccountName == targetAccountName)
+                && (targetCounterpartyName == null || (operation.CounterpartyName != null
+                    && operation.CounterpartyName.Contains(targetCounterpartyName))));
+        var visiblePayments = _db.Payments.AsNoTracking().ApplyPaymentVisibility(access.Visibility);
+        var allocations = _db.MoneyOperationInvoiceAllocations.AsNoTracking();
+        var direct = operations.Where(operation => operation.LinkedInvoiceId.HasValue
+            && !allocations.Any(row => row.MoneyOperationId == operation.Id && row.InvoiceId != operation.LinkedInvoiceId)
+            && (access.Visibility.SeesAll || visiblePayments.Any(payment => payment.InvoiceId == operation.LinkedInvoiceId)))
+            .Select(operation => operation.LinkedInvoiceId);
+        var distributed = from operation in operations
+                          join row in allocations on operation.Id equals row.MoneyOperationId
+                          where operation.MatchStatus == MoneyOperationMatchStatus.Matched
+                              && operation.MoneyAccount!.CompanyId == row.CompanyId
+                              && visiblePayments.Any(payment => payment.Id == row.PaymentId && payment.InvoiceId == row.InvoiceId
+                                  && payment.SellerCompanyId == row.CompanyId
+                                  && payment.Type == (operation.Direction == MoneyOperationDirection.Income ? PaymentType.Income : PaymentType.Expense))
+                          select (int?)row.InvoiceId;
+        return direct.Concat(distributed);
+    }
+
     private async Task<InvoiceStatusReportDto> BuildInvoiceStatusReportAsync(
         DateTime from,
         DateTime to,
@@ -7799,18 +7832,8 @@ public class ReportsController : ControllerBase
 
         if (source.HasValue || !string.IsNullOrWhiteSpace(accountName) || !string.IsNullOrWhiteSpace(counterpartyName))
         {
-            var targetAccountName = NormalizeOptional(accountName);
-            var targetCounterpartyName = NormalizeOptional(counterpartyName);
-            query = query.Where(item =>
-                item.InvoiceId.HasValue &&
-                _db.MoneyOperations.Any(operation =>
-                    operation.LinkedInvoiceId == item.InvoiceId.Value &&
-                    operation.AccountingType == MoneyOperationAccountingType.Fact &&
-                    (operation.Direction == MoneyOperationDirection.Income || operation.Direction == MoneyOperationDirection.Expense) &&
-                    (!source.HasValue || operation.Source == source.Value) &&
-                    (targetAccountName == null || operation.AccountName == targetAccountName) &&
-                    (targetCounterpartyName == null ||
-                        (operation.CounterpartyName != null && operation.CounterpartyName.Contains(targetCounterpartyName)))));
+            var invoiceIds = await ReadDocumentReportInvoiceIdsAsync(source, accountName, counterpartyName, ct);
+            query = query.Where(item => item.InvoiceId.HasValue && invoiceIds.Contains(item.InvoiceId));
         }
 
         if (clientId.HasValue && clientId.Value > 0)
@@ -7987,21 +8010,12 @@ public class ReportsController : ControllerBase
 
         if (source.HasValue || !string.IsNullOrWhiteSpace(accountName) || !string.IsNullOrWhiteSpace(counterpartyName))
         {
-            var targetAccountName = NormalizeOptional(accountName);
-            var targetCounterpartyName = NormalizeOptional(counterpartyName);
+            var invoiceIds = await ReadDocumentReportInvoiceIdsAsync(source, accountName, counterpartyName, ct);
             query = query.Where(item =>
                 item.InvoiceId.HasValue &&
                 _db.Payments.Any(payment =>
                     payment.Id == item.InvoiceId.Value &&
-                    payment.InvoiceId.HasValue &&
-                    _db.MoneyOperations.Any(operation =>
-                        operation.LinkedInvoiceId == payment.InvoiceId.Value &&
-                        operation.AccountingType == MoneyOperationAccountingType.Fact &&
-                        (operation.Direction == MoneyOperationDirection.Income || operation.Direction == MoneyOperationDirection.Expense) &&
-                        (!source.HasValue || operation.Source == source.Value) &&
-                        (targetAccountName == null || operation.AccountName == targetAccountName) &&
-                        (targetCounterpartyName == null ||
-                            (operation.CounterpartyName != null && operation.CounterpartyName.Contains(targetCounterpartyName))))));
+                    payment.InvoiceId.HasValue && invoiceIds.Contains(payment.InvoiceId)));
         }
 
         if (clientId.HasValue && clientId.Value > 0)
@@ -8181,31 +8195,16 @@ public class ReportsController : ControllerBase
 
         if (source.HasValue || !string.IsNullOrWhiteSpace(accountName) || !string.IsNullOrWhiteSpace(counterpartyName))
         {
-            var targetAccountName = NormalizeOptional(accountName);
-            var targetCounterpartyName = NormalizeOptional(counterpartyName);
+            var invoiceIds = await ReadDocumentReportInvoiceIdsAsync(source, accountName, counterpartyName, ct);
             query = query.Where(item =>
+                _db.Payments.Any(payment => payment.ContractId == item.Id
+                    && payment.InvoiceId.HasValue && invoiceIds.Contains(payment.InvoiceId)) ||
                 _db.ContractInvoices.Any(link =>
                     link.ContractId == item.Id &&
-                    link.Invoice.InvoiceId.HasValue &&
-                    _db.MoneyOperations.Any(operation =>
-                        operation.LinkedInvoiceId == link.Invoice.InvoiceId.Value &&
-                        operation.AccountingType == MoneyOperationAccountingType.Fact &&
-                        (operation.Direction == MoneyOperationDirection.Income || operation.Direction == MoneyOperationDirection.Expense) &&
-                        (!source.HasValue || operation.Source == source.Value) &&
-                        (targetAccountName == null || operation.AccountName == targetAccountName) &&
-                        (targetCounterpartyName == null ||
-                            (operation.CounterpartyName != null && operation.CounterpartyName.Contains(targetCounterpartyName))))) ||
+                    link.Invoice.InvoiceId.HasValue && invoiceIds.Contains(link.Invoice.InvoiceId)) ||
                 _db.ContractPayments.Any(link =>
                     link.ContractId == item.Id &&
-                    link.Payment.InvoiceId.HasValue &&
-                    _db.MoneyOperations.Any(operation =>
-                        operation.LinkedInvoiceId == link.Payment.InvoiceId.Value &&
-                        operation.AccountingType == MoneyOperationAccountingType.Fact &&
-                        (operation.Direction == MoneyOperationDirection.Income || operation.Direction == MoneyOperationDirection.Expense) &&
-                        (!source.HasValue || operation.Source == source.Value) &&
-                        (targetAccountName == null || operation.AccountName == targetAccountName) &&
-                        (targetCounterpartyName == null ||
-                            (operation.CounterpartyName != null && operation.CounterpartyName.Contains(targetCounterpartyName))))));
+                    link.Payment.InvoiceId.HasValue && invoiceIds.Contains(link.Payment.InvoiceId)));
         }
 
         if (clientId.HasValue && clientId.Value > 0)
