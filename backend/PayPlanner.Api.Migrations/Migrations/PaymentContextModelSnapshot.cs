@@ -8578,6 +8578,9 @@ namespace PayPlanner.Api.Migrations
                     b.Property<int>("InvoiceId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("ReversalSnapshotJson")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("MoneyOperationId", "PaymentId");
 
                     b.HasIndex("InvoiceId", "CreatedAtUtc");

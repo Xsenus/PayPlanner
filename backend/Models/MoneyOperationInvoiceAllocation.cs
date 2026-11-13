@@ -11,4 +11,6 @@ public sealed class MoneyOperationInvoiceAllocation
     public long AmountInKopecks { get; set; }
     public string Currency { get; set; } = "RUB";
     public DateTime CreatedAtUtc { get; set; }
+    // One record per invoice share carries the payment state needed to verify a reversal.
+    public string? ReversalSnapshotJson { get; set; }
 }

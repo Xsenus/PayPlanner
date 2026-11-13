@@ -56,6 +56,7 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         Assert.Equal(f.Payment.ActorId, allocation.ActorUserId);
         Assert.Equal(2500L, allocation.AmountInKopecks);
         Assert.Equal("RUB", allocation.Currency);
+        Assert.Null(allocation.ReversalSnapshotJson);
     }
     [Theory]
     [InlineData("create", false)]
@@ -188,6 +189,22 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         Assert.Equal(2, allocations.Count);
         Assert.Equal(4000L, allocations[fixture.Payment.ChildId].AmountInKopecks);
         Assert.Equal(6000L, allocations[second.ChildId].AmountInKopecks);
+        using var firstSnapshot = JsonDocument.Parse(Assert.IsType<string>(allocations[fixture.Payment.ChildId].ReversalSnapshotJson));
+        using var secondSnapshot = JsonDocument.Parse(Assert.IsType<string>(allocations[second.ChildId].ReversalSnapshotJson));
+        foreach (var (snapshot, childId, before, after) in new[]
+        {
+            (firstSnapshot, fixture.Payment.ChildId, 0m, 40m),
+            (secondSnapshot, second.ChildId, 25m, 85m),
+        })
+        {
+            Assert.Equal(1, snapshot.RootElement.GetProperty("Version").GetInt32());
+            var oldPayments = snapshot.RootElement.GetProperty("Before").EnumerateArray().ToArray();
+            var newPayments = snapshot.RootElement.GetProperty("After").EnumerateArray().ToArray();
+            Assert.Equal(2, oldPayments.Length);
+            Assert.Equal(2, newPayments.Length);
+            Assert.Equal(before, oldPayments.Single(row => row.GetProperty("PaymentId").GetInt32() == childId).GetProperty("PaidAmount").GetDecimal());
+            Assert.Equal(after, newPayments.Single(row => row.GetProperty("PaymentId").GetInt32() == childId).GetProperty("PaidAmount").GetDecimal());
+        }
         Assert.Equal(40m, (await db.Payments.AsNoTracking().SingleAsync(row => row.Id == fixture.Payment.ChildId)).PaidAmount);
         Assert.Equal(85m, (await db.Payments.AsNoTracking().SingleAsync(row => row.Id == second.ChildId)).PaidAmount);
         Assert.False(await db.ClientBalanceTransactions.AnyAsync(row => row.Type == ClientBalanceTransactionType.Overpayment));

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Linq.Expressions;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -145,6 +146,7 @@ public static class MoneyOperationInvoiceAllocationService
         var movementLabel = targetType == PaymentType.Expense ? "списание" : "поступление";
         var now = DateTime.UtcNow;
         var allocations = new List<MoneyOperationInvoiceAllocation>();
+        var beforeDistribution = allowOverpayment ? null : InvoiceAllocationReversalSnapshot.Capture(payments);
 
         foreach (var payment in sources.OrderBy(InvoicePaymentStateService.EffectivePlannedDate).ThenBy(item => item.Id))
         {
@@ -213,6 +215,11 @@ public static class MoneyOperationInvoiceAllocationService
         }
         if (applied <= 0m || remaining > 0.009m && !creditOverpayment)
             throw new MoneyInvoiceAllocationException("Остаток оплаты счёта изменился; распределение не выполнено.");
+        if (beforeDistribution is not null)
+        {
+            var snapshot = new InvoiceAllocationReversalSnapshot(beforeDistribution, InvoiceAllocationReversalSnapshot.Capture(payments));
+            allocations[0].ReversalSnapshotJson = JsonSerializer.Serialize(snapshot);
+        }
         db.MoneyOperationInvoiceAllocations.AddRange(allocations);
         await db.SaveChangesAsync(ct);
         if (!await credit.KeepsAppliedCreditAsync(ct)) throw new MoneyInvoiceAllocationException(PaymentCreditInvariantScope.RejectionMessage);

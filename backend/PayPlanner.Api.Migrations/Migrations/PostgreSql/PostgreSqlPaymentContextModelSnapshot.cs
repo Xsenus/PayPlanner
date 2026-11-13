@@ -8759,6 +8759,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<int>("InvoiceId")
                         .HasColumnType("integer");
 
+                    b.Property<string>("ReversalSnapshotJson")
+                        .HasColumnType("text");
+
                     b.HasKey("MoneyOperationId", "PaymentId");
 
                     b.HasIndex("InvoiceId", "CreatedAtUtc");
