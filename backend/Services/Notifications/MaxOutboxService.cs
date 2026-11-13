@@ -2,6 +2,7 @@ using System.Data;
 using System.Security.Cryptography;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
@@ -716,6 +717,9 @@ public sealed class MaxOutboxProcessor(
                                         message.RecipientUserId.Value, sourceEventKey, ct),
                                     UserNotificationTypes.TaskAssigned => await ReadCurrentAssignmentTitleAsync(tasks, taskId,
                                         message.RecipientUserId.Value, sourceEventKey, ct),
+                                    UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment =>
+                                        await ReadCurrentDiscussionTitleAsync(tasks, taskId, message.RecipientUserId.Value,
+                                            notificationType, sourceEventKey, source?.TaskId == taskId ? source?.ChangeMetadata : null, ct),
                                     _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
                                 };
                             }
@@ -726,6 +730,7 @@ public sealed class MaxOutboxProcessor(
                                     UserNotificationTypes.TaskReminder => "task-reminder-no-longer-current",
                                     UserNotificationTypes.TaskCompleted => "task-completion-no-longer-current",
                                     UserNotificationTypes.TaskAssigned => "task-assignment-no-longer-current",
+                                    UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment => "task-discussion-no-longer-current",
                                     _ => "task-access-revoked",
                                 }, ct);
                                 continue;
@@ -847,11 +852,56 @@ public sealed class MaxOutboxProcessor(
         else
         {
             // Initial assignment also informs the author and participants.
-            tasks = tasks.WhereOpenForTaskNotification().Where(task => task.AuthorUserId == recipientId
-                || task.AssigneeUserId == recipientId
-                || task.Participants.Any(participant => participant.UserId == recipientId));
+            tasks = ForTaskParticipants(tasks.WhereOpenForTaskNotification(), recipientId);
         }
         return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
+    }
+
+    private Task<string?> ReadCurrentDiscussionTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId, int recipientId,
+        string notificationType, string eventKey, string? changeMetadata, CancellationToken ct)
+    {
+        var tasks = visibleTasks.Where(task => task.Id == taskId);
+        if (notificationType == UserNotificationTypes.TaskChanged)
+        {
+            var formerAssigneePrefix = FormattableString.Invariant($"task:{taskId}:reassigned-from:{recipientId}:");
+            if (!eventKey.StartsWith(formerAssigneePrefix, StringComparison.Ordinal)
+                && !IsExplicitTaskChangeRecipient(changeMetadata))
+                tasks = ForTaskParticipants(tasks, recipientId);
+        }
+        else
+        {
+            tasks = ForTaskParticipants(tasks, recipientId);
+            var prefix = FormattableString.Invariant($"task:{taskId}:comment:");
+            if (eventKey.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                if (!int.TryParse(eventKey.AsSpan(prefix.Length), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var commentId) || commentId <= 0)
+                    return Task.FromResult<string?>(null);
+                tasks = tasks.Where(task => db.TaskJournalComments.Any(comment => comment.Id == commentId
+                    && comment.TaskJournalItemId == task.Id && comment.ExternalDeletedAt == null));
+            }
+        }
+        return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
+    }
+
+    private static IQueryable<TaskJournalItem> ForTaskParticipants(IQueryable<TaskJournalItem> tasks, int recipientId)
+        => tasks.Where(task => task.AuthorUserId == recipientId || task.AssigneeUserId == recipientId
+            || task.Participants.Any(participant => participant.UserId == recipientId));
+
+    private static bool IsExplicitTaskChangeRecipient(string? metadata)
+    {
+        if (metadata is null) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(metadata);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("explicitlyIncludedRecipient", out var value)
+                && value.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private Task<string?> ReadCurrentCompletionTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,

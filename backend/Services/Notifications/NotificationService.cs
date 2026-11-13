@@ -4191,7 +4191,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     tone,
                     task,
-                    new { actorUserId, actorName, taskTitle = task.Title, changeLabels = relevantChanges, hasDueAtChange },
+                    new
+                    {
+                        actorUserId, actorName, taskTitle = task.Title, changeLabels = relevantChanges, hasDueAtChange,
+                        explicitlyIncludedRecipient = additionalRecipientUserIds?.Contains(userId) == true,
+                    },
                     cancellationToken,
                     recipientNotificationChannels[userId]);
             }

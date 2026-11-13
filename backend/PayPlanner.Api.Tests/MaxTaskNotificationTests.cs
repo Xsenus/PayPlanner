@@ -320,6 +320,60 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("change-removed", false)]
+    [InlineData("change-observer", true)]
+    [InlineData("change-explicit", true)]
+    [InlineData("change-former-assignee", true)]
+    [InlineData("comment-removed-recipient", false)]
+    [InlineData("comment-current", true)]
+    [InlineData("comment-deleted", false)]
+    public async Task TaskDiscussionNotification_RechecksRecipientAndComment(string scenario, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        var isComment = scenario.StartsWith("comment-", StringComparison.Ordinal);
+        var type = isComment ? UserNotificationTypes.TaskComment : UserNotificationTypes.TaskChanged;
+        var key = $"task:{task.Id}:changed:example";
+        TaskJournalComment? comment = null;
+        if (isComment)
+        {
+            comment = new TaskJournalComment { TaskJournalItemId = task.Id, AuthorName = "Автор", Text = "Синтетический комментарий" };
+            fixture.Db.TaskJournalComments.Add(comment);
+            await fixture.Db.SaveChangesAsync();
+            key = $"task:{task.Id}:comment:{comment.Id}";
+        }
+        if (scenario == "change-former-assignee")
+            key = $"task:{task.Id}:reassigned-from:{fixture.UserId}:20261114044000000";
+        if (scenario == "change-explicit")
+        {
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId, Type = type, EventKey = key, ObjectType = "task", ObjectId = task.Id,
+                MetadataJson = """{"explicitlyIncludedRecipient":true}""",
+            });
+            await fixture.Db.SaveChangesAsync();
+        }
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type) with
+        {
+            EventKey = key, TaskId = task.Id,
+        }, CancellationToken.None);
+
+        if (scenario is not ("comment-current" or "comment-deleted")) task.AssigneeUserId = null;
+        if (scenario == "change-observer")
+            task.Participants.Add(new TaskJournalParticipant { UserId = fixture.UserId, Role = "observer", DisplayName = "Наблюдатель" });
+        if (scenario == "comment-deleted") comment!.ExternalDeletedAt = fixture.Now;
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal(shouldSend ? null : "task-discussion-no-longer-current", queued.LastErrorCode);
+    }
+
+    [Theory]
     [InlineData("initial", "author", "new", true)]
     [InlineData("initial", "observer", "new", true)]
     [InlineData("initial", "unrelated", "new", false)]

@@ -2724,6 +2724,8 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'Событие завершения устарело или задача недоступна получателю.';
     case 'task-access-revoked':
       return 'Получателю недоступна задача.';
+    case 'task-discussion-no-longer-current':
+      return 'Получатель больше не участвует в задаче, задача недоступна или комментарий удалён.';
     case 'task-source-unresolved':
       return 'Не удалось подтвердить исходное событие задачи.';
     case 'task-link-invalid':
