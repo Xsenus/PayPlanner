@@ -315,17 +315,19 @@ function filterTaskJournalMockItems(tasks: TaskJournalItem[], params: Record<str
   const todayFrom = typeof params.todayFrom === 'string' ? new Date(params.todayFrom).getTime() : null;
   const todayTo = typeof params.todayTo === 'string' ? new Date(params.todayTo).getTime() : null;
   const search = typeof params.search === 'string' ? params.search.trim().toLocaleLowerCase('ru') : '';
+  const withoutClient = params.billingStatus === 'unbilledWithoutClient';
+  const billingStatus = withoutClient ? 'unbilled' : params.billingStatus;
 
   return tasks.filter((task) => {
     const dueAt = new Date(task.dueAt).getTime();
     const active = task.status !== 'done' && task.status !== 'cancelled';
-    const statusMatches = params.status === 'active'
+    const statusMatches = withoutClient || (params.status === 'active'
       ? active
       : params.status === 'overdue'
         ? active && dueAt < now
         : typeof params.status === 'string' && params.status !== 'all'
           ? params.status.split(',').includes(task.status)
-          : true;
+          : true);
     const metricMatches = params.metric === 'active'
       ? active
       : params.metric === 'overdue'
@@ -342,9 +344,10 @@ function filterTaskJournalMockItems(tasks: TaskJournalItem[], params: Record<str
       || task.participants?.some((participant) => participant.role === params.participantRole && participant.userId === 7);
     const searchMatches = !search || [task.objectName, task.clientName, task.legalEntityName, task.clientCaseTitle, task.title]
       .some((value) => value?.toLocaleLowerCase('ru').includes(search));
-    const billingMatches = typeof params.billingStatus !== 'string'
-      || (task.billingStatus === params.billingStatus
-        && (params.billingStatus === 'fixed' || params.billingStatus === 'legacy' ? active : task.status !== 'cancelled'));
+    const billingMatches = typeof billingStatus !== 'string'
+      || (task.billingStatus === billingStatus
+        && (billingStatus === 'fixed' || billingStatus === 'legacy' ? active : task.status !== 'cancelled')
+        && (!withoutClient || (task.clientId == null && task.legalEntityId == null)));
     const untriagedMatches = params.untriaged !== true
       || (task.clientId == null && task.legalEntityId == null
         && task.assigneeUserId == null && !task.assigneeName?.trim());

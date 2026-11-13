@@ -8,9 +8,10 @@ const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'зада
 const clientNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'клиент', few: 'клиента' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase }: {
   billingAnalysis: BillingAnalysis;
   billingFilter: BillingFilter;
+  canFilterWithoutClient: boolean;
   responsibleName?: string | null;
   selectedCount: number;
   canCreateInvoice: boolean;
@@ -46,7 +47,16 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, respo
                   ) : null}
                 </div>
                 <div className="mt-1.5 text-xs leading-5 text-rose-800" data-testid="task-billing-counter-help">
-                  В счётчике показаны платные задачи, которые ещё не вошли в счета.
+                  {billingFilter === 'unbilledWithoutClient'
+                    ? 'Откройте задачу и укажите клиента в её карточке, чтобы включить работу в счёт.'
+                    : 'В счётчике показаны платные задачи, которые ещё не вошли в счета.'}
+                  {((canFilterWithoutClient && (withoutClient ?? 0) > 0) || billingFilter === 'unbilledWithoutClient') && (
+                    <button type="button" className="ml-2 font-semibold underline"
+                      aria-pressed={billingFilter === 'unbilledWithoutClient'}
+                      onClick={() => onBillingFilterClick('unbilledWithoutClient')}>
+                      {billingFilter === 'unbilledWithoutClient' ? 'Снять отбор по клиенту' : 'Показать задачи без клиента'}
+                    </button>
+                  )}
                 </div>
                 <div className="mt-1 text-sm text-rose-700">
                   {billingFilter

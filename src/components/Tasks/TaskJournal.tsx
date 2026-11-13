@@ -4233,7 +4233,7 @@ export function TaskJournal({
     dateToFilter ? `Дата по: ${dateToFilter}` : null,
     !dateFromFilter && !dateToFilter && metricFilter === 'none' && periodMode !== 'all' && (viewMode === 'list' || viewMode === 'board')
       ? `Период: ${{ day: 'День', week: 'Неделя', month: 'Месяц' }[periodMode]}` : null,
-    billingFilter ? `Оплата: ${{ unbilled: 'Без счёта', fixed: 'Фиксированный договор', internal: 'Неоплачиваемые', invoiced: 'Включены в счёт', legacy: 'Классификация не указана' }[billingFilter]}` : null,
+    billingFilter ? `Оплата: ${{ unbilled: 'Без счёта', unbilledWithoutClient: 'Без счёта и клиента', fixed: 'Фиксированный договор', internal: 'Неоплачиваемые', invoiced: 'Включены в счёт', legacy: 'Классификация не указана' }[billingFilter]}` : null,
   ].filter(isKeyword);
 
   const counterpartySearchOptions = useMemo(() => {
@@ -7289,10 +7289,11 @@ export function TaskJournal({
           />
         ) : null}
 
-        {billingAnalysisMode && !isApprovalsMode && categorizedBillingTaskCount > 0 ? (
+        {billingAnalysisMode && !isApprovalsMode && (categorizedBillingTaskCount > 0 || billingFilter === 'unbilledWithoutClient') ? (
           <TaskBillingAnalysisPanel
             billingAnalysis={billingAnalysis}
             billingFilter={billingFilter}
+            canFilterWithoutClient={typeof taskListSummary?.unbilledWithoutClient === 'number'}
             responsibleName={taskSettings.financialDocumentsResponsibleUserName}
             selectedCount={selectedTasksForInvoice.length}
             canCreateInvoice={Boolean(onCreateInvoiceDraft)}

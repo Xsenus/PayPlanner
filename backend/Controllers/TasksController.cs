@@ -1375,7 +1375,7 @@ public class TasksController : ControllerBase
         var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
         var generatedAtUtc = NormalizeUtcInstant(DateTime.UtcNow);
         var generatedAtLocal = CalendarTimeZoneHelper.ToUserLocal(generatedAtUtc, timeZone);
-        var effectiveStatus = string.Equals(billingStatus?.Trim(), "unbilled", StringComparison.OrdinalIgnoreCase) ? null : status;
+        var effectiveStatus = IsUnbilledTaskFilter(billingStatus) ? null : status;
         var filterText = BuildTaskPlanningReportFilterText(effectiveStatus, type, priority, from, to, search, assigneeUserId, clientCaseId, clientId, legalEntityId, timeZone,
             underControl, authorUserId, participantRole, approvalScope, metric, billingStatus, untriaged);
         var fileStamp = generatedAtLocal.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture);
@@ -5936,8 +5936,7 @@ public class TasksController : ControllerBase
         DateTime? todayTo,
         string? billingStatus = null)
     {
-        var normalizedBillingStatus = billingStatus?.Trim().ToLowerInvariant();
-        var effectiveStatus = normalizedBillingStatus == "unbilled" ? null : status;
+        var effectiveStatus = IsUnbilledTaskFilter(billingStatus) ? null : status;
         var query = ApplyTaskJournalFilters(
             BuildVisibleTaskBaseQuery(access).AsNoTracking(),
             search,
@@ -5964,6 +5963,9 @@ public class TasksController : ControllerBase
         => !untriaged ? query : query.Where(task =>
             !task.ClientId.HasValue && !task.LegalEntityId.HasValue && !task.AssigneeUserId.HasValue && task.AssigneeName == "");
 
+    private static bool IsUnbilledTaskFilter(string? billingStatus)
+        => billingStatus?.Trim().ToLowerInvariant() is "unbilled" or "unbilledwithoutclient";
+
     private static IQueryable<TaskJournalItem> ApplyTaskBillingFilter(
         IQueryable<TaskJournalItem> query,
         string? billingStatus)
@@ -5974,14 +5976,17 @@ public class TasksController : ControllerBase
             return query;
         }
 
-        if (normalized is not ("unbilled" or "fixed" or "invoiced" or "internal" or "legacy"))
+        if (normalized is not ("unbilled" or "unbilledwithoutclient" or "fixed" or "invoiced" or "internal" or "legacy"))
         {
             return query;
         }
 
+        if (normalized == "unbilledwithoutclient")
+            query = query.Where(task => !task.ClientId.HasValue && !task.LegalEntityId.HasValue);
+
         return normalized switch
         {
-            "unbilled" => query.Where(task =>
+            "unbilled" or "unbilledwithoutclient" => query.Where(task =>
                 task.Status != "cancelled" &&
                 task.ClientBillingClassification == TaskClientBillingClassification.Billable &&
                 !task.BillingInvoiceId.HasValue &&
@@ -6346,6 +6351,7 @@ public class TasksController : ControllerBase
         var billingLabel = billingStatus?.Trim().ToLowerInvariant() switch
         {
             "unbilled" => "платные задачи без счёта",
+            "unbilledwithoutclient" => "платные задачи без счёта и клиента",
             "fixed" => "по фиксированному договору",
             "invoiced" => "включённые в счёт",
             "internal" => "неоплачиваемые",

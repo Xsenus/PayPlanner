@@ -341,12 +341,12 @@ describe('TaskJournal', () => {
     await renderJournal([
       createTask({ id: 301, clientId: 10, billingStatus: 'unbilled' }),
       createTask({ id: 302, clientId: 10, billingStatus: 'unbilled' }),
-      createTask({ id: 303, clientId: null, legalEntityId: 20, billingStatus: 'unbilled' }),
+      createTask({ id: 303, title: 'Работа юридического лица', clientId: null, legalEntityId: 20, billingStatus: 'unbilled' }),
       createTask({ id: 304, billingStatus: 'fixed' }),
       createTask({ id: 305, billingStatus: 'internal' }),
       createTask({ id: 306, billingStatus: 'invoiced' }),
       createTask({ id: 307, billingStatus: 'legacy' }),
-      createTask({ id: 308, clientId: null, legalEntityId: null, billingStatus: 'unbilled' }),
+      createTask({ id: 308, title: 'Завершённая работа без клиента', clientId: null, legalEntityId: null, billingStatus: 'unbilled', status: 'done' }),
     ], { billingAnalysisMode: true });
 
     const analysis = await screen.findByTestId('task-unbilled-reminder');
@@ -360,6 +360,15 @@ describe('TaskJournal', () => {
       expect.anything(),
     ));
     expect(within(analysis).getByText(/Категория открыта в таблице ниже/i)).toBeTruthy();
+    await screen.findByText('Работа юридического лица');
+    fireEvent.click(within(analysis).getByRole('button', { name: 'Показать задачи без клиента' }));
+    await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ billingStatus: 'unbilledWithoutClient', status: 'all' }), expect.anything(),
+    ));
+    await waitFor(() => expect(screen.queryByText('Работа юридического лица')).toBeNull());
+    expect(screen.getByText('Завершённая работа без клиента')).toBeTruthy();
+    fireEvent.click(within(analysis).getByRole('button', { name: 'Снять отбор по клиенту' }));
+    await screen.findByText('Работа юридического лица');
   });
 
   it('keeps completed reconciled tasks visible in their billing categories', async () => {

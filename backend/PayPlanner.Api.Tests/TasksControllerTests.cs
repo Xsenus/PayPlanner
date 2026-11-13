@@ -1976,6 +1976,12 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal(2, activeMetrics.Invoiced);
         Assert.Equal(2, activeMetrics.NonBillable);
 
+        var missingClient = await controller.GetTasks(search: null, status: "active", type: null, assigneeUserId: null,
+            from: null, to: null, billingStatus: "unbilledWithoutClient", page: 1, pageSize: 1);
+        var missingClientPage = Assert.IsType<PagedResponse<TaskJournalItemDto>>(Assert.IsType<OkObjectResult>(missingClient.Result).Value);
+        Assert.Equal(1, missingClientPage.Total);
+        Assert.Equal(completed.Id, Assert.Single(missingClientPage.Items).Id);
+
         foreach (var (billingStatus, completedId) in new[] { ("invoiced", completedInvoiced.Id), ("internal", completedInternal.Id) })
         {
             var list = await controller.GetTasks(search: null, status: "all", type: null, assigneeUserId: null,

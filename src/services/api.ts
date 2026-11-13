@@ -2226,7 +2226,7 @@ export interface TaskJournalListParams {
   participantRole?: 'observer' | 'approver';
   approvalScope?: boolean;
   metric?: 'active' | 'overdue' | 'today' | 'highPriority';
-  billingStatus?: 'unbilled' | 'fixed' | 'invoiced' | 'internal' | 'legacy';
+  billingStatus?: 'unbilled' | 'unbilledWithoutClient' | 'fixed' | 'invoiced' | 'internal' | 'legacy';
   untriaged?: boolean;
   billingContractId?: number;
   billingInvoiceId?: number;
