@@ -440,12 +440,16 @@ describe('TaskJournal', () => {
 
   it('marks a completed task as internal from reconciliation with only the applicable choice', async () => {
     const task = createTask({ id: 340, title: 'Завершённая работа без счёта', billingStatus: 'unbilled', status: 'done' });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue({ items: [{
+      id: 987, number: 'СЧ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending', clientId: task.clientId,
+    }], total: 1 });
     await renderJournal([task], { billingAnalysisMode: true, waitForTitle: null });
     fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
     fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
     const reconciliation = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    await reconciliation.findByText(/СЧ-987/);
+    const invoiceReads = apiMock.getInvoices.mock.calls.length;
     fireEvent.click(await reconciliation.findByRole('checkbox', { name: /Завершённая работа без счёта/ }));
     fireEvent.click(reconciliation.getByRole('button', { name: 'Отметить как внутренние' }));
     const bulk = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
@@ -456,6 +460,9 @@ describe('TaskJournal', () => {
     fireEvent.click(include);
     apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
       items: [{ id: task.id, outcome: 'updated', reason: null, updatedAt: '2026-10-24T02:03:04.7654321Z' }] });
+    const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+    apiMock.getTaskJournalItems.mockImplementation(async (...args) => args[0]?.billingStatus === 'unbilled'
+      ? { items: [], total: 0, page: 1, pageSize: 50 } : readTasks(...args));
     const submit = bulk.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' });
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
@@ -464,6 +471,11 @@ describe('TaskJournal', () => {
       ids: [task.id], billingClassification: 'internal', includeCompleted: true,
       expectedUpdatedAtById: { [task.id]: task.updatedAt },
     });
+    fireEvent.click(bulk.getByRole('button', { name: 'Закрыть' }));
+    expect(await reconciliation.findByRole('heading', { name: 'Платные задачи без счёта (0)' })).toBeTruthy();
+    expect(reconciliation.getByText(/Отмечено как внутренние: 1/)).toBeTruthy();
+    expect(reconciliation.getByText(/СЧ-987/)).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
   });
 
   it('reviews existing invoice lines and links a confirmed group from the selected client', async () => {

@@ -306,17 +306,21 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     const group = pageGroups.get(key);
     if (group) group.push(task); else pageGroups.set(key, [task]);
   }
-  const reloadRows = (ids: number[]) => {
+  const reloadTasks = (ids: number[]) => {
     const changed = new Set(ids);
     const remaining = [...selection].filter(([id]) => !changed.has(id));
     setSelection(new Map(remaining));
     setSelectionToRefresh(remaining.length ? remaining.map(([id]) => id) : null);
-    setTaskPage(1);
     setTasks(null);
+    setTaskListRetry(value => value + 1);
+    onChanged(ids);
+  };
+  const reloadRows = (ids: number[]) => {
+    reloadTasks(ids);
+    setTaskPage(1);
     setInvoice(null);
     setInvoices(null);
     setReload(value => value + 1);
-    onChanged(ids);
   };
   const bulk = useTaskBulkBilling({
     tasks: selected,
@@ -329,7 +333,12 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     internalOnly: true,
     onApplied: (response) => {
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
-      if (ids.length) reloadRows(ids);
+      if (ids.length) {
+        reloadTasks(ids);
+        setResult(response.updated > 0
+          ? `Отмечено как внутренние: ${response.updated}. Список задач без счёта обновляется.`
+          : 'Проверенные внутренние задачи исключаются из списка задач без счёта.');
+      }
     },
   });
   const close = () => { if (!saving.current && !bulk.busy) onClose(); };
