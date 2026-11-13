@@ -5,8 +5,9 @@ import type { TaskBillingBulkItemResult } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_REASONS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
+  internalOnly?: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
   busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; readErrors: Record<number, string>; canReplace: boolean;
@@ -16,21 +17,28 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const container = useRef<HTMLDivElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
   const byId = new Map(outcomes.map((item) => [item.id, item]));
+  const title = internalOnly ? 'Отметить задачи как внутренние' : 'Массовая смена учёта задач';
+  const hasCompletedTasks = Boolean(snapshot?.tasks.some(task => task.status === 'done'));
+  const hasContractTasks = Boolean(snapshot?.tasks.some(task => task.billingContractId != null || task.billingMode));
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
   return <div className="fixed inset-0 z-[2300] flex items-center justify-center bg-slate-950/50 p-3">
-    <div ref={container} role="dialog" aria-modal="true" aria-label="Массовая смена учёта задач" tabIndex={-1} onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation(); onKeyDown(event); }}
+    <div ref={container} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation(); onKeyDown(event); }}
       className="max-h-[calc(100vh-1.5rem)] w-full max-w-2xl space-y-3 overflow-y-auto rounded-xl bg-white p-3 shadow-xl">
-      <h3 className="text-lg font-bold">Массовая смена учёта задач</h3>
+      <h3 className="text-lg font-bold">{title}</h3>
       {snapshot ? <>
         <p className="text-sm">Зафиксировано: {snapshot.tasks.length}. {snapshot.scopeLabel}. Изменение текущих фильтров не добавляет задачи в этот набор.</p>
-        <label className="block text-sm">Новый тип учёта<SystemSelect aria-label="Новый тип учёта выбранных задач" value={target} disabled={busy || attempted} onChange={(event) => onTarget(event.target.value as BillingTarget)}>
+        {!internalOnly && <label className="block text-sm">Новый тип учёта<SystemSelect aria-label="Новый тип учёта выбранных задач" value={target} disabled={busy || attempted} onChange={(event) => onTarget(event.target.value as BillingTarget)}>
           <option value="internal">Неоплачиваемая / внутренняя</option><option value="billable">Платная</option>
-        </SystemSelect></label>
-        <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={includeCompleted} disabled={busy || attempted} onChange={(event) => onIncludeCompleted(event.target.checked)} />Также включить выбранные завершённые задачи без счёта</label>
+        </SystemSelect></label>}
+        {(!internalOnly || hasCompletedTasks) && <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={includeCompleted} disabled={busy || attempted} onChange={(event) => onIncludeCompleted(event.target.checked)} />Также включить выбранные завершённые задачи без счёта</label>}
         {policyLoading ? <p className="text-sm">Проверяем настройку учёта договорных задач…</p> : null}
         {policyError ? <p role="alert" className="text-sm text-rose-700">{policyError}</p> : null}
-        <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={allowContracts} disabled={busy || attempted || (!allowContracts && (!policyReady || contractMode !== 'allowFutureClassification'))} onChange={(event) => onAllowContracts(event.target.checked)} />Также включить договорные задачи без счетов и выплат, сохранив договор и его сумму</label>
-        <p className="text-xs text-slate-600">{policyReady && contractMode === 'allowFutureClassification' ? 'Договорные задачи включаются только по отдельной отметке выше. Меняется дальнейший учёт; договор, его сумма, способ расчёта и прежние начисления сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Включение договорных задач отключено или ещё не подтверждено.'} Задачи со счётом или созданной выплатой, завершённые задачи с выплатой по результату, отменённые и недоступные задачи будут пропущены. Договорные задачи также пропускаются, если предусмотрена выплата исполнителю или её расчёт требует отдельной проверки. Суммы, счета, выплаты, статус, результат и файлы не меняются. Предварительная оценка ниже не гарантирует изменение.</p>
+        {(!internalOnly || hasContractTasks) && <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={allowContracts} disabled={busy || attempted || (!allowContracts && (!policyReady || contractMode !== 'allowFutureClassification'))} onChange={(event) => onAllowContracts(event.target.checked)} />Также включить договорные задачи без счетов и выплат, сохранив договор и его сумму</label>}
+        {internalOnly ? (
+          <p className="text-xs text-slate-600">Подходящие задачи будут отмечены как неоплачиваемые. Счета и выплаты проверяются перед сохранением.
+            {hasContractTasks && policyReady && contractMode !== 'allowFutureClassification' ? ' Изменение договорных задач отключено в настройках.' : ''}
+          </p>
+        ) : <p className="text-xs text-slate-600">{policyReady && contractMode === 'allowFutureClassification' ? 'Договорные задачи включаются только по отдельной отметке выше. Меняется дальнейший учёт; договор, его сумма, способ расчёта и прежние начисления сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Включение договорных задач отключено или ещё не подтверждено.'} Задачи со счётом или созданной выплатой, завершённые задачи с выплатой по результату, отменённые и недоступные задачи будут пропущены. Договорные задачи также пропускаются, если предусмотрена выплата исполнителю или её расчёт требует отдельной проверки. Суммы, счета, выплаты, статус, результат и файлы не меняются. Предварительная оценка ниже не гарантирует изменение.</p>}
         {!scopeCurrent ? <p role="alert" className="text-sm text-amber-800">Изменилась страница, компания или право редактирования. Отправка исходного набора заблокирована. Вернитесь к исходной области либо явно замените выбор.</p> : null}
         {outcomes.length ? <p role="status" className="text-sm font-semibold">{billingSummary(outcomes)}</p> : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
@@ -51,7 +59,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         <button type="button" disabled={busy || !canReplace} onClick={onReplace} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Новый выбор с текущей страницы</button>
         {snapshot && !policyLoading && !policyReady ? <button type="button" disabled={busy || !scopeCurrent} onClick={onPolicyRetry} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Повторить проверку настройки</button> : null}
         {refreshRequired || Object.keys(readErrors).length ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Обновить оставшиеся задачи</button> : null}
-        <button type="button" disabled={busy || !scopeCurrent || refreshRequired || !readyCount || !policyReady || (allowContracts && contractMode !== 'allowFutureClassification')} onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? 'Ожидание операции…' : attempted ? 'Подтвердить повтор оставшихся' : 'Изменить учёт'}</button>
+        <button type="button" disabled={busy || !scopeCurrent || refreshRequired || !readyCount || !policyReady || (allowContracts && contractMode !== 'allowFutureClassification')} onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? 'Ожидание операции…' : attempted ? 'Подтвердить повтор оставшихся' : internalOnly ? 'Отметить как внутренние' : 'Изменить учёт'}</button>
       </div>
     </div>
   </div>;

@@ -149,6 +149,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     canEdit,
     loading: busy || tasks === null,
     resetOnClose: true,
+    internalOnly: true,
     onApplied: (response) => {
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
       if (ids.length) reloadRows(ids);

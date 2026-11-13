@@ -402,6 +402,34 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
+  it('marks a completed task as internal from reconciliation with only the applicable choice', async () => {
+    const task = createTask({ id: 340, title: 'Завершённая работа без счёта', billingStatus: 'unbilled', status: 'done' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([task], { billingAnalysisMode: true, waitForTitle: null });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
+    const reconciliation = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await reconciliation.findByRole('checkbox', { name: /Завершённая работа без счёта/ }));
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Отметить как внутренние' }));
+    const bulk = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
+    expect(bulk.queryByRole('combobox')).toBeNull();
+    expect(bulk.queryByRole('checkbox', { name: /договорные задачи/ })).toBeNull();
+    const include = bulk.getByRole<HTMLInputElement>('checkbox', { name: /включить выбранные завершённые задачи/ });
+    expect(include.checked).toBe(false);
+    fireEvent.click(include);
+    apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
+      items: [{ id: task.id, outcome: 'updated', reason: null, updatedAt: '2026-10-24T02:03:04.7654321Z' }] });
+    const submit = bulk.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    await bulk.findByText(/Изменено: 1/);
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith({
+      ids: [task.id], billingClassification: 'internal', includeCompleted: true,
+      expectedUpdatedAtById: { [task.id]: task.updatedAt },
+    });
+  });
+
   it('reviews existing invoice lines and links a confirmed group from the selected client', async () => {
     const first = createTask({ id: 341, title: 'Подготовка заявления', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled',
       updatedAt: '2026-10-24T01:02:03.1234567Z' });

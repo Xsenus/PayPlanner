@@ -14,6 +14,7 @@ type Params = {
   canEdit: boolean;
   loading?: boolean;
   resetOnClose?: boolean;
+  internalOnly?: boolean;
   onApplied: (result: TaskBillingBulkResult) => void;
 };
 
@@ -44,7 +45,7 @@ export function useTaskBulkBilling(params: Params) {
   snapshotRef.current = snapshot;
   const operationId = useRef(0);
   const policyRequest = useRef(0);
-  const authority = JSON.stringify([params.identityKey, params.scopeKey, params.canEdit]);
+  const authority = JSON.stringify([params.identityKey, params.scopeKey, params.canEdit, Boolean(params.internalOnly)]);
   const authorityRef = useRef({ key: authority, revision: 0 });
   if (authorityRef.current.key !== authority) authorityRef.current = { key: authority, revision: authorityRef.current.revision + 1 };
   const loadPolicy = useCallback(async (owner: ActiveSnapshot): Promise<ContractPolicy | null> => {
@@ -130,10 +131,22 @@ export function useTaskBulkBilling(params: Params) {
     saving.current = true; setBusy(true); setError('');
     const fixed = candidates.map((task) => ({ ...task }));
     const owner = snapshot; const revision = authorityRef.current.revision;
-    const fixedTarget = target; const fixedCompleted = includeCompleted; const fixedAllowContracts = allowContracts;
+    const internalOnly = Boolean(params.internalOnly);
+    const fixedTarget = internalOnly ? 'internal' : target;
+    const fixedCompleted = includeCompleted; const fixedAllowContracts = allowContracts;
+    const completedNote = fixedCompleted ? 'Завершённые задачи включены.' : 'Завершённые задачи будут пропущены.';
+    const contractNote = fixedAllowContracts ? 'У договорных задач изменится дальнейший учёт. Договор и его сумма сохранятся.' : 'Договорные задачи будут пропущены.';
+    const internalDescription = [
+      'Сервер проверит права, версии задач, счета и выплаты перед сохранением.',
+      fixed.some(task => task.status === 'done') ? completedNote : '',
+      fixed.some(task => task.billingContractId != null || task.billingMode) ? contractNote : '',
+    ].filter(Boolean).join(' ');
     try {
-      if (!await confirm({ title: `Изменить учёт выбранных задач (${fixed.length})?`,
-        description: `Тип: ${fixedTarget === 'billable' ? 'платная' : 'неоплачиваемая / внутренняя'}. ${fixedCompleted ? 'Завершённые включены явно.' : 'Завершённые исключены.'} ${fixedAllowContracts ? 'Договорные задачи включены явно: меняется только дальнейший учёт; договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Договорные задачи исключены.'} Сервер проверит права, версии, счета и выплаты каждой строки.`, confirmLabel: 'Изменить учёт' })) return;
+      if (!await confirm({
+        title: internalOnly ? `Отметить выбранные задачи как внутренние (${fixed.length})?` : `Изменить учёт выбранных задач (${fixed.length})?`,
+        description: internalOnly ? internalDescription : `Тип: ${fixedTarget === 'billable' ? 'платная' : 'неоплачиваемая / внутренняя'}. ${fixedCompleted ? 'Завершённые включены явно.' : 'Завершённые исключены.'} ${fixedAllowContracts ? 'Договорные задачи включены явно: меняется только дальнейший учёт; договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Договорные задачи исключены.'} Сервер проверит права, версии, счета и выплаты каждой строки.`,
+        confirmLabel: internalOnly ? 'Отметить как внутренние' : 'Изменить учёт',
+      })) return;
       if (!currentScope() || revision !== authorityRef.current.revision) return;
       // Recheck after confirmation: the administrator can revoke the policy while the question is open.
       const freshPolicy = await loadPolicy(owner);
@@ -211,6 +224,7 @@ export function useTaskBulkBilling(params: Params) {
     begin, busy, hasDraft: Boolean(snapshot),
     dialog: snapshot && open ? <TaskBulkBillingDialog
       snapshot={visibleIdentity ? snapshot : null} outcomes={visibleIdentity ? outcomes : []} target={target} includeCompleted={includeCompleted}
+      internalOnly={params.internalOnly}
       policyReady={policyReady} policyLoading={policy?.status === 'loading'} policyError={policy?.error ?? ''}
       contractMode={policyReady ? policy!.mode : 'retainContractTasks'} allowContracts={allowContracts} onAllowContracts={setAllowContracts}
       onPolicyRetry={() => { if (!saving.current && snapshot && currentScope()) void loadPolicy(snapshot); }}
