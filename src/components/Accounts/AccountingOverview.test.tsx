@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AccountingOverview from './AccountingOverview';
 import { apiService } from '../../services/api';
 import { formatCurrencySmart } from '../../utils/formatters';
@@ -33,6 +33,8 @@ const props = {
 };
 
 describe('AccountingOverview', () => {
+  afterEach(() => vi.useRealTimers());
+
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(apiService.getMoneyOperationAccountSummaries).mockResolvedValue([]);
@@ -115,6 +117,53 @@ describe('AccountingOverview', () => {
     expect(screen.getAllByText('—')).toHaveLength(4);
     expect((await screen.findByRole('alert')).textContent).toContain('График недоступен');
     expect(screen.getByRole('button', { name: 'Открыть журнал операций' })).toBeTruthy();
+  });
+
+  it('shows 12 calendar months independently of the overview period and keeps currencies separate', async () => {
+    vi.setSystemTime(new Date('2026-01-15T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currencyStatus: 'empty', incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    const row = {
+      date: '2025-02-01', currency: 'RUB', accountName: 'Расчётный счёт', source: 'Bank',
+      openingBalance: 0, closingBalance: 300, income: 300, expense: 0, incomeCount: 1, expenseCount: 0, isBalanced: true,
+    } as const;
+    vi.mocked(apiService.getMoneyOperationDailyBalances)
+      .mockResolvedValueOnce([{ ...row, date: '2026-01-07' }])
+      .mockResolvedValueOnce([
+        row,
+        { ...row, date: '2025-02-28', income: 25, expense: 15 },
+        { ...row, currency: 'USD', income: 12, expense: 2 },
+        { ...row, currency: null, income: 999 },
+      ])
+      .mockResolvedValueOnce([{ ...row, date: '2026-01-07' }]);
+    render(<AccountingOverview {...props} canViewMoney />);
+
+    const panel = within(screen.getByRole('heading', { name: 'Динамика операций' }).closest('section')!);
+    const period = panel.getByLabelText('Период графика');
+    fireEvent.click(await panel.findByText('Суммы по дням'));
+    expect(panel.getByRole('rowheader', { name: '07.01.2026' })).toBeTruthy();
+    fireEvent.change(period, { target: { value: 'annual' } });
+    fireEvent.click(await panel.findByText('Суммы по месяцам'));
+    expect(apiService.getMoneyOperationDailyBalances).toHaveBeenNthCalledWith(
+      2, { from: '2025-02-01', to: '2026-01-15' }, { signal: expect.any(AbortSignal) });
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
+    expect(panel.getAllByRole('rowheader')).toHaveLength(12);
+    const february = () => within(panel.getByRole('rowheader', { name: '02.2025' }).closest('tr')!);
+    expect(february().getAllByRole('cell').map(cell => cell.textContent)).toEqual(
+      [325, 15, 310].map(value => formatCurrencySmart(value, { currency: 'RUB' }).full));
+    expect(panel.getByRole('rowheader', { name: '01.2026' })).toBeTruthy();
+    expect(panel.getByText(/без указанной валюты в график не входят/)).toBeTruthy();
+    fireEvent.change(panel.getByLabelText('Валюта'), { target: { value: 'USD' } });
+    expect(february().getAllByRole('cell').map(cell => cell.textContent)).toEqual(
+      [12, 2, 10].map(value => formatCurrencySmart(value, { currency: 'USD' }).full));
+
+    fireEvent.change(period, { target: { value: 'selected' } });
+    fireEvent.click(await panel.findByText('Суммы по дням'));
+    expect(panel.getByRole('rowheader', { name: '07.01.2026' })).toBeTruthy();
+    expect(apiService.getMoneyOperationDailyBalances).toHaveBeenNthCalledWith(
+      3, { from: '2026-01-01', to: '2026-01-15' }, { signal: expect.any(AbortSignal) });
   });
 
   it('shows recent facts from the same request as the totals with their own currencies', async () => {

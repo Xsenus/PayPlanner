@@ -35,6 +35,12 @@ const money = (value: number | null, currency: string | null | undefined) => {
   return formatCurrencySmart(value, { currency }).full;
 };
 
+function monthOffset(date: string, offset: number) {
+  const [year, month] = date.split('-').map(Number);
+  const index = year * 12 + month - 1 + offset;
+  return `${String(Math.floor(index / 12)).padStart(4, '0')}-${String(index % 12 + 1).padStart(2, '0')}-01`;
+}
+
 function useOverviewData<K, T>(
   enabled: boolean,
   key: K,
@@ -59,7 +65,8 @@ function useOverviewData<K, T>(
 
 const loadMoney = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getMoneyOperationsPaged({ from, to, accountingType: 'Fact', pageSize: 5 }, { signal });
-const loadMovements = (period: Period, signal: AbortSignal) => apiService.getMoneyOperationDailyBalances(period, { signal });
+const loadMovements = ({ from, to }: Period, signal: AbortSignal) =>
+  apiService.getMoneyOperationDailyBalances({ from, to }, { signal });
 const loadExpenseCategories = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getMoneyExpenseCategories({ from, to }, { signal });
 const loadAccountBalances = (period: Period, signal: AbortSignal) =>
@@ -84,14 +91,18 @@ const loadTaxBook = async ({ companyId, year }: { companyId: number | null; year
   return book;
 };
 
-function Panel<T>({ title, result, children }: {
+function Panel<T>({ title, result, controls, children }: {
   title: string;
   result: Result<T> | null;
+  controls?: ReactNode;
   children: (data: T) => ReactNode;
 }) {
   return (
     <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <h2 className="mb-4 text-lg font-semibold text-slate-900">{title}</h2>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
+        {controls}
+      </div>
       {result === null ? <p role="status" className="text-sm text-slate-500">Загрузка…</p>
         : 'error' in result ? <p role="alert" className="text-sm text-red-700">{result.error}</p>
           : children(result.data)}
@@ -332,7 +343,7 @@ function ExpenseCategories({ rows }: { rows: Awaited<ReturnType<typeof loadExpen
   );
 }
 
-function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
+function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance[]; period: Period; monthly: boolean }) {
   const [selectedCurrency, setSelectedCurrency] = useState('');
   const byCurrency = useMemo(() => {
     const grouped = new Map<string, Map<string, { day: string; income: number; expense: number }>>();
@@ -343,20 +354,26 @@ function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
         days = new Map();
         grouped.set(row.currency, days);
       }
-      const day = row.date.slice(0, 10);
+      const day = monthly ? `${row.date.slice(0, 7)}-01` : row.date.slice(0, 10);
       const totals = days.get(day) ?? { day, income: 0, expense: 0 };
       totals.income += row.income;
       totals.expense += row.expense;
       days.set(day, totals);
     }
     return grouped;
-  }, [rows]);
+  }, [monthly, rows]);
   const currencies = Array.from(byCurrency.keys()).sort();
   const currency = byCurrency.has(selectedCurrency) ? selectedCurrency : currencies[0];
-  const chart = Array.from(byCurrency.get(currency)?.values() ?? [])
-    .sort((a, b) => a.day.localeCompare(b.day))
-    .map(day => ({ ...day, net: day.income - day.expense }));
+  const totals = byCurrency.get(currency);
+  const dates = totals && monthly
+    ? Array.from({ length: 12 }, (_, index) => monthOffset(period.from, index))
+    : Array.from(totals?.keys() ?? []).sort();
+  const chart = dates.map(day => {
+    const { income, expense } = totals?.get(day) ?? { income: 0, expense: 0 };
+    return { day, income, expense, net: income - expense };
+  });
   const hasUnclassified = rows.some(row => !row.currency || !/^[A-Z]{3}$/.test(row.currency));
+  const formatDate = (date: string) => monthly ? toRuDate(date).slice(3) : toRuDate(date);
 
   return (
     <>
@@ -375,9 +392,9 @@ function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chart}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="day" tickFormatter={day => toRuDate(String(day)).slice(0, 5)} />
+                <XAxis dataKey="day" tickFormatter={day => monthly ? formatDate(String(day)) : formatDate(String(day)).slice(0, 5)} />
                 <YAxis width={68} />
-                <Tooltip labelFormatter={day => toRuDate(String(day))} formatter={value => money(Number(value), currency)} />
+                <Tooltip labelFormatter={day => formatDate(String(day))} formatter={value => money(Number(value), currency)} />
                 <Legend />
                 <Bar dataKey="income" name="Поступления" fill="#0f766e" />
                 <Bar dataKey="expense" name="Расходы" fill="#b45309" />
@@ -386,12 +403,13 @@ function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
             </ResponsiveContainer>
           </div>
           <details className="mt-2 text-sm">
-            <summary className="cursor-pointer font-medium text-slate-700">Суммы по дням</summary>
+            <summary className="cursor-pointer font-medium text-slate-700">{monthly ? 'Суммы по месяцам' : 'Суммы по дням'}</summary>
+            <p className="mt-2 text-slate-600">С {toRuDate(period.from)} по {toRuDate(period.to)}</p>
             <table className="mt-2 w-full text-right tabular-nums">
-              <thead><tr><th className="text-left" scope="col">Дата</th><th scope="col">Поступления</th><th scope="col">Расходы</th><th scope="col">Чистый поток</th></tr></thead>
+              <thead><tr><th className="text-left" scope="col">{monthly ? 'Месяц' : 'Дата'}</th><th scope="col">Поступления</th><th scope="col">Расходы</th><th scope="col">Чистый поток</th></tr></thead>
               <tbody>{chart.map(day => (
                 <tr key={day.day} className="border-t border-slate-100">
-                  <th className="text-left font-normal" scope="row">{toRuDate(day.day)}</th>
+                  <th className="text-left font-normal" scope="row">{formatDate(day.day)}</th>
                   <td>{money(day.income, currency)}</td><td>{money(day.expense, currency)}</td><td>{money(day.net, currency)}</td>
                 </tr>
               ))}</tbody>
@@ -410,15 +428,21 @@ export default function AccountingOverview({
   const today = todayYMDInTimeZone(timeZone);
   const monthStart = `${today.slice(0, 7)}-01`;
   const [selection, setSelection] = useState<Period | null>(null);
+  const [annualMovements, setAnnualMovements] = useState(false);
   const [refreshCount, setRefreshCount] = useState(0);
   const [taxCompaniesRetry, setTaxCompaniesRetry] = useState(0);
   const from = selection?.from ?? monthStart;
   const to = selection?.to ?? today;
   const period = useMemo(() => ({ from, to, refreshCount }), [from, to, refreshCount]);
+  const annualMovementPeriod = useMemo(
+    () => ({ from: monthOffset(today, -11), to: today, refreshCount }),
+    [today, refreshCount],
+  );
+  const movementPeriod = annualMovements ? annualMovementPeriod : period;
   const currentSnapshot = useMemo(() => ({ from: today, to: today, refreshCount }), [today, refreshCount]);
   const validPeriod = Boolean(from && to && from <= to);
   const moneyResult = useOverviewData(canViewMoney && validPeriod, period, loadMoney);
-  const movements = useOverviewData(canViewMoney && validPeriod, period, loadMovements);
+  const movements = useOverviewData(canViewMoney && validPeriod, movementPeriod, loadMovements);
   const expenseCategories = useOverviewData(canViewMoney && validPeriod, period, loadExpenseCategories);
   const accountBalances = useOverviewData(canViewMoney && validPeriod, period, loadAccountBalances);
   const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
@@ -477,7 +501,18 @@ export default function AccountingOverview({
           <Panel title="Остатки по источникам" result={accountBalances}>
             {rows => <BalancesBySource rows={rows} onNavigate={onNavigate} />}
           </Panel>
-          <Panel title="Движение денег по дням" result={movements}>{rows => <Movements rows={rows} />}</Panel>
+          <Panel title="Динамика операций" result={movements} controls={(
+            <label className="flex items-center gap-2 text-sm">
+              Период графика
+              <select className="rounded border border-slate-300 px-2 py-1" value={annualMovements ? 'annual' : 'selected'}
+                onChange={event => setAnnualMovements(event.target.value === 'annual')}>
+                <option value="selected">Период обзора</option>
+                <option value="annual">Последние 12 месяцев</option>
+              </select>
+            </label>
+          )}>
+            {rows => <Movements rows={rows} period={movementPeriod} monthly={annualMovements} />}
+          </Panel>
           <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows} />}</Panel>
           <Panel title="Последние операции" result={moneyResult}>{({ items }) => (
             <>
