@@ -4820,6 +4820,7 @@ describe('MoneyOperations integration', () => {
         return { ...operation, linkedInvoiceId: 201, matchStatus: 'Matched' };
       });
       const { dialog } = await openBatch(user);
+      expect(within(dialog).getByText(/Для поступления выберите доходный счёт, для списания — расходный/)).toBeTruthy();
       await user.click(within(dialog).getByRole('checkbox', { name: 'Только операции к сверке' }));
       await within(dialog).findByText('К сверке: 51 из 130 строк.');
       fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'ёжик' } });

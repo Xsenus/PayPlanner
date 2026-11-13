@@ -7055,6 +7055,12 @@ export function MoneyOperations({
                     onChange={event => void handleOpenBankImport(selectedBankImport.id, bankImportScopeRef.current, 1, selectedBankImport.rowsSearch ?? '', event.target.checked)} />
                   Только операции к сверке
                 </label>
+                {canEditMoneyOperations && (
+                  <p className="text-xs text-slate-600">
+                    Включите отбор и нажмите «Сверить со счётом» в нужной строке.
+                    Для поступления выберите доходный счёт, для списания — расходный.
+                  </p>
+                )}
                 {selectedBankImport.rowsSearch ? <p className="break-words text-xs text-slate-500">
                   Поиск: «{selectedBankImport.rowsSearch}». Найдено: {selectedBankImport.rowsMatched} из {selectedBankImport.rowsTotal}.
                 </p> : null}
