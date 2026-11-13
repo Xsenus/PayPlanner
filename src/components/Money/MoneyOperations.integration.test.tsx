@@ -4818,6 +4818,36 @@ describe('MoneyOperations integration', () => {
       expect(getBankStatementImportMock).toHaveBeenNthCalledWith(2, 1, 1, 'банк', expect.any(AbortSignal), false, true);
     }, 20000);
 
+    it.each(['old-server', 'access-denied'] as const)('reopens a saved reconciliation selection after %s', async (mode) => {
+      const user = userEvent.setup();
+      prepare();
+      const { dialog } = await openBatch(user);
+      await user.click(within(dialog).getByRole('checkbox', { name: 'Только операции к сверке' }));
+      await within(dialog).findByText('К сверке: 51 из 130 строк.');
+      await user.click(within(dialog).getByRole('button', { name: 'Закрыть импорт' }));
+      getBankStatementImportMock.mockClear();
+      const original = getBankStatementImportMock.getMockImplementation()!;
+      getBankStatementImportMock.mockImplementation(async (id: number, page?: number, search?: string, signal?: AbortSignal, pendingOnly?: boolean) => {
+        if (pendingOnly && mode === 'access-denied') throw new Error('Нет доступа к выписке');
+        return original(id, page, search, signal, false);
+      });
+      await user.click(screen.getByRole('button', { name: 'Открыть импорт выписки statement.csv' }));
+      if (mode === 'access-denied') {
+        await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Нет доступа к выписке', 'Выписка банка'));
+        expect(getBankStatementImportMock).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
+        expect(toastInfoMock).not.toHaveBeenCalled();
+        return;
+      }
+      const reopened = within(await screen.findByRole('dialog', { name: 'statement.csv' }));
+      expect(reopened.getByRole('checkbox', { name: 'Только операции к сверке' })).toHaveProperty('checked', false);
+      expect(reopened.getByRole('searchbox')).toHaveProperty('value', '');
+      expect(reopened.getByText(/Страница 1 из 3/)).toBeTruthy();
+      expect(getBankStatementImportMock).toHaveBeenNthCalledWith(1, 1, 1, '', expect.any(AbortSignal), true);
+      expect(getBankStatementImportMock).toHaveBeenNthCalledWith(2, 1);
+      expect(toastInfoMock).toHaveBeenCalledWith('Сохранённый поиск и отбор сброшены. Загружаем все строки выписки.', 'Выписка банка');
+    }, 15000);
+
     it.each([false, true])('opens the saved reconciliation result without requiring edit permission (protected %s)', async (isProtected) => {
       const user = userEvent.setup();
       const operation = prepare();

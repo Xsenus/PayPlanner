@@ -4637,7 +4637,7 @@ export function MoneyOperations({
   };
 
   const handleOpenBankImport = async (batchId: number, scope = bankImportScopeRef.current, page = 1, search = '',
-    pendingOnly = false, needingAttentionOnly = false) => {
+    pendingOnly = false, needingAttentionOnly = false, restoringView = false) => {
     const request = ++bankImportDetailRequestRef.current;
     bankImportDetailAbortRef.current?.abort();
     const abort = new AbortController();
@@ -4651,20 +4651,27 @@ export function MoneyOperations({
         : term ? await apiService.getBankStatementImport(batchId, page, term, abort.signal)
         : page === 1 ? await apiService.getBankStatementImport(batchId) : await apiService.getBankStatementImport(batchId, page);
       if (abort.signal.aborted || request !== bankImportDetailRequestRef.current || !isCurrentBankImportScope(scope)) return;
-      if (pendingOnly && (detail.rowsPendingReconciliationOnly !== true || !Number.isInteger(detail.rowsMatched) || detail.rowsMatched! < 0)) {
-        throw new Error('Сервер не подтвердил отбор операций для сверки. Обновите приложение и повторите действие.');
+      const hasMatchCount = Number.isInteger(detail.rowsMatched) && detail.rowsMatched! >= 0;
+      let unconfirmedSelection: string | null = null;
+      if (pendingOnly && (detail.rowsPendingReconciliationOnly !== true || !hasMatchCount)) {
+        unconfirmedSelection = 'Сервер не подтвердил отбор операций для сверки.';
+      } else if (needingAttentionOnly && (detail.rowsNeedingAttentionOnly !== true || !hasMatchCount)) {
+        unconfirmedSelection = 'Сервер не подтвердил отбор проблемных строк выписки.';
+      } else if (term && (detail.rowsSearch !== term || !hasMatchCount)) {
+        unconfirmedSelection = 'Сервер не подтвердил поиск по выписке.';
       }
-      if (needingAttentionOnly && (detail.rowsNeedingAttentionOnly !== true || !Number.isInteger(detail.rowsMatched) || detail.rowsMatched! < 0)) {
-        throw new Error('Сервер не подтвердил отбор проблемных строк выписки. Обновите приложение и повторите действие.');
-      }
-      if (term && (detail.rowsSearch !== term || !Number.isInteger(detail.rowsMatched) || detail.rowsMatched! < 0)) {
-        throw new Error('Сервер не подтвердил поиск по выписке. Обновите приложение и повторите действие.');
+      if (unconfirmedSelection) {
+        if (!restoringView) throw new Error(`${unconfirmedSelection} Обновите приложение и повторите действие.`);
+        bankImportViewsRef.current.delete(batchId);
+        toast.info('Сохранённый поиск и отбор сброшены. Загружаем все строки выписки.', 'Выписка банка');
+        await handleOpenBankImport(batchId, scope);
+        return;
       }
       const total = detail.rowsMatched ?? detail.rowsTotal;
       const lastPage = total !== undefined && detail.rowsPageSize
         ? Math.max(1, Math.ceil(total / detail.rowsPageSize)) : page;
       if (page > lastPage) {
-        await handleOpenBankImport(batchId, scope, lastPage, term, pendingOnly, needingAttentionOnly);
+        await handleOpenBankImport(batchId, scope, lastPage, term, pendingOnly, needingAttentionOnly, restoringView);
         return;
       }
       if (selectedBankImport?.id !== batchId) setBankImportRowSearch(term);
@@ -4681,7 +4688,7 @@ export function MoneyOperations({
   const reopenBankImport = (batchId: number) => {
     const view = bankImportViewsRef.current.get(batchId);
     return handleOpenBankImport(batchId, bankImportScopeRef.current, view?.rowsPage, view?.rowsSearch ?? '',
-      view?.rowsPendingReconciliationOnly, view?.rowsNeedingAttentionOnly);
+      view?.rowsPendingReconciliationOnly, view?.rowsNeedingAttentionOnly, Boolean(view));
   };
 
   const handleRollbackBankImport = async (batchId: number) => {
