@@ -314,6 +314,42 @@ describe('AccountingOverview', () => {
     expect(apiService.getContractStatusSummary).toHaveBeenCalledTimes(1);
   });
 
+  it('switches the overview to the profile day or week without reloading current debt', async () => {
+    vi.setSystemTime(new Date('2026-11-01T22:30:00Z'));
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0,
+      supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    vi.mocked(apiService.getContractStatusSummary).mockResolvedValue({ total: 0, byStatus: [] });
+    render(<AccountingOverview {...props} canViewAccounts canViewContracts />);
+    const buttons = within(screen.getByRole('group', { name: 'Быстрый выбор периода' }));
+    const week = buttons.getByRole('button', { name: 'Текущая неделя' });
+    const month = buttons.getByRole('button', { name: 'Текущий месяц' });
+    const today = buttons.getByRole('button', { name: 'Сегодня' });
+    expect(month.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(week);
+    expect(week.getAttribute('aria-pressed')).toBe('true');
+    expect(today.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByLabelText('Начало периода')).toHaveProperty('value', '2026-11-02');
+    expect(screen.getByLabelText('Конец периода')).toHaveProperty('value', '2026-11-02');
+    expect(apiService.getContractStatusSummary).toHaveBeenLastCalledWith(
+      { from: '2026-11-02', to: '2026-11-02' }, { signal: expect.any(AbortSignal) },
+    );
+    fireEvent.click(today);
+    expect(today.getAttribute('aria-pressed')).toBe('true');
+    expect(week.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.change(screen.getByLabelText('Начало периода'), { target: { value: '2026-10-25' } });
+    expect(today.getAttribute('aria-pressed')).toBe('false');
+    expect(apiService.getInvoicesSummary).toHaveBeenLastCalledWith(
+      expect.objectContaining({ from: '2026-10-25', to: '2026-11-02' }), { signal: expect.any(AbortSignal) },
+    );
+    expect(apiService.getPayablesDashboard).toHaveBeenCalledOnce();
+    expect(apiService.getInvoiceReceivables).toHaveBeenCalledOnce();
+    await screen.findByText('Открытых долгов по счетам нет.');
+  });
+
   it.each([false, true])('shows the next expense payment and opens it only with payment access (%s)', async (canOpenPayment) => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });

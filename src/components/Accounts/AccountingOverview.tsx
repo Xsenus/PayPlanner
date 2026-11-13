@@ -11,12 +11,14 @@ import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
+import { resolvePreset } from '../../utils/periodUtils';
 import { DEFAULT_CONTRACT_STATUS_LABELS, type ContractJournalFilters } from '../../utils/contracts';
 import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 
 type Period = { from: string; to: string };
+type QuickPeriod = 'today' | 'current_week' | 'current_month';
 export type AccountingOverviewView = {
-  selection: Period | null;
+  selection: (Period & { preset?: QuickPeriod }) | null;
   annualMovements: boolean;
   expandedInvoices: Partial<Record<Invoice['type'], boolean>>;
 };
@@ -581,8 +583,17 @@ export default function AccountingOverview({
   };
   const [refreshCount, setRefreshCount] = useState(0);
   const [taxCompaniesRetry, setTaxCompaniesRetry] = useState(0);
-  const from = selection?.from ?? monthStart;
-  const to = selection?.to ?? today;
+  const [year, month, day] = today.split('-').map(Number);
+  const profileDate = new Date(year, month - 1, day, 12);
+  const quickPeriods: Array<Period & { preset: QuickPeriod; label: string }> = [
+    { preset: 'today', label: 'Сегодня', from: today, to: today },
+    { preset: 'current_week', label: 'Текущая неделя', from: resolvePreset('current_week', profileDate).from, to: today },
+    { preset: 'current_month', label: 'Текущий месяц', from: monthStart, to: today },
+  ];
+  const activePreset = selection === null ? 'current_month' : selection.preset;
+  const presetPeriod = quickPeriods.find(quickPeriod => quickPeriod.preset === activePreset);
+  const from = presetPeriod?.from ?? selection?.from ?? monthStart;
+  const to = presetPeriod?.to ?? selection?.to ?? today;
   const period = useMemo(() => ({ from, to, refreshCount }), [from, to, refreshCount]);
   const annualMovementPeriod = useMemo(
     () => ({ from: monthOffset(today, -11), to: today, refreshCount }),
@@ -615,7 +626,25 @@ export default function AccountingOverview({
   return (
     <div className="mx-auto max-w-7xl space-y-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
-        <h1 className="text-2xl font-semibold text-slate-900">Обзор бухгалтерии</h1>
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900">Обзор бухгалтерии</h1>
+          <div role="group" aria-label="Быстрый выбор периода" className="mt-2 flex flex-wrap gap-2">
+            {quickPeriods.map((quickPeriod) => {
+              const active = activePreset === quickPeriod.preset;
+              return (
+                <button key={quickPeriod.preset} type="button" aria-pressed={active}
+                  className={`rounded-lg border px-3 py-2 text-sm font-medium ${active
+                    ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}
+                  onClick={() => {
+                    if (!active) setView({ selection: { from: quickPeriod.from, to: quickPeriod.to, preset: quickPeriod.preset } });
+                  }}>
+                  {quickPeriod.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="grid gap-1 text-sm text-slate-700">Начало периода
             <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={from} onChange={event => setView({ selection: { from: event.target.value, to } })} />
