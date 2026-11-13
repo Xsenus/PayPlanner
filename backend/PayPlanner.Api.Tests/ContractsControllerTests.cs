@@ -1566,6 +1566,21 @@ public class ContractsControllerTests
         Assert.Equal((decimal)paid, row.Paid);
         Assert.Equal((decimal)debt, row.Outstanding);
         Assert.True(row.OwnershipConfirmed);
+        Assert.Collection(row.Installments,
+            installment =>
+            {
+                Assert.Equal(new DateOnly(2026, 6, 1), installment.DueDate);
+                Assert.Equal(600m, installment.Amount);
+                Assert.Equal((decimal)paid, installment.Paid);
+                Assert.Equal((decimal)debt, installment.Outstanding);
+                Assert.Equal(0m, installment.CancelledAmount);
+            },
+            installment =>
+            {
+                Assert.Equal(new DateOnly(2026, 7, 1), installment.DueDate);
+                Assert.Equal(400m, installment.CancelledAmount);
+                Assert.Equal(0m, installment.Outstanding);
+            });
     }
 
     [Fact]

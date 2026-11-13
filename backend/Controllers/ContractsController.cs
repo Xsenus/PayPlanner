@@ -1911,7 +1911,8 @@ public class ContractsController : ControllerBase
                 var (paid, outstanding, confirmed) = GetTerminationInvoiceAmounts(payment, contract.Id, now);
                 return new ContractTerminationInvoiceDto(payment.Id, payment.Invoice?.Number ?? payment.Account,
                     payment.Type.ToString(), payment.Amount, paid, outstanding, confirmed,
-                    confirmed && outstanding > 0m ? GetCancellableInstallmentAmount(payment) : 0m);
+                    confirmed && outstanding > 0m ? GetCancellableInstallmentAmount(payment) : 0m,
+                    confirmed ? GetTerminationInstallments(payment) : []);
             })
             .ToList();
         var unpaidInvoices = invoices.Where(invoice => invoice.Outstanding > 0m).ToList();
@@ -1944,6 +1945,22 @@ public class ContractsController : ControllerBase
             || !payments.Any(InvoiceManagedPaymentRules.HasReceivedMoney)) return 0m;
         return payments.Where(payment => !InvoiceManagedPaymentRules.HasReceivedMoney(payment))
             .Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
+    }
+
+    private static IReadOnlyList<ContractTerminationInstallmentDto> GetTerminationInstallments(Payment invoice)
+    {
+        if (invoice.Invoice is null) return [];
+        return invoice.Invoice.Payments
+            .Where(payment => payment.Id != invoice.Id && InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment))
+            .OrderBy(InvoicePaymentStateService.EffectivePlannedDate).ThenBy(payment => payment.Id)
+            .Select(payment =>
+            {
+                var paid = InvoicePaymentStateService.ResolvePaidAmount(payment);
+                var cancelled = payment.Status == PaymentStatus.Cancelled ? Math.Max(0m, payment.Amount - paid) : 0m;
+                return new ContractTerminationInstallmentDto(payment.Id,
+                    DateOnly.FromDateTime(InvoicePaymentStateService.EffectivePlannedDate(payment)), payment.Amount,
+                    paid, InvoicePaymentStateService.ResolveOutstandingAmount(payment), cancelled);
+            }).ToList();
     }
 
     private static (decimal Paid, decimal Outstanding, bool OwnershipConfirmed) GetTerminationInvoiceAmounts(Payment invoice, int contractId, DateTime now)

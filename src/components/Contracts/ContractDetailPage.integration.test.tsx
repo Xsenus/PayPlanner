@@ -1059,11 +1059,17 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationCheck)
       .mockResolvedValueOnce({
         hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
-        invoices: [{ ...invoice, outstanding: 400, cancellableInstallmentAmount: 400 }],
+        invoices: [{ ...invoice, outstanding: 400, cancellableInstallmentAmount: 400, installments: [
+          { id: 51, dueDate: '2026-05-01', amount: 600, paid: 600, outstanding: 0, cancelledAmount: 0 },
+          { id: 52, dueDate: '2026-06-01', amount: 400, paid: 0, outstanding: 400, cancelledAmount: 0 },
+        ] }],
       })
       .mockResolvedValueOnce({
         hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, invoiceCount: 1,
-        invoices: [{ ...invoice, outstanding: 0, cancellableInstallmentAmount: 0 }],
+        invoices: [{ ...invoice, outstanding: 0, cancellableInstallmentAmount: 0, installments: [
+          { id: 51, dueDate: '2026-05-01', amount: 600, paid: 600, outstanding: 0, cancelledAmount: 0 },
+          { id: 52, dueDate: '2026-06-01', amount: 400, paid: 0, outstanding: 0, cancelledAmount: 400 },
+        ] }],
       });
     vi.mocked(apiService.cancelInvoice).mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
@@ -1076,6 +1082,9 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить отмену взносов' }));
     expect(await dialog.findByText('По договору нет счетов с неоплаченным остатком.')).toBeTruthy();
+    fireEvent.click(dialog.getByText('График взносов по счёту Д-41'));
+    const installment = dialog.getByRole('rowheader', { name: '01.06.2026' }).closest('tr')!;
+    expect(within(installment).getAllByRole('cell').at(-1)?.textContent).toMatch(/400/);
     expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'UnpaidInstallmentsOnly',
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77 });
     expect(apiService.terminateContract).not.toHaveBeenCalled();
