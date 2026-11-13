@@ -181,7 +181,14 @@ public sealed partial class MaxOutboxServiceTests
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
-        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type) with { EventKey = new string('я', 240) }, CancellationToken.None);
+        if (type == UserNotificationTypes.TaskCompleted)
+        {
+            task.Status = "done";
+            task.AuthorUserId = fixture.UserId;
+            await fixture.Db.SaveChangesAsync();
+        }
+        var eventKey = type == UserNotificationTypes.TaskCompleted ? $"task:{task.Id}:completed" : new string('я', 240);
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type) with { EventKey = eventKey }, CancellationToken.None);
         Assert.DoesNotContain(task.Title, fixture.ReadPayload(message));
         task.Title = "Актуальное название";
         await fixture.Db.SaveChangesAsync();
@@ -193,6 +200,68 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal($"https://crm.example.test/tasks/{task.Id}", sent.Url!.AbsoluteUri);
         Assert.DoesNotContain("PRIVATE", sent.Text);
         Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
+    }
+
+    [Theory]
+    [InlineData("current", true)]
+    [InlineData("legacy", true)]
+    [InlineData("reopened", false)]
+    [InlineData("completed-again", false)]
+    [InlineData("former-author", false)]
+    [InlineData("newer-event", false)]
+    [InlineData("missing-event", false)]
+    [InlineData("different-event-type", false)]
+    [InlineData("invalid-link", false)]
+    public async Task TaskCompletionSendsOnlyForTheCurrentTransitionAndAuthor(string change, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        task.Status = "done";
+        task.AuthorUserId = fixture.UserId;
+        var completion = new TaskStatusNotificationOutbox
+        {
+            TaskJournalItemId = task.Id,
+            EventKey = $"task:{task.Id}:status:{Guid.NewGuid():N}",
+            EventType = change == "different-event-type" ? "approval" : "completion",
+            ActorName = "Исполнитель",
+            CreatedAt = fixture.Now,
+            CompletedAt = fixture.Now,
+        };
+        if (change != "missing-event") fixture.Db.TaskStatusNotificationOutboxes.Add(completion);
+        await fixture.Db.SaveChangesAsync();
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskCompleted);
+        var message = await fixture.Outbox.QueueAsync(request with
+        {
+            EventKey = change == "legacy" ? $"task:{task.Id}:completed" : completion.EventKey,
+            ActionUrl = change == "invalid-link" ? "https://crm.example.test/" : request.ActionUrl,
+        }, CancellationToken.None);
+
+        if (change is "reopened" or "completed-again")
+        {
+            task.Status = "inProgress";
+            await fixture.Db.SaveChangesAsync();
+            if (change == "completed-again") task.Status = "done";
+        }
+        if (change == "former-author") task.AuthorUserId = null;
+        if (change == "newer-event")
+        {
+            fixture.Db.TaskStatusNotificationOutboxes.Add(new TaskStatusNotificationOutbox
+            {
+                TaskJournalItemId = task.Id,
+                EventKey = $"task:{task.Id}:status:{Guid.NewGuid():N}",
+                EventType = "completion",
+                StatusTransitionToken = task.StatusTransitionToken,
+                ActorName = "Исполнитель",
+                CreatedAt = fixture.Now,
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
+        Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
+        Assert.Equal(shouldSend ? null : change == "invalid-link" ? "task-completion-link-invalid" : "task-completion-no-longer-current", message.LastErrorCode);
     }
 
     [Theory]

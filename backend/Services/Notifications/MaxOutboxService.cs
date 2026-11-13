@@ -646,6 +646,13 @@ public sealed class MaxOutboxProcessor(
                             await CancelAsync(message, "task-reminder-link-invalid", ct);
                             continue;
                         }
+                        if (notificationType == UserNotificationTypes.TaskCompleted
+                            && sourceEventKey.StartsWith("task:", StringComparison.Ordinal)
+                            && !MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out _))
+                        {
+                            await CancelAsync(message, "task-completion-link-invalid", ct);
+                            continue;
+                        }
                         if (actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true)
                         {
                             if (!MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var taskId))
@@ -660,15 +667,23 @@ public sealed class MaxOutboxProcessor(
                             if (access?.Permission?.CanView == true)
                             {
                                 var tasks = db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(access.Visibility, db);
-                                title = notificationType == UserNotificationTypes.TaskReminder
-                                    ? await TaskReminderDeliveryGuard.ReadCurrentMaxTitleAsync(db, tasks, taskId,
-                                        message.RecipientUserId.Value, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct)
-                                    : await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct);
+                                title = notificationType switch
+                                {
+                                    UserNotificationTypes.TaskReminder => await TaskReminderDeliveryGuard.ReadCurrentMaxTitleAsync(db,
+                                        tasks, taskId, message.RecipientUserId.Value, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct),
+                                    UserNotificationTypes.TaskCompleted => await ReadCurrentCompletionTitleAsync(tasks, taskId,
+                                        message.RecipientUserId.Value, sourceEventKey, ct),
+                                    _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
+                                };
                             }
                             if (title is null)
                             {
-                                await CancelAsync(message, notificationType == UserNotificationTypes.TaskReminder
-                                    ? "task-reminder-no-longer-current" : "task-access-revoked", ct);
+                                await CancelAsync(message, notificationType switch
+                                {
+                                    UserNotificationTypes.TaskReminder => "task-reminder-no-longer-current",
+                                    UserNotificationTypes.TaskCompleted => "task-completion-no-longer-current",
+                                    _ => "task-access-revoked",
+                                }, ct);
                                 continue;
                             }
                             text = MaxTaskNotificationPresentation.Render(title, notificationType, actionUrl!);
@@ -757,6 +772,22 @@ public sealed class MaxOutboxProcessor(
             await db.SaveChangesAsync(ct);
         }
         return messages.Count;
+    }
+
+    private Task<string?> ReadCurrentCompletionTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,
+        int recipientId, string eventKey, CancellationToken ct)
+    {
+        var tasks = visibleTasks.Where(task => task.Id == taskId && task.AuthorUserId == recipientId
+            && task.Status.Trim().ToLower() == "done");
+        // Старый ключ завершения не содержит версии статуса. Для ключей журнала проверяем сам переход.
+        if (eventKey != FormattableString.Invariant($"task:{taskId}:completed"))
+        {
+            tasks = tasks.Where(task => db.TaskStatusNotificationOutboxes.Any(completion => completion.EventKey == eventKey
+                && completion.TaskJournalItemId == task.Id && completion.EventType == "completion"
+                && completion.StatusTransitionToken == task.StatusTransitionToken
+                && !db.TaskStatusNotificationOutboxes.Any(later => later.TaskJournalItemId == task.Id && later.Id > completion.Id)));
+        }
+        return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
     }
 
     private async Task CancelAsync(MaxOutboxMessage message, string code, CancellationToken ct)
