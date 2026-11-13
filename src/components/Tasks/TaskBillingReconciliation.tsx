@@ -325,7 +325,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     setReload(value => value + 1);
   };
   const bulk = useTaskBulkBilling({
-    tasks: selected,
+    tasks: allEditable ? selected : [],
     scopeKey: identityKey,
     scopeLabel: `Сверка по клиенту, ${owner.name}`,
     identityKey,
@@ -540,7 +540,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     setTaskListRetry(value => value + 1);
   };
   const linkSelected = async () => {
-    if (saving.current || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
+    if (saving.current || bulk.busy || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
     saving.current = true;
     setBusy(true);
     setResult(null);
@@ -877,14 +877,18 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         </div>}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="mr-auto">Выбрано задач: {selected.length}</span>
-          {selected.length > 0 && <button type="button" disabled={taskActionsDisabled} className="rounded border px-3 py-1.5"
+          {selected.length > 0 && <button type="button" disabled={taskActionsDisabled || bulk.busy} className="rounded border px-3 py-1.5"
             onClick={() => setSelection(new Map())}>Снять все отметки</button>}
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={busy || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
+            disabled={busy || bulk.busy || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={taskActionsDisabled || !tasks || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
+            disabled={taskActionsDisabled || bulk.busy || !tasks || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
+          {canEdit && bulk.hasDraft && selected.length > 0 ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50"
+            disabled={taskActionsDisabled || bulk.busy || !tasks || !allEditable || Boolean(writeError)} onClick={() => void bulk.replace()}>
+            Начать смену учёта для отмеченных
+          </button> : null}
           {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50"
-            disabled={taskActionsDisabled || !tasks || (!bulk.hasDraft && !allEditable) || Boolean(writeError)} onClick={bulk.begin}>
+            disabled={taskActionsDisabled || bulk.busy || !tasks || (!bulk.hasDraft && !allEditable) || Boolean(writeError)} onClick={bulk.begin}>
             {bulk.hasDraft ? 'Продолжить смену учёта' : 'Отметить как внутренние'}
           </button> : null}
         </div>

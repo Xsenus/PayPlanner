@@ -118,17 +118,25 @@ export function useTaskBulkBilling(params: Params) {
     } catch (reason) { setError(extractDisplayErrorMessage(reason, 'Не удалось зафиксировать выбор.')); }
   };
   const replace = async () => {
-    if (saving.current || !params.canEdit || params.loading) return;
+    if (saving.current || !snapshot || !params.canEdit || params.loading) return;
     saving.current = true; setBusy(true);
     const initial = live.current; const revision = authorityRef.current.revision;
     try {
       const next = freezeBillingSelection(initial.tasks, initial.scopeKey, initial.scopeLabel);
-      if (!await confirm({ title: 'Заменить зафиксированный выбор?', description: 'Будет создана новая операция только для текущего выбора на странице. Прежний итог больше не показывается.', confirmLabel: 'Заменить выбор' })) return;
+      if (!await confirm({
+        title: 'Заменить зафиксированный выбор?',
+        description: params.internalOnly
+          ? 'Откроется новая операция для отмеченных в сверке задач. Предыдущий набор будет закрыт. Уже внесённые изменения останутся в задачах.'
+          : 'Будет создана новая операция только для текущего выбора на странице. Прежний итог больше не показывается.',
+        confirmLabel: 'Заменить выбор',
+      })) return;
       const selectionKey = (tasks: TaskJournalItem[]) => JSON.stringify(tasks.map((task) => [task.id, task.updatedAt ?? null]));
       if (!mounted.current || revision !== authorityRef.current.revision || live.current.identityKey !== initial.identityKey || live.current.scopeKey !== initial.scopeKey
         || selectionKey(live.current.tasks) !== selectionKey(initial.tasks) || !live.current.canEdit || live.current.loading) return;
       setSnapshot({ ...next, identityKey: initial.identityKey, operationId: ++operationId.current }); setAllowContracts(false); setOutcomes([]); setRefreshRequired(false);
-      setAttempted(false); setError(''); setFreshRetryIds(null); setExcludedRetryIds(new Set()); setReadErrors({});
+      if (params.internalOnly) setIncludeCompleted(false);
+      setAttempted(false); setError('');
+      setFreshRetryIds(null); setExcludedRetryIds(new Set()); setReadErrors({}); setOpen(true);
     } catch (reason) { if (mounted.current) setError(extractDisplayErrorMessage(reason, 'Не удалось заменить выбор.')); }
     finally { saving.current = false; if (mounted.current) setBusy(false); }
   };
@@ -248,7 +256,7 @@ export function useTaskBulkBilling(params: Params) {
     && policy.authorityRevision === authorityRef.current.revision;
   const visibleIdentity = !snapshot || (snapshot.identityKey === params.identityKey && params.canEdit);
   return {
-    begin, busy, hasDraft: Boolean(snapshot),
+    begin, replace, busy, hasDraft: Boolean(snapshot),
     dialog: snapshot && open ? <TaskBulkBillingDialog key={snapshot.operationId}
       snapshot={visibleIdentity ? snapshot : null} outcomes={visibleIdentity ? outcomes : []} target={target} includeCompleted={includeCompleted}
       internalOnly={params.internalOnly}
@@ -297,6 +305,6 @@ export function useTaskBulkBilling(params: Params) {
         setRefreshRequired(true);
         setFreshRetryIds(null);
       }} /> : null,
-    error: !snapshot ? error : '',
+    error: (!snapshot || (params.internalOnly && !open)) && visibleIdentity ? error : '',
   };
 }

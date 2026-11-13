@@ -530,12 +530,35 @@ describe('TaskJournal', () => {
       expect(reopened.queryByText('Работа другого клиента после переноса', { exact: false })).toBeNull();
       const retry = reopened.getByRole('button', { name: 'Подтвердить повтор оставшихся' });
       await waitFor(() => expect(retry).toHaveProperty('disabled', false));
+      const nextGroupTask = createTask({ ...task, id: 342, title: 'Работа по следующему договору', status: 'new' });
+      apiMock.getTaskJournalItems.mockImplementation(async (...args) => args[0]?.billingStatus === 'unbilled'
+        ? { items: [nextGroupTask], total: 1, page: 1, pageSize: 50 } : readTasks(...args));
       fireEvent.click(retry);
       await reopened.findByText(/Изменено: 1/);
       expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenLastCalledWith({
         ids: [task.id], billingClassification: 'internal', includeCompleted: true,
         expectedUpdatedAtById: { [task.id]: retryVersion },
       });
+      fireEvent.click(reopened.getByRole('button', { name: 'Закрыть' }));
+      const nextTask = await reconciliation.findByRole('checkbox', { name: /Работа по следующему договору/ });
+      fireEvent.click(nextTask);
+      const startNew = reconciliation.getByRole('button', { name: 'Начать смену учёта для отмеченных' });
+      await waitFor(() => expect(startNew).toHaveProperty('disabled', false));
+      dialogMock.confirm.mockResolvedValueOnce(false);
+      fireEvent.click(startNew);
+      expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Заменить зафиксированный выбор?' }));
+      await waitFor(() => expect(startNew).toHaveProperty('disabled', false));
+      expect(screen.queryByRole('dialog', { name: 'Отметить задачи как внутренние' })).toBeNull();
+      expect(reconciliation.getByRole('button', { name: 'Продолжить смену учёта' })).toBeTruthy();
+      expect(reconciliation.getByText('Отмечено как внутренние: 1. Требуют проверки: 1.')).toBeTruthy();
+
+      fireEvent.click(startNew);
+      const nextBulk = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
+      expect(nextBulk.getByText(/Зафиксировано: 1\./)).toBeTruthy();
+      expect(nextBulk.getByText(/Работа по следующему договору/)).toBeTruthy();
+      expect(nextBulk.queryByText(/Изменено: 1/)).toBeNull();
+      expect(nextBulk.queryByText(/Завершённая работа без счёта/)).toBeNull();
+      expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(2);
     }
     if (hasUpdates) {
       apiMock.getTaskJournalItem.mockResolvedValueOnce({ ...remaining, updatedAt });
