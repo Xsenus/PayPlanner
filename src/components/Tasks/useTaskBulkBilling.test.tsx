@@ -64,6 +64,13 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '' } });
     expect(list.getAllByRole('listitem')).toHaveLength(5);
     fireEvent.click(protectedGroup);
+    expect(screen.getByText('Текущими фильтрами скрыто задач к отправке: 3.')).toBeTruthy();
+    const review = screen.getByRole('button', { name: 'Задачи к отправке (5)' });
+    fireEvent.click(review);
+    expect(review.getAttribute('aria-pressed')).toBe('true');
+    expect(list.getAllByRole('listitem')).toHaveLength(5);
+    fireEvent.click(review);
+    expect(list.getAllByRole('listitem')).toHaveLength(2);
     expect(mocks.bulk).not.toHaveBeenCalled();
     submit();
     await waitFor(() => expect(mocks.applied).toHaveBeenCalledOnce());
@@ -273,11 +280,18 @@ describe('shared safe bulk billing dialog', () => {
     await screen.findByText('Готово к повтору после свежего чтения: 2.');
 
     fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '13' } });
+    expect(screen.getByText('Текущими фильтрами скрыто задач к отправке: 1.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Оставить для повтора только показанные задачи (1)' }));
     expect(screen.getByText('Готово к повтору после свежего чтения: 1.')).toBeTruthy();
     expect(mocks.bulk).toHaveBeenCalledTimes(1);
     fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '' } });
     expect(screen.getByRole('checkbox', { name: 'Включить в повтор задачу №3: Выбранная 3' })).toHaveProperty('checked', false);
+    fireEvent.click(screen.getByRole('button', { name: 'Задачи к отправке (1)' }));
+    const pending = within(screen.getByRole('list', { name: 'Построчный итог смены учёта' }));
+    expect(pending.getAllByRole('listitem')).toHaveLength(1);
+    expect(pending.getByText('#2 · Выбранная 2')).toBeTruthy();
+    expect(pending.queryByText('#3 · Выбранная 3')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Задачи к отправке (1)' }));
     submit();
     await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
     expect(mocks.bulk.mock.calls[1][0]).toMatchObject({ ids: [2], expectedUpdatedAtById: { '2': updatedAt } });

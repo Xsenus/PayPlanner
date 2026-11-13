@@ -249,7 +249,7 @@ export function useTaskBulkBilling(params: Params) {
       onPolicyRetry={() => { if (!saving.current && snapshot && currentScope()) void loadPolicy(snapshot); }}
       busy={busy} attempted={attempted} error={visibleIdentity ? error : snapshot.identityKey !== params.identityKey
         ? 'Сотрудник изменился. Исходный набор недоступен в этой сессии.' : 'Право редактирования отозвано. Исходный набор сохранён, отправка заблокирована.'}
-      scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} refreshedTaskIds={retryIds} readErrors={readErrors}
+      scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} candidateIds={new Set(candidates.map(task => task.id))} refreshedTaskIds={retryIds} readErrors={readErrors}
       excludedRetryIds={excludedRetryIds} onRetrySelection={(ids, selected) => {
         if (saving.current || !currentScope() || refreshRequired || !retryIds
           || ids.some(id => !retryIds.has(id) || settled.has(id) || readErrors[id])) return;
