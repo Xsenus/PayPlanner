@@ -600,7 +600,9 @@ describe('TaskJournal', () => {
       clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
       description: 'Состав счёта' };
     const otherInvoice = { ...invoice, id: 988, number: 'СВ-988', clientCaseId: 901, description: 'Состав другого счёта' };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice, otherInvoice], total: 2 });
+    apiMock.getInvoices.mockImplementation(async params => params?.contractId === 101
+      ? { items: [invoice], total: 1 }
+      : { items: [invoice, otherInvoice], total: 2 });
     apiMock.getInvoice.mockImplementation(async id => id === otherInvoice.id ? otherInvoice : invoice);
     const freshVersion = '2026-11-01T09:15:00Z';
     apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
@@ -613,6 +615,10 @@ describe('TaskJournal', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     fireEvent.click(await dialog.findByRole('button', { name: 'Только договор №А-101' }));
+    expect(dialog.getByRole('heading', { name: 'Счета договора №А-101' })).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      contractId: 101, clientId: first.clientId, page: 1,
+    }), expect.anything());
     const firstRow = await dialog.findByRole('checkbox', { name: /Работа на первой странице/ });
     expect(dialog.queryByText(unrelated.title)).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: /Выбрать все задачи: БАНКРОТСТВО · Договор №А-101 на странице/ }));
@@ -626,6 +632,16 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByText('Выбрано на других страницах (100)'));
     expect(dialog.getByRole('button', { name: 'Снять отметку с задачи №700' })).toBeTruthy();
 
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    expect(await screen.findByRole('option', { name: /СВ-987/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /СВ-988/ })).toBeNull();
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Искать среди всех счетов контрагента' }));
+    expect(dialog.getByText('Выбрано задач: 101')).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      contractId: undefined, clientId: first.clientId, page: 1,
+    }), expect.anything());
+    await waitFor(() => expect(dialog.getByRole('combobox', { name: /^Счёт для сверки/ })).toHaveProperty('disabled', false));
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(await screen.findByRole('option', { name: /СВ-988/ }));
     expect(await dialog.findByText('Для счёта №СВ-988 по делу и правам подходят 0 из 101 выбранных задач.')).toBeTruthy();

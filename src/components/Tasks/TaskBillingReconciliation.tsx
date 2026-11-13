@@ -157,6 +157,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [taskSearchInput, setTaskSearchInput] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
   const [contractFilter, setContractFilter] = useState<{ id: number; number: string } | null>(null);
+  const [showAllOwnerInvoices, setShowAllOwnerInvoices] = useState(false);
   const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
@@ -300,7 +301,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     const controller = new AbortController();
     setInvoiceError('');
     void apiService.getInvoices({ type: 'Income', clientRole: 'counterparty', clientId: clientId ?? undefined,
-      legalEntityId: legalEntityId ?? undefined, page: invoicePage, pageSize: invoicePageSize,
+      legalEntityId: legalEntityId ?? undefined, contractId: showAllOwnerInvoices ? undefined : contractFilter?.id,
+      page: invoicePage, pageSize: invoicePageSize,
       search: invoiceSearch || undefined }, { signal: controller.signal })
       .then(page => {
         if (controller.signal.aborted) return;
@@ -310,7 +312,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
       })
       .catch(error => { if (!controller.signal.aborted) setInvoiceError(extractDisplayErrorMessage(error, 'Не удалось загрузить счета.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, invoicePage, invoiceSearch, reload]);
+  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoicePage, invoiceSearch, reload]);
 
   useEffect(() => {
     if (invoiceId === null) return;
@@ -351,6 +353,10 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   };
   const filterByContract = (contract: typeof contractFilter) => {
     changeTaskPage(1);
+    changeInvoicePage(1);
+    setSearch('');
+    setInvoiceSearch('');
+    setShowAllOwnerInvoices(false);
     setSelectionToRefresh(null);
     setSelection(new Map());
     setContractFilter(contract);
@@ -495,7 +501,14 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
             </div> : null}
           </section>
           <section className="space-y-2 rounded-lg border p-3">
-            <h3 className="font-semibold">Существующие счета</h3>
+            <h3 className="font-semibold">{contractFilter && !showAllOwnerInvoices ? `Счета договора №${contractFilter.number}` : 'Существующие счета'}</h3>
+            {contractFilter && <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={showAllOwnerInvoices} disabled={busy} onChange={event => {
+                changeInvoicePage(1);
+                setShowAllOwnerInvoices(event.target.checked);
+              }} />
+              Искать среди всех счетов контрагента
+            </label>}
             <form className="flex gap-2" onSubmit={event => {
               event.preventDefault();
               if (search.trim() === invoiceSearch && invoicePage === 1) return;
