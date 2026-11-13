@@ -703,7 +703,7 @@ describe('TaskJournal', () => {
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
       description: 'Состав счёта' };
-    const otherInvoice = { ...invoice, id: 988, number: 'СВ-988', clientCaseId: 901, description: 'Состав другого счёта' };
+    const otherInvoice = { ...invoice, id: 988, clientCaseId: 901, clientCaseTitle: 'Другое дело', description: 'Состав другого счёта' };
     apiMock.getInvoices.mockImplementation(async params => params?.contractId === 101
       ? { items: [invoice], total: 1 }
       : { items: [invoice, otherInvoice], total: 2 });
@@ -738,7 +738,7 @@ describe('TaskJournal', () => {
 
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     expect(await screen.findByRole('option', { name: /СВ-987/ })).toBeTruthy();
-    expect(screen.queryByRole('option', { name: /СВ-988/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /Другое дело|ID 988/ })).toBeNull();
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(dialog.getByRole('checkbox', { name: 'Искать среди всех счетов контрагента' }));
     expect(dialog.getByText('Выбрано задач: 101')).toBeTruthy();
@@ -747,13 +747,13 @@ describe('TaskJournal', () => {
     }), expect.anything());
     await waitFor(() => expect(dialog.getByRole('combobox', { name: /^Счёт для сверки/ })).toHaveProperty('disabled', false));
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
-    fireEvent.click(await screen.findByRole('option', { name: /СВ-988/ }));
-    expect(await dialog.findByText('Для счёта №СВ-988 по делу и правам подходят 0 из 101 выбранных задач.')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987.*Другое дело.*ID 988/ }));
+    expect(await dialog.findByText('Для счёта №СВ-987 по делу и правам подходят 0 из 101 выбранных задач.')).toBeTruthy();
     expect(dialog.getByText('Не подходят к счёту: 100').closest('summary')).toBeTruthy();
     expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
 
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
-    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987.*ID 987/ }));
     await dialog.findByText(invoice.description);
     expect(dialog.queryByText('Не подходят к счёту: 100')).toBeNull();
     expect(dialog.getByText('Для счёта №СВ-987 по делу и правам подходят 101 из 101 выбранных задач.')).toBeTruthy();

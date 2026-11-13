@@ -25,7 +25,14 @@ const paymentStatusLabels: Record<PaymentStatus, string> = {
   Cancelled: 'Аннулирован',
 };
 
-function formatReconciliationInvoiceOption(invoice: Invoice) {
+function getInvoiceCaseNames(invoice: Invoice) {
+  return [...new Set([
+    ...(invoice.clientCases ?? []).map(item => item.title || `Дело №${item.id}`),
+    ...(invoice.clientCaseTitle ? [invoice.clientCaseTitle] : []),
+  ])];
+}
+
+function formatReconciliationInvoiceOption(invoice: Invoice, showRecordId: boolean) {
   const parts = [
     `№${invoice.number} от ${toRuDate(invoice.date)}`,
     amountFormatter.format(invoice.amount),
@@ -34,6 +41,9 @@ function formatReconciliationInvoiceOption(invoice: Invoice) {
   if (typeof invoice.outstandingAmount === 'number' && invoice.outstandingAmount > 0) {
     parts.push(`Остаток ${amountFormatter.format(invoice.outstandingAmount)}`);
   }
+  const [firstCase, ...otherCases] = getInvoiceCaseNames(invoice);
+  if (firstCase) parts.push(otherCases.length ? `${firstCase} +${otherCases.length}` : firstCase);
+  if (showRecordId) parts.push(`ID ${invoice.id}`);
   return parts.join(' · ');
 }
 
@@ -157,10 +167,7 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, o
 function ReconciliationInvoiceDetails({ invoice, linkedTasks }: {
   invoice: Invoice; linkedTasks: React.ReactNode;
 }) {
-  const cases = [...new Set([
-    ...(invoice.clientCases ?? []).map(item => item.title || `Дело №${item.id}`),
-    ...(invoice.clientCaseTitle ? [invoice.clientCaseTitle] : []),
-  ])];
+  const cases = getInvoiceCaseNames(invoice);
   return (
     <div className="max-h-72 space-y-2 overflow-y-auto rounded bg-slate-50 p-2 text-sm">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -220,6 +227,11 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [showAllOwnerInvoices, setShowAllOwnerInvoices] = useState(false);
   const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
+  const invoiceNumberCounts = new Map<string, number>();
+  for (const item of invoices?.items ?? []) {
+    const number = item.number.trim().toLowerCase();
+    invoiceNumberCounts.set(number, (invoiceNumberCounts.get(number) ?? 0) + 1);
+  }
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [taskError, setTaskError] = useState('');
   const [invoiceError, setInvoiceError] = useState('');
@@ -619,7 +631,9 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                 setInvoiceId(nextId);
               }}>
               <option value="">{invoiceError ? 'Список счетов недоступен' : !invoices ? 'Загружаем счета…' : invoices.items.length ? 'Выберите счёт' : 'На этой странице счетов нет'}</option>
-              {invoices?.items.map(item => <option key={item.id} value={item.id}>{formatReconciliationInvoiceOption(item)}</option>)}
+              {invoices?.items.map(item => <option key={item.id} value={item.id}>
+                {formatReconciliationInvoiceOption(item, (invoiceNumberCounts.get(item.number.trim().toLowerCase()) ?? 0) > 1)}
+              </option>)}
             </SystemSelect>
             {invoices && (invoicePage > 1 || invoices.total > invoicePageSize) ? <div className="flex items-center gap-2 text-sm">
               <button type="button" className="rounded border px-2 py-1" disabled={busy || invoicePage === 1} onClick={() => changeInvoicePage(invoicePage - 1)}>Предыдущие счета</button>
