@@ -100,6 +100,8 @@ vi.mock('../../services/api', () => ({
     getContacts: vi.fn(),
     getCaseDocuments: vi.fn(),
     getCaseDiskFolder: vi.fn().mockResolvedValue({ linked: false, connectionId: null, path: null }),
+    getYandexDiskConnections: vi.fn(),
+    listCaseDiskFolder: vi.fn().mockResolvedValue({ items: [], nextOffset: null, pageSize: 100 }),
     getPendingCaseDocumentUploads: vi.fn(),
     retireCaseDocumentUpload: vi.fn(),
     getCaseDocumentUploadStates: vi.fn(),
@@ -4851,6 +4853,41 @@ describe('CaseDetailPage', () => {
     }
     expect(copy.mock.calls).toEqual(outcome === 'success' ? [[15, 9]] : [[15, 9], [15, 9]]);
     expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('recovers the upload destination after a failed binding check (administrator: %s)', async canConfigureCaseDiskFolder => {
+    let rejectBinding!: (error: Error) => void;
+    const binding = vi.mocked(apiService.getCaseDiskFolder);
+    binding.mockClear();
+    binding.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectBinding = reject; }))
+      .mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Клиенты/Дело 15' });
+    if (canConfigureCaseDiskFolder) vi.mocked(apiService.getYandexDiskConnections).mockResolvedValueOnce({ connections: [] });
+    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+    copy.mockResolvedValueOnce({ success: true, path: 'claim.pdf' });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canConfigureCaseDiskFolder={canConfigureCaseDiskFolder} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+    expect(await screen.findByText(/Проверяем папку на Яндекс.Диске/)).toBeTruthy();
+    const file = new File(['claim'], 'claim.pdf', { type: 'application/pdf' });
+    fireEvent.change(await screen.findByLabelText('Файл документа'), { target: { files: [file] } });
+    const upload = screen.getByRole('button', { name: /^Загрузить$/u });
+    expect((upload as HTMLButtonElement).disabled).toBe(false);
+    rejectBinding(new Error('Нет ответа от сервера'));
+    expect(await screen.findByText(/Не удалось проверить папку на Яндекс.Диске/)).toBeTruthy();
+    expect((upload as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+    expect(screen.getByText('Нет ответа от сервера')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку привязки' }));
+    const checkbox = await screen.findByRole('checkbox', { name: 'Сохранить копию в папку дела на Яндекс.Диске' });
+    expect((checkbox as HTMLInputElement).checked).toBe(false);
+    expect(!!screen.queryByText('Папка на Яндекс.Диске: Клиенты/Дело 15')).toBe(canConfigureCaseDiskFolder);
+    expect(binding).toHaveBeenCalledTimes(2);
+    fireEvent.click(checkbox);
+    fireEvent.click(upload);
+    expect(await screen.findByText('Документ «claim.pdf» сохранён в CRM и в папке дела на Яндекс.Диске.')).toBeTruthy();
+    expect(apiService.uploadCaseDocument).toHaveBeenCalledWith(15, file, expect.any(Object));
+    expect(copy).toHaveBeenCalledWith(15, 9);
   });
 
   it.each(['document', 'version'] as const)('refreshes only documents without restarting pending reads after %s upload', async kind => {

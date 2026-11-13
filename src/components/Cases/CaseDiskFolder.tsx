@@ -6,6 +6,11 @@ import type { ClientCaseDocument } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 
+export type CaseDiskBindingStatus =
+  | { kind: 'loading' }
+  | { kind: 'unavailable'; message: string }
+  | { kind: 'ready'; folder: CaseDiskFolderState };
+
 type Props = {
   caseId: number;
   canConfigure: boolean;
@@ -13,13 +18,15 @@ type Props = {
   documents: ClientCaseDocument[];
   owner: CaseOperationParent;
   revision: number;
-  onLinked: (value: boolean) => void;
+  bindingStatus: CaseDiskBindingStatus;
+  onBindingStatus: (status: CaseDiskBindingStatus) => void;
   onCopied?: (documentId: number) => void;
 };
 
-export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner, revision, onLinked, onCopied }: Props) {
+export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner, revision, bindingStatus, onBindingStatus, onCopied }: Props) {
   const [open, setOpen] = useState(false);
-  const [binding, setBinding] = useState<CaseDiskFolderState | null>(null);
+  const binding = bindingStatus.kind === 'ready' ? bindingStatus.folder : null;
+  const [bindingRetry, setBindingRetry] = useState(0);
   const [connections, setConnections] = useState<YandexDiskConnectionDto[] | null>(null);
   const [connectionId, setConnectionId] = useState('');
   const [folderPath, setFolderPath] = useState('');
@@ -38,17 +45,21 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
     if (!operation) return;
     const controller = new AbortController();
     const current = () => operation.isCurrent() && !controller.signal.aborted;
+    onBindingStatus({ kind: 'loading' });
     void apiService.getCaseDiskFolder(caseId, controller.signal).then(value => {
       if (!current()) return;
-      setBinding(value);
-      onLinked(value.linked);
+      onBindingStatus({ kind: 'ready', folder: value });
       setConnectionId(value.connectionId ?? '');
       setFolderPath(value.path ?? '');
     }).catch(failure => {
-      if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось проверить привязку папки.'));
+      if (!current()) return;
+      onBindingStatus({
+        kind: 'unavailable',
+        message: extractDisplayErrorMessage(failure, 'Не удалось проверить привязку папки.'),
+      });
     });
     return () => controller.abort();
-  }, [caseId, capture, onLinked]);
+  }, [bindingRetry, caseId, capture, onBindingStatus]);
 
   useEffect(() => {
     if (open && canConfigure) {
@@ -113,15 +124,23 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
       {open && <div className="mt-3 space-y-3 text-sm">
         {error && <p role="alert" className="text-red-700">{error}</p>}
         {message && <p role="status" className="text-emerald-800">{message}</p>}
-        {!binding && !error && <p role="status">Проверяем привязку папки…</p>}
+        {bindingStatus.kind === 'unavailable' ? (
+          <div>
+            <p role="alert" className="text-red-700">{bindingStatus.message}</p>
+            <button type="button" className="font-medium text-indigo-700 underline" onClick={() => setBindingRetry(value => value + 1)}>
+              Повторить проверку привязки
+            </button>
+          </div>
+        ) : bindingStatus.kind === 'loading' && <p role="status">Проверяем привязку папки…</p>}
         {binding && !binding.linked && <p className="text-slate-600">Папка к этому делу пока не привязана.</p>}
         {canConfigure && binding && connections && <form className="space-y-2" onSubmit={event => {
           event.preventDefault();
           void run(async current => {
             const value = await apiService.setCaseDiskFolder(caseId, connectionId, folderPath);
             if (!current()) return;
-            setBinding(value);
-            onLinked(value.linked);
+            onBindingStatus({ kind: 'ready', folder: value });
+            setConnectionId(value.connectionId ?? '');
+            setFolderPath(value.path ?? '');
             navigate('');
             setMessage('Папка привязана к делу.');
           });
@@ -143,8 +162,7 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
               onClick={() => void run(async current => {
                 await apiService.unbindCaseDiskFolder(caseId);
                 if (!current()) return;
-                setBinding({ linked: false, connectionId: null, path: null });
-                onLinked(false);
+                onBindingStatus({ kind: 'ready', folder: { linked: false, connectionId: null, path: null } });
                 setFolderPath('');
                 navigate('');
                 setMessage('Привязка снята. Файлы остались на Диске.');

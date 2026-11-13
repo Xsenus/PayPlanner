@@ -432,6 +432,8 @@ STG-001/006 решения baseline/ключей; P0 STG-014/019/W1…W3 сох�
 
 **Backend/инфраструктура:** Existing Yandex service/config/capacity and managed routing; safe credentials/refresh, server rights and boundedlisting, no duplicate roots.
 
+В форме загрузки документа видно состояние привязки к Яндекс.Диску. При сбое можно сохранить документ в CRM или повторить проверку, сохранив выбранный файл. После подтверждения привязки сотрудник решает, нужна ли копия, а администратор видит путь, который вернул сервер.
+
 **Проверки и готовность:** Проверка реального аккаунта C2 после C1 mocks, restart/quotaexpired/tokenfail/нетправ/двадела/архив readonly; source files сохранены.
 
 

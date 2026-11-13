@@ -19,7 +19,7 @@ import { CourtRecoveryPanel } from './CourtRecoveryPanel';
 import { CourtPartiesReadError, CourtPartiesSummary } from './CourtPartiesSummary';
 import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
-import { CaseDiskFolder } from './CaseDiskFolder';
+import { CaseDiskFolder, type CaseDiskBindingStatus } from './CaseDiskFolder';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
@@ -1817,13 +1817,15 @@ function CaseDetailScreen({
   const [documentTypeDraft, setDocumentTypeDraft] = useState(initialViewState.documentTypeDraft ?? '');
   const [documentStatusDraft, setDocumentStatusDraft] = useState(initialViewState.documentStatusDraft ?? '');
   const [documentFile, setDocumentFile] = useState<File | null>(null);
-  const [caseDiskFolderLinked, setCaseDiskFolderLinked] = useState(false);
+  const [caseDiskBindingStatus, setCaseDiskBindingStatus] = useState<CaseDiskBindingStatus>({ kind: 'loading' });
+  const caseDiskFolder = caseDiskBindingStatus.kind === 'ready' ? caseDiskBindingStatus.folder : null;
+  const caseDiskFolderLinked = caseDiskFolder?.linked === true;
   const [copyUploadedDocumentToDisk, setCopyUploadedDocumentToDisk] = useState(false);
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
   const [pendingDiskCopies, setPendingDiskCopies] = useState<{ id: number; fileName: string; error: string }[]>([]);
-  const handleCaseDiskFolderLinked = useCallback((linked: boolean) => {
-    setCaseDiskFolderLinked(linked);
-    if (!linked) setCopyUploadedDocumentToDisk(false);
+  const handleCaseDiskBindingStatus = useCallback((status: CaseDiskBindingStatus) => {
+    setCaseDiskBindingStatus(status);
+    setCopyUploadedDocumentToDisk(false);
   }, []);
   const clearPendingDiskCopy = (documentId: number) =>
     setPendingDiskCopies(copies => copies.filter(copy => copy.id !== documentId));
@@ -5376,11 +5378,26 @@ function CaseDetailScreen({
                       {uploadingDocument ? <Loader2 className="h-4 w-4 animate-spin" /> : <FilePlus2 className="h-4 w-4" />} Загрузить
                     </button>
                   </div>
-                  {caseDiskFolderLinked && <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
-                    <input type="checkbox" checked={copyUploadedDocumentToDisk}
-                      onChange={event => setCopyUploadedDocumentToDisk(event.target.checked)} />
-                    Сохранить копию в папку дела на Яндекс.Диске
-                  </label>}
+                  <div className="mt-3 text-sm text-slate-700">
+                    {caseDiskFolderLinked ? (
+                      <>
+                        <label className="flex items-center gap-2">
+                          <input type="checkbox" checked={copyUploadedDocumentToDisk} disabled={uploadingDocument}
+                            onChange={event => setCopyUploadedDocumentToDisk(event.target.checked)} />
+                          Сохранить копию в папку дела на Яндекс.Диске
+                        </label>
+                        {canConfigureCaseDiskFolder && caseDiskFolder.path && (
+                          <p className="mt-1 break-all">Папка на Яндекс.Диске: {caseDiskFolder.path}</p>
+                        )}
+                      </>
+                    ) : (
+                      <p>
+                        {caseDiskBindingStatus.kind === 'loading' && 'Проверяем папку на Яндекс.Диске. Документ уже можно загрузить в CRM.'}
+                        {caseDiskBindingStatus.kind === 'unavailable' && 'Не удалось проверить папку на Яндекс.Диске. Можно загрузить документ в CRM или повторить проверку в блоке папки ниже.'}
+                        {caseDiskBindingStatus.kind === 'ready' && 'Папка на Яндекс.Диске не привязана. Документ будет сохранён в CRM.'}
+                      </p>
+                    )}
+                  </div>
                 </fieldset>
               ) : null}
               {canManageDocuments && pendingDiskCopies.map(copy => (
@@ -5390,12 +5407,16 @@ function CaseDetailScreen({
                     <button type="button" disabled={childCaseOwner.busy} onClick={() => void retryDiskCopy(copy.id)}
                       aria-label={`Повторить отправку на Яндекс.Диск: ${copy.fileName}`}
                       className="font-semibold underline disabled:opacity-50">Повторить отправку на Яндекс.Диск</button>
-                  ) : <p>Для повторной отправки привяжите папку дела на Яндекс.Диске.</p>}
+                  ) : <p>
+                    {caseDiskBindingStatus.kind === 'loading' && 'Проверяем привязку папки перед повторной отправкой.'}
+                    {caseDiskBindingStatus.kind === 'unavailable' && 'Повторите проверку привязки в блоке папки ниже.'}
+                    {caseDiskBindingStatus.kind === 'ready' && 'Для повторной отправки привяжите папку дела на Яндекс.Диске.'}
+                  </p>}
                 </div>
               ))}
               <CaseDiskFolder caseId={caseItem.id} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
                 documents={documents} owner={childCaseOwner} revision={diskFolderRevision}
-                onLinked={handleCaseDiskFolderLinked} onCopied={clearPendingDiskCopy} />
+                bindingStatus={caseDiskBindingStatus} onBindingStatus={handleCaseDiskBindingStatus} onCopied={clearPendingDiskCopy} />
               {canManageDocuments ? <CaseDocumentUploadStatusPanel key={caseItem.id} caseId={caseItem.id} revision={uploadRevision}
                 actionOwner={childCaseOwner}
                 onPublished={(signal) => refreshPublishedDocuments(signal, captureScreen())} /> : null}
