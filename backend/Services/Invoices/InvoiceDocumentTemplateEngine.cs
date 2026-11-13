@@ -405,7 +405,7 @@ public static class InvoiceDocumentTemplateEngine
                 .Select((item, index) => new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["index"] = (index + 1).ToString(CultureInfo.InvariantCulture),
-                    ["name"] = Encode(item.Name),
+                    ["name"] = Encode(item.Name?.ReplaceLineEndings("\n")).Replace("\n", "<br/>", StringComparison.Ordinal),
                     ["quantity"] = Encode(item.Quantity.ToString("0.##", RuCulture)),
                     ["unit"] = Encode(string.IsNullOrWhiteSpace(item.Unit) ? "шт" : item.Unit),
                     ["price"] = Encode(FormatMoney(item.Price)),

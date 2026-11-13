@@ -133,10 +133,13 @@ public static class InvoiceOrderWordDocumentRenderer
                 normalized,
                 "(<table class=\"items compact-rows\"[^>]*>.*?<tbody>)(.*?)(</tbody>)",
                 match => match.Groups[1].Value
-                    + match.Groups[2].Value.Replace(
-                        "<tr>",
-                        "<tr style=\"height:21.5pt;mso-height-source:exactly\">",
-                        StringComparison.Ordinal)
+                    + Regex.Replace(
+                        match.Groups[2].Value,
+                        "<tr>.*?</tr>",
+                        row => row.Value.Contains("<br/>", StringComparison.Ordinal)
+                            ? row.Value
+                            : "<tr style=\"height:21.5pt;mso-height-source:exactly\">" + row.Value["<tr>".Length..],
+                        RegexOptions.Singleline | RegexOptions.CultureInvariant)
                     + match.Groups[3].Value,
                 RegexOptions.Singleline | RegexOptions.CultureInvariant);
         }

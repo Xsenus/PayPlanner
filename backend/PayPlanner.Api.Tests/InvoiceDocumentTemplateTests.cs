@@ -18,6 +18,47 @@ namespace PayPlanner.Api.Tests;
 
 public partial class InvoiceDocumentTemplateTests
 {
+    [Theory]
+    [InlineData("default")]
+    [InlineData("offer")]
+    [InlineData("order")]
+    public void RenderDocument_PreservesMultilineItemNameInHtmlAndWord(string variant)
+    {
+        var (key, template) = variant switch
+        {
+            "offer" => (InvoiceDocumentTemplateEngine.OfferTemplateKey, InvoiceDocumentTemplateEngine.OfferTemplateHtml),
+            "order" => (InvoiceDocumentTemplateEngine.OrderTemplateKey, InvoiceDocumentTemplateEngine.OrderTemplateHtml),
+            _ => (InvoiceDocumentTemplateEngine.DefaultTemplateKey, InvoiceDocumentTemplateEngine.DefaultTemplateHtml),
+        };
+        var payment = new Payment { Account = "25", Date = new DateTime(2026, 11, 13), Amount = 13m, Type = PaymentType.Income };
+        var items = Enumerable.Range(0, 13).Select(index => new InvoiceLineItemDto
+        {
+            Name = index == 0 ? "Подготовка <проекта>\r\nПроверка & согласование\rПередача\nИсполнение" : $"Услуга {index}",
+            Quantity = 1m,
+            Unit = "шт",
+            Price = 1m,
+        }).ToArray();
+        const string expected = "Подготовка &lt;проекта&gt;<br/>Проверка &amp; согласование<br/>Передача<br/>Исполнение";
+
+        var html = InvoiceDocumentTemplateEngine.RenderHtml(template, payment, items, null, false);
+        Assert.Contains(expected, html);
+        Assert.DoesNotContain("Подготовка <проекта>", html);
+
+        using var stream = new MemoryStream(InvoiceWordDocumentRenderer.Render(html, key, template));
+        using var package = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Read);
+        var part = Assert.Single(package.Entries, entry => entry.FullName == "word/afchunk.html");
+        using var reader = new StreamReader(part.Open());
+        var wordHtml = reader.ReadToEnd();
+        Assert.Contains(expected, wordHtml);
+        if (variant == "order")
+        {
+            var rows = Regex.Matches(wordHtml, "<tr[^>]*>(?:(?!</tr>).)*</tr>", RegexOptions.Singleline);
+            var multilineRow = Assert.Single(rows.Cast<Match>(), row => row.Value.Contains(expected, StringComparison.Ordinal));
+            Assert.DoesNotContain("mso-height-source:exactly", multilineRow.Value);
+            Assert.Contains("height:21.5pt;mso-height-source:exactly", wordHtml);
+        }
+    }
+
     [Fact]
     public void RenderHtml_PreservesTaskCommentLines_AndMakesCrmLinksClickable()
     {
@@ -521,11 +562,15 @@ public partial class InvoiceDocumentTemplateTests
     {
         await using var db = await CreateContextAsync();
         var paymentId = await CreateInvoiceDocumentFixtureAsync(db);
+        var item = await db.InvoiceLineItems.SingleAsync(line => line.PaymentId == paymentId);
+        item.Name = "Подготовка документов\nПередача клиенту";
+        await db.SaveChangesAsync();
         var pdfBytes = "%PDF-test%"u8.ToArray();
+        var pdfService = new FakeInvoiceDocumentPdfService(pdfBytes);
         var controller = CreateController(
             db,
             isAdmin: true,
-            pdfService: new FakeInvoiceDocumentPdfService(pdfBytes));
+            pdfService: pdfService);
 
         var result = await controller.GetDocument(paymentId, "pdf", null, null, CancellationToken.None);
 
@@ -533,6 +578,7 @@ public partial class InvoiceDocumentTemplateTests
         Assert.Equal("application/pdf", file.ContentType);
         Assert.Equal(pdfBytes, file.FileContents);
         Assert.Equal("invoice-25.pdf", file.FileDownloadName);
+        Assert.Contains("Подготовка документов<br/>Передача клиенту", pdfService.Html);
     }
 
     [Fact]
@@ -2539,6 +2585,7 @@ public partial class InvoiceDocumentTemplateTests
     private sealed class FakeInvoiceDocumentPdfService : IInvoiceDocumentPdfService
     {
         private readonly byte[] _bytes;
+        public string Html { get; private set; } = string.Empty;
 
         public FakeInvoiceDocumentPdfService(byte[] bytes)
         {
@@ -2546,7 +2593,10 @@ public partial class InvoiceDocumentTemplateTests
         }
 
         public Task<byte[]> RenderAsync(string html, CancellationToken ct = default)
-            => Task.FromResult(_bytes);
+        {
+            Html = html;
+            return Task.FromResult(_bytes);
+        }
     }
 
     private sealed class RecordingEmailService : IEmailService
