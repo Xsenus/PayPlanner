@@ -368,6 +368,7 @@ export interface SalesRequestReport {
   lostAmount: number;
   bySource: Array<{ source: string; total: number; succeeded: number; conversionPercent: number }>;
   lossByStage: Array<{ stage: string; count: number; lostAmount: number }>;
+  byCloser?: Array<{ userId?: number; name?: string; succeeded: number; failed: number }>;
 }
 
 export interface RequisitesIssue {

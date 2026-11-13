@@ -44,11 +44,14 @@ public sealed record OpenTaskInfo(int Id, string Title, int? AssigneeUserId, str
 public sealed record SalesRequestReport(
     int Total, int Succeeded, int Failed, int InProgress, decimal ConversionPercent, decimal WonAmount, decimal LostAmount,
     IReadOnlyList<SalesRequestSourceReport> BySource,
-    IReadOnlyList<SalesRequestStageLoss> LossByStage);
+    IReadOnlyList<SalesRequestStageLoss> LossByStage,
+    IReadOnlyList<SalesRequestCloserReport> ByCloser);
 
 public sealed record SalesRequestSourceReport(string Source, int Total, int Succeeded, decimal ConversionPercent);
 
 public sealed record SalesRequestStageLoss(string Stage, int Count, decimal LostAmount);
+
+public sealed record SalesRequestCloserReport(int? UserId, string? Name, int Succeeded, int Failed);
 
 public interface ISalesRequestService
 {
@@ -989,15 +992,25 @@ public sealed class SalesRequestService : ISalesRequestService
                 : null
             join status in _db.SalesRequestStatuses on lastStageId equals (int?)status.Id into matchingStatuses
             from status in matchingStatuses.DefaultIfEmpty()
-            select new { item.Source, item.FinalKind, item.Amount, Stage = (string?)status.Title };
+            select new
+            {
+                item.Source,
+                item.FinalKind,
+                item.Amount,
+                Stage = (string?)status.Title,
+                ClosedByUserId = item.FinalKind == SalesRequestFinalKinds.Success || item.FinalKind == SalesRequestFinalKinds.Failure
+                    ? item.ClosedByUserId
+                    : null,
+            };
 
         var buckets = await requestsByStage
-            .GroupBy(item => new { item.Source, item.FinalKind, item.Stage })
+            .GroupBy(item => new { item.Source, item.FinalKind, item.Stage, item.ClosedByUserId })
             .Select(group => new
             {
                 group.Key.Source,
                 group.Key.FinalKind,
                 group.Key.Stage,
+                group.Key.ClosedByUserId,
                 Count = group.Count(),
                 Amount = group.Sum(item => item.Amount) ?? 0m,
             })
@@ -1024,6 +1037,23 @@ public sealed class SalesRequestService : ISalesRequestService
             })
             .ToList();
 
+        var closures = wins.Concat(losses).GroupBy(item => item.ClosedByUserId).ToList();
+        var closerIds = closures.Select(group => group.Key.GetValueOrDefault()).Where(id => id > 0).ToArray();
+        var closerNames = closerIds.Length == 0
+            ? new Dictionary<int, string>()
+            : await _db.Users.AsNoTracking().Where(user => closerIds.Contains(user.Id))
+                .ToDictionaryAsync(user => user.Id, user => user.FullName, ct);
+        var byCloser = closures.Select(group => new SalesRequestCloserReport(
+                group.Key,
+                group.Key is int id ? closerNames.GetValueOrDefault(id) : null,
+                group.Where(item => item.FinalKind == SalesRequestFinalKinds.Success).Sum(item => item.Count),
+                group.Where(item => item.FinalKind == SalesRequestFinalKinds.Failure).Sum(item => item.Count)))
+            .OrderByDescending(row => row.Succeeded + row.Failed)
+            .ThenBy(row => row.UserId is null)
+            .ThenBy(row => row.Name, StringComparer.Ordinal)
+            .ThenBy(row => row.UserId)
+            .ToList();
+
         return new SalesRequestReport(
             total,
             succeeded,
@@ -1033,7 +1063,8 @@ public sealed class SalesRequestService : ISalesRequestService
             wins.Sum(item => item.Amount),
             losses.Sum(item => item.Amount),
             bySource,
-            lossByStage);
+            lossByStage,
+            byCloser);
     }
 
     private async Task<SalesRequestResult<Client>> ResolveClientAsync(SalesRequestCreateInput input, int userId, CancellationToken ct)

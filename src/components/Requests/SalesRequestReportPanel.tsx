@@ -90,6 +90,16 @@ export function SalesRequestReportPanel({ sourceLabels }: { sourceLabels: Record
             </tr>)}</tbody>
           </table>
         </div>}
+        {report.byCloser && report.byCloser.length > 0 && <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <caption className="text-left font-semibold">Кто закрыл заявки</caption>
+            <thead><tr><th scope="col">Сотрудник</th><th scope="col">Всего</th><th scope="col">С результатом</th><th scope="col">Без результата</th></tr></thead>
+            <tbody>{report.byCloser.map(item => <tr key={item.userId ?? 'unknown'}>
+              <th scope="row" className="font-normal">{item.name?.trim() || (item.userId ? `Сотрудник №${item.userId}` : 'Не указан')}</th>
+              <td>{item.succeeded + item.failed}</td><td>{item.succeeded}</td><td>{item.failed}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
       </>}
     </section>
   );

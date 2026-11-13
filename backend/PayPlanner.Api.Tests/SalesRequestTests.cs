@@ -1038,6 +1038,11 @@ public class SalesRequestTests
         var before = Request("Call", success, 1000m, start.AddSeconds(-1), f.Manager.Id, f.Manager.Id);
         var after = Request("Call", success, 2000m, start.AddDays(1), f.Manager.Id, f.Manager.Id);
         var foreign = Request("Call", failure, 3000m, start, f.Admin.Id, f.Admin.Id);
+        won.ClosedByUserId = f.Manager.Id;
+        lost.ClosedByUserId = f.Manager.Id;
+        secondLoss.ClosedByUserId = f.Admin.Id;
+        foreign.ClosedByUserId = f.Admin.Id;
+        open.ClosedByUserId = f.Admin.Id;
         db.SalesRequests.AddRange(lost, secondLoss, missingHistory, won, open, before, after, foreign);
         await db.SaveChangesAsync();
 
@@ -1071,6 +1076,10 @@ public class SalesRequestTests
         Assert.Collection(report.LossByStage,
             row => Assert.Equal(new SalesRequestStageLoss("Квалификация", 2, 30.60m), row),
             row => Assert.Equal(new SalesRequestStageLoss("Не определён", 1, 0m), row));
+        Assert.Collection(report.ByCloser,
+            row => Assert.Equal(new SalesRequestCloserReport(f.Manager.Id, f.Manager.FullName, 1, 1), row),
+            row => Assert.Equal(new SalesRequestCloserReport(f.Admin.Id, f.Admin.FullName, 0, 1), row),
+            row => Assert.Equal(new SalesRequestCloserReport(null, null, 0, 1), row));
     }
 
     [Theory]
