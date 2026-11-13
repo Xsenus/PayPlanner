@@ -4993,6 +4993,8 @@ export function TaskJournal({
     [calendarSelectionUnresolved, calendarTaskScope, canViewTaskCalendar, completedTaskCalendarAction, currentUserId, currentUserName,
       filteredTasks, loadedCalendarTaskScope, visibleTaskCalendarUserIds],
   );
+  const canExportTaskCsv = !calendarLayout || (canViewTaskCalendar
+    && loadedCalendarTaskScope === calendarTaskScope && !calendarSelectionUnresolved && !calendarLoadError && !loading);
 
   useEffect(() => {
     setSelectedTaskIds((previous) => {
@@ -6320,9 +6322,10 @@ export function TaskJournal({
       toast.error('У роли нет права на выгрузку журнала задач.', 'Журнал задач');
       return;
     }
+    if (!canExportTaskCsv) return;
 
     const header = ['Контрагент', 'Дело', 'Наименование задачи', 'Исполнитель', 'Поручил', 'Срок', 'Длительность', 'Тип', 'Приоритет', 'Статус', 'Результат'];
-    const rows = filteredTasks.map((task) => [
+    const rows = (calendarLayout ? calendarTasks : filteredTasks).map((task) => [
       getTaskClientName(task),
       getTaskCaseTitle(task),
       task.title,
@@ -6651,7 +6654,8 @@ export function TaskJournal({
                   <button
                     type="button"
                     onClick={handleExport}
-                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                    disabled={!canExportTaskCsv}
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                   >
                     <Download className="h-4 w-4" />
                     CSV

@@ -614,12 +614,14 @@ describe('TaskJournal', () => {
     expect(await screen.findByText('Не удалось загрузить список календарей сотрудников и отделов.')).toBeTruthy();
     const filterLabel = 'Календарь сотрудника или отдела';
     expect(screen.getByLabelText(filterLabel)).toHaveProperty('value', '8');
+    expect(screen.getByRole('button', { name: 'CSV' })).toHaveProperty('disabled', true);
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
     expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
     expect(apiMock.getCaseCalendarSummary).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку календарей' }));
     expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'CSV' })).toHaveProperty('disabled', false);
     const employeeParams = expect.objectContaining({ responsibleUserId: 8 });
     const requestOptions = { signal: expect.any(AbortSignal) };
     expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledExactlyOnceWith(employeeParams, requestOptions);
@@ -722,6 +724,18 @@ describe('TaskJournal', () => {
     expect(await screen.findByTestId('task-calendar-task-103')).toBeTruthy();
     expect(screen.queryByTestId('task-calendar-task-101')).toBeNull();
     expect(screen.queryByTestId('task-calendar-task-102')).toBeNull();
+    const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:calendar-csv');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+      const csv = await (url.mock.lastCall?.[0] as Blob).text();
+      expect(csv).toContain(createTask({ id: 103 }).title);
+      expect(csv.trim().split('\n')).toHaveLength(2);
+      expect(click).toHaveBeenCalledOnce();
+    } finally {
+      url.mockRestore();
+      click.mockRestore();
+    }
   });
 
   it.each(['done', 'cancelled'] as const)('shows a reopened %s task after the calendar refresh when completed tasks are hidden', async (status) => {
