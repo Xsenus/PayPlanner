@@ -4612,6 +4612,54 @@ describe('MoneyOperations integration', () => {
       cursor: cursor ?? null, search: search ?? null, hasMore: !cursor && !search, nextCursor: !cursor && !search ? 'page-two' : null,
     });
 
+    it.each([false, true])('opens the saved reconciliation result without requiring edit permission (protected %s)', async (isProtected) => {
+      const user = userEvent.setup();
+      const operation = prepare();
+      permissionsState.paymentsCanEdit = false;
+      rowReconciliation = { operationMatchStatus: 'Matched' };
+      getMoneyOperationMock.mockResolvedValue({
+        ...operation, matchStatus: 'Matched', linkedInvoiceId: isProtected ? null : 201, isInvoiceLinkProtected: isProtected,
+      });
+      const date = '2026-04-29';
+      getMoneyOperationInvoiceAllocationsMock.mockResolvedValue({
+        invoiceId: 201, canReverse: true, items: [
+          { invoiceId: 201, invoiceNumber: 'А-201', paymentId: 10, amount: 10000, currency: 'RUB', plannedDate: date, createdAtUtc: date },
+          { invoiceId: 202, invoiceNumber: 'А-202', paymentId: 11, amount: 15000, currency: 'RUB', plannedDate: date, createdAtUtc: date },
+        ],
+      });
+      const { dialog } = await openBatch(user);
+      await filteredSecondPage(user, dialog);
+      await user.click(within(dialog).getByRole('button', { name: 'Результат сверки строки 51' }));
+      const result = await screen.findByRole('dialog', { name: 'Результат сверки' });
+      expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
+      if (isProtected) {
+        expect(within(result).getByText('Распределение по счетам недоступно.')).toBeTruthy();
+        expect(getMoneyOperationInvoiceAllocationsMock).not.toHaveBeenCalled();
+      } else {
+        expect(await within(result).findByText(/Счёт А-201/)).toBeTruthy();
+        expect(within(result).getByText(/Счёт А-202/)).toBeTruthy();
+        expect(within(result).queryByRole('button', { name: 'Отменить распределение' })).toBeNull();
+      }
+      expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+      await user.keyboard('{Escape}');
+      const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+      expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
+      expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
+    });
+
+    it('does not open the old reconciliation result after the operation was reversed', async () => {
+      const user = userEvent.setup();
+      prepare();
+      rowReconciliation = { operationMatchStatus: 'Matched' };
+      const { dialog } = await openBatch(user);
+      await user.click(within(dialog).getByRole('button', { name: 'Результат сверки строки 1' }));
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(
+        'Состояние сверки изменилось. Обновите карточку выписки.', 'Выписка банка',
+      ));
+      expect(screen.queryByRole('dialog', { name: 'Результат сверки' })).toBeNull();
+      expect(getMoneyOperationInvoiceAllocationsMock).not.toHaveBeenCalled();
+    });
+
     it('keeps the pending reconciliation filter and returns to the last available page after saving', async () => {
       const user = userEvent.setup();
       const operation = prepare();
