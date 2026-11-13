@@ -15,9 +15,13 @@ public static class InvoiceManagedPaymentRules
 
     internal static IQueryable<Payment> ExcludeInvoicesWithClosedDirectRemainder(
         this IQueryable<Payment> invoices, IQueryable<Payment> payments)
-        => invoices.Where(invoice => !payments.Any(payment => payment.InvoiceId == invoice.InvoiceId
-            && payment.Status == PaymentStatus.Cancelled && payment.SystemNotes != null
-            && payment.SystemNotes.Contains(DirectInvoiceRemainderMarker)));
+    {
+        var closures = payments.Where(payment => payment.Status == PaymentStatus.Cancelled
+            && payment.SystemNotes != null && payment.SystemNotes.Contains(DirectInvoiceRemainderMarker));
+        return invoices.Where(invoice => !closures.Any(payment => payment.InvoiceId == invoice.InvoiceId)
+            || invoice.Amount - invoice.PaidAmount > closures.Where(payment => payment.InvoiceId == invoice.InvoiceId)
+                .Sum(payment => payment.Amount));
+    }
 
     internal static bool IsCancelledInstallmentRemainder(Payment payment)
         => payment.SystemNotes?.Contains(CancelledInstallmentRemainderMarker, StringComparison.Ordinal) == true;
@@ -100,6 +104,7 @@ public static class InvoiceManagedPaymentRules
                 payment.PaidDate,
                 payment.LastPaymentDate,
                 ReceivedMoney = HasReceivedMoney(payment),
+                DirectRemainder = IsDirectInvoiceRemainder(payment),
             }),
         })));
 

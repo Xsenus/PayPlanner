@@ -25,7 +25,7 @@ internal sealed class PaymentCreditInvariantScope : IDisposable
     public static Task<bool> IsCancellationProtectedAsync(PaymentContext db, int paymentId, CancellationToken ct)
         => CancellationProtectedPayments(db).AnyAsync(payment => payment.Id == paymentId, ct);
 
-    public static IQueryable<Payment> CancellationProtectedPayments(PaymentContext db)
+    public static IQueryable<Payment> CancellationProtectedPayments(PaymentContext db, bool allowDirectRemainder = false)
         => db.Payments.Where(payment => ((payment.DocumentKind == DocumentKind.Invoice
                     && (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled))
                 || (payment.InvoiceId.HasValue
@@ -35,7 +35,7 @@ internal sealed class PaymentCreditInvariantScope : IDisposable
                         && root.Status != PaymentStatus.Cancelled && root.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled))
                 || db.ClientBalanceTransactions.Any(item => item.Type == ClientBalanceTransactionType.AdvanceFromCancelledInvoice
                     && (item.PaymentId == payment.Id || payment.InvoiceId.HasValue && item.InvoiceId == payment.InvoiceId))
-                || (payment.InvoiceId.HasValue && db.Payments.Any(item => item.InvoiceId == payment.InvoiceId
+                || (!allowDirectRemainder && payment.InvoiceId.HasValue && db.Payments.Any(item => item.InvoiceId == payment.InvoiceId
                     && item.Status == PaymentStatus.Cancelled && item.SystemNotes != null
                     && item.SystemNotes.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker)))
                 || (payment.InvoiceId.HasValue && db.MoneyOperations.Any(item => item.LinkedInvoiceId == payment.InvoiceId

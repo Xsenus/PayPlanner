@@ -1096,6 +1096,7 @@ public partial class MoneyOperationsController : ControllerBase
                     var outstandingAmount = statusSourcePayments.Count > 0
                         ? Math.Round(statusSourcePayments.Sum(InvoicePaymentStateService.ResolveOutstandingAmount), 2, MidpointRounding.AwayFromZero)
                         : CalculateOutstandingAmount(payment.Amount, payment.PaidAmount, payment.Status);
+                    outstandingAmount -= relatedPayments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(item => item.Amount);
                     var score = 0;
                     var reasons = new List<string>();
                     if (search is not null) reasons.Add("найден по поисковому запросу");
@@ -3071,13 +3072,16 @@ public partial class MoneyOperationsController : ControllerBase
 
         var invoicePayments = await _db.Payments.AsNoTracking()
             .Where(payment => payment.InvoiceId == invoiceId).ToListAsync(ct);
-        if (invoicePayments.Any(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder))
-            return new(invoice, "Неоплаченный остаток счёта закрыт. Привязка денежной операции недоступна.");
+        var closedAmount = invoicePayments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(item => item.Amount);
         var statusSourcePayments = InvoicePaymentStateService.SelectStatusSourcePayments(
-            invoicePayments.Where(payment => payment.Status != PaymentStatus.Cancelled).ToList(), invoicePayment.Id, invoicePayment.Amount);
+            closedAmount > 0m ? invoicePayments : invoicePayments.Where(payment => payment.Status != PaymentStatus.Cancelled).ToList(),
+            invoicePayment.Id, invoicePayment.Amount);
         var outstandingAmount = statusSourcePayments.Count > 0
             ? Math.Round(statusSourcePayments.Sum(InvoicePaymentStateService.ResolveOutstandingAmount), 2, MidpointRounding.AwayFromZero)
             : CalculateOutstandingAmount(invoicePayment.Amount, invoicePayment.PaidAmount, invoicePayment.Status);
+        outstandingAmount -= closedAmount;
+        if (outstandingAmount <= 0m && closedAmount > 0m)
+            return new(invoice, "Неоплаченный остаток счёта закрыт. Привязка денежной операции недоступна.");
         if (outstandingAmount <= 0m)
             return new(invoice, "Счёт уже полностью оплачен, привязка денежной операции не выполнена.");
         if (operation.Amount > outstandingAmount + 0.009m && (paymentType != PaymentType.Income || !invoicePayment.ClientId.HasValue))

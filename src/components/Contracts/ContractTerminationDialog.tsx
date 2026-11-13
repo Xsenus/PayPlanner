@@ -105,9 +105,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
         cancellation.scope,
         { expectedUnpaidInstallmentAmount: cancellation.amount, expectedContractId: contractId,
           expectedInstallmentCancellationVersion: cancellation.version,
-          ...(partialInstallmentClose ? { installmentAmountToClose: debtToCancel / 100 } : {}) });
-      if (owner.isCurrent()) setNotice(partialInstallmentClose
-        ? `По счёту ${cancellation.number} закрыто ${money(debtToCancel / 100)} задолженности по рассрочке.`
+          ...(partialClose ? { installmentAmountToClose: debtToCancel / 100 } : {}) });
+      if (owner.isCurrent()) setNotice(partialClose
+        ? `По счёту ${cancellation.number} закрыто ${money(debtToCancel / 100)} задолженности${cancellation.scope === 'DirectInvoiceRemainder' ? '' : ' по рассрочке'}.`
         : cancellation.scope === 'DirectInvoiceRemainder'
         ? `Неоплаченный остаток по счёту ${cancellation.number} закрыт.`
         : cancellation.scope === 'InstallmentRemainders'
@@ -153,8 +153,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const additionalDebt = Math.max(0, remainingDebt - outstandingCents);
   const cancellationCents = cancellation ? Math.round(cancellation.amount * 100) : 0;
   const exceedsAgreedCancellation = difference !== null && cancellationCents > debtToCancel;
-  const partialInstallmentClose = exceedsAgreedCancellation && debtToCancel > 0 && cancellation?.scope !== 'DirectInvoiceRemainder';
-  const cancellationConflict = exceedsAgreedCancellation && !partialInstallmentClose;
+  const partialClose = exceedsAgreedCancellation && debtToCancel > 0;
+  const cancellationConflict = exceedsAgreedCancellation && debtToCancel === 0;
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
   const settlementNeedsReview = difference !== null && lastSubmittedSettlementVersion !== null
     && check?.settlementVersion !== lastSubmittedSettlementVersion;
@@ -335,8 +335,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
                 {cancellationConflict ? (
                   <p role="alert">По соглашению можно отменить не больше {money(debtToCancel / 100)} текущего долга. По счёту {cancellation.number} эта операция закрывает {money(cancellation.amount)}. Вернитесь к списку счетов и проверьте, какой остаток можно закрыть целиком.</p>
-                ) : partialInstallmentClose ? (
-                  <p>По счёту {cancellation.number} будет закрыто {money(debtToCancel / 100)} из {money(cancellation.amount)} задолженности по рассрочке. Сумма уменьшится начиная с последних взносов. Внесённые оплаты сохранятся. Отмена применяется сразу.</p>
+                ) : partialClose ? (
+                  <p>По счёту {cancellation.number} будет закрыто {money(debtToCancel / 100)} из {money(cancellation.amount)} задолженности.
+                    {cancellation.scope === 'DirectInvoiceRemainder' ? '' : ' Сумма уменьшится начиная с последних взносов.'} Внесённые оплаты сохранятся. Отмена применяется сразу.</p>
                 ) : <p>По счёту {cancellation.number} {cancellation.scope === 'DirectInvoiceRemainder' ? 'будет закрыт неоплаченный остаток'
                   : cancellation.scope === 'InstallmentRemainders' ? 'будут закрыты неоплаченные остатки взносов'
                     : 'будут отменены взносы без оплат'} на {money(cancellation.amount)}. Внесённые оплаты сохранятся. Отмена применяется сразу.</p>}

@@ -2240,7 +2240,7 @@ public class ContractsController : ControllerBase
             {
                 var (paid, outstanding, confirmed) = GetTerminationInvoiceAmounts(payment, contract.Id, now);
                 var (cancellable, closable) = confirmed && outstanding > 0m ? GetCancellableInstallmentAmounts(payment) : (0m, 0m);
-                var direct = confirmed && payment.Invoice?.Payments.Count == 1
+                var direct = confirmed && payment.Invoice?.Payments.All(item => item.Id == payment.Id || InvoiceManagedPaymentRules.IsDirectInvoiceRemainder(item)) == true
                     && InvoiceManagedPaymentRules.CanCloseDirectInvoiceRemainder(payment) ? outstanding : 0m;
                 IReadOnlyList<ContractTerminationInstallmentDto> installments = confirmed ? GetTerminationInstallments(payment) : [];
                 var cancelled = confirmed && payment.Status != PaymentStatus.Cancelled
@@ -2253,7 +2253,8 @@ public class ContractsController : ControllerBase
                     installments,
                     (cancellable > 0m || closable > 0m || direct > 0m) && payment.Invoice is not null
                         ? InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, payment.Invoice.Payments
-                            .Where(item => item.Id != payment.Id && InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)))
+                            .Where(item => item.Id != payment.Id && (InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)
+                                || InvoiceManagedPaymentRules.IsDirectInvoiceRemainder(item))))
                         : null, closable, direct, cancelled);
             })
             .ToList();

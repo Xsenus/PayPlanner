@@ -1454,7 +1454,7 @@ describe('ContractDetailPage integration', () => {
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct' });
   });
 
-  it('preserves the agreed debt when closing a whole invoice remainder would cancel too much', async () => {
+  it('closes only the agreed portion of a direct invoice remainder', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;
     const check = {
@@ -1470,10 +1470,10 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationCheck)
       .mockResolvedValueOnce(check)
       .mockResolvedValueOnce({
-        ...check, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, settlementVersion: 'updated-contract',
-        invoices: [check.invoices[0], { ...check.invoices[1], outstanding: 0, closableInstallmentOutstanding: 0 }],
+        ...check, unpaidInvoiceAmount: 400, settlementVersion: 'updated-contract',
+        invoices: [{ ...check.invoices[0], outstanding: 300, closableDirectOutstanding: 300 }, check.invoices[1]],
       });
-    vi.mocked(apiService.cancelInvoice).mockReset().mockResolvedValueOnce({ id: 42 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
+    vi.mocked(apiService.cancelInvoice).mockReset().mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
@@ -1483,20 +1483,17 @@ describe('ContractDetailPage integration', () => {
     expect(closeInvoice).toHaveProperty('disabled', true);
     fireEvent.change(amount, { target: { value: '1100' } });
     fireEvent.click(closeInvoice);
-    expect(dialog.getByRole('alert').textContent).toMatch(/отменить не больше 100\s₽.*закрывает 400\s₽/);
+    expect(dialog.getByText(/будет закрыто 100 ₽ из 400 ₽ задолженности/)).toBeTruthy();
     expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' })).toHaveProperty('disabled', true);
     expect(apiService.cancelInvoice).not.toHaveBeenCalled();
 
-    fireEvent.click(dialog.getByRole('button', { name: 'Назад к расчёту' }));
-    expect(amount).toHaveProperty('value', '1100');
-    fireEvent.click(dialog.getByRole('button', { name: 'Закрыть остатки взносов' }));
-    fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
-    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить отмену взносов' }));
-    expect(await dialog.findByText('Неоплаченные остатки по счёту Д-42 закрыты.')).toBeTruthy();
-    expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(42, 'По соглашению', 'Reject', null, null, null, 'InstallmentRemainders',
-      { expectedUnpaidInstallmentAmount: 100, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-installments' });
+    fireEvent.change(dialog.getByLabelText('Причина закрытия остатка'), { target: { value: 'По соглашению' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
+    expect(await dialog.findByText('По счёту Д-41 закрыто 100 ₽ задолженности.')).toBeTruthy();
+    expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'DirectInvoiceRemainder',
+      { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct', installmentAmountToClose: 100 });
     fireEvent.click(await dialog.findByRole('button', { name: 'Закрыть остаток счёта' }));
-    expect(dialog.getByRole('alert').textContent).toMatch(/отменить не больше 0\s₽.*закрывает 400\s₽/);
+    expect(dialog.getByRole('alert').textContent).toMatch(/отменить не больше 0\s₽.*закрывает 300\s₽/);
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 

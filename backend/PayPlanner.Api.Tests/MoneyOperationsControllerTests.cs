@@ -4656,8 +4656,10 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>(ok.Value));
     }
 
-    [Fact]
-    public async Task ClosedInvoiceRemainder_IsExcludedFromManualAndAutomaticBankMatching()
+    [Theory]
+    [InlineData(400, 0)]
+    [InlineData(150, 250)]
+    public async Task ClosedInvoiceRemainder_IsExcludedFromManualAndAutomaticBankMatching(int closedAmount, int amountDue)
     {
         await using var db = await CreateContextAsync();
         var companyId = await RegisterAccountCompanyAsync(db);
@@ -4707,7 +4709,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             DocumentKind = DocumentKind.Payment,
             Type = PaymentType.Income,
             Status = PaymentStatus.Cancelled,
-            Amount = 400m,
+            Amount = closedAmount,
             SystemNotes = InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker,
             Date = date,
             CreatedAt = date,
@@ -4715,25 +4717,29 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         var afterClosure = await controller.GetInvoiceCandidates(operation.Id, default, "33");
-        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>(
-            Assert.IsType<OkObjectResult>(afterClosure.Result).Value));
+        var candidates = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>(
+            Assert.IsType<OkObjectResult>(afterClosure.Result).Value);
+        if (amountDue == 0) Assert.Empty(candidates);
+        else Assert.Equal(amountDue, Assert.Single(candidates).OutstandingAmount);
 
         var link = await controller.LinkInvoice(operation.Id,
             new MoneyOperationsController.LinkMoneyOperationInvoiceRequest { InvoiceId = invoice.Id }, default);
-        Assert.Contains("остаток счёта закрыт", Assert.IsType<string>(Assert.IsType<BadRequestObjectResult>(link).Value));
+        Assert.Contains(amountDue == 0 ? "остаток счёта закрыт" : "Остаток: 250",
+            Assert.IsType<string>(Assert.IsType<BadRequestObjectResult>(link).Value));
         var unchanged = await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == operation.Id);
         Assert.Null(unchanged.LinkedInvoiceId);
         Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, unchanged.MatchStatus);
 
         var imported = await controller.ImportBankStatement(CreateFormFile(
             "Дата;Сумма;Контрагент;Назначение;Номер\n" +
-            "30.04.2026;400;Клиент;Оплата по счету №33;102\n",
+            $"30.04.2026;{(amountDue == 0 ? 400 : amountDue)};Клиент;Оплата по счету №33;102\n",
             "closed-remainder.csv"), default, companyId, moneyAccount.Id);
         var importResult = Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>(imported.Result).Value);
         var importedOperation = Assert.Single(importResult.Operations);
-        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, importedOperation.MatchStatus);
-        Assert.Null(await db.MoneyOperations.Where(item => item.Id == importedOperation.Id).Select(item => item.LinkedInvoiceId).SingleAsync());
-        Assert.Equal(600m, await db.Payments.Where(item => item.Id == header.Id).Select(item => item.PaidAmount).SingleAsync());
+        Assert.Equal(amountDue == 0 ? MoneyOperationMatchStatus.ClarificationRequired : MoneyOperationMatchStatus.Matched, importedOperation.MatchStatus);
+        Assert.Equal(amountDue == 0 ? (int?)null : invoice.Id,
+            await db.MoneyOperations.Where(item => item.Id == importedOperation.Id).Select(item => item.LinkedInvoiceId).SingleAsync());
+        Assert.Equal(600m + amountDue, await db.Payments.Where(item => item.Id == header.Id).Select(item => item.PaidAmount).SingleAsync());
     }
 
     [Fact]

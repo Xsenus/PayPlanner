@@ -1633,8 +1633,10 @@ public class InvoicesControllerCrudTests
         Assert.IsType<ConflictObjectResult>((await controller.Cancel(invoice.Id, request, default)).Result);
     }
 
-    [Fact]
-    public async Task Cancel_DirectInvoiceRemainderKeepsTheReceiptOnTheOriginalInvoice()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cancel_DirectInvoiceRemainderKeepsTheReceiptOnTheOriginalInvoice(bool closeInSteps)
     {
         await using var db = await CreateContextAsync();
         var actor = await CreateUserAsync(db, "Direct remainder admin", roleName: "admin");
@@ -1668,20 +1670,38 @@ public class InvoicesControllerCrudTests
             ExpectedUnpaidInstallmentAmount = 400m,
             ExpectedInstallmentCancellationVersion = Assert.IsType<string>(row.InstallmentCancellationVersion),
         };
+        if (closeInSteps)
+        {
+            request.InstallmentAmountToClose = 150.25m;
+            var partial = await controller.Cancel(invoice.Id, request, default);
+            var partialDto = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(partial.Result).Value);
+            Assert.Equal(600m, partialDto.PaidAmount);
+            Assert.Equal(249.75m, partialDto.OutstandingAmount);
+            db.ChangeTracker.Clear();
+            Assert.IsType<ConflictObjectResult>((await controller.Cancel(invoice.Id, request, default)).Result);
+            db.ChangeTracker.Clear();
+            var updated = await contracts.GetTerminationCheck(contractId, default);
+            var updatedRow = Assert.Single(Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(updated.Result).Value).Invoices);
+            Assert.Equal(249.75m, updatedRow.ClosableDirectOutstanding);
+            Assert.Equal(150.25m, updatedRow.CancelledOutstanding);
+            request.ExpectedUnpaidInstallmentAmount = 249.75m;
+            request.ExpectedInstallmentCancellationVersion = Assert.IsType<string>(updatedRow.InstallmentCancellationVersion);
+            request.InstallmentAmountToClose = null;
+            db.ChangeTracker.Clear();
+        }
         var closed = await controller.Cancel(invoice.Id, request, default);
         var result = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(closed.Result).Value);
         Assert.Equal(1000m, result.Amount);
         Assert.Equal(600m, result.PaidAmount);
         Assert.Equal(0m, result.OutstandingAmount);
         var records = await db.Payments.AsNoTracking().Where(item => item.InvoiceId == invoice.InvoiceEntityId).ToListAsync();
-        Assert.Equal(2, records.Count);
+        Assert.Equal(closeInSteps ? 3 : 2, records.Count);
         var receipt = Assert.Single(records, item => item.Id == invoice.Id);
         Assert.Equal(600m, receipt.PaidAmount);
         Assert.Equal(date, receipt.PaidDate);
-        var cancelled = Assert.Single(records, item => item.Id != invoice.Id);
-        Assert.Equal(PaymentStatus.Cancelled, cancelled.Status);
-        Assert.Equal(400m, cancelled.Amount);
-        Assert.Equal(0m, cancelled.PaidAmount);
+        var cancelled = records.Where(item => item.Id != invoice.Id).ToList();
+        Assert.All(cancelled, item => { Assert.Equal(PaymentStatus.Cancelled, item.Status); Assert.Equal(0m, item.PaidAmount); });
+        Assert.Equal(400m, cancelled.Sum(item => item.Amount));
         Assert.Empty(await db.MoneyOperations.ToListAsync());
         db.ChangeTracker.Clear();
         var afterClosure = await contracts.GetTerminationCheck(contractId, default);

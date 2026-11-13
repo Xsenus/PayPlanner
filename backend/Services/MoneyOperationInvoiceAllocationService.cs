@@ -55,7 +55,8 @@ public static class MoneyOperationInvoiceAllocationService
         var currentIds = await graph.AsNoTracking().OrderBy(payment => payment.Id).Select(payment => payment.Id).Take(MaximumRelatedPayments + 1).ToArrayAsync(ct);
         if (!ids.SequenceEqual(currentIds)) throw new DbUpdateConcurrencyException("Invoice allocation graph changed.");
         if (await graph.HasAmbiguousInvoiceLinksAsync(ct)) throw new MoneyInvoiceAllocationException(InvoiceQueryExtensions.ConflictMessage);
-        if (await PaymentCreditInvariantScope.CancellationProtectedPayments(db).AnyAsync(payment => ids.Contains(payment.Id), ct))
+        if (await PaymentCreditInvariantScope.CancellationProtectedPayments(db, allowDirectRemainder: true)
+            .AnyAsync(payment => ids.Contains(payment.Id), ct))
             throw new MoneyInvoiceAllocationException(PaymentCreditInvariantScope.CancellationProtectedMessage);
         var overpaymentKey = $"money-operation-overpayment:{operation.Id}";
         if (await db.ClientBalanceTransactions.AsNoTracking().AnyAsync(row => row.ExternalKey == overpaymentKey, ct))
@@ -72,6 +73,10 @@ public static class MoneyOperationInvoiceAllocationService
         credit.IncludePayments(payments);
 
         var sources = InvoicePaymentStateService.SelectStatusSourcePayments(payments, representative.Id, representative.Amount);
+        var directClosure = payments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(payment => payment.Amount);
+        if (directClosure > 0m && payments.Any(payment => payment.Id != representative.Id
+            && !InvoiceManagedPaymentRules.IsDirectInvoiceRemainder(payment)))
+            throw new MoneyInvoiceAllocationException("Состав счёта с закрытым остатком изменился. Требуется сверка платежей.");
         var remaining = Math.Round(operation.Amount, 2, MidpointRounding.AwayFromZero);
         var applied = 0m;
         Payment? lastApplied = null;
@@ -90,6 +95,7 @@ public static class MoneyOperationInvoiceAllocationService
             ct.ThrowIfCancellationRequested();
             if (remaining <= 0m) break;
             var outstanding = InvoicePaymentStateService.ResolveOutstandingAmount(payment);
+            if (payment.Id == representative.Id) outstanding -= directClosure;
             var amount = Math.Round(Math.Min(remaining, outstanding), 2, MidpointRounding.AwayFromZero);
             if (amount <= 0m) continue;
 

@@ -572,9 +572,6 @@ public class AccountsController : ControllerBase
             .Where(payment => payment.Type == PaymentType.Expense)
             .Where(payment => payment.Status != PaymentStatus.Completed && payment.Status != PaymentStatus.Cancelled)
             .Where(payment => payment.Amount > payment.PaidAmount)
-            .Where(payment => payment.DocumentKind != DocumentKind.Invoice || payment.InvoiceId == null
-                || !_db.Payments.Any(child => child.InvoiceId == payment.InvoiceId && child.Status == PaymentStatus.Cancelled
-                    && child.SystemNotes != null && child.SystemNotes.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker)))
             .ExcludeInstallmentParentInvoices(_db, excludeInstallmentParents: true);
 
         var parsedClientIds = ParseClientIds(clientIds);
@@ -637,6 +634,15 @@ public class AccountsController : ControllerBase
         }
 
         var payments = await query.ToListAsync(ct);
+        var invoiceIds = payments.Where(payment => payment.DocumentKind == DocumentKind.Invoice && payment.InvoiceId.HasValue)
+            .Select(payment => payment.InvoiceId!.Value).Distinct().ToArray();
+        var closedAmounts = await _db.Payments.AsNoTracking()
+            .Where(payment => payment.InvoiceId.HasValue && invoiceIds.Contains(payment.InvoiceId.Value)
+                && payment.Status == PaymentStatus.Cancelled && payment.SystemNotes != null
+                && payment.SystemNotes.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker))
+            .GroupBy(payment => payment.InvoiceId!.Value)
+            .Select(group => new { InvoiceId = group.Key, Amount = group.Sum(payment => payment.Amount) })
+            .ToDictionaryAsync(item => item.InvoiceId, item => item.Amount, ct);
         var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(payments)
             .Where(payment => payment.Amount > payment.PaidAmount)
             .Where(payment => payment.Status is not PaymentStatus.Completed and not PaymentStatus.Cancelled)
@@ -648,7 +654,9 @@ public class AccountsController : ControllerBase
             .Select(payment =>
             {
                 var dueDate = (payment.PlannedDate == default ? payment.Date : payment.PlannedDate).Date;
-                var outstanding = Math.Round(payment.Amount - payment.PaidAmount, 2);
+                var closed = payment.DocumentKind == DocumentKind.Invoice && payment.InvoiceId is int invoiceId
+                    ? closedAmounts.GetValueOrDefault(invoiceId) : 0m;
+                var outstanding = Math.Round(payment.Amount - payment.PaidAmount - closed, 2);
                 return new PayablesDashboardPaymentRow(
                     payment.Id,
                     payment.ClientId,

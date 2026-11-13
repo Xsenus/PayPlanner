@@ -444,13 +444,24 @@ public sealed partial class BankStatementImportService(PaymentContext db)
             .Where(payment => payment.SellerCompanyId == context.CompanyId && payment.DocumentKind == DocumentKind.Invoice
                 && types.Contains(payment.Type) && payment.Status != PaymentStatus.Cancelled && payment.InvoiceId.HasValue)
             .Include(payment => payment.Invoice).Include(payment => payment.Client).Include(payment => payment.ExpenseClient)
-            .Include(payment => payment.ExpenseLegalEntity).Include(payment => payment.Contract).ToListAsync(ct);
-        return candidates.Select(payment => new BankStatementInvoiceCandidate(
-            payment.Id, payment.InvoiceId!.Value, payment.Invoice?.Number ?? payment.Account ?? string.Empty, payment.Account,
-            payment.Amount, payment.PaidAmount, payment.Status, payment.Type,
-            payment.Type == PaymentType.Expense ? payment.ExpenseClientId ?? payment.ClientId : payment.ClientId,
-            ResolveInvoiceCandidateCounterpartyName(payment), payment.CounterpartyName,
-            BuildInvoiceNumberTokenSet(payment.Invoice?.Number, payment.Account, payment.LegacyAccountNumber), BuildInvoiceNumberTokenSet(payment.Contract?.Number)))
+            .Include(payment => payment.ExpenseLegalEntity).Include(payment => payment.Contract)
+            .Select(payment => new
+            {
+                Payment = payment,
+                ClosedAmount = db.Payments.Where(item => item.InvoiceId == payment.InvoiceId
+                    && item.Status == PaymentStatus.Cancelled && item.SystemNotes != null
+                    && item.SystemNotes.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker)).Sum(item => item.Amount),
+            }).ToListAsync(ct);
+        return candidates.Select(candidate =>
+        {
+            var payment = candidate.Payment;
+            return new BankStatementInvoiceCandidate(
+                payment.Id, payment.InvoiceId!.Value, payment.Invoice?.Number ?? payment.Account ?? string.Empty, payment.Account,
+                payment.Amount - candidate.ClosedAmount, payment.PaidAmount, payment.Status, payment.Type,
+                payment.Type == PaymentType.Expense ? payment.ExpenseClientId ?? payment.ClientId : payment.ClientId,
+                ResolveInvoiceCandidateCounterpartyName(payment), payment.CounterpartyName,
+                BuildInvoiceNumberTokenSet(payment.Invoice?.Number, payment.Account, payment.LegacyAccountNumber), BuildInvoiceNumberTokenSet(payment.Contract?.Number));
+        })
             .Where(candidate => tokens.Count == 0 || candidate.MatchingNumberTokens.Any(tokens.Contains)
                 || items.Any(item => item.Direction == MoneyOperationDirection.Income
                     && Math.Abs(candidate.OutstandingAmount - item.Amount) <= 0.009m && NamesLookRelated(item.CounterpartyName, candidate.ClientName ?? candidate.CounterpartyName))).ToList();

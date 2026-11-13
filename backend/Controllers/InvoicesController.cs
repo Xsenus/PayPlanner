@@ -1077,8 +1077,8 @@ public class InvoicesController : ControllerBase
         var closeRemainders = request.CancellationScope == InvoiceCancellationScope.InstallmentRemainders;
         var closeDirect = request.CancellationScope == InvoiceCancellationScope.DirectInvoiceRemainder;
         var partialClose = request.InstallmentAmountToClose;
-        var verifyAllInstallments = closeRemainders || partialClose.HasValue;
-        if (partialClose is decimal requested && (closeDirect || request.CancellationScope == InvoiceCancellationScope.All
+        var verifyAllInstallments = closeRemainders || !closeDirect && partialClose.HasValue;
+        if (partialClose is decimal requested && (request.CancellationScope == InvoiceCancellationScope.All
             || request.ExpectedUnpaidInstallmentAmount is not decimal expected
             || requested <= 0m || decimal.Round(requested, 2) != requested || requested >= expected))
             return BadRequest("Укажите положительную сумму меньше проверенного остатка с точностью до копеек.");
@@ -1114,14 +1114,16 @@ public class InvoicesController : ControllerBase
             return Conflict(new { message = ExistingCancellationCompensationMessage });
 
         var relatedPayments = await LoadInvoiceCancellationPaymentsAsync(invoiceEntityId.Value, payment.Id, ct);
-        if (relatedPayments.Any(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder))
+        var directClosures = relatedPayments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).ToList();
+        if (!closeDirect && directClosures.Count > 0)
             return Conflict(new { message = "Неоплаченный остаток счёта уже закрыт. Обновите расчёт." });
         var generatedPayments = relatedPayments.Where(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment).ToList();
         if (request.CancellationScope != InvoiceCancellationScope.All && request.ExpectedContractId is int contractId
             && relatedPayments.Any(item => !InvoiceManagedPaymentRules.BelongsToContractInvoice(item, payment, contractId)))
             return Conflict(new { message = "У связанных платежей изменились клиент, договор или реквизиты. Перед закрытием остатка нужна сверка." });
         if (request.ExpectedInstallmentCancellationVersion is { } expectedVersion
-            && !string.Equals(expectedVersion, InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, generatedPayments), StringComparison.Ordinal))
+            && !string.Equals(expectedVersion, InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment,
+                generatedPayments.Concat(directClosures)), StringComparison.Ordinal))
             return Conflict(new { message = "График взносов изменился. Проверьте расчёт перед отменой." });
         if (verifyAllInstallments && relatedPayments.Any(item => item.Status != PaymentStatus.Cancelled
             && (item.DocumentKind != DocumentKind.Payment || !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item))))
@@ -1157,24 +1159,25 @@ public class InvoicesController : ControllerBase
             using var remainingCredit = new PaymentCreditInvariantScope(_db);
             if (closeDirect)
             {
-                var remainder = InvoicePaymentStateService.ResolveOutstandingAmount(payment);
-                if (relatedPayments.Count != 0 || !InvoiceManagedPaymentRules.CanCloseDirectInvoiceRemainder(payment)
+                var remainder = InvoicePaymentStateService.ResolveOutstandingAmount(payment) - directClosures.Sum(item => item.Amount);
+                if (relatedPayments.Count != directClosures.Count || !InvoiceManagedPaymentRules.CanCloseDirectInvoiceRemainder(payment)
                     || remainder != request.ExpectedUnpaidInstallmentAmount)
                     return Conflict(new { message = "Оплата или остаток счёта изменились. Обновите расчёт." });
 
                 // The invoice remains the sole payment source for the received amount.
-                var cancelled = CreateInvoiceRemainderHistoryPayment(payment, remainder, PaymentStatus.Cancelled, now);
+                var amountToClose = partialClose ?? remainder;
+                var cancelled = CreateInvoiceRemainderHistoryPayment(payment, amountToClose, PaymentStatus.Cancelled, now);
                 cancelled.Description = "Отменённый остаток счёта";
                 cancelled.SystemNotes = InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker;
                 PaymentDomainService.AppendSystemNote(cancelled, $"Остаток счёта отменён. Причина: {reason}", now, actor, invoiceTimeZone);
-                PaymentDomainService.AppendSystemNote(payment, $"Закрыт остаток счёта на {remainder:N2}. Причина: {reason}", now, actor, invoiceTimeZone);
+                PaymentDomainService.AppendSystemNote(payment, $"Закрыта задолженность по счёту на {amountToClose:N2}. Причина: {reason}", now, actor, invoiceTimeZone);
                 _db.Payments.Add(cancelled);
             }
             else if (CancelUnpaidGeneratedInstallmentPayments(payment, generatedPayments, reason, now, invoiceTimeZone,
                 request.ExpectedUnpaidInstallmentAmount, closeRemainders, partialClose) is { } cancellationError)
                 return cancellationError;
 
-            var action = partialClose is decimal amount ? $"закрыта часть задолженности по рассрочке на {amount:N2}"
+            var action = partialClose is decimal amount ? $"закрыта часть задолженности на {amount:N2}"
                 : closeDirect ? "закрыт неоплаченный остаток" : closeRemainders
                 ? "закрыты неоплаченные остатки графика рассрочки" : "отменены только неоплаченные платежи графика рассрочки";
             await AppendInvoiceCancellationCaseEventsAsync(
