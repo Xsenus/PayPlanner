@@ -720,6 +720,7 @@ describe('AccountingOverview', () => {
   });
 
   it('shows invoice and act workflow counts with labels used in the document cards', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
       total: empty, pending: empty, paid: empty, overdue: empty,
@@ -732,13 +733,18 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
       totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
     });
-    render(<AccountingOverview {...props} canViewAccounts canViewActs />);
+    const onOpenActJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewAccounts canViewActs onOpenActJournal={onOpenActJournal} />);
 
     const invoice = within((await screen.findByText('Статусы доходных счетов')).closest('details')!);
     expect(invoice.getByText('На согласовании').nextElementSibling?.textContent).toBe('2');
     const act = within((await screen.findByText('Статусы актов')).closest('details')!);
-    expect(act.getByText('Подписан клиентом').nextElementSibling?.textContent).toBe('3');
+    expect(act.getByText('Подписан клиентом').closest('dt')?.nextElementSibling?.textContent).toBe('3');
     expect(act.getByText('Статус не распознан').nextElementSibling?.textContent).toBe('1');
+    fireEvent.click(act.getByText('Подписан клиентом'));
+    expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13', workflowStatus: 'Signed' });
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть акты' }));
+    expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13' });
   });
 
   it('loads only the expanded invoice lists and opens the selected document in the matching journal', async () => {

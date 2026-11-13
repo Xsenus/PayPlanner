@@ -346,9 +346,10 @@ vi.mock('./components/Money/MoneyOperations', () => ({
 }));
 
 vi.mock('./components/Accounts/AccountingOverview', () => ({
-  default: ({ onOpenContracts, onOpenInvoiceJournal, onOpenMoneyJournal }: {
+  default: ({ onOpenContracts, onOpenInvoiceJournal, onOpenActJournal, onOpenMoneyJournal }: {
     onOpenContracts: (filters: { from: string; to: string; status: 'Concluded' }) => void;
     onOpenInvoiceJournal: (type: 'Income' | 'Expense', period: { from: string; to: string }) => void;
+    onOpenActJournal: (period: { from: string; to: string; workflowStatus: 'Signed' }) => void;
     onOpenMoneyJournal: (tab: 'moneyCash', period: { from: string; to: string }) => void;
   }) => (
     <>
@@ -358,11 +359,24 @@ vi.mock('./components/Accounts/AccountingOverview', () => ({
     <button type="button" onClick={() => onOpenInvoiceJournal('Expense', { from: '2026-06-01', to: '2026-06-30' })}>
       open filtered expense invoices
     </button>
+    <button type="button" onClick={() => onOpenActJournal({ from: '2026-06-01', to: '2026-06-30', workflowStatus: 'Signed' })}>
+      open filtered acts
+    </button>
     <button type="button" onClick={() => onOpenMoneyJournal('moneyCash', { from: '2026-06-01', to: '2026-06-30' })}>
       open filtered cash journal
     </button>
     </>
   ),
+}));
+
+vi.mock('./components/Acts/Acts', () => ({
+  Acts: ({ overviewPeriod, onBackToAccountingOverview }: {
+    overviewPeriod?: { from: string; to: string; workflowStatus: string };
+    onBackToAccountingOverview?: () => void;
+  }) => <>
+    {overviewPeriod && <span data-testid="act-journal-period">{overviewPeriod.from} {overviewPeriod.to} {overviewPeriod.workflowStatus}</span>}
+    {onBackToAccountingOverview && <button type="button" onClick={onBackToAccountingOverview}>back from act journal</button>}
+  </>,
 }));
 
 vi.mock('./components/Contracts/Contracts', () => ({
@@ -940,6 +954,16 @@ describe('App calendar client navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'back to accounting overview' }));
     expect(await screen.findByRole('button', { name: 'open filtered expense invoices' })).toBeTruthy();
     expect(screen.queryByTestId('invoice-journal-period')).toBeNull();
+  });
+
+  it('opens the act journal with the accounting period and document status and returns to the overview', async () => {
+    window.history.replaceState({}, '', '/?ppTab=accountingOverview');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open filtered acts' }));
+    expect((await screen.findByTestId('act-journal-period')).textContent).toBe('2026-06-01 2026-06-30 Signed');
+    fireEvent.click(screen.getByRole('button', { name: 'back from act journal' }));
+    expect(await screen.findByRole('button', { name: 'open filtered acts' })).toBeTruthy();
+    expect(screen.queryByTestId('act-journal-period')).toBeNull();
   });
 
   it('opens the source money journal with the accounting period and returns to the overview', async () => {

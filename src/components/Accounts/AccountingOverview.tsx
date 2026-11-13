@@ -6,7 +6,7 @@ import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { InvoiceAllocationHistory } from '../Money/InvoiceAllocationHistory';
 import { apiService } from '../../services/api';
-import type { ContractStatus, DocumentWorkflowStatusCount, Invoice, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
+import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -16,6 +16,7 @@ import { DEFAULT_CONTRACT_STATUS_LABELS, type ContractJournalFilters } from '../
 import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 
 type Period = { from: string; to: string };
+export type AccountingActPeriod = Period & { workflowStatus?: ActWorkflowStatus };
 export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
 export type AccountingMoneyPeriod = Period & { expenseSlice?: MoneyExpenseSlice };
 type QuickPeriod = 'today' | 'current_week' | 'current_month';
@@ -43,6 +44,7 @@ type OverviewProps = {
   canViewTaxRegister: boolean;
   onNavigate: (tab: Tab) => void;
   onOpenInvoiceJournal?: (type: Invoice['type'], period: Period) => void;
+  onOpenActJournal?: (period: AccountingActPeriod) => void;
   onOpenMoneyJournal?: (tab: AccountingMoneyTab, period: AccountingMoneyPeriod) => void;
   onOpenContracts: (filters: ContractJournalFilters) => void;
   onOpenInvoice: (id: number, type: Invoice['type']) => void;
@@ -214,10 +216,11 @@ function Metrics({ rows }: { rows: Array<[string, number | string]> }) {
   );
 }
 
-function WorkflowCounts<T extends string>({ title, rows, labels }: {
+function WorkflowCounts<T extends string>({ title, rows, labels, onOpen }: {
   title: string;
   rows?: DocumentWorkflowStatusCount<T>[];
   labels: Record<T, string>;
+  onOpen?: (status: T) => void;
 }) {
   if (!rows) return null;
   const sorted = [...rows].sort((left, right) => right.count - left.count
@@ -227,12 +230,15 @@ function WorkflowCounts<T extends string>({ title, rows, labels }: {
       <summary className="cursor-pointer font-medium text-slate-700">{title}</summary>
       {sorted.length === 0 ? <p className="mt-2 text-slate-600">За выбранный период документов нет.</p> : (
         <dl className="mt-2 divide-y divide-slate-100">
-          {sorted.map(row => (
-            <div key={row.status ?? 'unknown'} className="flex justify-between gap-2 py-1">
-              <dt>{row.status ? labels[row.status] ?? 'Статус не распознан' : 'Статус не распознан'}</dt>
-              <dd className="tabular-nums">{row.count}</dd>
-            </div>
-          ))}
+          {sorted.map(({ status, count }) => {
+            const label = status ? labels[status] : undefined;
+            return <div key={status ?? 'unknown'} className="flex justify-between gap-2 py-1">
+              <dt>{status && label && onOpen ? (
+                <button type="button" className="text-indigo-700 hover:underline" onClick={() => onOpen(status)}>{label}</button>
+              ) : label ?? 'Статус не распознан'}</dt>
+              <dd className="tabular-nums">{count}</dd>
+            </div>;
+          })}
         </dl>
       )}
     </details>
@@ -785,7 +791,7 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
 }
 
 export default function AccountingOverview({
-  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenInvoiceJournal, onOpenMoneyJournal, onOpenContracts, onOpenInvoice, onOpenPayment,
+  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenInvoiceJournal, onOpenActJournal, onOpenMoneyJournal, onOpenContracts, onOpenInvoice, onOpenPayment,
   view, onViewChange,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
@@ -1166,8 +1172,9 @@ export default function AccountingOverview({
                 ['Подписано', summary.signed.count],
                 ['Расторгнуто', summary.terminated.count],
               ]} />
-              <WorkflowCounts title="Статусы актов" rows={summary.byWorkflowStatus} labels={actLabels} />
-              {open('acts', 'Открыть акты')}
+              <WorkflowCounts<ActWorkflowStatus> title="Статусы актов" rows={summary.byWorkflowStatus} labels={actLabels}
+                onOpen={onOpenActJournal && (workflowStatus => onOpenActJournal({ from, to, workflowStatus }))} />
+              {open('acts', 'Открыть акты', onOpenActJournal && (() => onOpenActJournal({ from, to })))}
             </>
           )}</Panel>
         )}

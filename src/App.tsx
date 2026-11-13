@@ -21,7 +21,7 @@ import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
-import type { AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
+import type { AccountingActPeriod, AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
@@ -345,6 +345,7 @@ function AppContent() {
   const [overviewInvoiceJournal, setOverviewInvoiceJournal] = useState<{
     scope: string; type: 'Income' | 'Expense'; period: { from: string; to: string };
   } | null>(null);
+  const [overviewActJournal, setOverviewActJournal] = useState<{ scope: string; period: AccountingActPeriod } | null>(null);
   const [overviewMoneyJournal, setOverviewMoneyJournal] = useState<{
     scope: string; tab: AccountingMoneyTab; period: AccountingMoneyPeriod;
   } | null>(null);
@@ -916,6 +917,7 @@ function AppContent() {
         return;
       }
       setOverviewInvoiceJournal(null);
+      setOverviewActJournal(null);
       setOverviewMoneyJournal(null);
       setContractOrganization(null);
 
@@ -997,6 +999,7 @@ function AppContent() {
       setPaymentReturnContext(null);
       setAccountingOverviewView(null);
       setOverviewInvoiceJournal(null);
+      setOverviewActJournal(null);
       setOverviewMoneyJournal(null);
       setInvoiceReturnContext(null);
       setCaseInvoiceCreateDraft(null);
@@ -1326,6 +1329,7 @@ function AppContent() {
   const renderContent = () => {
     const overviewScope = JSON.stringify([user.id, user.role?.id, isAdminRole, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts]);
     const invoiceJournal = overviewInvoiceJournal?.scope === overviewScope ? overviewInvoiceJournal : null;
+    const actJournal = overviewActJournal?.scope === overviewScope ? overviewActJournal : null;
     switch (activeTab) {
       case 'workspace':
         return <WorkspaceSection />;
@@ -1867,6 +1871,9 @@ function AppContent() {
         return permissions.acts.canView
           ? (
               <Acts
+                key={actJournal ? 'overview-acts' : 'acts'}
+                overviewPeriod={actJournal?.period}
+                onBackToAccountingOverview={actJournal ? () => handleTabChange('accountingOverview') : undefined}
                 onOpenAct={(id) => openActDetail(id, { tab: 'acts' })}
                 onCreateActPage={(initialValues) => openActCreate({ initialValues, returnTo: { tab: 'acts' } })}
                 onOpenClient={(id) => handleOpenClient(id, undefined, { returnTo: { tab: 'acts' } })}
@@ -2046,6 +2053,11 @@ function AppContent() {
                 setInvoiceReturnContext(null);
                 setTaskBillingAnalysis(null);
                 setOverviewInvoiceJournal({ scope: overviewScope, type, period });
+              }}
+              onOpenActJournal={period => {
+                if (!permissions.acts.canView) return;
+                handleTabChange('acts');
+                setOverviewActJournal({ scope: overviewScope, period });
               }}
               onOpenInvoice={(id, type) => openInvoicePage(id, { type, returnTo: { tab: 'accountingOverview' } })}
               onOpenPayment={permissions.payments.canView ? (id, type) => {

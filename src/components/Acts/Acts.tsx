@@ -102,6 +102,8 @@ interface ActsProps {
   onCreateActPage?: (initialValues?: Partial<ActInput> & { amount?: number | null }) => void;
   onOpenClient?: (clientId: number) => void;
   onOpenInvoiceEditor?: (invoiceId: number) => void;
+  overviewPeriod?: { from: string; to: string; workflowStatus?: ActWorkflowStatus };
+  onBackToAccountingOverview?: () => void;
 }
 
 export function Acts({
@@ -111,6 +113,8 @@ export function Acts({
   onCreateActPage,
   onOpenClient,
   onOpenInvoiceEditor,
+  overviewPeriod,
+  onBackToAccountingOverview,
 }: ActsProps) {
   const { user } = useAuth();
   const { confirm } = useDialog();
@@ -133,17 +137,21 @@ export function Acts({
     [defaultType, lockType, storagePrefix],
   );
   const savedViewState = useMemo(
-    () => readSessionViewState<Partial<ActsViewState> | null>(viewStateKey, null),
-    [viewStateKey],
+    () => overviewPeriod ? null : readSessionViewState<Partial<ActsViewState> | null>(viewStateKey, null),
+    [overviewPeriod, viewStateKey],
   );
   const savedPeriod = useMemo(() => safeRead<unknown>(`${storagePrefix}.period`, null), [storagePrefix]);
-  const [period, setPeriod] = useState<PeriodFilter>(() => normalizeStoredPeriod(savedPeriod, defaultPeriod));
+  const [period, setPeriod] = useState<PeriodFilter>(() => overviewPeriod
+    ? { mode: 'custom', from: overviewPeriod.from, to: overviewPeriod.to }
+    : normalizeStoredPeriod(savedPeriod, defaultPeriod));
   const periodRange = useMemo(() => resolvePeriod(period), [period]);
   const [typeFilter, setTypeFilter] = useState<'All' | PaymentKind>(() => (
     lockType && defaultType ? defaultType : savedViewState?.typeFilter ?? defaultType ?? 'All'
   ));
   const [statusFilter, setStatusFilter] = useState<'all' | ActStatus>(() => savedViewState?.statusFilter ?? 'all');
-  const [workflowStatusFilter, setWorkflowStatusFilter] = useState<'all' | ActWorkflowStatus>(() => savedViewState?.workflowStatusFilter ?? 'all');
+  const [workflowStatusFilter, setWorkflowStatusFilter] = useState<'all' | ActWorkflowStatus>(
+    () => overviewPeriod?.workflowStatus ?? savedViewState?.workflowStatusFilter ?? 'all',
+  );
   const [search, setSearch] = useState(() => savedViewState?.search ?? '');
   const debouncedSearch = useDebouncedValue(search.trim(), 400);
   const [sortState, setSortState] = useState<SortState>(() => savedViewState?.sortState ?? { key: 'date', direction: 'desc' });
@@ -445,14 +453,15 @@ export function Acts({
   }, [error, toast]);
 
   useEffect(() => {
-    setPeriod(normalizeStoredPeriod(savedPeriod, defaultPeriod));
-  }, [defaultPeriod, savedPeriod]);
+    if (!overviewPeriod) setPeriod(normalizeStoredPeriod(savedPeriod, defaultPeriod));
+  }, [defaultPeriod, overviewPeriod, savedPeriod]);
 
   useEffect(() => {
-    safeWrite(`${storagePrefix}.period`, period);
-  }, [period, storagePrefix]);
+    if (!overviewPeriod) safeWrite(`${storagePrefix}.period`, period);
+  }, [overviewPeriod, period, storagePrefix]);
 
   useEffect(() => {
+    if (overviewPeriod) return;
     writeSessionViewState<ActsViewState>(viewStateKey, {
       typeFilter,
       statusFilter,
@@ -461,7 +470,7 @@ export function Acts({
       sortState,
       page,
     });
-  }, [page, search, sortState, statusFilter, typeFilter, viewStateKey, workflowStatusFilter]);
+  }, [overviewPeriod, page, search, sortState, statusFilter, typeFilter, viewStateKey, workflowStatusFilter]);
 
   const ensureLookups = useCallback(async () => {
     if (!modalOpen) return;
@@ -749,6 +758,8 @@ export function Acts({
   return (
     <div className="min-h-screen bg-gray-50 pb-12">
       <div className="mx-auto w-full max-w-[calc(100vw-2rem)] px-4 pt-8 sm:px-6 lg:px-8">
+        {onBackToAccountingOverview && <button type="button" className="mb-4 text-sm font-medium text-indigo-700 hover:underline"
+          onClick={onBackToAccountingOverview}>Вернуться в обзор бухгалтерии</button>}
         <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex items-center gap-3">
