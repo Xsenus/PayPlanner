@@ -22,6 +22,7 @@ interface DocumentSellerPickerProps {
   snapshotInfo?: DocumentSellerSnapshotInfo | null;
   timeZoneId?: string | null;
   canEdit: boolean;
+  showSingleCompany?: boolean;
   onChanged?: (selection: { companyId: number | null; branchId: number | null }) => void;
 }
 
@@ -73,6 +74,7 @@ function DocumentSellerSelection({
   snapshotInfo,
   timeZoneId,
   canEdit,
+  showSingleCompany = false,
   onChanged,
   options,
 }: DocumentSellerPickerProps & { options: OwnCompanyOption[] | null }) {
@@ -92,7 +94,8 @@ function DocumentSellerSelection({
     [options, selection.companyId, defaultCompany],
   );
 
-  if (!options || (!frozen && options.length < 2 && !options.some((item) => item.branches.length > 0))) {
+  const hasChoice = Boolean(options && (options.length > 1 || options.some(item => item.branches.length > 0)));
+  if (!options || (!frozen && !hasChoice && !showSingleCompany)) {
     return null;
   }
 
@@ -131,7 +134,7 @@ function DocumentSellerSelection({
     ? snapshotInfo.branchName
     : effectiveCompany?.branches.find((item) => item.id === selection.branchId)?.name;
 
-  if (frozen || !canEdit) {
+  if (frozen || !canEdit || !hasChoice) {
     return (
       <p data-testid="document-seller-readonly">
         <span className="text-slate-500">Продавец:</span>{' '}

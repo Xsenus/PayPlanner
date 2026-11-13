@@ -1592,6 +1592,52 @@ export function ContractDetailPage({
             </dl>
           </div>
         )}
+        <section aria-labelledby="contract-parties-heading" className="rounded border bg-white p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 id="contract-parties-heading" className="font-semibold">Стороны договора</h3>
+            <button type="button" onClick={() => setActiveTab('clients')}
+              className="text-sm font-medium text-blue-700 hover:underline">Открыть список контрагентов</button>
+          </div>
+          <div className="mt-2 grid gap-3 text-sm lg:grid-cols-2">
+            <div className="min-w-0">
+              <h4 className="font-medium text-slate-600">Контрагенты</h4>
+              {!contract.clients?.length && !contract.legalEntities?.length ? (
+                <p className="mt-1 text-slate-600">Контрагенты не указаны.</p>
+              ) : (
+                <ul className="mt-1 divide-y divide-slate-100">
+                  {contract.clients?.map(client => (
+                    <li key={`client:${client.id}`} className="break-words py-1">
+                      {canViewClients && onOpenClient ? (
+                        <button type="button" className="text-left font-medium text-blue-700 hover:underline"
+                          onClick={() => onOpenClient(client.id)}>{client.name}</button>
+                      ) : <span className="font-medium text-slate-900">{client.name}</span>}
+                      {client.company && <p className="text-slate-600">{client.company}</p>}
+                    </li>
+                  ))}
+                  {contract.legalEntities?.map(entity => (
+                    <li key={`entity:${entity.id}`} className="break-words py-1">
+                      <span className="font-medium text-slate-900">{entity.shortName || entity.fullName || `Юрлицо №${entity.id}`}</span>
+                      {entity.inn && <p className="text-slate-600">ИНН {entity.inn}</p>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="min-w-0">
+              <h4 className="mb-1 font-medium text-slate-600">Наша организация</h4>
+              <DocumentSellerPicker
+                kind="contract"
+                documentId={contract.id}
+                companyId={contract.sellerCompanyId}
+                branchId={contract.sellerBranchId}
+                frozen={contract.sellerFrozen}
+                snapshotInfo={contract.sellerSnapshotInfo}
+                canEdit={rolePermissions.contracts.canEdit}
+                showSingleCompany
+              />
+            </div>
+          </div>
+        </section>
         {!editMode && (lifecycle.length > 0 || canViewAudit) && (
           <section aria-label="Этапы договора" className="rounded border bg-white p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1663,20 +1709,6 @@ export function ContractDetailPage({
                   ? ` · Сверх суммы ${formatAmount(-executionMetrics.delta)}`
                   : executionMetrics.delta > 0 ? ` · Осталось выставить ${formatAmount(executionMetrics.delta)}` : ''
               )}
-            </div>
-          </div>
-          <div className="rounded border bg-white p-4">
-            <div className="text-xs uppercase tracking-wide text-slate-500">Наша организация</div>
-            <div className="mt-2 text-sm">
-              <DocumentSellerPicker
-                kind="contract"
-                documentId={contract.id}
-                companyId={contract.sellerCompanyId}
-                branchId={contract.sellerBranchId}
-                frozen={contract.sellerFrozen}
-                snapshotInfo={contract.sellerSnapshotInfo}
-                canEdit={rolePermissions.contracts.canEdit}
-              />
             </div>
           </div>
         </div>

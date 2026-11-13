@@ -308,6 +308,30 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
+  it('shows the contract parties and the only own company on the overview', async () => {
+    vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValueOnce([
+      { id: 8, shortName: 'ООО Исполнитель', isDefault: true, branches: [] },
+    ]);
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture,
+      legalEntities: [{ id: 10, shortName: 'ООО Контрагент', inn: '5400000000' }],
+    });
+    const onOpenClient = vi.fn();
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenClient={onOpenClient} />);
+    const parties = within(await screen.findByRole('region', { name: 'Стороны договора' }));
+    expect(await parties.findByText('ООО Исполнитель', { exact: false })).toBeTruthy();
+    expect(parties.getByText('ООО Контрагент')).toBeTruthy();
+    expect(parties.getByText('ИНН 5400000000')).toBeTruthy();
+    fireEvent.click(parties.getByRole('button', { name: 'Клиент 1' }));
+    expect(onOpenClient).toHaveBeenCalledExactlyOnceWith(10);
+    rolePermissionsResult.clients.canView = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenClient={onOpenClient} />);
+    const restricted = within(await screen.findByRole('region', { name: 'Стороны договора' }));
+    expect(restricted.queryByRole('button', { name: 'Клиент 1' })).toBeNull();
+    fireEvent.click(restricted.getByRole('button', { name: 'Открыть список контрагентов' }));
+    expect(await screen.findByRole('heading', { name: 'Контрагенты договора' })).toBeTruthy();
+  });
+
   it('switches the invoices tab between contract documents and all client invoices', async () => {
     render(
       <ContractDetailPage
@@ -869,7 +893,7 @@ describe('ContractDetailPage integration', () => {
     });
 
     fireEvent.click(await screen.findByRole('button', { name: 'Контрагенты' }));
-    expect(screen.getByText('Клиент 1')).toBeTruthy();
+    expect(within(screen.getByRole('table')).getByText('Клиент 1')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Клиент 1' })).toBeNull();
     expect(onOpenClient).not.toHaveBeenCalled();
   });
