@@ -2481,6 +2481,24 @@ describe('apiService case calendar', () => {
     expect(String(assigneesUrl)).toContain('calendarView=true');
   });
 
+  it('refreshes specific task IDs under the reconciliation filters without using cached data', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ items: [], total: 0, page: 1, pageSize: 2 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await apiService.getTaskJournalItems({
+      clientId: 10, billingContractId: 101, billingStatus: 'unbilled', taskIds: [17, 19], pageSize: 2,
+    }, { signal: controller.signal });
+
+    const [url, options] = fetchMock.mock.calls[0];
+    const query = new URL(String(url), 'https://example.test').searchParams;
+    expect(query.getAll('taskIds')).toEqual(['17', '19']);
+    expect(query.get('clientId')).toBe('10');
+    expect(query.get('billingContractId')).toBe('101');
+    expect(query.get('billingStatus')).toBe('unbilled');
+    expect(options?.cache).toBe('no-store');
+    expect(options?.signal).toBe(controller.signal);
+  });
+
   it('passes server task journal filters, pagination, summary bounds and abort signals', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
       items: [], total: 0, page: 2, pageSize: 25,

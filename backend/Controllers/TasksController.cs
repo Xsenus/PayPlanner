@@ -218,7 +218,8 @@ public class TasksController : ControllerBase
         [FromQuery] string? billingStatus = null,
         [FromQuery] bool untriaged = false,
         [FromQuery] int? billingContractId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] int[]? taskIds = null)
     {
         var access = await GetTaskAccessAsync(ct,
             calendarView && !billingContractId.HasValue ? RolePermissionCatalog.Calendar : RolePermissionCatalog.Tasks);
@@ -254,6 +255,16 @@ public class TasksController : ControllerBase
             billingStatus);
 
         query = ApplyTaskUntriagedFilter(query, untriaged);
+
+        if (taskIds is { Length: > 0 })
+        {
+            if (taskIds.Length > 200 || taskIds.Any(id => id <= 0))
+            {
+                return BadRequest(new { message = "Укажите от 1 до 200 идентификаторов задач." });
+            }
+
+            query = query.Where(task => taskIds.Contains(task.Id));
+        }
 
         if (billingContractId.HasValue)
         {

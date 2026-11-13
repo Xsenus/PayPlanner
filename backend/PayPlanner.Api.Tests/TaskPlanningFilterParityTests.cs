@@ -62,6 +62,11 @@ public sealed class TaskPlanningFilterParityTests
         var pdf = new CapturePdf();
         var controller = new TasksController(db, DispatchProxy.Create<INotificationService, NoNotifications>(), pdfService: pdf)
         { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()), new Claim(ClaimTypes.Name, user.FullName)], "test")) } } };
+        var refresh = await controller.GetTasks(null, null, null, null, null, null,
+            clientId: client.Id, taskIds: [first.Id, third.Id, hidden.Id]);
+        var refreshed = Assert.IsType<PagedResponse<TaskJournalItemDto>>(Assert.IsType<OkObjectResult>(refresh.Result).Value);
+        Assert.Equal(first.Id, Assert.Single(refreshed.Items).Id);
+        Assert.Equal(1, refreshed.Total);
         var cases = new (Dictionary<string, object?> Filter, string[] Expected)[]
         {
             (new() { ["underControl"] = true }, [first.Title]),

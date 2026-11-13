@@ -13,6 +13,7 @@ import { useTaskBulkBilling } from './useTaskBulkBilling';
 const taskPageSize = 100;
 const invoicePageSize = 25;
 const invoiceLinkTaskLimit = 100;
+const taskRefreshBatchSize = 75;
 const dateFormatter = new Intl.DateTimeFormat('ru-RU');
 const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 const quantityFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
@@ -113,7 +114,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [result, setResult] = useState('');
   const [writeError, setWriteError] = useState('');
   const [busy, setBusy] = useState(false);
-  const refreshingSelection = useRef<Set<number> | null>(null);
+  const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(null);
   const [refreshNotice, setRefreshNotice] = useState('');
 
   const { clientId, legalEntityId } = owner;
@@ -138,7 +139,9 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     const reason = linkBlockReason(task);
     if (reason) linkBlocks.set(task.id, reason);
   }
-  const canLinkSelection = tasks !== null && selected.length > 0 && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
+  const canLinkSelection = tasks !== null && !selectionToRefresh && selected.length > 0
+    && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
+  const taskActionsDisabled = busy || Boolean(selectionToRefresh);
   const pageGroups = new Map<string, TaskJournalItem[]>();
   for (const task of tasks?.items ?? []) {
     const key = JSON.stringify([task.clientCaseId ?? null, task.billingContractId ?? null]);
@@ -147,8 +150,9 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   }
   const reloadRows = (ids: number[]) => {
     const changed = new Set(ids);
-    refreshingSelection.current = new Set([...selection.keys()].filter(id => !changed.has(id)));
-    setSelection(new Map());
+    const remaining = [...selection].filter(([id]) => !changed.has(id));
+    setSelection(new Map(remaining));
+    setSelectionToRefresh(remaining.length ? remaining.map(([id]) => id) : null);
     setTaskPage(1);
     setTasks(null);
     setInvoice(null);
@@ -162,7 +166,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     scopeLabel: `Сверка по клиенту, ${owner.name}`,
     identityKey,
     canEdit,
-    loading: busy || tasks === null || Boolean(writeError),
+    loading: taskActionsDisabled || tasks === null || Boolean(writeError),
     resetOnClose: true,
     internalOnly: true,
     onApplied: (response) => {
@@ -185,18 +189,9 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
           && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled'
           && (!contractFilter || task.billingContractId === contractFilter.id));
-        const previousSelection = refreshingSelection.current;
         const initial = initialSelection.current;
         initialSelection.current = new Set();
-        refreshingSelection.current = null;
-        if (previousSelection?.size) {
-          const retained = items.filter(task => previousSelection.has(task.id));
-          const removed = previousSelection.size - retained.length;
-          setSelection(new Map(retained.map(task => [task.id, task])));
-          setRefreshNotice(removed > 0
-            ? `Сняты отметки с задач, которых больше нет на этой странице: ${removed}. Проверьте оставшиеся задачи перед привязкой.`
-            : 'Задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
-        } else if (initial.size) {
+        if (initial.size) {
           setSelection(new Map(items.filter(task => initial.has(task.id)).map(task => [task.id, task])));
         }
         setTasks({ items, total: page.total });
@@ -204,6 +199,45 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
     return () => controller.abort();
   }, [clientId, legalEntityId, contractFilter, taskPage, taskSearch, reload]);
+
+  useEffect(() => {
+    if (!selectionToRefresh) return;
+    const controller = new AbortController();
+    const refreshSelection = async () => {
+      const refreshed = new Map<number, TaskJournalItem>();
+      for (let index = 0; index < selectionToRefresh.length; index += taskRefreshBatchSize) {
+        controller.signal.throwIfAborted();
+        const taskIds = selectionToRefresh.slice(index, index + taskRefreshBatchSize);
+        const page = await apiService.getTaskJournalItems({
+          clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined, billingStatus: 'unbilled',
+          billingContractId: contractFilter?.id, search: taskSearch || undefined, taskIds, page: 1, pageSize: taskIds.length,
+        }, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const requested = new Set(taskIds);
+        if (page.total !== page.items.length || !page.items.every(task => requested.delete(task.id)
+          && (task.clientId ?? null) === (clientId ?? null) && (task.legalEntityId ?? null) === (legalEntityId ?? null)
+          && task.billingStatus === 'unbilled' && (!contractFilter || task.billingContractId === contractFilter.id))) {
+          throw new Error('Получен неполный или неожиданный список выбранных задач.');
+        }
+        for (const task of page.items) refreshed.set(task.id, task);
+      }
+      setSelection(new Map(selectionToRefresh.flatMap(id => {
+        const task = refreshed.get(id);
+        return task ? [[id, task] as const] : [];
+      })));
+      const removed = selectionToRefresh.length - refreshed.size;
+      setRefreshNotice(removed > 0
+        ? `Сняты отметки с задач, которых больше нет в сверке: ${removed}. Проверьте оставшиеся задачи перед привязкой.`
+        : 'Выбранные задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
+      setSelectionToRefresh(null);
+    };
+    void refreshSelection().catch(error => {
+      if (controller.signal.aborted) return;
+      setWriteError(extractDisplayErrorMessage(error, 'Не удалось обновить выбранные задачи.'));
+      setSelectionToRefresh(null);
+    });
+    return () => controller.abort();
+  }, [clientId, legalEntityId, contractFilter, taskSearch, selectionToRefresh]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -239,7 +273,9 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
 
   const selectTasks = (items: TaskJournalItem[]) => setSelection(previous => {
     const next = new Map(previous);
-    for (const task of items) next.set(task.id, task);
+    for (const task of items) {
+      if (!next.has(task.id)) next.set(task.id, task);
+    }
     return next;
   });
   const unselectTasks = (ids: number[]) => setSelection(previous => {
@@ -248,7 +284,6 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     return next;
   });
   const changeTaskPage = (page: number) => {
-    refreshingSelection.current = null;
     setRefreshNotice('');
     setTasks(null);
     setTaskPage(page);
@@ -258,11 +293,13 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   };
   const filterByContract = (contract: typeof contractFilter) => {
     changeTaskPage(1);
+    setSelectionToRefresh(null);
     setSelection(new Map());
     setContractFilter(contract);
   };
   const refresh = () => {
-    refreshingSelection.current = new Set(selection.keys());
+    if (selectionToRefresh || saving.current || bulk.busy) return;
+    setSelectionToRefresh(selection.size ? [...selection.keys()] : null);
     setRefreshNotice('');
     setWriteError(''); setResult(''); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
@@ -303,7 +340,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div><h2 className="text-lg font-bold">Сверка по клиенту</h2><p className="text-sm">{owner.name}</p></div>
           <div className="flex gap-2">
-            <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={refresh}>Обновить</button>
+            <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={taskActionsDisabled} onClick={refresh}>Обновить</button>
             <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={close}>Закрыть</button>
           </div>
         </div>
@@ -322,6 +359,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
               const query = taskSearchInput.trim();
               if (query === taskSearch) return;
               changeTaskPage(1);
+              setSelectionToRefresh(null);
               setSelection(new Map());
               setTaskSearch(query);
             }}>
@@ -356,14 +394,14 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                       </button>
                     )}
                     {group.length > 1 ? <button type="button" className="underline" aria-label={`${allSelected ? 'Снять отметки' : 'Выбрать все задачи'}: ${groupName} на странице`}
-                      disabled={busy} onClick={() => allSelected ? unselectTasks(group.map(task => task.id)) : selectTasks(group)}>
+                      disabled={taskActionsDisabled} onClick={() => allSelected ? unselectTasks(group.map(task => task.id)) : selectTasks(group)}>
                       {allSelected ? 'Снять отметки' : 'Выбрать все'}
                     </button> : null}
                   </div>
                   <ul className="divide-y">
                     {group.map(task => <li key={task.id}>
                       <label className="flex items-start gap-2 py-2 text-sm">
-                        <input type="checkbox" checked={selection.has(task.id)} disabled={busy}
+                        <input type="checkbox" checked={selection.has(task.id)} disabled={taskActionsDisabled}
                           onChange={event => event.target.checked ? selectTasks([task]) : unselectTasks([task.id])} />
                         <span><span className="block font-medium">{task.title}</span>
                           <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
@@ -425,7 +463,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                     <span>№{task.id} {task.title}</span>
                     {canLink && linkBlocks.has(task.id) && <p className="text-xs text-amber-800">{linkBlocks.get(task.id)}</p>}
                   </div>
-                  <button type="button" disabled={busy} className="shrink-0 underline"
+                  <button type="button" disabled={taskActionsDisabled} className="shrink-0 underline"
                     aria-label={`Снять отметку с задачи №${task.id}`} onClick={() => unselectTasks([task.id])}>Снять отметку</button>
                 </li>
               ))}
@@ -440,7 +478,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
           <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">
             <p>Для привязки снимите отметки с задач, рядом с которыми указана причина.</p>
             <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
-              disabled={busy} onClick={() => unselectTasks([...linkBlocks.keys()])}>
+              disabled={taskActionsDisabled} onClick={() => unselectTasks([...linkBlocks.keys()])}>
               Снять отметки с неподходящих задач ({linkBlocks.size})
             </button>
           </div>
@@ -454,16 +492,17 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
           </div>
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
         {refreshNotice && <p role="status" className="text-sm text-slate-700">{refreshNotice}</p>}
+        {selectionToRefresh && <p role="status" className="text-sm text-slate-700">Обновляем выбранные задачи…</p>}
         {result ? <p role="status" className="text-sm text-emerald-800">{result}</p> : null}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="mr-auto">Выбрано задач: {selected.length}</span>
-          {selected.length > 0 && <button type="button" disabled={busy} className="rounded border px-3 py-1.5"
+          {selected.length > 0 && <button type="button" disabled={taskActionsDisabled} className="rounded border px-3 py-1.5"
             onClick={() => setSelection(new Map())}>Снять все отметки</button>}
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || !invoice || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={busy || !tasks || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
-          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || !tasks || !allEditable || Boolean(writeError)} onClick={bulk.begin}>Отметить как внутренние</button> : null}
+            disabled={taskActionsDisabled || !tasks || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
+          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={taskActionsDisabled || !tasks || !allEditable || Boolean(writeError)} onClick={bulk.begin}>Отметить как внутренние</button> : null}
         </div>
       </div>
     </div>
