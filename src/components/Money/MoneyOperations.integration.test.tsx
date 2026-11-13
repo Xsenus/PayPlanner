@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MoneyOperations } from './MoneyOperations';
-import type { BankStatementAutoImportRunResult, MoneyAccount, MoneyOperation, MoneyOperationsSummary } from '../../types';
+import type { BankStatementAutoImportRunResult, BankStatementImportRow, MoneyAccount, MoneyOperation, MoneyOperationsSummary } from '../../types';
 
 const {
   createCashOrderMock,
@@ -4567,13 +4567,15 @@ describe('MoneyOperations integration', () => {
   }, 15000);
 
   describe('bank import row operation navigation', () => {
+    let rowReconciliation: Pick<BankStatementImportRow, 'operationMatchStatus' | 'isInternalTransfer' | 'linkedInvoiceNumber'>;
     const prepare = () => {
+      rowReconciliation = {};
       const original = getBankStatementImportMock.getMockImplementation()!;
       getBankStatementImportMock.mockImplementation(async (id: number, page = 1, search?: string) => {
         const detail = await original(id);
         return { ...detail, companyId: 1, moneyAccountId: 101, rowsTotal: 130, rowsPage: page, rowsPageSize: 50,
           rowsSearch: search ?? null, rowsMatched: search ? 70 : null, hasReprocessableRows: true,
-          rows: [{ ...detail.rows[0], id: page, rowNumber: page === 2 ? 51 : 1, direction: 'Expense', moneyOperationId: 44 }] };
+          rows: [{ ...detail.rows[0], id: page, rowNumber: page === 2 ? 51 : 1, direction: 'Expense', moneyOperationId: 44, ...rowReconciliation }] };
       });
       getBankStatementImportsMock.mockImplementation(async () => ({ items: [await original(1)], total: 1, page: 1, pageSize: 5 }));
       importBankStatementMock.mockResolvedValueOnce({ batchId: 1, rowsRead: 130, created: 129, skipped: 1, errors: [], operations: [] });
@@ -4612,7 +4614,7 @@ describe('MoneyOperations integration', () => {
       getMoneyTransferCandidatesMock.mockResolvedValue([
         createOperation({ id: 72, direction: 'Income', moneyAccountId: 102, accountName: 'Резервный счёт', amount: 25000 }),
       ]);
-      changeMoneyTransferPairMock.mockResolvedValue(undefined);
+      changeMoneyTransferPairMock.mockImplementation(async () => { rowReconciliation = { isInternalTransfer: true }; });
       const { dialog } = await openBatch(user);
       await filteredSecondPage(user, dialog);
       await user.click(within(dialog).getByRole('button', { name: 'Сверить перевод по строке 51' }));
@@ -4623,6 +4625,7 @@ describe('MoneyOperations integration', () => {
       await user.click(within(pair).getByRole('button', { name: 'Подтвердить' }));
       await waitFor(() => expect(changeMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(44, 72, false));
       const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+      await within(statement).findByText('Внутренний перевод');
       expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
     });
@@ -4632,7 +4635,10 @@ describe('MoneyOperations integration', () => {
       const operation = { ...prepare(), direction, updatedAt: '2026-04-30T10:00:00Z' };
       getMoneyOperationMock.mockResolvedValue(operation);
       getMoneyOperationInvoiceCandidatePageMock.mockResolvedValue(candidatePage());
-      updateMoneyOperationMock.mockResolvedValue({ ...operation, linkedInvoiceId: 201, matchStatus: 'Matched' });
+      updateMoneyOperationMock.mockImplementation(async () => {
+        rowReconciliation = { operationMatchStatus: 'Matched', linkedInvoiceNumber: '201' };
+        return { ...operation, linkedInvoiceId: 201, matchStatus: 'Matched' };
+      });
       const { dialog } = await openBatch(user);
       await filteredSecondPage(user, dialog);
       await user.click(within(dialog).getByRole('button', { name: 'Сверить со счётом строку 51' }));
@@ -4649,6 +4655,9 @@ describe('MoneyOperations integration', () => {
         linkedInvoiceId: 201, expectedInvoiceOutstanding: 25000, updatedAt: operation.updatedAt, matchStatus: 'Matched',
       })));
       const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+      await within(statement).findByText('Счёт 201');
+      expect(within(statement).getByText('Сверено')).toBeTruthy();
+      expect(within(statement).queryByRole('button', { name: 'Сверить со счётом строку 51' })).toBeNull();
       expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
       expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 2, 'ёжик', expect.any(AbortSignal));

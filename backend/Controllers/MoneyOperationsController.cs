@@ -1903,7 +1903,11 @@ public partial class MoneyOperationsController : ControllerBase
             .FirstOrDefaultAsync(ct);
 
         if (batch is null) return NotFound();
-        if (!hasSearch) return Ok(batch);
+        if (!hasSearch)
+        {
+            await PopulateBankImportReconciliationAsync(batch, ct);
+            return Ok(batch);
+        }
 
         var rows = _db.BankStatementImportRows.IgnoreQueryFilters().AsNoTracking()
             .Where(row => row.BatchId == batchId && readableBatches.Any(item => item.Id == row.BatchId));
@@ -1938,7 +1942,38 @@ public partial class MoneyOperationsController : ControllerBase
             batch.RowsMatched = matched;
             batch.Rows = pageRows;
         }
+        await PopulateBankImportReconciliationAsync(batch, ct);
         return Ok(batch);
+    }
+
+    private async Task PopulateBankImportReconciliationAsync(BankStatementImportBatchDetailDto batch, CancellationToken ct)
+    {
+        if (batch.CompanyId is not int companyId || batch.MoneyAccountId is not int accountId) return;
+        var ids = batch.Rows.Where(row => row.MoneyOperationId is > 0)
+            .Select(row => row.MoneyOperationId!.Value).Distinct().ToArray();
+        if (ids.Length == 0) return;
+        var visibility = await ResolveMoneyVisibilityAsync(ct);
+        var operations = await ApplyMoneyOperationVisibility(
+                BuildMoneyOperationsQuery(null, null, MoneyOperationSource.Bank, null, null, accountId, null, null, null), visibility)
+            .Where(row => ids.Contains(row.Id) && !row.IsReadonly && row.CompanyId == companyId)
+            .Select(row => new
+            {
+                row.Id,
+                row.MatchStatus,
+                row.IsInternalTransfer,
+                InvoiceNumber = row.LinkedInvoiceId.HasValue && !_db.MoneyOperationInvoiceAllocations.Any(allocation =>
+                    allocation.MoneyOperationId == row.Id && allocation.CompanyId == companyId
+                    && allocation.InvoiceId != row.LinkedInvoiceId.Value) ? row.LinkedInvoiceNumber : null,
+            })
+            .TagWith("BankImportDetail.VisibleReconciliation")
+            .ToDictionaryAsync(row => row.Id, ct);
+        foreach (var row in batch.Rows)
+        {
+            if (row.MoneyOperationId is not int id || !operations.TryGetValue(id, out var operation)) continue;
+            row.OperationMatchStatus = operation.MatchStatus;
+            row.IsInternalTransfer = operation.IsInternalTransfer;
+            row.LinkedInvoiceNumber = operation.InvoiceNumber;
+        }
     }
 
     private static IQueryable<BankStatementImportRowDto> SelectBankImportRows(IQueryable<BankStatementImportRow> rows)

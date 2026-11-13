@@ -84,6 +84,9 @@ public sealed class BankStatementImportRowDto
     public string Status { get; init; } = string.Empty;
     public string? Message { get; init; }
     public int? MoneyOperationId { get; init; }
+    public string? OperationMatchStatus { get; set; }
+    public bool? IsInternalTransfer { get; set; }
+    public string? LinkedInvoiceNumber { get; set; }
     public DateTime Date { get; init; }
     public MoneyOperationDirection Direction { get; init; }
     public decimal Amount { get; init; }

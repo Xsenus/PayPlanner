@@ -129,6 +129,25 @@ public class BankImportRowSearchTests
         foreignBatch.Rows.Add(new BankStatementImportRow { RowNumber = 1, ImportKey = "foreign", CounterpartyName = "Ёжик", Amount = 999m });
         db.BankStatementImportBatches.AddRange(batch, foreignBatch);
         await db.SaveChangesAsync();
+        var invoice = new Invoice { Number = "Синтетический-51", Date = new DateTime(2026, 10, 28) };
+        db.Invoices.Add(invoice);
+        await db.SaveChangesAsync();
+        var matchedOperation = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank, MoneyAccountId = account.Id, ResponsibleUserId = user.Id,
+            BankStatementImportBatchId = batch.Id, Direction = MoneyOperationDirection.Income,
+            AccountingType = MoneyOperationAccountingType.Fact, Currency = "RUB", Amount = 51.25m,
+            Date = new DateTime(2026, 10, 28), LinkedInvoiceId = invoice.Id, MatchStatus = MoneyOperationMatchStatus.Matched,
+        };
+        db.MoneyOperations.Add(matchedOperation);
+        db.Payments.Add(new Payment
+        {
+            InvoiceId = invoice.Id, SellerCompanyId = own.Id, Type = PaymentType.Income, DocumentKind = DocumentKind.Invoice,
+            Amount = 51.25m, PaidAmount = 51.25m, Date = new DateTime(2026, 10, 28), Status = PaymentStatus.Completed,
+        });
+        await db.SaveChangesAsync();
+        batch.Rows.Single(row => row.RowNumber == 51).MoneyOperationId = matchedOperation.Id;
+        await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         var before = await SnapshotAsync(db);
         var controller = new MoneyOperationsController(db, NullLogger<MoneyOperationsController>.Instance)
@@ -150,7 +169,8 @@ public class BankImportRowSearchTests
             Assert.InRange(result.Rows.Count, 0, Math.Clamp(pageSize, 1, 100));
             Assert.Equal(130, result.RowsTotal);
             Assert.True(result.HasReprocessableRows);
-            Assert.Equal(string.IsNullOrWhiteSpace(search) ? 1 : postgres ? 3 : 2,
+            var reconciliationReads = result.Rows.Any(row => row.MoneyOperationId.HasValue) ? 1 : 0;
+            Assert.Equal((string.IsNullOrWhiteSpace(search) ? 1 : postgres ? 3 : 2) + reconciliationReads,
                 recorder.Commands.Count(command => command.Contains("BankImportDetail.", StringComparison.Ordinal)));
             if (postgres && !string.IsNullOrWhiteSpace(search))
                 Assert.Contains(recorder.Commands, command => command.Contains("BankImportDetail.SearchPage", StringComparison.Ordinal)
@@ -165,6 +185,30 @@ public class BankImportRowSearchTests
         var last = await ReadAsync("ёжик", 2);
         Assert.Equal(Enumerable.Range(51, 15).Concat(new[] { 80, 100, 120, 129, 130 }), last.Rows.Select(row => row.RowNumber));
         Assert.Equal(70, last.RowsMatched);
+        var matchedRow = last.Rows.Single(row => row.RowNumber == 51);
+        Assert.Equal(nameof(MoneyOperationMatchStatus.Matched), matchedRow.OperationMatchStatus);
+        Assert.False(matchedRow.IsInternalTransfer);
+        Assert.Null(matchedRow.LinkedInvoiceNumber);
+        var accountPermission = new RolePermission
+        {
+            RoleId = user.RoleId, Section = RolePermissionCatalog.Accounts, CanView = true, ViewScope = DataVisibilityScope.All,
+        };
+        db.RolePermissions.Add(accountPermission);
+        await db.SaveChangesAsync();
+        Assert.Equal(invoice.Number, (await ReadAsync("ёжик", 2)).Rows.Single(row => row.RowNumber == 51).LinkedInvoiceNumber);
+        Assert.Equal(invoice.Number, (await ReadAsync("", 2)).Rows.Single(row => row.RowNumber == 51).LinkedInvoiceNumber);
+        var allocation = new MoneyOperationInvoiceAllocation
+        {
+            MoneyOperationId = matchedOperation.Id, CompanyId = own.Id, InvoiceId = invoice.Id + 1, PaymentId = 999,
+            AmountInKopecks = 1500, CreatedAtUtc = DateTime.UtcNow,
+        };
+        db.MoneyOperationInvoiceAllocations.Add(allocation);
+        await db.SaveChangesAsync();
+        var distributedRow = (await ReadAsync("ёжик", 2)).Rows.Single(row => row.RowNumber == 51);
+        Assert.Equal(nameof(MoneyOperationMatchStatus.Matched), distributedRow.OperationMatchStatus);
+        Assert.Null(distributedRow.LinkedInvoiceNumber);
+        db.MoneyOperationInvoiceAllocations.Remove(allocation);
+        await db.SaveChangesAsync();
         Assert.Empty((await ReadAsync("ёжик", int.MaxValue)).Rows);
         Assert.Equal(100, (await ReadAsync("ёжик", 1, int.MaxValue)).RowsPageSize);
         Assert.Equal(1, (await ReadAsync("ёжик", 0, 0)).RowsPage);

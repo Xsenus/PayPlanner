@@ -2907,7 +2907,11 @@ export function MoneyOperations({
   const [editingOperation, setEditingOperation] = useState<MoneyOperation | null>(null);
   const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>('total');
   const [confirmDelete, setConfirmDelete] = useState<MoneyOperation | null>(null);
-  const [transferPair, setTransferPair] = useState<{ operation: MoneyOperation; scope: BankStatementImportScope } | null>(null);
+  const [transferPair, setTransferPair] = useState<{
+    operation: MoneyOperation;
+    scope: BankStatementImportScope;
+    batch?: BankStatementImportBatchDetail;
+  } | null>(null);
   const [pendingUnallocatedAdvanceOperation, setPendingUnallocatedAdvanceOperation] = useState<MoneyOperation | null>(null);
   const [selectedOperationIds, setSelectedOperationIds] = useState<number[]>([]);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
@@ -4495,7 +4499,7 @@ export function MoneyOperations({
         if (!canReviewTransferPair(operation)) {
           throw new Error('Для подтверждения перевода нужна фактическая операция с денежным счётом. Сверенные счета и авансы разбираются отдельно.');
         }
-        setTransferPair({ operation, scope });
+        setTransferPair({ operation, scope, batch });
         return;
       }
       if (isProtectedMoneyOperation(operation)) {
@@ -6918,7 +6922,7 @@ export function MoneyOperations({
                   <thead className="sticky top-0 bg-white text-xs uppercase text-slate-400">
                     <tr>
                       <th className="px-3 py-2 text-left font-medium">Строка</th>
-                      <th className="px-3 py-2 text-left font-medium">Статус</th>
+                      <th className="px-3 py-2 text-left font-medium">Загрузка и сверка</th>
                       <th className="px-3 py-2 text-left font-medium">Дата</th>
                       <th className="px-3 py-2 text-left font-medium">Сумма</th>
                       <th className="px-3 py-2 text-left font-medium">Контрагент</th>
@@ -6935,6 +6939,18 @@ export function MoneyOperations({
                           <span className={`inline-flex rounded-full px-2 py-1 text-xs font-medium ${getBankImportStatusClassName(row.status)}`}>
                             {getBankImportStatusLabel(row.status)}
                           </span>
+                          {row.isInternalTransfer ? (
+                            <div className="mt-1 text-xs font-medium text-emerald-700">Внутренний перевод</div>
+                          ) : row.operationMatchStatus ? (
+                            <div className={`mt-1 text-xs font-medium ${row.operationMatchStatus === 'Matched' ? 'text-emerald-700' : 'text-slate-700'}`}>
+                              {row.operationMatchStatus === 'Matched' ? 'Сверено'
+                                : row.operationMatchStatus === 'ClarificationRequired' ? 'Требует сверки'
+                                  : row.operationMatchStatus === 'Ignored' ? 'Не учитывать' : 'Не сверено'}
+                              {row.operationMatchStatus === 'Matched' && row.linkedInvoiceNumber && (
+                                <div className="break-all font-normal">Счёт {row.linkedInvoiceNumber}</div>
+                              )}
+                            </div>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2">
                           <div>{formatDate(row.date)}</div>
@@ -6955,14 +6971,15 @@ export function MoneyOperations({
                                 disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
                                 onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport)}
                                 className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Открыть операцию</button>
-                              <button type="button" aria-label={`Сверить перевод по строке ${row.rowNumber}`}
+                              {(row.isInternalTransfer || row.operationMatchStatus !== 'Matched') && <button type="button"
+                                aria-label={`${row.isInternalTransfer ? 'Открыть перевод' : 'Сверить перевод'} по строке ${row.rowNumber}`}
                                 disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
                                 onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'transfer')}
-                                className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Сверить перевод</button>
-                              <button type="button" aria-label={`Сверить со счётом строку ${row.rowNumber}`}
+                                className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">{row.isInternalTransfer ? 'Открыть перевод' : 'Сверить перевод'}</button>}
+                              {row.operationMatchStatus !== 'Matched' && !row.isInternalTransfer && <button type="button" aria-label={`Сверить со счётом строку ${row.rowNumber}`}
                                 disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
                                 onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'invoice')}
-                                className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Сверить со счётом</button>
+                                className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Сверить со счётом</button>}
                             </div>
                           ) : <span className="text-xs text-slate-400">Операция не создана</span>}
                         </td>
@@ -7005,6 +7022,8 @@ export function MoneyOperations({
             setTransferPair(null);
             toast.success(activeTransferPair.operation.isInternalTransfer ? 'Подтверждение снято.' : 'Внутренний перевод подтверждён.', 'Деньги');
             void reload();
+            const batch = activeTransferPair.batch;
+            if (batch) void handleOpenBankImport(batch.id, activeTransferPair.scope, batch.rowsPage ?? 1, batch.rowsSearch ?? '');
           }}
         />
       )}

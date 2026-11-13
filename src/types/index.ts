@@ -3566,6 +3566,9 @@ export interface BankStatementImportRow {
   status: string;
   message?: string | null;
   moneyOperationId?: number | null;
+  operationMatchStatus?: MoneyOperationMatchStatus | null;
+  isInternalTransfer?: boolean | null;
+  linkedInvoiceNumber?: string | null;
   date: string;
   direction: MoneyOperationDirection;
   amount: number;
