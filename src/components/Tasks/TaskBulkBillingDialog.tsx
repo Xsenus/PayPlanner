@@ -5,12 +5,13 @@ import type { TaskBillingBulkItemResult } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_REASONS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, excludedRetryIds, onRetrySelection, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   internalOnly?: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
   busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; refreshedTaskIds: ReadonlySet<number> | null; readErrors: Record<number, string>; canReplace: boolean;
+  excludedRetryIds: ReadonlySet<number>; onRetrySelection: (id: number, selected: boolean) => void;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
 }) {
@@ -72,6 +73,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               {item && <div>{refreshed && 'Предыдущая попытка. '}{item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.'}</div>}
               {preview && <div>{refreshed && 'После обновления. '}{preview}</div>}
+              {refreshed && <label className="mt-1 flex items-center gap-2">
+                <input type="checkbox" checked={!excludedRetryIds.has(task.id)} disabled={busy}
+                  aria-label={`Включить в повтор задачу №${task.id}: ${task.title}`}
+                  onChange={event => onRetrySelection(task.id, event.target.checked)} />
+                Включить в повтор
+              </label>}
               {showInvoiceLink ? (
                 <a href={canOpenLinkedInvoice ? `/invoices/${invoiceId}` : `/tasks/${task.id}`} target="_blank" rel="noopener noreferrer"
                   className="mt-1 inline-block text-sm font-medium text-blue-700 underline">

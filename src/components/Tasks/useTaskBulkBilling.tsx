@@ -36,6 +36,7 @@ export function useTaskBulkBilling(params: Params) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [freshRetryIds, setFreshRetryIds] = useState<number[] | null>(null);
+  const [excludedRetryIds, setExcludedRetryIds] = useState<ReadonlySet<number>>(() => new Set());
   const [readErrors, setReadErrors] = useState<Record<number, string>>({});
   const mounted = useRef(false);
   const saving = useRef(false);
@@ -94,7 +95,7 @@ export function useTaskBulkBilling(params: Params) {
   const settled = new Set(outcomes.filter((item) => item.outcome === 'updated' || item.outcome === 'unchanged').map((item) => item.id));
   const remaining = snapshot?.tasks.filter((task) => !settled.has(task.id)) ?? [];
   const retryIds = freshRetryIds === null ? null : new Set(freshRetryIds);
-  const candidates = retryIds === null ? remaining : remaining.filter((task) => retryIds.has(task.id));
+  const candidates = retryIds === null ? remaining : remaining.filter((task) => retryIds.has(task.id) && !excludedRetryIds.has(task.id));
   // A row may legitimately disappear from the filtered page during realtime. Its membership is not an authority check.
   const currentOrigin = () => Boolean(snapshot && mounted.current && live.current.identityKey === snapshot.identityKey
     && live.current.scopeKey === snapshot.scopeKey && live.current.canEdit);
@@ -106,7 +107,7 @@ export function useTaskBulkBilling(params: Params) {
       setSnapshot({ ...freezeBillingSelection(params.tasks, params.scopeKey, params.scopeLabel), identityKey: params.identityKey, operationId: ++operationId.current });
       setAllowContracts(false);
       setTarget('internal'); setIncludeCompleted(false); setOutcomes([]); setAttempted(false);
-      setRefreshRequired(false); setFreshRetryIds(null); setReadErrors({});
+      setRefreshRequired(false); setFreshRetryIds(null); setExcludedRetryIds(new Set()); setReadErrors({});
       setOpen(true); setError('');
     } catch (reason) { setError(extractDisplayErrorMessage(reason, 'Не удалось зафиксировать выбор.')); }
   };
@@ -121,7 +122,7 @@ export function useTaskBulkBilling(params: Params) {
       if (!mounted.current || revision !== authorityRef.current.revision || live.current.identityKey !== initial.identityKey || live.current.scopeKey !== initial.scopeKey
         || selectionKey(live.current.tasks) !== selectionKey(initial.tasks) || !live.current.canEdit || live.current.loading) return;
       setSnapshot({ ...next, identityKey: initial.identityKey, operationId: ++operationId.current }); setAllowContracts(false); setOutcomes([]); setRefreshRequired(false);
-      setAttempted(false); setError(''); setFreshRetryIds(null); setReadErrors({});
+      setAttempted(false); setError(''); setFreshRetryIds(null); setExcludedRetryIds(new Set()); setReadErrors({});
     } catch (reason) { if (mounted.current) setError(extractDisplayErrorMessage(reason, 'Не удалось заменить выбор.')); }
     finally { saving.current = false; if (mounted.current) setBusy(false); }
   };
@@ -231,6 +232,15 @@ export function useTaskBulkBilling(params: Params) {
       busy={busy} attempted={attempted} error={visibleIdentity ? error : snapshot.identityKey !== params.identityKey
         ? 'Сотрудник изменился. Исходный набор недоступен в этой сессии.' : 'Право редактирования отозвано. Исходный набор сохранён, отправка заблокирована.'}
       scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} refreshedTaskIds={retryIds} readErrors={readErrors}
+      excludedRetryIds={excludedRetryIds} onRetrySelection={(id, selected) => {
+        if (saving.current || !currentScope() || refreshRequired || !retryIds?.has(id) || settled.has(id)) return;
+        setExcludedRetryIds(previous => {
+          const next = new Set(previous);
+          if (selected) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+      }}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
       onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
       onReplace={() => void replace()} onClose={() => {

@@ -123,6 +123,35 @@ describe('shared safe bulk billing dialog', () => {
     await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
     expect(mocks.bulk.mock.calls[1][0].expectedUpdatedAtById).toEqual({ '1': updatedAt });
   });
+
+  it('lets the operator leave a refreshed task for manual review without losing it from the result', async () => {
+    mocks.bulk.mockResolvedValueOnce(result([1, 2], 'skipped'));
+    render(<Harness />);
+    await open();
+    submit();
+    await screen.findByRole('status');
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    const first = await screen.findByRole('checkbox', { name: 'Включить в повтор задачу №1: Выбранная 1' });
+    const secondLabel = 'Включить в повтор задачу №2: Выбранная 2';
+    fireEvent.click(screen.getByRole('checkbox', { name: secondLabel }));
+    expect(screen.getByText('Готово к повтору после свежего чтения: 1.')).toBeTruthy();
+    fireEvent.click(first);
+    const retry = screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' });
+    expect(retry.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(first);
+    submit();
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Изменено: 1'));
+    expect(mocks.bulk.mock.calls[1][0].ids).toEqual([1]);
+    expect(screen.getByText('#2 · Выбранная 2')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    const second = await screen.findByRole('checkbox', { name: secondLabel }) as HTMLInputElement;
+    expect(second.checked).toBe(false);
+    fireEvent.click(second);
+    submit();
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Изменено: 2'));
+    expect(mocks.bulk.mock.calls[2][0].ids).toEqual([2]);
+  });
   it('keeps parameters and the frozen selection after cancelled confirmation, close/reopen and UI selection changes', async () => {
     mocks.confirm.mockResolvedValueOnce(false);
     const { rerender } = render(<Harness />); await open();
