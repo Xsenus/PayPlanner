@@ -706,6 +706,11 @@ export interface CaseDiskFolderState {
   path: string | null;
 }
 
+export interface CaseDiskFolderChoices {
+  folders: string[];
+  nextOffset: number | null;
+}
+
 export interface CaseDiskFolderPage {
   items: { name: string; isDirectory: boolean; size: number | null; modified: string | null }[];
   nextOffset: number | null;
@@ -3413,6 +3418,11 @@ export class ApiService {
     return this.request<CaseDiskFolderState>(`/yandex-disk/crm/cases/${caseId}/folder`, {
       method: 'PUT', body: JSON.stringify({ connectionId, path }), signal,
     });
+  }
+
+  async listCaseDiskFolderChoices(caseId: number, connectionId: string, path: string, offset: number, signal: AbortSignal) {
+    const query = buildQuery({ connectionId, path, offset });
+    return this.request<CaseDiskFolderChoices>(`/yandex-disk/crm/cases/${caseId}/folder/choices${query}`, { signal, cache: 'no-store' });
   }
 
   async unbindCaseDiskFolder(caseId: number, signal?: AbortSignal) {

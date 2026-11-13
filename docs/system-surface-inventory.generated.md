@@ -7,7 +7,7 @@
 
 - Разделов frontend: 56.
 - Backend-контроллеров: 114.
-- HTTP endpoints: 999; с прямой тестовой связью: 717.
+- HTTP endpoints: 1000; с прямой тестовой связью: 718.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 542.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 40; с найденной тестовой связью: 30.
@@ -84,7 +84,7 @@
 | Login | src/components/Auth/Login.tsx | 73 | да | docs/external-authentication-security-and-performance.md, docs/field-encryption-candidates.generated.md, docs/field-encryption-data-inventory-2026-07-30.md, docs/full-project-audit-2026-06-10.md |
 | Register | src/components/Auth/Register.tsx | 94 | да | docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-finance-ownership-checkpoint-2026-10-31.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/field-encryption-candidates.generated.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-tax-roadmap-2026-10-14.md, docs/storage-resilience-runbook.md, docs/storage-s3-backup-audit-2026-09-22.md |
 | PaymentModal | src/components/Calendar/PaymentModal.tsx | 3319 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/advance-allocation-recovery-checkpoint-2026-10-31.md, docs/balance-application-durable-flow-checkpoint-2026-10-31.md, docs/balance-application-recovery-ui-checkpoint-2026-10-31.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-payment-write-ownership-checkpoint-2026-10-31.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/date-time-inventory.md, docs/full-project-audit-2026-06-10.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/payment-balance-ownership-checkpoint-2026-10-31.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md, docs/technical-stabilization-log.md |
-| CaseDiskFolder | src/components/Cases/CaseDiskFolder.tsx | 147 | да | нет |
+| CaseDiskFolder | src/components/Cases/CaseDiskFolder.tsx | 150 | да | нет |
 | CaseTaskConversation | src/components/Cases/CaseTaskConversation.tsx | 163 | да | нет |
 | ClientDetail | src/components/Clients/ClientDetail.tsx | 6351 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/advance-allocation-recovery-checkpoint-2026-10-31.md, docs/advance-review-batch-checkpoint-2026-10-31.md, docs/advance-review-cursor-checkpoint-2026-10-31.md, docs/advance-review-monitor-checkpoint-2026-10-31.md, docs/balance-application-durable-flow-checkpoint-2026-10-31.md, docs/balance-application-idempotency-checkpoint-2026-10-31.md, docs/balance-application-recovery-ui-checkpoint-2026-10-31.md, docs/claude-handoff-for-codex-review-2026-10-12.md, docs/company-branches-ui-checkpoint-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-settings-authority-checkpoint-2026-10-31.md, docs/compensated-payment-writers-checkpoint-2026-10-31.md, docs/development-client-detail-visual-2026-10-24.md, docs/development-performance-audit-2026-10-23.md, docs/development-roadmap-release-integration-2026-10-28.md, docs/full-project-audit-2026-06-10.md, docs/invoice-cancellation-credit-checkpoint-2026-10-31.md, docs/invoice-cancellation-history-checkpoint-2026-10-31.md, docs/invoice-reconciliation-boundary-checkpoint-2026-10-31.md, docs/invoice-remainder-writers-checkpoint-2026-10-31.md, docs/money-invoice-allocation-boundary-checkpoint-2026-10-31.md, docs/payment-advance-history-checkpoint-2026-10-31.md, docs/payment-balance-ownership-checkpoint-2026-10-31.md, docs/payment-create-financial-boundary-checkpoint-2026-10-31.md, docs/payment-overdue-delivery-checkpoint-2026-10-31.md, docs/payment-overdue-writer-checkpoint-2026-10-31.md, docs/payment-writer-balance-boundary-checkpoint-2026-10-31.md, docs/payplanner-access-security-roadmap-2026-10-14.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-visual-comparison-2026-10-23.md, docs/payplanner-work-order-2026-10-21.md, docs/remainder-financial-identity-checkpoint-2026-10-31.md, docs/service-balance-credit-guard-checkpoint-2026-10-31.md, docs/unused-frontend-candidates-2026-06-10.md, docs/versioned-payment-structure-checkpoint-2026-10-31.md, docs/versioned-payment-writers-checkpoint-2026-10-31.md |
 | ClientModal | src/components/Clients/ClientModal.tsx | 305 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/claude-yougile-ui-development-spec-2026-10-10.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/payplanner-access-security-roadmap-2026-10-14.md, docs/payplanner-company-roadmap-2026-10-14.md |
@@ -305,7 +305,7 @@
 | PaymentsV2Controller | backend/Controllers/V2/PaymentsV2Controller.cs | 8 | [Authorize] | да |
 | StatsV2Controller | backend/Controllers/V2/StatsV2Controller.cs | 2 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Payments)] | да |
 | YandexCalendarController | backend/Controllers/YandexCalendarController.cs | 7 | не задано | да |
-| YandexDiskController | backend/Controllers/YandexDiskController.cs | 40 | [Authorize] | да |
+| YandexDiskController | backend/Controllers/YandexDiskController.cs | 41 | [Authorize] | да |
 
 ## Исходящие HTTP-интеграции
 
@@ -1567,8 +1567,9 @@
 | POST | api/yandex-disk/crm/case-documents/{documentId:int}/upload | YandexDiskController | UploadCaseDocument | backend/Controllers/YandexDiskController.cs:663 | [Authorize] | да | нет |
 | POST | api/yandex-disk/crm/tasks/{taskId:int}/files/{fileId:int}/upload | YandexDiskController | UploadTaskFile | backend/Controllers/YandexDiskController.cs:770 | [Authorize] | да | нет |
 | GET | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | GetCaseFolder | backend/Controllers/YandexDiskController.cs:996 | [Authorize] | да | нет |
-| PUT | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | SetCaseFolder | backend/Controllers/YandexDiskController.cs:1008 | [Authorize] | да | нет |
-| DELETE | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | UnbindCaseFolder | backend/Controllers/YandexDiskController.cs:1054 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/files | YandexDiskController | ListCaseFolder | backend/Controllers/YandexDiskController.cs:1067 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/download | YandexDiskController | DownloadCaseFolderFile | backend/Controllers/YandexDiskController.cs:1093 | [Authorize] | да | нет |
-| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int} | YandexDiskController | UploadBoundCaseDocument | backend/Controllers/YandexDiskController.cs:1120 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/choices | YandexDiskController | ListCaseFolderChoices | backend/Controllers/YandexDiskController.cs:1008 | [Authorize] | да | нет |
+| PUT | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | SetCaseFolder | backend/Controllers/YandexDiskController.cs:1040 | [Authorize] | да | нет |
+| DELETE | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | UnbindCaseFolder | backend/Controllers/YandexDiskController.cs:1086 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/files | YandexDiskController | ListCaseFolder | backend/Controllers/YandexDiskController.cs:1099 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/download | YandexDiskController | DownloadCaseFolderFile | backend/Controllers/YandexDiskController.cs:1125 | [Authorize] | да | нет |
+| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int} | YandexDiskController | UploadBoundCaseDocument | backend/Controllers/YandexDiskController.cs:1152 | [Authorize] | да | нет |

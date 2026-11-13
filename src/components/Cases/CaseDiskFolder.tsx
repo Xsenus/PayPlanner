@@ -5,6 +5,7 @@ import { apiService, type CaseDiskFolderPage, type CaseDiskFolderState, type Yan
 import type { ClientCaseDocument } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
 
 export type CaseDiskBindingStatus =
   | { kind: 'loading' }
@@ -32,6 +33,7 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
   const [connections, setConnections] = useState<YandexDiskConnectionDto[] | null>(null);
   const [connectionId, setConnectionId] = useState('');
   const [folderPath, setFolderPath] = useState('');
+  const [choosingFolder, setChoosingFolder] = useState(false);
   const [relativePath, setRelativePath] = useState('');
   const [offset, setOffset] = useState(0);
   const [listingRevision, setListingRevision] = useState(0);
@@ -47,6 +49,7 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
   const [listingResult, setListingResult] = useState<{ request: NonNullable<typeof listingRequest>; listing: FolderListing } | null>(null);
   const listing = listingResult?.request === listingRequest ? listingResult.listing : null;
   const page = listing?.kind === 'ready' ? listing.page : null;
+  const connectionAvailable = connections?.some(item => item.id === connectionId) === true;
 
   useEffect(() => {
     const operation = capture();
@@ -146,6 +149,7 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
         {binding && !binding.linked && <p className="text-slate-600">Папка к этому делу пока не привязана.</p>}
         {canConfigure && binding && connections && <form className="space-y-2" onSubmit={event => {
           event.preventDefault();
+          if (choosingFolder || !connectionAvailable || !folderPath.trim()) return;
           void run(async current => {
             const value = await apiService.setCaseDiskFolder(caseId, connectionId, folderPath);
             if (!current()) return;
@@ -158,18 +162,25 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
         }}>
           <div className="flex flex-wrap items-end gap-2">
             <label className="grid gap-1">Подключение
-              <select value={connectionId} onChange={event => setConnectionId(event.target.value)} disabled={busy}
+              <select value={connectionId} onChange={event => {
+                setConnectionId(event.target.value);
+                setFolderPath('');
+                setChoosingFolder(false);
+              }} disabled={busy}
                 className="rounded-md border border-slate-300 px-2 py-1.5">
                 <option value="">Выберите подключение</option>
                 {connections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select>
             </label>
             <label className="grid min-w-56 flex-1 gap-1">Путь внутри подключения
-              <input value={folderPath} onChange={event => setFolderPath(event.target.value)} disabled={busy} maxLength={1000}
+              <input value={folderPath} onChange={event => setFolderPath(event.target.value)} disabled={busy || choosingFolder} maxLength={1000}
                 placeholder="Клиенты/Папка дела" className="rounded-md border border-slate-300 px-2 py-1.5" />
             </label>
-            <button type="submit" disabled={busy || !connectionId || !folderPath.trim()} className="rounded-md border px-3 py-1.5 disabled:opacity-50">Привязать</button>
-            {binding.linked && <button type="button" disabled={busy} className="rounded-md border px-3 py-1.5 disabled:opacity-50"
+            <button type="button" disabled={busy || !connectionAvailable}
+              aria-expanded={choosingFolder} className="rounded-md border px-3 py-1.5 disabled:opacity-50"
+              onClick={() => setChoosingFolder(value => !value)}>{choosingFolder ? 'Закрыть выбор папки' : 'Выбрать папку'}</button>
+            <button type="submit" disabled={busy || choosingFolder || !connectionAvailable || !folderPath.trim()} className="rounded-md border px-3 py-1.5 disabled:opacity-50">Привязать</button>
+            {binding.linked && <button type="button" disabled={busy || choosingFolder} className="rounded-md border px-3 py-1.5 disabled:opacity-50"
               onClick={() => void run(async current => {
                 await apiService.unbindCaseDiskFolder(caseId);
                 if (!current()) return;
@@ -179,6 +190,11 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
                 setMessage('Привязка снята. Файлы остались на Диске.');
               })}>Снять привязку</button>}
           </div>
+          {choosingFolder && <CaseDiskFolderPicker key={JSON.stringify([owner.scope, caseId, connectionId])}
+            caseId={caseId} connectionId={connectionId} capture={capture} onSelect={path => {
+              setFolderPath(path);
+              setChoosingFolder(false);
+            }} />}
           {connections.length === 0 && <p className="text-slate-600">Добавьте доступное подключение в разделе «Яндекс.Диск».</p>}
         </form>}
         {binding?.linked && <>

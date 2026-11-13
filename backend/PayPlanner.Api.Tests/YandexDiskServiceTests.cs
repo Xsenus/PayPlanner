@@ -21,6 +21,29 @@ public sealed class YandexDiskServiceTests
     private static readonly IDataProtectionProvider TestDataProtectionProvider = new EphemeralDataProtectionProvider();
 
     [Fact]
+    public async Task ExistingFolderPickerDoesNotCreateMissingRootOrAcceptAnotherFolder()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var requests = new List<HttpMethod>();
+        var rootMissing = true;
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            requests.Add(request.Method);
+            return rootMissing ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : JsonResponse("""{"type":"dir","path":"disk:/Other"}""");
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var connection = await service.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
+        { Name = "Clients", OAuthToken = "owned-test-token", RootPath = "/Clients", IsEnabled = true });
+
+        var browse = () => service.ListExistingFoldersPageAsync(connection.Id, "", 0, CancellationToken.None);
+        Assert.Equal(404, (await Assert.ThrowsAsync<YandexDiskOperationException>(browse)).StatusCode);
+        rootMissing = false;
+        Assert.Equal(404, (await Assert.ThrowsAsync<YandexDiskOperationException>(browse)).StatusCode);
+        Assert.Equal(new[] { HttpMethod.Get, HttpMethod.Get }, requests);
+    }
+
+    [Fact]
     public async Task BoundFolderRejectsReplacementAndUploadsWithoutCreatingParentsOrOverwriting()
     {
         await using var scope = await CreateDbScopeAsync();

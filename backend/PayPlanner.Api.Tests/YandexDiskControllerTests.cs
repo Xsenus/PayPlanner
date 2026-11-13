@@ -448,6 +448,13 @@ public sealed class YandexDiskControllerTests
         var employee = CreateController(db, service, CreateUserPrincipal(lawyer.Id, isAdminClaim: true));
         var ct = CancellationToken.None;
 
+        Assert.IsType<ForbidResult>((await employee.ListCaseFolderChoices(visible.Id, "test-disk", "", 0, ct)).Result);
+        Assert.IsType<BadRequestObjectResult>((await administrator.ListCaseFolderChoices(visible.Id, "test-disk", "../Other", 0, ct)).Result);
+        var choices = (await administrator.ListCaseFolderChoices(visible.Id, "test-disk", "Clients", 0, ct)).Value!;
+        Assert.Equal("Case", Assert.Single(choices.Folders));
+        Assert.Equal(100, choices.NextOffset);
+        Assert.Equal("no-store", administrator.Response.Headers.CacheControl.ToString());
+
         Assert.IsType<ForbidResult>((await employee.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case"), ct)).Result);
         Assert.True((await administrator.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case"), ct)).Value!.Linked);
         Assert.IsType<ConflictObjectResult>((await administrator.SetCaseFolder(hidden.Id, new("test-disk", "Clients"), ct)).Result);
@@ -966,6 +973,21 @@ public sealed class YandexDiskControllerTests
 
         public Task<YandexDiskFolderIdentity> GetExistingFolderIdentityAsync(string connectionId, string path, CancellationToken ct)
             => Task.FromResult(new YandexDiskFolderIdentity(path, $"disk:/{path}"));
+
+        public Task<YandexDiskListResponseDto> ListExistingFoldersPageAsync(string connectionId, string path, int offset, CancellationToken ct)
+            => Task.FromResult(new YandexDiskListResponseDto
+            {
+                Current = new() { Path = $"/{path}", FullPath = $"disk:/{path}", Type = "dir" },
+                Items =
+                [
+                    new() { Name = "Case", Type = "dir", FullPath = $"disk:/{path}/Case" },
+                    new() { Name = "report.pdf", Type = "file", FullPath = $"disk:/{path}/report.pdf" },
+                    new() { Name = "Outside", Type = "dir", FullPath = "disk:/Outside" },
+                ],
+                Offset = offset,
+                Limit = 100,
+                Total = 102,
+            });
 
         public Task<YandexDiskListResponseDto> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
             string relative, int offset, CancellationToken ct)

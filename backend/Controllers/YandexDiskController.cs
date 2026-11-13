@@ -1005,6 +1005,38 @@ public sealed class YandexDiskController : ControllerBase
         return new CaseDiskFolderState(folder is not null, admin ? folder?.ConnectionId : null, admin ? folder?.RelativePath : null);
     }
 
+    [HttpGet("crm/cases/{caseId:int}/folder/choices")]
+    public async Task<ActionResult<CaseDiskFolderChoices>> ListCaseFolderChoices(int caseId, [FromQuery] string? connectionId,
+        [FromQuery] string? path, [FromQuery] int offset, CancellationToken ct)
+    {
+        if (!await _db.IsApprovedUserAdminAsync(User, ct)) return Forbid();
+        if (await FindVisibleDiskCaseAsync(caseId, ct) is null) return NotFound();
+        if (string.IsNullOrWhiteSpace(connectionId) || connectionId.Length > 100
+            || !TryCaseFolderPath(path, out var relative) || offset < 0)
+            return BadRequest("Укажите подключение и корректный путь внутри него.");
+
+        Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var listing = await _service.ListExistingFoldersPageAsync(connectionId, relative, offset, ct);
+            var pathPrefix = listing.Current.FullPath.TrimEnd('/') + "/";
+            if (listing.Current.Type != "dir" || listing.Current.Path != (relative.Length == 0 ? "/" : "/" + relative)
+                || string.IsNullOrEmpty(listing.Current.FullPath))
+                return NotFound("Папка недоступна.");
+
+            var folders = listing.Items.Where(item => item.Type == "dir" && item.Name.Length > 0 && !item.Name.Contains('/')
+                && item.FullPath == pathPrefix + item.Name
+                && TryCaseFolderPath(relative.Length == 0 ? item.Name : relative + "/" + item.Name, out _))
+                .Select(item => item.Name).ToList();
+            var next = (long)listing.Offset + listing.Limit;
+            return new CaseDiskFolderChoices(folders, listing.Limit > 0 && next > offset && next < listing.Total ? (int)next : null);
+        }
+        catch (YandexDiskOperationException ex)
+        {
+            return MapBoundFolderError(ex);
+        }
+    }
+
     [HttpPut("crm/cases/{caseId:int}/folder")]
     public async Task<ActionResult<CaseDiskFolderState>> SetCaseFolder(int caseId, [FromBody] SetCaseDiskFolderRequest request, CancellationToken ct)
     {
@@ -1240,5 +1272,6 @@ public sealed class YandexDiskController : ControllerBase
 
 public sealed record SetCaseDiskFolderRequest(string? ConnectionId, string? Path);
 public sealed record CaseDiskFolderState(bool Linked, string? ConnectionId, string? Path);
+public sealed record CaseDiskFolderChoices(IReadOnlyList<string> Folders, int? NextOffset);
 public sealed record CaseDiskFolderItem(string Name, bool IsDirectory, long? Size, DateTime? Modified);
 public sealed record CaseDiskFolderPage(IReadOnlyList<CaseDiskFolderItem> Items, int? NextOffset, int PageSize);

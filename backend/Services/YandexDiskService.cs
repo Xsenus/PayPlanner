@@ -85,6 +85,8 @@ public interface IYandexDiskService
     Task<YandexDiskOperationResultDto> UploadCrmDocumentAsync(YandexDiskCrmDocumentUpload upload, CancellationToken cancellationToken = default);
     Task<YandexDiskFolderIdentity> GetExistingFolderIdentityAsync(string connectionId, string path, CancellationToken ct)
         => throw new NotSupportedException();
+    Task<YandexDiskListResponseDto> ListExistingFoldersPageAsync(string connectionId, string path, int offset, CancellationToken ct)
+        => throw new NotSupportedException();
     Task<YandexDiskListResponseDto> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, int offset, CancellationToken ct)
         => throw new NotSupportedException();
     Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, CancellationToken ct)
@@ -670,7 +672,8 @@ public sealed class YandexDiskService : IYandexDiskService
         string? path,
         int limit,
         int offset,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool createMissingRoot = true)
     {
         var normalizedLimit = Math.Clamp(limit <= 0 ? 100 : limit, 1, 500);
         var normalizedOffset = Math.Max(offset, 0);
@@ -686,7 +689,7 @@ public sealed class YandexDiskService : IYandexDiskService
                 null,
                 cancellationToken);
         }
-        catch (YandexDiskOperationException ex) when (ex.StatusCode == StatusCodes.Status404NotFound && string.IsNullOrWhiteSpace(NormalizeRelativePath(path)))
+        catch (YandexDiskOperationException ex) when (createMissingRoot && ex.StatusCode == StatusCodes.Status404NotFound && string.IsNullOrWhiteSpace(NormalizeRelativePath(path)))
         {
             await EnsureRootPathAsync(settings, cancellationToken);
             resource = await SendJsonAsync<YandexDiskResourcePayload>(
@@ -856,6 +859,16 @@ public sealed class YandexDiskService : IYandexDiskService
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         return await ReadFolderIdentityAsync(settings, path, ct);
+    }
+
+    public async Task<YandexDiskListResponseDto> ListExistingFoldersPageAsync(string connectionId, string path, int offset, CancellationToken ct)
+    {
+        var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
+        var listing = await ListAsync(settings, path, 100, offset, ct, createMissingRoot: false);
+        var expectedPath = BuildFullPath(settings.RootPath, NormalizeRelativePath(path));
+        if (!string.Equals(listing.Current.FullPath, expectedPath, StringComparison.Ordinal))
+            throw new YandexDiskOperationException(StatusCodes.Status404NotFound, "Папка недоступна.");
+        return listing;
     }
 
     public async Task<YandexDiskListResponseDto> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
