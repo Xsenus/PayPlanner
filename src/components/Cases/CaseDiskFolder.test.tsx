@@ -12,6 +12,7 @@ vi.mock('../../services/api', () => ({
     getCaseDiskFolder: vi.fn(),
     getYandexDiskConnections: vi.fn(),
     listCaseDiskFolder: vi.fn(),
+    downloadCaseDiskFile: vi.fn(),
     listCaseDiskFolderChoices: vi.fn(),
     setCaseDiskFolder: vi.fn(),
   },
@@ -21,7 +22,7 @@ const owner = {
   scope: 'case-42',
   busy: false,
   capture: () => ({ isCurrent: () => true }),
-  begin: () => null,
+  begin: (kind: string) => ({ kind, isCurrent: () => true, finish: () => undefined }),
 };
 
 beforeEach(() => vi.resetAllMocks());
@@ -29,14 +30,12 @@ beforeEach(() => vi.resetAllMocks());
 function StaffDiskFolder({ revision = 0, administrator = false }: { revision?: number; administrator?: boolean }) {
   const [status, setStatus] = useState<CaseDiskBindingStatus>({ kind: 'loading' });
   return <CaseDiskFolder caseId={42} canConfigure={administrator} canEdit={false} documents={[]}
-    owner={administrator ? adminOwner : owner} revision={revision}
+    owner={owner} revision={revision}
     bindingStatus={status} onBindingStatus={setStatus} />;
 }
 
-const adminOwner = { ...owner, begin: (kind: string) => ({ kind, isCurrent: () => true, finish: () => undefined }) };
-
 it('lets staff browse the bound folder without loading the shared connection catalog', async () => {
-  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null });
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   vi.mocked(apiService.listCaseDiskFolder)
     .mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
     .mockResolvedValueOnce({ items: [{ name: 'Решение.pdf', isDirectory: false, size: 321, modified: null }], nextOffset: null, pageSize: 100 });
@@ -49,7 +48,7 @@ it('lets staff browse the bound folder without loading the shared connection cat
   expect(screen.queryByRole('button', { name: 'Привязать' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Открыть' }));
   expect(await screen.findByText('Решение.pdf')).toBeTruthy();
-  expect(apiService.listCaseDiskFolder).toHaveBeenLastCalledWith(42, 'Суд', 0, expect.any(AbortSignal));
+  expect(apiService.listCaseDiskFolder).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
 });
 
 it('lets an administrator browse pages, select an existing folder and bind it explicitly', async () => {
@@ -117,7 +116,7 @@ it('requires a fresh binding after a conflict and never resends the stale update
 });
 
 it('hides stale files during refresh and retries the same folder and page after an error', async () => {
-  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null });
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
   list.mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
     .mockResolvedValueOnce({ items: [], nextOffset: 100, pageSize: 100 })
@@ -138,4 +137,25 @@ it('hides stale files during refresh and retries the same folder and page after 
   expect(await screen.findByText('Новый.pdf')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(list.mock.calls.slice(-2).map(call => call.slice(0, 3))).toEqual([[42, 'Суд', 100], [42, 'Суд', 100]]);
+});
+
+it('hides old files after a rejected download and lists the new folder only after refreshing the binding', async () => {
+  vi.mocked(apiService.getCaseDiskFolder)
+    .mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"old"' })
+    .mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"new"' });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  list.mockResolvedValueOnce({ items: [{ name: 'Старый.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100 })
+    .mockResolvedValueOnce({ items: [{ name: 'Новый.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100 });
+  const download = vi.mocked(apiService.downloadCaseDiskFile);
+  download.mockRejectedValueOnce(new ApiHttpFailure(412, 'Настройки папки уже изменились.'));
+  render(<StaffDiskFolder />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Скачать' }));
+  expect(await screen.findByText('Настройки папки уже изменились.')).toBeTruthy();
+  expect(screen.queryByText('Старый.pdf')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Скачать' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку привязки' }));
+  expect(await screen.findByText('Новый.pdf')).toBeTruthy();
+  expect(list).toHaveBeenLastCalledWith(42, '', 0, '"new"', expect.any(AbortSignal));
+  expect(download.mock.calls).toEqual([[42, 'Старый.pdf', '"old"']]);
 });

@@ -470,10 +470,11 @@ public sealed class YandexDiskControllerTests
         Assert.Equal(bound.Version, state.Version);
         Assert.IsType<NotFoundResult>((await employee.GetCaseFolder(hidden.Id, ct)).Result);
         Assert.IsType<NotFoundResult>((await employee.UploadBoundCaseDocument(visible.Id, 123, state.Version, ct)).Result);
-        Assert.IsType<BadRequestObjectResult>((await employee.ListCaseFolder(visible.Id, "../Other", 0, ct)).Result);
-        Assert.Equal("report.pdf", Assert.Single((await employee.ListCaseFolder(visible.Id, null, 0, ct)).Value!.Items).Name);
-        Assert.IsType<BadRequestObjectResult>(await employee.DownloadCaseFolderFile(visible.Id, "/report.pdf", ct));
-        var file = Assert.IsType<FileStreamResult>(await employee.DownloadCaseFolderFile(visible.Id, "report.pdf", ct));
+        Assert.IsType<BadRequestObjectResult>((await employee.ListCaseFolder(visible.Id, "../Other", 0, state.Version, ct)).Result);
+        Assert.Equal("report.pdf", Assert.Single((await employee.ListCaseFolder(visible.Id, null, 0, state.Version, ct)).Value!.Items).Name);
+        Assert.IsType<BadRequestObjectResult>(await employee.DownloadCaseFolderFile(visible.Id, "/report.pdf", state.Version, ct));
+        Assert.Equal(412, Assert.IsType<ObjectResult>(await employee.DownloadCaseFolderFile(visible.Id, "report.pdf", originalVersion, ct)).StatusCode);
+        var file = Assert.IsType<FileStreamResult>(await employee.DownloadCaseFolderFile(visible.Id, "report.pdf", state.Version, ct));
         await using (file.FileStream)
         {
             Assert.Equal("report.pdf", file.FileDownloadName);
@@ -481,10 +482,21 @@ public sealed class YandexDiskControllerTests
             Assert.Equal(1, file.FileStream.ReadByte());
         }
 
+        service.BeforeBoundFileReturned = async () =>
+        {
+            Assert.False((await administrator.UnbindCaseFolder(visible.Id, bound.Version, ct)).Value!.Linked);
+        };
+        var changedDuringDownload = await employee.DownloadCaseFolderFile(visible.Id, "report.pdf", bound.Version, ct);
+        Assert.Equal(412, Assert.IsType<ObjectResult>(changedDuringDownload).StatusCode);
+        Assert.False(service.LastBoundFileStream!.CanRead);
+        var removedVersion = (await administrator.GetCaseFolder(visible.Id, ct)).Value!.Version;
+        bound = (await administrator.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case", removedVersion), ct)).Value!;
+        Assert.True(bound.Linked);
+
         visible.Client = new Client { Name = "Другой клиент", ResponsibleUserId = lawyer.Id, IsActive = true };
         await db.SaveChangesAsync();
         Assert.False((await employee.GetCaseFolder(visible.Id, ct)).Value!.Linked);
-        Assert.IsType<NotFoundResult>((await employee.ListCaseFolder(visible.Id, null, 0, ct)).Result);
+        Assert.Equal(412, Assert.IsType<ObjectResult>((await employee.ListCaseFolder(visible.Id, null, 0, state.Version, ct)).Result).StatusCode);
         Assert.IsType<ForbidResult>((await employee.UnbindCaseFolder(visible.Id, bound.Version, ct)).Result);
         var unbound = (await administrator.UnbindCaseFolder(visible.Id, bound.Version, ct)).Value!;
         Assert.False(unbound.Linked);
@@ -1019,11 +1031,16 @@ public sealed class YandexDiskControllerTests
                 ],
             });
 
-        public Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+        public Func<Task>? BeforeBoundFileReturned { get; set; }
+        public MemoryStream? LastBoundFileStream { get; private set; }
+
+        public async Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
             string relative, CancellationToken ct)
         {
             var stream = new MemoryStream([1, 2, 3]);
-            return Task.FromResult(new YandexDiskStreamDownload(relative, "application/pdf", stream, stream.Length, stream));
+            LastBoundFileStream = stream;
+            if (BeforeBoundFileReturned is { } beforeReturn) await beforeReturn();
+            return new YandexDiskStreamDownload(relative, "application/pdf", stream, stream.Length, stream);
         }
 
         public YandexDiskOperationResultDto CreateFolderResult { get; set; } = new() { Success = true, Path = "/" };

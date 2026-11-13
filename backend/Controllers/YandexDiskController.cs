@@ -1160,16 +1160,20 @@ public sealed class YandexDiskController : ControllerBase
     }
 
     [HttpGet("crm/cases/{caseId:int}/folder/files")]
-    public async Task<ActionResult<CaseDiskFolderPage>> ListCaseFolder(int caseId, [FromQuery] string? path, [FromQuery] int offset, CancellationToken ct)
+    public async Task<ActionResult<CaseDiskFolderPage>> ListCaseFolder(int caseId, [FromQuery] string? path, [FromQuery] int offset,
+        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct)
     {
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct);
-        if (clientCase is null || await FindCaseFolderAsync(clientCase, ct) is not { } binding) return NotFound();
+        if (clientCase is null) return NotFound();
         if (!TryCaseFolderPath(path, out var relative)) return BadRequest("Некорректный путь внутри папки дела.");
+        var stored = await ReadCaseFolderValueAsync(caseId, ct);
+        if (version != CaseFolderVersion(stored) || ReadBindingForCase(stored, clientCase) is not { } binding) return CaseFolderChanged();
         Response.Headers.CacheControl = "no-store";
 
         try
         {
             var listing = await _service.ListBoundFolderAsync(binding.ConnectionId, binding.Folder, relative, Math.Max(0, offset), ct);
+            if (await CheckCaseFolderReadAsync(caseId, stored, ct) is { } changed) return changed;
             var prefix = listing.Current.FullPath.TrimEnd('/') + "/";
             var items = listing.Items.Where(item => item.Type is "file" or "dir"
                 && TryCaseFolderPath(item.Name, out _) && item.Name.Length > 0 && !item.Name.Contains('/')
@@ -1186,24 +1190,29 @@ public sealed class YandexDiskController : ControllerBase
     }
 
     [HttpGet("crm/cases/{caseId:int}/folder/download")]
-    public async Task<IActionResult> DownloadCaseFolderFile(int caseId, [FromQuery] string? path, CancellationToken ct)
+    public async Task<IActionResult> DownloadCaseFolderFile(int caseId, [FromQuery] string? path,
+        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct)
     {
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct);
-        if (clientCase is null || await FindCaseFolderAsync(clientCase, ct) is not { } binding) return NotFound();
+        if (clientCase is null) return NotFound();
         if (!TryCaseFolderPath(path, out var relative) || relative.Length == 0) return BadRequest("Выберите файл в папке дела.");
+        var stored = await ReadCaseFolderValueAsync(caseId, ct);
+        if (version != CaseFolderVersion(stored) || ReadBindingForCase(stored, clientCase) is not { } binding) return CaseFolderChanged();
         try
         {
             var file = await _service.OpenBoundFileAsync(binding.ConnectionId, binding.Folder, relative, ct);
+            var handedOff = false;
             try
             {
+                if (await CheckCaseFolderReadAsync(caseId, stored, ct) is { } changed) return changed;
                 await AddAuditAsync("CrmCaseFolderFileDownloaded", "Файл скачан из папки дела.", new { CaseId = caseId, file.FileName }, ct);
                 Response.Headers.CacheControl = "no-store";
+                handedOff = true;
                 return File(file.Content, "application/octet-stream", file.FileName);
             }
-            catch
+            finally
             {
-                await file.DisposeAsync();
-                throw;
+                if (!handedOff) await file.DisposeAsync();
             }
         }
         catch (YandexDiskOperationException ex)
@@ -1298,8 +1307,14 @@ public sealed class YandexDiskController : ControllerBase
             .SingleOrDefaultAsync(ct);
     }
 
-    private async Task<CaseFolderBinding?> FindCaseFolderAsync(ClientCase clientCase, CancellationToken ct)
-        => ReadBindingForCase(await ReadCaseFolderValueAsync(clientCase.Id, ct), clientCase);
+    private async Task<ActionResult?> CheckCaseFolderReadAsync(int caseId, string? stored, CancellationToken ct)
+    {
+        var currentCase = await FindVisibleDiskCaseAsync(caseId, ct);
+        if (currentCase is null) return NotFound();
+        var currentValue = await ReadCaseFolderValueAsync(caseId, ct);
+        return !string.Equals(stored, currentValue, StringComparison.Ordinal) || ReadBindingForCase(currentValue, currentCase) is null
+            ? CaseFolderChanged() : null;
+    }
 
     private Task<string?> ReadCaseFolderValueAsync(int caseId, CancellationToken ct)
     {

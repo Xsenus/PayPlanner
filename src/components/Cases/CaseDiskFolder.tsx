@@ -93,17 +93,21 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
     if (!operation) return;
     const controller = new AbortController();
     const current = () => operation.isCurrent() && !controller.signal.aborted;
-    const { caseId, relativePath, offset } = listingRequest;
-    void apiService.listCaseDiskFolder(caseId, relativePath, offset, controller.signal).then(value => {
+    const { caseId, relativePath, offset, binding } = listingRequest;
+    if (!binding.version) return;
+    void apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal).then(value => {
       if (current()) setListingResult({ request: listingRequest, listing: { kind: 'ready', page: value } });
     }).catch(failure => {
-      if (current()) setListingResult({
-        request: listingRequest,
-        listing: { kind: 'unavailable', message: extractDisplayErrorMessage(failure, 'Не удалось открыть папку дела.') },
-      });
+      if (!current()) return;
+      const message = extractDisplayErrorMessage(failure, 'Не удалось открыть папку дела.');
+      if (failure instanceof ApiHttpFailure && failure.status === 412) {
+        onBindingStatus({ kind: 'unavailable', message });
+      } else {
+        setListingResult({ request: listingRequest, listing: { kind: 'unavailable', message } });
+      }
     });
     return () => controller.abort();
-  }, [listingRequest]);
+  }, [listingRequest, onBindingStatus]);
 
   function navigate(path: string, nextOffset = 0) {
     setError('');
@@ -220,7 +224,8 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
             }} />}
           {connections.length === 0 && <p className="text-slate-600">Добавьте доступное подключение в разделе «Яндекс.Диск».</p>}
         </form>}
-        {binding?.linked && <>
+        {binding?.linked && !binding.version && <p>Обновите страницу, чтобы открыть файлы папки.</p>}
+        {binding?.linked && binding.version && <>
           <div className="flex flex-wrap items-center gap-3">
             <span className="break-all text-slate-600">{relativePath || 'Папка дела'}</span>
             {relativePath && <button type="button" className="font-medium text-indigo-700" onClick={() => navigate(relativePath.split('/').slice(0, -1).join('/'))}>На уровень выше</button>}
@@ -238,7 +243,9 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
                 <span className="break-all">{item.name}</span>
                 {item.isDirectory ? <button type="button" className="text-indigo-700" onClick={() => navigate(path)}>Открыть</button>
                   : <button type="button" disabled={busy} className="text-indigo-700 disabled:opacity-50" onClick={() => void run(async current => {
-                    const result = await apiService.downloadCaseDiskFile(caseId, path);
+                    const version = binding.version;
+                    if (!version) return;
+                    const result = await apiService.downloadCaseDiskFile(caseId, path, version);
                     if (current()) downloadBlob(result.blob, result.fileName);
                   })}>Скачать</button>}
               </li>;

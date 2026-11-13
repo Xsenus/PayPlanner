@@ -3432,9 +3432,11 @@ export class ApiService {
     });
   }
 
-  async listCaseDiskFolder(caseId: number, path: string, offset: number, signal?: AbortSignal) {
+  async listCaseDiskFolder(caseId: number, path: string, offset: number, version: string, signal?: AbortSignal) {
     const query = buildQuery({ path, offset });
-    return this.request<CaseDiskFolderPage>(`/yandex-disk/crm/cases/${caseId}/folder/files${query}`, { signal, cache: 'no-store' });
+    return this.request<CaseDiskFolderPage>(`/yandex-disk/crm/cases/${caseId}/folder/files${query}`, {
+      signal, cache: 'no-store', headers: { 'If-Match': version },
+    });
   }
 
   async uploadCaseDocumentToBoundDiskFolder(caseId: number, documentId: number, version: string, signal?: AbortSignal) {
@@ -3443,17 +3445,18 @@ export class ApiService {
     });
   }
 
-  async downloadCaseDiskFile(caseId: number, path: string, signal?: AbortSignal) {
+  async downloadCaseDiskFile(caseId: number, path: string, version: string, signal?: AbortSignal) {
     const session = captureAuthSessionIdentity();
     const query = buildQuery({ path });
     const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(
-      `${API_BASE_URL}/yandex-disk/crm/cases/${caseId}/folder/download${query}`, { signal, cache: 'no-store' });
+      `${API_BASE_URL}/yandex-disk/crm/cases/${caseId}/folder/download${query}`,
+      { signal, cache: 'no-store', headers: { 'If-Match': version } });
     assertAuthSessionIdentity(session);
     if (!response.ok) {
       if (response.status === 401 && !sessionRefreshed) notifyAuthSessionExpired();
       const message = await extractResponseErrorMessage(response);
       assertAuthSessionIdentity(session);
-      throw new Error(message);
+      throw new ApiHttpFailure(response.status, message);
     }
     const blob = await response.blob();
     assertAuthSessionIdentity(session);
