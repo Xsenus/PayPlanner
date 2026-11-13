@@ -35,8 +35,8 @@ import {
   setRolePermissions,
   subscribeOnPermissionsChange,
 } from '../../services/permissionsService';
-import { apiService, type NavigationGroupDto, type RoleCalendarVisibleUserOptionDto } from '../../services/api';
-import { navigationGroupsLosingEntries, navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
+import { apiService, type NavigationSettingsDto, type RoleCalendarVisibleUserOptionDto } from '../../services/api';
+import { navigationEntriesLosingAccess, navigationGroupsLosingEntries, navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
 import {
   MENU_PERMISSION_KEYS,
   type DataVisibilityScope,
@@ -205,6 +205,17 @@ const SECTION_CONFIG: Record<MenuSectionKey, SectionConfig> = {
     icon: Cloud,
   },
 };
+
+const NAVIGATION_ITEM_TITLES: Record<string, string> = {
+  accountingOverview: 'Обзор бухгалтерии', installments: 'Рассрочка', money: 'Деньги',
+  contacts: 'Контакты', courtCases: 'Судебные дела', settings: 'Настройки',
+};
+
+function navigationItemTitle(id: string, labels?: Record<string, string>) {
+  return labels?.[id]?.trim()
+    || (Object.hasOwn(NAVIGATION_ITEM_TITLES, id) ? NAVIGATION_ITEM_TITLES[id] : SECTION_CONFIG[id as MenuSectionKey]?.title)
+    || id;
+}
 
 const GROUPS: GroupConfig[] = [
   {
@@ -555,13 +566,16 @@ export function RolePermissionsModal({
   const [calendarUsers, setCalendarUsers] = useState<RoleCalendarVisibleUserOptionDto[]>([]);
   const [calendarUsersLoading, setCalendarUsersLoading] = useState(false);
   const [calendarUserSearch, setCalendarUserSearch] = useState('');
-  const [navigationGroups, setNavigationGroups] = useState<NavigationGroupDto[]>([]);
+  const [navigationSettings, setNavigationSettings] = useState<NavigationSettingsDto | null>(null);
+  const navigationGroups = navigationSettings?.groups ?? [];
+  const groupedNavigationItems = new Set(navigationGroups.flatMap(group => group.itemIds));
+  const rootNavigationItems = (navigationSettings?.order ?? []).filter(id => !groupedNavigationItems.has(id));
   const [navigationGroupsError, setNavigationGroupsError] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     apiService.getNavigationSettings().then((settings) => {
-      if (!cancelled) setNavigationGroups(settings.groups ?? []);
+      if (!cancelled) setNavigationSettings(settings);
     }).catch(() => {
       if (!cancelled) setNavigationGroupsError(true);
     });
@@ -1094,6 +1108,8 @@ export function RolePermissionsModal({
                     const { sections, unsupported } = navigationGroupSections(group);
                     const affectedGroups = unsupported.length === 0
                       ? navigationGroupsLosingEntries(navigationGroups, group.id, permissions, sections) : [];
+                    const affectedRootEntries = unsupported.length === 0
+                      ? navigationEntriesLosingAccess(rootNavigationItems, permissions, sections) : [];
                     const closed = sections.length > 0 && sections.every((key) =>
                       MENU_PERMISSION_KEYS.every((permissionKey) => !permissions[key][permissionKey])
                       && (key !== 'calendar' || !permissions.calendar.canViewAnalytics)
@@ -1109,6 +1125,11 @@ export function RolePermissionsModal({
                       {affectedGroups.length > 0 && (
                         <p className="basis-full text-sm text-amber-800">
                           После закрытия группы пропадут пункты и в других группах меню: {affectedGroups.map(item => `«${item.name}»`).join(', ')}.
+                        </p>
+                      )}
+                      {affectedRootEntries.length > 0 && (
+                        <p className="basis-full text-sm text-amber-800">
+                          Также пропадут отдельные пункты меню: {affectedRootEntries.map(id => `«${navigationItemTitle(id, navigationSettings?.labels)}»`).join(', ')}.
                         </p>
                       )}
                       {closed && unsupported.length === 0 ? <span role="status" className="text-sm text-emerald-700">Права разделов сняты в форме</span> : null}

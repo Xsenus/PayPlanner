@@ -17,8 +17,10 @@ vi.mock('../../services/permissionsService', () => ({
 vi.mock('../../services/api', () => ({
   apiService: {
     getRoleCalendarVisibleUserOptions: vi.fn().mockResolvedValue([]),
-    getNavigationSettings: vi.fn().mockResolvedValue({ groups: [
-      { id: 'group-accounting', name: 'Бухгалтерия', itemIds: ['accountingOverview', 'accounts', 'acts', 'contracts', 'money', 'payments'] },
+    getNavigationSettings: vi.fn().mockResolvedValue({ order: ['group-accounting', 'accountingOverview', 'clients', 'contacts'], labels: {
+      accountingOverview: 'Финансовый обзор',
+    }, groups: [
+      { id: 'group-accounting', name: 'Бухгалтерия', itemIds: ['accounts', 'acts', 'contracts', 'money', 'payments'] },
       { id: 'management', name: 'Управление', itemIds: ['users', 'roles', 'dictionaries', 'settings'] },
       { id: 'payments-plan', name: 'План платежей', itemIds: ['installments'] },
       { id: 'unsupported', name: 'Рабочая', itemIds: ['workspace'] },
@@ -49,11 +51,13 @@ it('revokes the real permissions of a navigation group without changing other se
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Договоры' }));
   const groupButton = await screen.findByRole('button', { name: 'Закрыть «Бухгалтерия»' });
   expect(within(groupButton.parentElement!).getByText(/пропадут пункты.*План платежей/)).toBeTruthy();
+  expect(within(groupButton.parentElement!).getByText('Также пропадут отдельные пункты меню: «Финансовый обзор».')).toBeTruthy();
   await user.click(groupButton);
   expect(review.queryByRole('button', { name: 'Договоры' })).toBeNull();
   expect(review.getByRole('button', { name: 'Клиенты' })).toBeTruthy();
   expect(within(groupButton.parentElement!).getByRole('status').textContent).toContain('Права разделов сняты в форме');
   expect(within(groupButton.parentElement!).queryByText(/пропадут пункты/)).toBeNull();
+  expect(within(groupButton.parentElement!).queryByText(/пропадут отдельные пункты/)).toBeNull();
   expect((screen.getByRole('button', { name: 'Закрыть «Рабочая»' }) as HTMLButtonElement).disabled).toBe(true);
   await user.click(screen.getByRole('button', { name: /Сохранить/ }));
   await waitFor(() => expect(setRolePermissions).toHaveBeenLastCalledWith(80, expect.objectContaining({
