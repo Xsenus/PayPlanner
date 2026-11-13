@@ -132,6 +132,22 @@ describe('журнал доставки', () => {
       expect(screen.getByText('MAX не подтвердил доставку')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
       expect(screen.queryByText('Текст сообщения')).toBeNull();
+
+      getMessages.mockResolvedValueOnce([{
+        publicId: 'matching', eventKey: 'task:71:assigned', scenario: 'notifications', bodyPreview: 'Текст сообщения',
+        recipientUserId: 4, status: 'sent', attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
+      }]);
+      fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер сотрудника' }), { target: { value: '4' } });
+      fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер задачи' }), { target: { value: '71' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+      expect(await screen.findByText('Сотрудник №4')).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(20, { recipientUserId: 4, taskId: 71, signal: expect.any(AbortSignal) });
+      expect(screen.queryByText('future-reason')).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
+      expect(toast.error).toHaveBeenCalledWith('Сервер не применил фильтр журнала MAX.', 'MAX');
+      expect(screen.queryByText('future-reason')).toBeNull();
     } finally {
       getMessages.mockRestore();
     }

@@ -2363,26 +2363,54 @@ export function MaxDiagnosticsPanel({
   const max = settings?.max;
   const [deliveries, setDeliveries] = useState<MaxOutboxMessageDto[]>([]);
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
+  const [deliveriesFailed, setDeliveriesFailed] = useState(false);
+  const [recipientSearch, setRecipientSearch] = useState('');
+  const [taskSearch, setTaskSearch] = useState('');
+  const [deliveryFilter, setDeliveryFilter] = useState<{ recipientUserId?: number; taskId?: number }>({});
+  const [deliverySearchError, setDeliverySearchError] = useState('');
+  const [deliveryRefresh, setDeliveryRefresh] = useState(0);
   const [retryingId, setRetryingId] = useState<string | null>(null);
-  const loadDeliveries = useCallback(async () => {
-    setDeliveriesLoading(true);
-    try {
-      setDeliveries(await apiService.getMaxOutboxMessages(20));
-    } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить журнал MAX.'), 'MAX');
-    } finally {
-      setDeliveriesLoading(false);
-    }
-  }, [toast]);
   useEffect(() => {
-    void loadDeliveries();
-  }, [loadDeliveries]);
+    const request = new AbortController();
+    setDeliveriesLoading(true);
+    setDeliveriesFailed(false);
+    void apiService.getMaxOutboxMessages(20, { ...deliveryFilter, signal: request.signal })
+      .then(items => {
+        if (request.signal.aborted) return;
+        if (items.some(item =>
+          (deliveryFilter.recipientUserId !== undefined && item.recipientUserId !== deliveryFilter.recipientUserId)
+          || (deliveryFilter.taskId !== undefined && (item.scenario !== 'notifications'
+            || !item.eventKey.startsWith(`task:${deliveryFilter.taskId}:`))))) {
+          throw new Error('Сервер не применил фильтр журнала MAX.');
+        }
+        setDeliveries(items);
+      }).catch(error => {
+        if (request.signal.aborted) return;
+        setDeliveriesFailed(true);
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить журнал MAX.'), 'MAX');
+      }).finally(() => {
+        if (!request.signal.aborted) setDeliveriesLoading(false);
+      });
+    return () => request.abort();
+  }, [deliveryFilter, deliveryRefresh, toast]);
+
+  const applyDeliveryFilter = () => {
+    const recipientUserId = recipientSearch.trim() ? Number(recipientSearch) : undefined;
+    const taskId = taskSearch.trim() ? Number(taskSearch) : undefined;
+    if ([recipientUserId, taskId].some(id => id !== undefined && (!Number.isInteger(id) || id <= 0 || id > 2147483647))) {
+      setDeliverySearchError('Укажите положительный номер сотрудника или задачи.');
+      return;
+    }
+    setDeliverySearchError('');
+    setDeliveries([]);
+    setDeliveryFilter({ recipientUserId, taskId });
+  };
   const retryDelivery = async (item: MaxOutboxMessageDto) => {
     setRetryingId(item.publicId);
     try {
       await apiService.retryMaxOutboxMessage(item.publicId);
       toast.success('Доставка MAX возвращена в очередь.', 'MAX');
-      await loadDeliveries();
+      setDeliveryRefresh(value => value + 1);
     } catch (error) {
       toast.error(extractDisplayErrorMessage(error, 'Не удалось повторить доставку MAX.'), 'MAX');
     } finally {
@@ -2590,14 +2618,31 @@ export function MaxDiagnosticsPanel({
             <div className="text-xs font-semibold uppercase text-gray-500">Последние доставки MAX</div>
             <div className="mt-1 text-xs text-gray-500">Тексты скрыты; повтор доступен только для временной ошибки с оставшимися попытками.</div>
           </div>
-          <button type="button" onClick={() => void loadDeliveries()} disabled={deliveriesLoading} className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs font-semibold text-gray-700 disabled:opacity-60">
+          <button type="button" onClick={() => setDeliveryRefresh(value => value + 1)} disabled={deliveriesLoading} className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs font-semibold text-gray-700 disabled:opacity-60">
             <RefreshCw className={`h-3.5 w-3.5 ${deliveriesLoading ? 'animate-spin' : ''}`} /> Обновить
           </button>
         </div>
+        <form aria-label="Поиск по журналу MAX" className="mt-2 flex flex-wrap items-end gap-2"
+          onSubmit={event => { event.preventDefault(); applyDeliveryFilter(); }}>
+          <label className="grid gap-1 text-xs text-gray-600">Номер сотрудника
+            <input type="number" min="1" max="2147483647" value={recipientSearch} onChange={event => setRecipientSearch(event.target.value)}
+              className="w-36 rounded-md border border-gray-300 bg-white px-2 py-1.5" />
+          </label>
+          <label className="grid gap-1 text-xs text-gray-600">Номер задачи
+            <input type="number" min="1" max="2147483647" value={taskSearch} onChange={event => setTaskSearch(event.target.value)}
+              className="w-36 rounded-md border border-gray-300 bg-white px-2 py-1.5" />
+          </label>
+          <button type="submit" className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs font-semibold text-gray-700">Найти</button>
+        </form>
+        {deliverySearchError && <p role="alert" className="mt-2 text-xs text-rose-600">{deliverySearchError}</p>}
+        {deliveryFilter.taskId !== undefined && (
+          <p className="mt-2 text-xs text-gray-600">По номеру задачи доступны уведомления, у которых номер сохранился в ключе события.</p>
+        )}
         <div className="mt-2 space-y-1.5">
           {deliveries.map((item) => (
             <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
               <span className="font-semibold text-gray-800">{item.scenario}</span>
+              {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
               <span>{formatDeliveryDate(item.createdAt)}</span>
               <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
               <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
@@ -2615,7 +2660,10 @@ export function MaxDiagnosticsPanel({
               ) : null}
             </div>
           ))}
-          {!deliveriesLoading && deliveries.length === 0 ? <div className="py-2 text-xs text-gray-500">Доставок пока нет.</div> : null}
+          {deliveriesLoading && <p role="status" className="text-xs text-gray-500">Загружаем доставки MAX…</p>}
+          {deliveriesFailed && <p role="status" className="text-xs text-rose-600">Не удалось обновить журнал MAX.</p>}
+          {!deliveriesLoading && !deliveriesFailed && deliveries.length === 0
+            ? <div className="py-2 text-xs text-gray-500">Доставки не найдены.</div> : null}
         </div>
       </div>
     </div>

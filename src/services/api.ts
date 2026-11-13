@@ -4145,8 +4145,11 @@ export class ApiService {
     });
   }
 
-  async getMaxOutboxMessages(take = 20) {
-    return this.request<MaxOutboxMessageDto[]>(`/max/messages?take=${Math.max(1, Math.min(100, take))}`);
+  async getMaxOutboxMessages(take = 20, filters: { recipientUserId?: number; taskId?: number; signal?: AbortSignal } = {}) {
+    const query = new URLSearchParams({ take: String(Math.max(1, Math.min(100, take))) });
+    if (filters.recipientUserId !== undefined) query.set('recipientUserId', String(filters.recipientUserId));
+    if (filters.taskId !== undefined) query.set('taskId', String(filters.taskId));
+    return this.request<MaxOutboxMessageDto[]>(`/max/messages?${query}`, { signal: filters.signal, cache: 'no-store' });
   }
 
   async getEmployeeMaxLinkStatus() {

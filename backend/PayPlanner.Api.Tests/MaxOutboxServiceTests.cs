@@ -1,8 +1,11 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
@@ -13,6 +16,24 @@ namespace PayPlanner.Api.Tests;
 
 public sealed partial class MaxOutboxServiceTests
 {
+    [Fact]
+    public async Task AdminDeliveryJournalFiltersByRecipientAndExactTaskBeforeLimit()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var match = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:assigned" }, CancellationToken.None);
+        fixture.MoveTimeTo(new DateTimeOffset(fixture.Now.AddMinutes(1), TimeSpan.Zero));
+        await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:70:assigned" }, CancellationToken.None);
+        var otherRecipient = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:completed" }, CancellationToken.None);
+        otherRecipient.RecipientUserId = null;
+        await fixture.Db.SaveChangesAsync();
+
+        var controller = new MaxMessengerController(null!, fixture.Outbox, null!, fixture.Db);
+        var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(1, CancellationToken.None, fixture.UserId, 7));
+        var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
+        Assert.Equal(match.PublicId, row.GetProperty("PublicId").GetGuid());
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(taskId: 0));
+    }
+
     [Fact]
     public async Task QueueRequiresVerifiedRecipientAndEnabledScenario()
     {

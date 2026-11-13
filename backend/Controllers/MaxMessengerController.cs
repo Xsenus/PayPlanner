@@ -63,10 +63,24 @@ public sealed class MaxMessengerController(
 
     [HttpGet("messages")]
     [Authorize(Roles = "admin")]
-    public async Task<IActionResult> GetMessages([FromQuery] int take = 50, CancellationToken ct = default)
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetMessages([FromQuery] int take = 50, CancellationToken ct = default,
+        [FromQuery] int? recipientUserId = null, [FromQuery] int? taskId = null)
     {
-        var items = await db.MaxOutboxMessages.AsNoTracking()
+        if (recipientUserId is <= 0 || taskId is <= 0)
+            return BadRequest(new { message = "Укажите положительный номер сотрудника или задачи." });
+
+        var query = db.MaxOutboxMessages.AsNoTracking();
+        if (recipientUserId.HasValue)
+            query = query.Where(item => item.RecipientUserId == recipientUserId.Value);
+        if (taskId.HasValue)
+        {
+            var taskPrefix = FormattableString.Invariant($"task:{taskId.Value}:");
+            query = query.Where(item => item.Scenario == MaxMessengerScenarios.Notifications && item.EventKey.StartsWith(taskPrefix));
+        }
+        var items = await query
             .OrderByDescending(item => item.CreatedAt)
+            .ThenByDescending(item => item.Id)
             .Take(Math.Clamp(take, 1, 100))
             .Select(item => new
             {
