@@ -1364,6 +1364,7 @@ public class InvoicesControllerCrudTests
 
         var actorUserId = await CreateUserAsync(db, "Admin User", roleName: "admin");
         var clientId = await CreateClientAsync(db, "Client Keep Paid Installment");
+        var contractId = await CreateContractAsync(db, clientId, "CTR-KEEP-PAID");
         var caseId = await CreateClientCaseAsync(db, clientId, "Installment Case");
         var billableTask = new TaskJournalItem
         {
@@ -1384,6 +1385,7 @@ public class InvoicesControllerCrudTests
         var controller = CreateController(db, isAdmin: true, userId: actorUserId);
         var invoiceDate = DateTime.UtcNow.Date.AddDays(5);
         var request = CreateRequest("INV-CANCEL-UNPAID-INST", clientId, invoiceDate, 12_000m);
+        request.ContractId = contractId;
         request.ClientCaseIds = [caseId];
         request.BillingTaskIds = [billableTask.Id];
         request.InstallmentPlan = CreateInstallmentPlanRequest(
@@ -1432,6 +1434,38 @@ public class InvoicesControllerCrudTests
         Assert.NotEqual(PaymentStatus.Cancelled,
             (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == generatedPayments[1].Id)).Status);
 
+        var contracts = new ContractsController(db, new NoopFormRequirementsService())
+        {
+            ControllerContext = controller.ControllerContext,
+        };
+        async Task<string> ReadVersionAsync()
+        {
+            db.ChangeTracker.Clear();
+            var read = await contracts.GetTerminationCheck(contractId, CancellationToken.None);
+            var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(read.Result).Value);
+            var version = Assert.IsType<string>(Assert.Single(check.Invoices).InstallmentCancellationVersion);
+            db.ChangeTracker.Clear();
+            return version;
+        }
+        var versionBeforeDateChange = await ReadVersionAsync();
+        var unpaid = await db.Payments.SingleAsync(payment => payment.Id == generatedPayments[1].Id);
+        unpaid.PlannedDate = unpaid.PlannedDate.AddDays(3);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var sameAmountChangedSchedule = await controller.Cancel(createdDto.Id, new CancelInvoiceRequest
+        {
+            Reason = "График поменялся без изменения суммы",
+            CancellationScope = InvoiceCancellationScope.UnpaidInstallmentsOnly,
+            ExpectedUnpaidInstallmentAmount = generatedPayments[1].Amount,
+            ExpectedContractId = contractId,
+            ExpectedInstallmentCancellationVersion = versionBeforeDateChange,
+        }, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(sameAmountChangedSchedule.Result);
+        Assert.NotEqual(PaymentStatus.Cancelled,
+            (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == unpaid.Id)).Status);
+        var currentVersion = await ReadVersionAsync();
+        Assert.NotEqual(versionBeforeDateChange, currentVersion);
+
         var cancelAction = await controller.Cancel(
             createdDto.Id,
             new CancelInvoiceRequest
@@ -1439,6 +1473,8 @@ public class InvoicesControllerCrudTests
                 Reason = "Оставить оплаченную часть",
                 CancellationScope = InvoiceCancellationScope.UnpaidInstallmentsOnly,
                 ExpectedUnpaidInstallmentAmount = generatedPayments[1].Amount,
+                ExpectedContractId = contractId,
+                ExpectedInstallmentCancellationVersion = currentVersion,
             },
             CancellationToken.None);
 

@@ -2229,10 +2229,14 @@ public class ContractsController : ControllerBase
             .Select(payment =>
             {
                 var (paid, outstanding, confirmed) = GetTerminationInvoiceAmounts(payment, contract.Id, now);
+                var cancellable = confirmed && outstanding > 0m ? GetCancellableInstallmentAmount(payment) : 0m;
                 return new ContractTerminationInvoiceDto(payment.Id, payment.Invoice?.Number ?? payment.Account,
-                    payment.Type.ToString(), payment.Amount, paid, outstanding, confirmed,
-                    confirmed && outstanding > 0m ? GetCancellableInstallmentAmount(payment) : 0m,
-                    confirmed ? GetTerminationInstallments(payment) : []);
+                    payment.Type.ToString(), payment.Amount, paid, outstanding, confirmed, cancellable,
+                    confirmed ? GetTerminationInstallments(payment) : [],
+                    cancellable > 0m && payment.Invoice is not null
+                        ? InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, payment.Invoice.Payments
+                            .Where(item => item.Id != payment.Id && InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)))
+                        : null);
             })
             .ToList();
         var unpaidInvoices = invoices.Where(invoice => invoice.Outstanding > 0m).ToList();

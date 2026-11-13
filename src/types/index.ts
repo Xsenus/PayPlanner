@@ -3937,6 +3937,7 @@ export interface ContractTerminationCheck {
     outstanding: number;
     ownershipConfirmed: boolean;
     cancellableInstallmentAmount?: number;
+    installmentCancellationVersion?: string | null;
     installments?: {
       id: number;
       dueDate: string;

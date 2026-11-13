@@ -87,7 +87,8 @@ public sealed record ContractTerminationPaymentDto(
 
 public sealed record ContractTerminationInvoiceDto(
     int Id, string? Number, string Direction, decimal Amount, decimal Paid, decimal Outstanding, bool OwnershipConfirmed,
-    decimal CancellableInstallmentAmount, IReadOnlyList<ContractTerminationInstallmentDto> Installments);
+    decimal CancellableInstallmentAmount, IReadOnlyList<ContractTerminationInstallmentDto> Installments,
+    string? InstallmentCancellationVersion = null);
 
 public sealed record ContractTerminationInstallmentDto(
     int Id, DateOnly DueDate, decimal Amount, decimal Paid, decimal Outstanding, decimal CancelledAmount);

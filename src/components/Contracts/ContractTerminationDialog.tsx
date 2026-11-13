@@ -41,7 +41,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [submitError, setSubmitError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [cancellation, setCancellation] = useState<{ id: number; number: string; amount: number } | null>(null);
+  const [cancellation, setCancellation] = useState<{ id: number; number: string; amount: number; version: string } | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -92,7 +92,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     setNotice('');
     try {
       await apiService.cancelInvoice(cancellation.id, reason, 'Reject', null, null, null, 'UnpaidInstallmentsOnly',
-        { expectedUnpaidInstallmentAmount: cancellation.amount, expectedContractId: contractId });
+        { expectedUnpaidInstallmentAmount: cancellation.amount, expectedContractId: contractId,
+          expectedInstallmentCancellationVersion: cancellation.version });
       if (owner.isCurrent()) setNotice(`Неоплаченные взносы по счёту ${cancellation.number} отменены.`);
     } catch (error) {
       if (owner.isCurrent()) setSubmitError(extractDisplayErrorMessage(error, 'Не удалось подтвердить отмену взносов.'));
@@ -181,10 +182,13 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       <td className="px-3 py-2">{money(invoice.paid)}</td>
                       <td className="px-3 py-2">{money(invoice.outstanding)}</td>
                       {canCancelInstallments && <td className="px-3 py-2">
-                        {(invoice.cancellableInstallmentAmount ?? 0) > 0 && (
+                        {(invoice.cancellableInstallmentAmount ?? 0) > 0 && invoice.installmentCancellationVersion && (
                           <button type="button" disabled={cancellation !== null} className="text-indigo-700 underline disabled:opacity-50"
                             onClick={() => {
-                              setCancellation({ id: invoice.id, number: invoice.number || `№ ${invoice.id}`, amount: invoice.cancellableInstallmentAmount ?? 0 });
+                              const version = invoice.installmentCancellationVersion;
+                              if (!version) return;
+                              setCancellation({ id: invoice.id, number: invoice.number || `№ ${invoice.id}`,
+                                amount: invoice.cancellableInstallmentAmount ?? 0, version });
                               setCancellationReason(reason);
                               setSubmitError('');
                               setNotice('');

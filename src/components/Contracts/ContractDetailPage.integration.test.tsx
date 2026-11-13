@@ -1367,7 +1367,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationCheck)
       .mockResolvedValueOnce({
         hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
-        invoices: [{ ...invoice, outstanding: 400, cancellableInstallmentAmount: 400, installments: [
+        invoices: [{ ...invoice, outstanding: 400, cancellableInstallmentAmount: 400, installmentCancellationVersion: 'schedule-version', installments: [
           { id: 51, dueDate: '2026-05-01', amount: 600, paid: 600, outstanding: 0, cancelledAmount: 0 },
           { id: 52, dueDate: '2026-06-01', amount: 400, paid: 0, outstanding: 400, cancelledAmount: 0 },
         ] }],
@@ -1394,7 +1394,7 @@ describe('ContractDetailPage integration', () => {
     const installment = dialog.getByRole('rowheader', { name: '01.06.2026' }).closest('tr')!;
     expect(within(installment).getAllByRole('cell').at(-1)?.textContent).toMatch(/400/);
     expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'UnpaidInstallmentsOnly',
-      { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77 });
+      { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'schedule-version' });
     expect(apiService.terminateContract).not.toHaveBeenCalled();
     expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'Соглашение сторон');
   });

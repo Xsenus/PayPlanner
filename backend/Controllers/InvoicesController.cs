@@ -1070,12 +1070,13 @@ public class InvoicesController : ControllerBase
         {
             return BadRequest("Unknown invoice cancellation scope.");
         }
-        if ((request.ExpectedUnpaidInstallmentAmount.HasValue || request.ExpectedContractId.HasValue)
-            && request.CancellationScope != InvoiceCancellationScope.UnpaidInstallmentsOnly)
+        var hasExpectedSchedule = request.ExpectedUnpaidInstallmentAmount.HasValue || request.ExpectedContractId.HasValue
+            || request.ExpectedInstallmentCancellationVersion is not null;
+        if (hasExpectedSchedule && request.CancellationScope != InvoiceCancellationScope.UnpaidInstallmentsOnly)
             return BadRequest("Проверка суммы взносов доступна только при отмене неоплаченной части графика.");
 
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
-        if (request.ExpectedUnpaidInstallmentAmount.HasValue || request.ExpectedContractId.HasValue)
+        if (hasExpectedSchedule)
         {
             await _db.Entry(payment).ReloadAsync(ct);
             if (_db.Entry(payment).State == EntityState.Detached || payment.InvoiceId != invoiceEntityId
@@ -1091,7 +1092,7 @@ public class InvoicesController : ControllerBase
             return Conflict(new { message = "Счёт больше не связан с этим договором. Обновите расчёт." });
         if (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
         {
-            if (request.ExpectedUnpaidInstallmentAmount.HasValue)
+            if (hasExpectedSchedule)
                 return Conflict(new { message = "Счёт уже аннулирован. Обновите расчёт." });
             return Ok(await LoadInvoiceDtoAsync(payment.Id, ct));
         }
@@ -1100,6 +1101,9 @@ public class InvoicesController : ControllerBase
 
         var relatedPayments = await LoadInvoiceCancellationPaymentsAsync(invoiceEntityId.Value, payment.Id, ct);
         var generatedPayments = relatedPayments.Where(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment).ToList();
+        if (request.ExpectedInstallmentCancellationVersion is { } expectedVersion
+            && !string.Equals(expectedVersion, InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, generatedPayments), StringComparison.Ordinal))
+            return Conflict(new { message = "График взносов изменился. Проверьте расчёт перед отменой." });
         if (relatedPayments.Any(item => item.Status != PaymentStatus.Cancelled
             && ((item.DocumentKind != DocumentKind.Payment && !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item))
                 || (InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item) && item.Type != payment.Type))))

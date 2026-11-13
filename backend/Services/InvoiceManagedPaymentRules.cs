@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using PayPlanner.Api.Models;
 
@@ -40,6 +41,26 @@ public static class InvoiceManagedPaymentRules
     public static bool HasReceivedMoney(Payment payment)
         => payment.PaidAmount > 0m || payment.IsPaid || payment.PaidDate.HasValue
             || payment.LastPaymentDate.HasValue || payment.Status == PaymentStatus.Completed;
+
+    internal static string GetInstallmentCancellationVersion(Payment invoice, IEnumerable<Payment> installments)
+        => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            invoice.Id,
+            invoice.InvoiceId,
+            invoice.Amount,
+            invoice.PaidAmount,
+            invoice.Status,
+            invoice.InvoiceWorkflowStatus,
+            Schedule = installments.OrderBy(payment => payment.Id).Select(payment => new
+            {
+                payment.Id,
+                DueDate = DateOnly.FromDateTime(InvoicePaymentStateService.EffectivePlannedDate(payment)),
+                payment.Amount,
+                payment.PaidAmount,
+                payment.Status,
+                ReceivedMoney = HasReceivedMoney(payment),
+            }),
+        })));
 
     public static bool IsGeneratedInvoiceRemainderPayment(Payment payment)
     {
