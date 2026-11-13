@@ -1614,6 +1614,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             Operation(30m, "RUB", null, MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day),
             Operation(50m, "USD", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day),
             Operation(100m, "RUB", "Аренда", MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact, day),
+            Operation(500m, "RUB", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day.AddDays(1)),
             Operation(300m, "RUB", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day.AddDays(-1)));
         await db.SaveChangesAsync();
 
@@ -1640,7 +1641,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
                 CounterpartyName = "Opening",
                 Amount = 1_000m,
                 Currency = "RUB",
-                Date = new DateTime(2026, 4, 30),
+                Date = new DateTime(2026, 4, 30, 20, 0, 0),
                 CreatedAt = DateTime.UtcNow,
             },
             new MoneyOperation
@@ -1676,7 +1677,18 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
                 CounterpartyName = "Bank fee",
                 Amount = 100m,
                 Currency = "RUB",
-                Date = new DateTime(2026, 5, 2),
+                Date = new DateTime(2026, 5, 2, 23, 59, 59),
+                CreatedAt = DateTime.UtcNow,
+            },
+            new MoneyOperation
+            {
+                Source = MoneyOperationSource.Bank,
+                Direction = MoneyOperationDirection.Expense,
+                AccountingType = MoneyOperationAccountingType.Fact,
+                AccountName = "Main bank",
+                Amount = 700m,
+                Currency = "RUB",
+                Date = new DateTime(2026, 5, 3),
                 CreatedAt = DateTime.UtcNow,
             },
             new MoneyOperation
@@ -2123,7 +2135,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
                 CounterpartyName = "Расход до периода",
                 Amount = 2_000m,
                 Currency = "RUB",
-                Date = new DateTime(2026, 3, 30),
+                Date = new DateTime(2026, 3, 31, 22, 0, 0),
                 CreatedAt = DateTime.UtcNow,
             },
             new MoneyOperation
@@ -2147,7 +2159,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
                 CounterpartyName = "Наличный клиент",
                 Amount = 3_000m,
                 Currency = "RUB",
-                Date = new DateTime(2026, 4, 11),
+                Date = new DateTime(2026, 4, 30, 23, 59, 59),
                 CreatedAt = DateTime.UtcNow,
             },
             new MoneyOperation
@@ -2323,9 +2335,9 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
                 Amount = 400m,
                 PaidAmount = 400m,
                 Account = "Card",
-                Date = new DateTime(2026, 4, 15),
-                PaidDate = new DateTime(2026, 4, 15),
-                LastPaymentDate = new DateTime(2026, 4, 15),
+                Date = new DateTime(2026, 4, 30),
+                PaidDate = new DateTime(2026, 4, 30),
+                LastPaymentDate = new DateTime(2026, 4, 30, 23, 0, 0),
                 CounterpartyName = "Card supplier",
                 PaymentSource = cardSource,
                 CreatedAt = DateTime.UtcNow,

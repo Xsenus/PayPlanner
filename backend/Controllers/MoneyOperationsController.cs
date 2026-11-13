@@ -175,7 +175,7 @@ public partial class MoneyOperationsController : ControllerBase
                     BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
                     visibility)
                 .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value);
-            var openingQuery = from.HasValue
+            var openingQuery = from.HasValue && from.Value.Date > DateTime.MinValue.Date
                 ? ApplyMoneyOperationVisibility(
                     BuildMoneyOperationsQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact, moneyAccountId, accountName, categoryName, search),
                     visibility)
@@ -650,11 +650,9 @@ public partial class MoneyOperationsController : ControllerBase
         if (from == default || to == default || from.Date > to.Date)
             return BadRequest("Укажите корректный период расходов.");
 
-        var endExclusive = to.Date == DateTime.MaxValue.Date ? (DateTime?)null : to.Date.AddDays(1);
         var rows = await SqliteRetryHelper.ExecuteAsync(
-            token => ApplyMoneyOperationVisibility(BuildMoneyOperationsQuery(from.Date, null, null,
+            token => ApplyMoneyOperationVisibility(BuildMoneyOperationsQuery(from, to, null,
                     MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, null, null, null, null), visibility)
-                .Where(item => !endExclusive.HasValue || item.Date < endExclusive.Value)
                 .GroupBy(item => new
                 {
                     Currency = item.Currency == null || item.Currency.Trim() == "" ? null : item.Currency.Trim().ToUpper(),

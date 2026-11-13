@@ -552,10 +552,10 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
             query = query.Where(operation => operation.Date >= fromDate);
         }
 
-        if (to.HasValue)
+        if (to.HasValue && to.Value.Date < DateTime.MaxValue.Date)
         {
-            var toDate = to.Value.Date;
-            query = query.Where(operation => operation.Date <= toDate);
+            var endExclusive = to.Value.Date.AddDays(1);
+            query = query.Where(operation => operation.Date < endExclusive);
         }
 
         if (source.HasValue)
@@ -672,10 +672,10 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
             query = query.Where(payment => (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date) >= fromDate);
         }
 
-        if (to.HasValue)
+        if (to.HasValue && to.Value.Date < DateTime.MaxValue.Date)
         {
-            var toDate = to.Value.Date;
-            query = query.Where(payment => (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date) <= toDate);
+            var endExclusive = to.Value.Date.AddDays(1);
+            query = query.Where(payment => (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date) < endExclusive);
         }
 
         if (source.HasValue)
