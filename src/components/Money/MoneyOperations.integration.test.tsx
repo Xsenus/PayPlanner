@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MoneyOperations } from './MoneyOperations';
-import type { BankStatementAutoImportRunResult, BankStatementImportRow, MoneyAccount, MoneyOperation, MoneyOperationsSummary } from '../../types';
+import type { BankStatementAutoImportRunResult, BankStatementImportRow, CashOrder, MoneyAccount, MoneyOperation, MoneyOperationsSummary } from '../../types';
 
 const {
   createCashOrderMock,
@@ -4207,9 +4207,13 @@ describe('MoneyOperations integration', () => {
     );
   }, 15000);
 
-  it('creates a standalone cash order from the cash journal', async () => {
+  it('keeps a new cash order open and saves further changes under its assigned number', async () => {
     const user = userEvent.setup();
     operations = [];
+    let finishCreation!: () => void;
+    createCashOrderMock.mockImplementationOnce((payload: CashOrder) => new Promise<CashOrder>((resolve) => {
+      finishCreation = () => resolve({ ...payload, id: 77, number: 'ПКО-2026-0100' });
+    }));
 
     render(<MoneyOperations source="Cash" />);
 
@@ -4224,10 +4228,10 @@ describe('MoneyOperations integration', () => {
     await user.type(screen.getByLabelText('Плательщик'), 'Ахмедова Айтан Рафик Кызы');
     await user.type(screen.getByLabelText('Основание'), 'Оплата по счёту №33');
 
-    await user.click(getLastButton('Сохранить'));
+    await user.dblClick(getLastButton('Сохранить'));
 
     await waitFor(() =>
-      expect(createCashOrderMock).toHaveBeenCalledWith(
+      expect(createCashOrderMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           id: 0,
           number: '',
@@ -4242,8 +4246,32 @@ describe('MoneyOperations integration', () => {
         }),
       ),
     );
+    expect(screen.getByRole('group', { name: 'Реквизиты кассового ордера' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Закрыть карточку кассового ордера' })).toHaveProperty('disabled', true);
+    await act(async () => finishCreation());
+    await screen.findByText('Приходный кассовый ордер ПКО-2026-0100');
     expect(updateCashOrderMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalledWith('Кассовый ордер создан.', 'Касса');
+
+    const basis = screen.getByLabelText('Основание');
+    await user.type(basis, ' от 29.04.2026');
+    updateCashOrderMock.mockRejectedValueOnce(new Error('Сохранение временно недоступно.'));
+    await user.click(getLastButton('Сохранить'));
+    await screen.findByText('Сохранение временно недоступно.');
+    expect(basis).toHaveProperty('value', 'Оплата по счёту №33 от 29.04.2026');
+    await user.click(getLastButton('Сохранить'));
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Кассовый ордер сохранён.', 'Касса'));
+    expect(updateCashOrderMock).toHaveBeenLastCalledWith(77, expect.objectContaining({
+      number: 'ПКО-2026-0100',
+      basis: 'Оплата по счёту №33 от 29.04.2026',
+    }));
+    expect(createCashOrderMock).toHaveBeenCalledTimes(1);
+
+    await user.click(getLastButton('Печать'));
+    expect(getCashOrderPrintHtmlMock).toHaveBeenCalledWith(77);
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку кассового ордера' }));
+    expect(screen.queryByText('Приходный кассовый ордер ПКО-2026-0100')).toBeNull();
+    expect(screen.getByText('Кассовые ордера')).toBeTruthy();
   }, 15000);
 
   it('does not create a cash order with zero amount', async () => {

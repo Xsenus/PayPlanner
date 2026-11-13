@@ -854,6 +854,7 @@ function CashOrderModal({
   const [helpOpen, setHelpOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
+  const savingRef = useRef(false);
 
   useEffect(() => {
     if (open && order) {
@@ -893,6 +894,7 @@ function CashOrderModal({
   };
 
   const handleSave = async () => {
+    if (savingRef.current || isSaving) return;
     setError(null);
     if (!canSaveCurrentOrder) {
       setError('У вас нет прав на сохранение кассового ордера.');
@@ -909,6 +911,7 @@ function CashOrderModal({
       return;
     }
 
+    savingRef.current = true;
     try {
       await onSave({
         ...form,
@@ -916,6 +919,8 @@ function CashOrderModal({
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось сохранить кассовый ордер.');
+    } finally {
+      savingRef.current = false;
     }
   };
 
@@ -939,7 +944,8 @@ function CashOrderModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50"
+            disabled={isSaving}
+            className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50 disabled:opacity-50"
             aria-label="Закрыть карточку кассового ордера">
             <X className="h-4 w-4" />
           </button>
@@ -950,7 +956,7 @@ function CashOrderModal({
             <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
           )}
 
-          <div className="grid gap-4 md:grid-cols-3">
+          <fieldset className="grid min-w-0 gap-4 md:grid-cols-3" disabled={isSaving} aria-label="Реквизиты кассового ордера">
             <label className="flex flex-col gap-1 text-sm text-slate-600">
               Тип
               <SystemSelect
@@ -1033,9 +1039,9 @@ function CashOrderModal({
                 className="rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-100"
               />
             </label>
-          </div>
+          </fieldset>
 
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <fieldset className="mt-4 grid min-w-0 gap-4 md:grid-cols-2" disabled={isSaving} aria-label="Основание и примечания">
             <label className="flex flex-col gap-1 text-sm text-slate-600">
               Основание
               <textarea
@@ -1066,7 +1072,7 @@ function CashOrderModal({
                 className="rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-100"
               />
             </label>
-          </div>
+          </fieldset>
 
           {isCancelled && (
             <div className="mt-5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
@@ -1125,7 +1131,7 @@ function CashOrderModal({
             <button
               type="button"
               onClick={() => onPrint(form.id)}
-              disabled={!isPersisted}
+              disabled={!isPersisted || isSaving}
               className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">
               <Printer className="h-4 w-4" />
               Печать
@@ -1234,7 +1240,8 @@ function CashOrderModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">
+              disabled={isSaving}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50">
               Закрыть
             </button>
             <button
