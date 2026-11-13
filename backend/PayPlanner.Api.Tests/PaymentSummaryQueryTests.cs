@@ -64,6 +64,48 @@ public sealed class PaymentSummaryQueryTests
                 && !sql.Contains("FROM \"Payments\"", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task StandaloneContractSettlement_ExcludesInvoiceReferencesAndUsesRecordedPaymentAmounts()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var contract = new Contract { Number = "CONTRACT-SETTLEMENT", Date = new DateTime(2026, 7, 1) };
+        var invoice = new Invoice { Number = "SETTLEMENT-INVOICE", Date = contract.Date };
+        db.AddRange(contract, invoice);
+        await db.SaveChangesAsync();
+
+        Payment Add(int day, PaymentType type, PaymentStatus status = PaymentStatus.Processing)
+        {
+            var payment = CreatePayment(day, type, 100m);
+            payment.ContractId = contract.Id;
+            payment.Status = status;
+            payment.PaidAmount = status == PaymentStatus.Completed ? 0m : 30m;
+            payment.PaidDate = payment.Date;
+            db.Payments.Add(payment);
+            return payment;
+        }
+
+        Add(1, PaymentType.Income);
+        Add(2, PaymentType.Income, PaymentStatus.Completed);
+        Add(3, PaymentType.Expense).LastPaymentDate = new DateTime(2026, 7, 4);
+        Add(5, PaymentType.Income).InvoiceId = invoice.Id;
+        Add(6, PaymentType.Income).Account = invoice.Number;
+        Add(7, PaymentType.Income).LegacyAccountNumber = invoice.Number;
+        Add(8, PaymentType.Income, PaymentStatus.Cancelled);
+        Add(9, PaymentType.Income).DocumentKind = DocumentKind.Accrual;
+        Add(10, PaymentType.Income).ContractId = null;
+        await db.SaveChangesAsync();
+
+        var result = await new PaymentsV2Controller(db).GetStandaloneContractSettlement(contract.Id, CancellationToken.None);
+        var totals = Assert.IsAssignableFrom<IReadOnlyList<StandaloneContractPaymentSummaryDto>>(
+            Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(2, totals.Count);
+        Assert.Contains(new StandaloneContractPaymentSummaryDto(PaymentType.Income, 130m, new DateTime(2026, 7, 2)), totals);
+        Assert.Contains(new StandaloneContractPaymentSummaryDto(PaymentType.Expense, 30m, new DateTime(2026, 7, 4)), totals);
+    }
+
     private static Payment CreatePayment(int day, PaymentType type, decimal amount)
     {
         var date = new DateTime(2026, 7, day);

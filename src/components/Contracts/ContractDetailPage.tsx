@@ -57,6 +57,7 @@ type ActTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'status';
 type PaymentTableColumnKey = 'id' | 'date' | 'client' | 'description' | 'amount';
 type RelatedDocumentsScope = 'contract' | 'clients';
 type SettlementResult = { income: InvoiceSettlementSummary; expense: InvoiceSettlementSummary } | { error: string };
+type StandaloneSettlementResult = Awaited<ReturnType<typeof apiService.getStandaloneContractSettlement>> | { error: string };
 
 type TabListState<T> = {
   items: T[];
@@ -244,6 +245,22 @@ export function ContractDetailPage({
   const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
   const showSettlement = activeTab === 'overview' && !editMode && canViewInvoices && contract?.id === contractId;
   const settlementResult = showSettlement && settlement?.key === settlementKey ? settlement.result : null;
+  const [standaloneSettlement, setStandaloneSettlement] = useState<{ key: string; result: StandaloneSettlementResult } | null>(null);
+  const standaloneKey = JSON.stringify([detailScope, rolePermissions.payments, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
+  const showStandaloneSettlement = activeTab === 'overview' && !editMode && canViewPayments && contract?.id === contractId;
+  const standaloneResult = showStandaloneSettlement && standaloneSettlement?.key === standaloneKey ? standaloneSettlement.result : null;
+  useEffect(() => {
+    if (!showStandaloneSettlement) return;
+    const controller = new AbortController();
+    void apiService.getStandaloneContractSettlement(contractId, controller.signal).then(result => {
+      if (!controller.signal.aborted) setStandaloneSettlement({ key: standaloneKey, result });
+    }).catch(error => {
+      if (!controller.signal.aborted) setStandaloneSettlement({
+        key: standaloneKey, result: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить отдельные платежи.') },
+      });
+    });
+    return () => controller.abort();
+  }, [contractId, showStandaloneSettlement, standaloneKey]);
   const [signedActs, setSignedActs] = useState<{ key: string; date: string | null; failed?: boolean } | null>(null);
   const signedActsKey = JSON.stringify([detailScope, rolePermissions.acts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
   const showSignedActs = activeTab === 'overview' && !editMode && canViewActs && contract?.id === contractId;
@@ -1665,6 +1682,30 @@ export function ContractDetailPage({
                       </div>
                     ))}
                   </div>}
+          </section>
+        )}
+        {showStandaloneSettlement && (
+          <section aria-label="Оплаты вне счетов" className="rounded border bg-white p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold">Оплаты вне счетов</h3>
+              <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
+                className="text-sm font-medium text-blue-700 hover:underline">Обновить отдельные платежи</button>
+            </div>
+            {!standaloneResult ? <p role="status" className="mt-2 text-sm text-slate-600">Загрузка отдельных платежей…</p>
+              : 'error' in standaloneResult ? <p role="alert" className="mt-2 text-sm text-rose-700">{standaloneResult.error}</p>
+                : standaloneResult.length === 0 ? <p className="mt-2 text-sm text-slate-600">Нет проведённых платежей без привязки к счёту.</p>
+                  : <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
+                    {standaloneResult.map(item => (
+                      <div key={item.type}>
+                        <dt>{item.type === 'Income' ? 'Получено вне счетов' : 'Оплачено вне счетов'}</dt>
+                        <dd className="font-medium">{formatAmount(item.paid)} ₽</dd>
+                        {item.lastPaymentDate && <dd className="text-slate-600">
+                          {item.type === 'Income' ? 'Последнее отдельное поступление' : 'Последняя отдельная оплата'}{' '}
+                          <time dateTime={item.lastPaymentDate}>{formatDate(item.lastPaymentDate)}</time>
+                        </dd>}
+                      </div>
+                    ))}
+                  </dl>}
           </section>
         )}
         {reconciliationWarnings.length > 0 ? (

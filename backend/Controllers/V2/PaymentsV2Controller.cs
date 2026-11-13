@@ -262,6 +262,39 @@ public class PaymentsV2Controller : ControllerBase
         });
     }
 
+    [HttpGet("standalone-contract-settlement")]
+    public async Task<ActionResult<IReadOnlyList<StandaloneContractPaymentSummaryDto>>> GetStandaloneContractSettlement(
+        [FromQuery] int contractId, CancellationToken ct)
+    {
+        if (contractId <= 0) return BadRequest("Укажите договор.");
+        var visibility = await ResolvePaymentsVisibilityAsync(ct);
+        if (visibility is null) return MissingPaymentsVisibilityResult();
+        var contracts = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
+        if (contracts is null) return Forbid();
+        if (!await _db.Contracts.ApplyContractVisibility(contracts).AnyAsync(contract => contract.Id == contractId, ct))
+            return NotFound();
+
+        // Historical account references can participate in invoice totals even without an InvoiceId.
+        var totals = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility)
+            .Where(payment => payment.ContractId == contractId
+                || _db.ContractPayments.Any(link => link.ContractId == contractId && link.PaymentId == payment.Id))
+            .Where(payment => payment.DocumentKind == DocumentKind.Payment && payment.InvoiceId == null
+                && (payment.Account == null || payment.Account.Trim() == "")
+                && (payment.LegacyAccountNumber == null || payment.LegacyAccountNumber.Trim() == "")
+                && payment.Status != PaymentStatus.Cancelled && payment.Amount > 0m
+                && (payment.PaidAmount > 0m || payment.Status == PaymentStatus.Completed))
+            .GroupBy(payment => payment.Type)
+            .Select(group => new StandaloneContractPaymentSummaryDto(group.Key,
+                group.Sum(payment => payment.PaidAmount > 0m && payment.PaidAmount < payment.Amount
+                    ? payment.PaidAmount : payment.Amount),
+                group.Max(payment => payment.LastPaymentDate ?? payment.PaidDate)))
+            .ToListAsync(ct);
+        return Ok(totals.Select(item => item with
+        {
+            LastPaymentDate = PaymentDomainService.NormalizeLocalDate(item.LastPaymentDate),
+        }).ToList());
+    }
+
     private static void FillPaymentListCounterpartyNames(IEnumerable<PaymentListItemDto> payments)
     {
         foreach (var payment in payments)

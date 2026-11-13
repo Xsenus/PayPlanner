@@ -120,6 +120,7 @@ vi.mock('../../services/api', () => ({
     getContractRulesSettings: vi.fn(),
     getInvoices: vi.fn(),
     getInvoicesSummary: vi.fn(),
+    getStandaloneContractSettlement: vi.fn(),
     getActs: vi.fn(),
     getActsSummary: vi.fn(),
     getPaymentsV2: vi.fn(),
@@ -206,6 +207,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractRulesSettings).mockReset();
     vi.mocked(apiService.getInvoices).mockReset();
     vi.mocked(apiService.getInvoicesSummary).mockReset();
+    vi.mocked(apiService.getStandaloneContractSettlement).mockReset().mockResolvedValue([]);
     vi.mocked(apiService.getActs).mockReset();
     vi.mocked(apiService.getActsSummary).mockReset();
     vi.mocked(apiService.getPaymentsV2).mockReset();
@@ -501,6 +503,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getActs).not.toHaveBeenCalled();
     expect(apiService.getActsSummary).not.toHaveBeenCalled();
     expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
+    expect(apiService.getStandaloneContractSettlement).not.toHaveBeenCalled();
     expect(apiService.getTaskJournalItems).not.toHaveBeenCalled();
   });
 
@@ -695,6 +698,9 @@ describe('ContractDetailPage integration', () => {
     const acts = await apiService.getActsSummary();
     vi.mocked(apiService.getActsSummary).mockClear();
     vi.mocked(apiService.getActsSummary).mockResolvedValue({ ...acts, lastSignedAt: '2026-11-06T07:00:00Z' });
+    vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
+      { type: 'Income', paid: 120, lastPaymentDate: '2026-11-07' },
+    ]);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const overview = await screen.findByRole('region', { name: 'Обзор договора' });
     expect(screen.getByRole('button', { name: 'Обзор' }).getAttribute('aria-current')).toBe('true');
@@ -708,6 +714,9 @@ describe('ContractDetailPage integration', () => {
     expect(balances.getByText('Последняя оплата').nextElementSibling?.textContent).toBe('05.11.2026');
     expect((await within(overview).findByText('Последнее подписание акта')).querySelector('time')?.textContent).toBe('06.11.2026');
     expect(apiService.getActsSummary).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
+    const standalone = within(within(overview).getByRole('region', { name: 'Оплаты вне счетов' }));
+    expect((await standalone.findByText('Получено вне счетов')).nextElementSibling?.textContent).toBe('120 ₽');
+    expect(standalone.getByText('07.11.2026').tagName).toBe('TIME');
     expect(apiService.getInvoicesSummary).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
