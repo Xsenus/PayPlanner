@@ -115,6 +115,33 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Только задачи, требующие проверки (0)' }));
     expect(list.getAllByRole('listitem')).toHaveLength(2);
   });
+  it('filters confirmed results by server reason and keeps all unresolved tasks in the retry', async () => {
+    const tasks = [...rows, { ...rows[0], id: 3, title: 'Выбранная 3' }];
+    const skipped = result([2], 'skipped');
+    mocks.bulk.mockResolvedValueOnce({
+      ...result([1]), requested: 3, skipped: 1, conflicted: 1,
+      items: [...result([1]).items, { ...skipped.items[0], reason: 'paid' }, ...result([3], 'conflict').items],
+    });
+    render(<Harness tasks={tasks} />);
+    await open();
+    submit();
+    const filter = await screen.findByRole('combobox', { name: /^Причина пропуска или конфликта/ });
+    const list = within(screen.getByRole('list', { name: 'Построчный итог смены учёта' }));
+    fireEvent.click(filter);
+    fireEvent.click(screen.getByRole('option', { name: 'Есть фактическая выплата. Учёт защищён. (1)' }));
+    expect(list.getAllByRole('listitem')).toHaveLength(1);
+    expect(list.getByRole('link', { name: 'Открыть задачу в новой вкладке' }).getAttribute('href')).toBe('/tasks/2');
+    fireEvent.click(filter);
+    fireEvent.click(screen.getByRole('option', { name: /Задача изменилась.*\(1\)/ }));
+    expect(list.getAllByRole('listitem')).toHaveLength(1);
+    expect(list.getByText('#3 · Выбранная 3')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    expect(await screen.findByText('Готово к повтору после свежего чтения: 2.')).toBeTruthy();
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
+    expect(mocks.bulk.mock.calls[1][0].ids).toEqual([2, 3]);
+  });
   it.each([
     ['2026-10-24T01:02:03.1234567Z', '/invoices/87', 'Открыть связанный счёт в новой вкладке'],
     ['2026-10-24T01:02:03.1234568Z', '/tasks/1', 'Проверить связанный счёт в задаче'],

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import type { ContractTaskBillingMode } from '../../services/api';
-import type { TaskBillingBulkItemResult } from '../../utils/taskJournalStore';
+import type { TaskBillingBulkItemResult, TaskBillingBulkReason } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_REASONS, billingPreview, billingSummary, getBillingPreviewReason, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
@@ -25,6 +25,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const container = useRef<HTMLDivElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
   const [showOnlyUnresolved, setShowOnlyUnresolved] = useState(false);
+  const [resultFilter, setResultFilter] = useState<TaskBillingBulkReason | ''>('');
   const [previewFilter, setPreviewFilter] = useState<{ snapshot: BillingSnapshot; group: PreviewGroup } | null>(null);
   const byId = new Map(outcomes.map((item) => [item.id, item]));
   const tasks = snapshot?.tasks ?? [];
@@ -32,6 +33,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     const outcome = byId.get(task.id)?.outcome;
     return outcome !== 'updated' && outcome !== 'unchanged';
   });
+  const reasonCounts = new Map<TaskBillingBulkReason, number>();
+  for (const task of unresolved) {
+    const reason = byId.get(task.id)?.reason;
+    if (reason) reasonCounts.set(reason, (reasonCounts.get(reason) ?? 0) + 1);
+  }
+  const activeResultFilter = scopeCurrent && resultFilter && reasonCounts.has(resultFilter) ? resultFilter : '';
   const isFiltered = outcomes.length > 0 && unresolved.length < tasks.length && showOnlyUnresolved;
   const previewContractMode = policyReady && allowContracts ? contractMode : 'retainContractTasks';
   const title = internalOnly ? 'Отметить задачи как внутренние' : 'Массовая смена учёта задач';
@@ -48,7 +55,9 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     }
   }
   const selectedPreviewGroup = showPreview && previewFilter?.snapshot === snapshot ? previewFilter.group : null;
-  const visibleTasks = selectedPreviewGroup ? previewGroups[selectedPreviewGroup] : isFiltered ? unresolved : tasks;
+  const visibleTasks = selectedPreviewGroup ? previewGroups[selectedPreviewGroup]
+    : activeResultFilter ? unresolved.filter(task => byId.get(task.id)?.reason === activeResultFilter)
+    : isFiltered ? unresolved : tasks;
   const protectedPreviewIds = new Set(previewGroups.protected.map(task => task.id));
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
   return <div className="fixed inset-0 z-[2300] flex items-center justify-center bg-slate-950/50 p-3">
@@ -91,10 +100,22 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         ) : null}
         {!scopeCurrent ? <p role="alert" className="text-sm text-amber-800">Изменилась страница, компания или право редактирования. Отправка исходного набора заблокирована. Вернитесь к исходной области либо явно замените выбор.</p> : null}
         {outcomes.length ? <p role="status" className="text-sm font-semibold">{billingSummary(outcomes)}</p> : null}
-        {outcomes.length > 0 && unresolved.length < tasks.length && (unresolved.length > 0 || isFiltered) ? (
+        {outcomes.length > 0 && !activeResultFilter && unresolved.length < tasks.length && (unresolved.length > 0 || isFiltered) ? (
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={showOnlyUnresolved} onChange={(event) => setShowOnlyUnresolved(event.target.checked)} />
             Только задачи, требующие проверки ({unresolved.length})
+          </label>
+        ) : null}
+        {scopeCurrent && (reasonCounts.size > 1 || activeResultFilter) ? (
+          <label className="block text-sm">
+            Причина пропуска или конфликта
+            <SystemSelect aria-label="Причина пропуска или конфликта" value={activeResultFilter}
+              onChange={(event) => setResultFilter(event.target.value as TaskBillingBulkReason | '')}>
+              <option value="">Все причины</option>
+              {Array.from(reasonCounts, ([reason, count]) => (
+                <option key={reason} value={reason}>{`${BILLING_REASONS[reason]} (${count})`}</option>
+              ))}
+            </SystemSelect>
           </label>
         ) : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
@@ -125,7 +146,8 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
                   {canOpenLinkedInvoice ? 'Открыть связанный счёт в новой вкладке' : 'Проверить связанный счёт в задаче'}
                 </a>
               ) : null}
-              {protectedPreviewIds.has(task.id) ? (
+              {(protectedPreviewIds.has(task.id) || (scopeCurrent && !readErrors[task.id]
+                && (item?.reason === 'paid' || item?.reason === 'contractorPaymentProtected'))) ? (
                 <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer"
                   className="mt-1 inline-block text-sm font-medium text-blue-700 underline">Открыть задачу в новой вкладке</a>
               ) : null}

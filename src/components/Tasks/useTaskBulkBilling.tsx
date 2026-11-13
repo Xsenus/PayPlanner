@@ -223,7 +223,7 @@ export function useTaskBulkBilling(params: Params) {
   const visibleIdentity = !snapshot || (snapshot.identityKey === params.identityKey && params.canEdit);
   return {
     begin, busy, hasDraft: Boolean(snapshot),
-    dialog: snapshot && open ? <TaskBulkBillingDialog
+    dialog: snapshot && open ? <TaskBulkBillingDialog key={snapshot.operationId}
       snapshot={visibleIdentity ? snapshot : null} outcomes={visibleIdentity ? outcomes : []} target={target} includeCompleted={includeCompleted}
       internalOnly={params.internalOnly}
       policyReady={policyReady} policyLoading={policy?.status === 'loading'} policyError={policy?.error ?? ''}
