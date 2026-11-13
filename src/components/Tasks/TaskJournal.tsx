@@ -13,6 +13,7 @@ import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlarmClock,
   ArrowDown,
@@ -179,7 +180,7 @@ type TaskCardLayoutMode = 'compact' | 'expanded';
 type PeriodMode = 'day' | 'week' | 'month' | 'all';
 type QuickFilter = 'all' | 'assignedToMe' | 'authoredByMe' | 'untriaged' | 'observer' | 'approver' | 'underControl';
 type MetricFilter = 'none' | 'active' | 'overdue' | 'today' | 'highPriority';
-type TaskStatusFilter = TaskJournalStatus | 'active' | 'all' | 'overdue';
+type TaskStatusFilter = TaskJournalStatus | TaskJournalStatus[] | 'active' | 'all' | 'overdue';
 type TaskCalendarColorMode = 'smart' | 'priority' | 'status';
 type TaskCalendarConflictPolicy = 'warn' | 'block';
 type TaskCalendarLoadWarningMode = 'strict' | 'standard' | 'relaxed';
@@ -581,8 +582,16 @@ function isMetricFilter(value: unknown): value is MetricFilter {
   return value === 'none' || value === 'active' || value === 'overdue' || value === 'today' || value === 'highPriority';
 }
 
-function isStatusFilter(value: unknown): value is TaskStatusFilter {
-  return value === 'active' || value === 'all' || value === 'overdue' || STATUS_OPTIONS.some((option) => option.value === value);
+function isTaskStatus(value: unknown): value is TaskJournalStatus {
+  return STATUS_OPTIONS.some(option => option.value === value);
+}
+
+function normalizeStatusFilter(value: unknown, fallback: TaskStatusFilter): TaskStatusFilter {
+  if (Array.isArray(value)) {
+    const statuses = STATUS_OPTIONS.map(option => option.value).filter(status => value.includes(status));
+    return statuses.length > 1 ? statuses : statuses[0] ?? fallback;
+  }
+  return value === 'active' || value === 'all' || value === 'overdue' || isTaskStatus(value) ? value : fallback;
 }
 
 function isTypeFilter(value: unknown): value is TaskJournalType | 'all' {
@@ -669,7 +678,7 @@ function normalizeTaskJournalFilterPreferences(
     search: typeof parsed?.search === 'string' ? parsed.search : defaults.search,
     dateFrom: isDateFilterValue(parsed?.dateFrom) ? parsed.dateFrom : defaults.dateFrom,
     dateTo: isDateFilterValue(parsed?.dateTo) ? parsed.dateTo : defaults.dateTo,
-    statusFilter: isStatusFilter(parsed?.statusFilter) ? parsed.statusFilter : defaults.statusFilter,
+    statusFilter: normalizeStatusFilter(parsed?.statusFilter, defaults.statusFilter),
     counterpartyFilter: typeof parsed?.counterpartyFilter === 'string'
       && (parsed.counterpartyFilter === 'all' || /^(client|legal):\d+$/.test(parsed.counterpartyFilter))
       ? parsed.counterpartyFilter
@@ -1808,6 +1817,10 @@ function matchesMetricFilter(task: TaskJournalItem, metricFilter: MetricFilter, 
 }
 
 function matchesStatusFilter(task: TaskJournalItem, statusFilter: TaskStatusFilter) {
+  if (Array.isArray(statusFilter)) {
+    return statusFilter.includes(task.status);
+  }
+
   if (statusFilter === 'all') {
     return true;
   }
@@ -1821,6 +1834,48 @@ function matchesStatusFilter(task: TaskJournalItem, statusFilter: TaskStatusFilt
   }
 
   return task.status === statusFilter;
+}
+
+function TaskStatusFilterDialog({ initialStatuses, onClose, onApply }: {
+  initialStatuses: TaskJournalStatus[];
+  onClose: () => void;
+  onApply: (statuses: TaskJournalStatus[]) => void;
+}) {
+  const [statuses, setStatuses] = useState(initialStatuses);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const firstStatusRef = useRef<HTMLInputElement>(null);
+  const handleKeyDown = useModalFocusTrap(dialogRef, true, onClose, firstStatusRef);
+  useEffect(() => {
+    // SystemSelect restores its trigger focus when closing the option list.
+    const frame = window.requestAnimationFrame(() => firstStatusRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  return createPortal(
+    <div className="fixed inset-0 z-[2400] flex items-center justify-center bg-slate-900/40 p-3">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Выбор статусов задач"
+        onKeyDown={handleKeyDown} className="flex max-h-full w-full max-w-sm flex-col rounded-xl bg-white p-3 shadow-xl">
+        <h2 className="mb-2 font-semibold text-slate-900">Выбор статусов задач</h2>
+        <div className="min-h-0 space-y-1 overflow-y-auto">
+          {STATUS_OPTIONS.map(({ value, label }, index) => (
+            <label key={value} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-slate-50">
+              <SystemCheckbox ref={index === 0 ? firstStatusRef : undefined} checked={statuses.includes(value)} onChange={(event) => {
+                const checked = event.target.checked;
+                setStatuses(current => checked ? [...current, value] : current.filter(status => status !== value));
+              }} />
+              {label}
+            </label>
+          ))}
+        </div>
+        <div className="mt-3 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="rounded border px-3 py-1.5 text-sm">Отмена</button>
+          <button type="button" onClick={() => onApply(statuses)} disabled={statuses.length === 0}
+            className="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">Применить</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
 }
 
 function isTaskReadOnlyForCurrentUser(
@@ -2653,6 +2708,17 @@ export function TaskJournal({
   const [icsReminderPreset, setIcsReminderPreset] = useState<IcsReminderPreset>(initialPreferences.icsReminderPreset);
   const [periodMode, setPeriodMode] = useState<PeriodMode>(initialPreferences.periodMode);
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>(initialPreferences.statusFilter);
+  const [statusPickerOwner, setStatusPickerOwner] = useState<string | null>(null);
+  const statusSelectId = useId();
+  const closeStatusPicker = () => {
+    setStatusPickerOwner(null);
+    window.requestAnimationFrame(() => document.getElementById(statusSelectId)?.focus());
+  };
+  const statusFilterLabel = Array.isArray(statusFilter)
+    ? statusFilter.map(status => TASK_JOURNAL_STATUS_LABELS[status]).join(', ')
+    : statusFilter === 'active' ? 'Активные без закрытых'
+      : statusFilter === 'overdue' ? 'Просроченные'
+        : statusFilter === 'all' ? 'Все статусы' : TASK_JOURNAL_STATUS_LABELS[statusFilter];
   const [counterpartyFilter, setCounterpartyFilter] = useState(initialPreferences.counterpartyFilter);
   const [counterpartySearchOpen, setCounterpartySearchOpen] = useState(false);
   const [caseFilter, setCaseFilter] = useState(initialPreferences.caseFilter);
@@ -3279,7 +3345,8 @@ export function TaskJournal({
       search: debouncedSearch.trim() || undefined,
       // В календаре и на временной шкале закрытые задачи остаются, пока в настройках выбрано «оставить с отметкой»:
       // фильтр «Активные» по умолчанию иначе скрывал бы их независимо от этой настройки.
-      status: keepsCompletedInCalendar && statusFilter === 'active' ? 'all' : statusFilter,
+      status: Array.isArray(statusFilter) ? statusFilter.join(',')
+        : keepsCompletedInCalendar && statusFilter === 'active' ? 'all' : statusFilter,
       type: typeFilter === 'all' ? undefined : typeFilter,
       priority: priorityFilter === 'all' ? undefined : priorityFilter,
       underControl: underControlOnly || activeQuickFilter === 'underControl' || undefined,
@@ -4130,7 +4197,7 @@ export function TaskJournal({
     activeQuickFilter !== 'all' ? QUICK_FILTER_OPTIONS.find((option) => option.value === activeQuickFilter)?.label : null,
     metricFilter !== 'none' ? ({ active: 'Активные задачи', overdue: 'Просроченные задачи', today: 'Задачи на сегодня', highPriority: 'Высокий приоритет' }[metricFilter]) : null,
     search.trim() ? `Поиск: ${search.trim()}` : null,
-    statusFilter !== 'all' ? `Статус: ${statusFilter === 'active' ? 'Активные без закрытых' : statusFilter === 'overdue' ? 'Просроченные' : STATUS_OPTIONS.find((option) => option.value === statusFilter)?.label ?? statusFilter}` : null,
+    statusFilter !== 'all' ? `Статус: ${statusFilterLabel}` : null,
     counterpartyFilter !== 'all' ? `Контрагент: ${selectedFilterCounterparty?.label ?? 'выбран'}` : null,
     caseFilter !== 'all' ? `Дело: ${caseFilterOptions.find((option) => String(option.id) === caseFilter)?.label ?? 'выбрано'}` : null,
     assigneeFilter !== 'all' ? `Исполнитель: ${assigneeOptions.find((option) => String(option.id) === assigneeFilter)?.name ?? 'выбран'}` : null,
@@ -6863,18 +6930,35 @@ export function TaskJournal({
             </div>
 
             <SystemSelect
-              value={statusFilter}
-              onChange={(event) => setStatusFilter(event.target.value as TaskStatusFilter)}
+              id={statusSelectId}
+              value={Array.isArray(statusFilter) ? 'multiple' : statusFilter}
+              onChange={(event) => {
+                if (event.target.value === 'multiple') setStatusPickerOwner(caseReferenceScope);
+                else setStatusFilter(normalizeStatusFilter(event.target.value, statusFilter));
+              }}
               className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Статус"
             >
               <option value="active">Активные без закрытых</option>
               <option value="all">Все статусы</option>
               <option value="overdue">Просроченные</option>
+              <option value="multiple">
+                {Array.isArray(statusFilter) ? `Выбрано статусов: ${statusFilter.length}` : 'Выбрать несколько статусов'}
+              </option>
               {STATUS_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </SystemSelect>
+            {statusPickerOwner === caseReferenceScope && (
+              <TaskStatusFilterDialog
+                initialStatuses={Array.isArray(statusFilter) ? statusFilter : isTaskStatus(statusFilter) ? [statusFilter] : []}
+                onClose={closeStatusPicker}
+                onApply={(statuses) => {
+                  setStatusFilter(normalizeStatusFilter(statuses, statusFilter));
+                  closeStatusPicker();
+                }}
+              />
+            )}
 
             <div className="min-w-0">
               <SystemSelect

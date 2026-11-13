@@ -70,6 +70,8 @@ public sealed class TaskPlanningFilterParityTests
             (new() { ["approvalScope"] = true }, [first.Title]),
             (new() { ["billingStatus"] = "internal" }, [third.Title]),
             (new() { ["billingStatus"] = "unbilled", ["status"] = "done" }, [first.Title]),
+            (new() { ["status"] = "done, WAITING, done" }, [second.Title, third.Title]),
+            (new() { ["status"] = "invalid, all" }, []),
             (new() { ["untriaged"] = true }, [third.Title]),
             (new() { ["metric"] = "active" }, [first.Title, third.Title]),
             (new() { ["metric"] = "today", ["todayFrom"] = now.Date, ["todayTo"] = now.Date.AddDays(1) }, [first.Title, third.Title]),

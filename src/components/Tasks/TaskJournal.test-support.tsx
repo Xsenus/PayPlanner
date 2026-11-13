@@ -322,7 +322,7 @@ function filterTaskJournalMockItems(tasks: TaskJournalItem[], params: Record<str
       : params.status === 'overdue'
         ? active && dueAt < now
         : typeof params.status === 'string' && params.status !== 'all'
-          ? task.status === params.status
+          ? params.status.split(',').includes(task.status)
           : true;
     const metricMatches = params.metric === 'active'
       ? active

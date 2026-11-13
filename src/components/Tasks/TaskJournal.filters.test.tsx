@@ -49,6 +49,41 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({ search: 'Задача 2', page: 1 }), expect.anything()));
   });
 
+  it('applies multiple statuses to the journal, summary, and export and restores the selection for editing', async () => {
+    const tasks = [
+      createTask({ id: 101, title: 'Новая по фильтру', status: 'new' }),
+      createTask({ id: 102, title: 'Рабочая по фильтру', status: 'inProgress' }),
+      createTask({ id: 103, title: 'Готовая по фильтру', status: 'done' }),
+    ];
+    await renderJournal(tasks, { waitForTitle: tasks[0].title });
+    fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'multiple' } });
+    const picker = within(screen.getByRole('dialog', { name: 'Выбор статусов задач' }));
+    expect(picker.getByRole('button', { name: 'Применить' })).toHaveProperty('disabled', true);
+    fireEvent.click(picker.getByRole('checkbox', { name: 'Новая' }));
+    fireEvent.click(picker.getByRole('checkbox', { name: 'В работе' }));
+    expect(apiMock.getTaskJournalItems).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'new,inProgress' }), expect.anything());
+    fireEvent.click(picker.getByRole('button', { name: 'Применить' }));
+    const expectedFilter = expect.objectContaining({ status: 'new,inProgress' });
+    await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'new,inProgress', page: 1 }), expect.anything()));
+    expect(apiMock.getTaskJournalSummary).toHaveBeenLastCalledWith(expectedFilter, expect.anything());
+    expect(await screen.findByText(tasks[1].title)).toBeTruthy();
+    expect(screen.queryByText(tasks[2].title)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Word' }));
+    await waitFor(() => expect(apiMock.downloadTaskPlanningReport).toHaveBeenCalledWith(expectedFilter));
+
+    fireEvent.click(screen.getByRole('combobox', { name: /^Статус\./ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Выбрано статусов: 2' }));
+    const reopened = within(screen.getByRole('dialog', { name: 'Выбор статусов задач' }));
+    await waitFor(() => expect(document.activeElement).toBe(reopened.getByRole('checkbox', { name: 'Новая' })));
+    expect(reopened.getByRole('checkbox', { name: 'Новая' })).toHaveProperty('checked', true);
+    expect(reopened.getByRole('checkbox', { name: 'В работе' })).toHaveProperty('checked', true);
+    fireEvent.click(reopened.getByRole('checkbox', { name: 'Новая' }));
+    fireEvent.keyDown(reopened.getByRole('checkbox', { name: 'Новая' }), { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('combobox', { name: /^Статус\./ })));
+    expect(JSON.parse(window.localStorage.getItem('pp.task_journal.filters.v1.user:7') ?? '{}').statusFilter)
+      .toEqual(['new', 'inProgress']);
+  });
+
   it.each([
     ['authoredByMe', { authorUserId: 7 }],
     ['observer', { participantRole: 'observer' }],

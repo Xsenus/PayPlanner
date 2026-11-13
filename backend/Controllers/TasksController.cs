@@ -6071,6 +6071,13 @@ public class TasksController : ControllerBase
                 query = query.Where(task => task.Status != null &&
                     (task.Status.ToLower() == "done" || task.Status.ToLower() == "cancelled"));
             }
+            else if (status.Contains(','))
+            {
+                var selectedStatuses = ParseTaskStatusSelection(status);
+                query = selectedStatuses.Length == 0
+                    ? query.Where(task => false)
+                    : query.Where(task => task.Status != null && selectedStatuses.Contains(task.Status));
+            }
             else
             {
                 var normalizedStatus = NormalizeEnumValue(status, AllowedStatuses, "new");
@@ -6290,6 +6297,7 @@ public class TasksController : ControllerBase
                 "active" => "статус: активные",
                 "overdue" => "статус: просроченные",
                 "completed" => "статус: завершённые и отменённые",
+                _ when status.Contains(',') => DescribeTaskStatusSelection(status),
                 _ => $"статус: {TaskStatusLabel(NormalizeEnumValue(status, AllowedStatuses, "new")).ToLowerInvariant()}",
             });
         }
@@ -8058,6 +8066,21 @@ public class TasksController : ControllerBase
         return isExternalContractor
             ? null
             : "В профиле выбранного исполнителя не включен признак привлеченного исполнителя.";
+    }
+
+    private static string[] ParseTaskStatusSelection(string status)
+        => status.Split(',', StringSplitOptions.TrimEntries)
+            .Select(value => NormalizeEnumValue(value, AllowedStatuses, string.Empty))
+            .Where(value => value.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+    private static string DescribeTaskStatusSelection(string status)
+    {
+        var statuses = ParseTaskStatusSelection(status);
+        return statuses.Length == 0
+            ? "статусы: не выбраны"
+            : $"статусы: {string.Join(", ", statuses.Select(value => TaskStatusLabel(value).ToLowerInvariant()))}";
     }
 
     private static string NormalizeEnumValue(string? value, HashSet<string> allowedValues, string fallback)

@@ -43,6 +43,8 @@ public sealed class TaskPlanningFilterTextTests
     [Theory]
     [InlineData("completed", "завершённые и отменённые")]
     [InlineData("overdue", "просроченные")]
+    [InlineData("new, inProgress", "статусы: новая, в работе")]
+    [InlineData("all, invalid", "статусы: не выбраны")]
     public void FilterDescription_MatchesTheActualStatus(string status, string expected)
     {
         Assert.Contains(expected, Render(status));
