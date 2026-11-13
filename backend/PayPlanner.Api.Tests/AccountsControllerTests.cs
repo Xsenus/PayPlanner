@@ -111,6 +111,12 @@ public class AccountsControllerTests
         var payments = await db.Payments.ToListAsync();
         foreach (var payment in payments)
             payment.InvoiceWorkflowStatus = payment.Account == "A-1" ? InvoiceWorkflowStatus.Draft : InvoiceWorkflowStatus.OnApproval;
+        var draft = payments.Single(payment => payment.Account == "A-1");
+        var installment = CreatePayment(date.AddDays(7), 5_000m, "Installment with a different document status");
+        installment.InvoiceId = draft.InvoiceId;
+        installment.InvoiceWorkflowStatus = InvoiceWorkflowStatus.OnApproval;
+        installment.SystemNotes = "[pp:installment-payment] {\"sequence\":1}";
+        db.Payments.Add(installment);
         await db.SaveChangesAsync();
 
         var controller = new AccountsController(db);
@@ -122,6 +128,13 @@ public class AccountsControllerTests
         var invoice = Assert.Single(response.Items).Invoice;
         Assert.Equal("A-3", invoice?.Number);
         Assert.Equal(InvoiceWorkflowStatus.OnApproval, invoice?.WorkflowStatus);
+
+        var summary = await controller.GetRegistry(date, date, null, null, PaymentType.Income, null, null, summaryOnly: true);
+        var overview = Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>(summary.Result).Value);
+        Assert.Empty(overview.Items);
+        Assert.Equal(3, overview.Total);
+        Assert.Equal(response.Total, Assert.Single(overview.ByWorkflowStatus!, row => row.Status == InvoiceWorkflowStatus.OnApproval).Count);
+        Assert.Equal(1, Assert.Single(overview.ByWorkflowStatus!, row => row.Status == InvoiceWorkflowStatus.Draft).Count);
     }
 
     [Fact]

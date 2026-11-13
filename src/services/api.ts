@@ -4895,6 +4895,7 @@ export class ApiService {
       to?: string;
       status?: 'created' | 'paid' | 'partial' | 'overdue' | 'cancelled';
       workflowStatus?: InvoiceWorkflowStatus;
+      summaryOnly?: boolean;
       search?: string;
       type?: 'Income' | 'Expense';
       clientId?: number;
@@ -4916,7 +4917,10 @@ export class ApiService {
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 20,
     });
-    return this.request<PagedResult<AccountRegistryRow> & { summary: AccountsSummary }>(
+    return this.request<PagedResult<AccountRegistryRow> & {
+      summary: AccountsSummary;
+      byWorkflowStatus?: DocumentWorkflowStatusCount<InvoiceWorkflowStatus>[];
+    }>(
       `/accounts/registry${q}`,
       { signal: options?.signal },
     );
@@ -10199,6 +10203,7 @@ export const apiService = new ApiService();
 // ---- types import ----
 import type {
   AccountRegistryRow,
+  DocumentWorkflowStatusCount,
   AccountsSummary,
   PayablesDashboard,
   Act,

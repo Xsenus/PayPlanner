@@ -217,19 +217,22 @@ function Metrics({ rows }: { rows: Array<[string, number | string]> }) {
   );
 }
 
-function WorkflowCounts<T extends string>({ title, rows, labels, onOpen }: {
+function WorkflowCounts<T extends string>({ title, rows, labels, onOpen, onToggle, status }: {
   title: string;
   rows?: DocumentWorkflowStatusCount<T>[];
   labels: Record<T, string>;
   onOpen?: (status: T) => void;
+  onToggle?: (open: boolean) => void;
+  status?: ReactNode;
 }) {
-  if (!rows) return null;
-  const sorted = [...rows].sort((left, right) => right.count - left.count
+  if (!rows && !onToggle) return null;
+  const sorted = [...(rows ?? [])].sort((left, right) => right.count - left.count
     || (left.status ?? '').localeCompare(right.status ?? ''));
   return (
-    <details className="mt-3 text-sm">
+    <details className="mt-3 text-sm" onToggle={onToggle && (event => onToggle(event.currentTarget.open))}>
       <summary className="cursor-pointer font-medium text-slate-700">{title}</summary>
-      {sorted.length === 0 ? <p className="mt-2 text-slate-600">За выбранный период документов нет.</p> : (
+      {status}
+      {rows && (sorted.length === 0 ? <p className="mt-2 text-slate-600">За выбранный период документов нет.</p> : (
         <dl className="mt-2 divide-y divide-slate-100">
           {sorted.map(({ status, count }) => {
             const label = status ? labels[status] : undefined;
@@ -241,9 +244,33 @@ function WorkflowCounts<T extends string>({ title, rows, labels, onOpen }: {
             </div>;
           })}
         </dl>
-      )}
+      ))}
     </details>
   );
+}
+
+const loadInvoiceWorkflowCounts = ({ from, to, type }: Period & { type: Invoice['type'] }, signal: AbortSignal) =>
+  apiService.getAccountsRegistry({ from, to, type, summaryOnly: true, pageSize: 1 }, { signal });
+
+function InvoiceWorkflowCounts({ type, period, labels, onOpen }: {
+  type: Invoice['type'];
+  period: Period & { refreshCount: number };
+  labels: Record<InvoiceWorkflowStatus, string>;
+  onOpen?: (status: InvoiceWorkflowStatus) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const key = useMemo(() => ({ ...period, type, retry }), [period, type, retry]);
+  const result = useOverviewData(expanded, key, loadInvoiceWorkflowCounts);
+  const rows = result && 'data' in result ? result.data.byWorkflowStatus : undefined;
+  return <WorkflowCounts<InvoiceWorkflowStatus>
+    title={type === 'Income' ? 'Статусы доходных счетов' : 'Статусы расходных счетов'}
+    rows={rows} labels={labels} onOpen={onOpen} onToggle={setExpanded}
+    status={expanded && (result === null ? <p role="status" className="mt-2">Загрузка статусов…</p>
+      : rows === undefined && <div className="mt-2 space-y-1">
+        <p role="alert" className="text-red-700">{'error' in result ? result.error : 'Сводка статусов недоступна.'}</p>
+        <button type="button" className="text-indigo-700 underline" onClick={() => setRetry(value => value + 1)}>Повторить загрузку статусов</button>
+      </div>)} />;
 }
 
 function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, onExpandedChange, page, onPageChange }: {
@@ -1017,7 +1044,7 @@ export default function AccountingOverview({
                   ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
                 ]} />
-                <WorkflowCounts<InvoiceWorkflowStatus> title="Статусы доходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels}
+                <InvoiceWorkflowCounts type="Income" period={period} labels={invoiceLabels}
                   onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Income', { from, to, workflowStatus }))} />
                 {open('accountsIncome', 'Открыть доходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Income', { from, to })))}
               </>
@@ -1034,7 +1061,7 @@ export default function AccountingOverview({
                   ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
                 ]} />
-                <WorkflowCounts<InvoiceWorkflowStatus> title="Статусы расходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels}
+                <InvoiceWorkflowCounts type="Expense" period={period} labels={invoiceLabels}
                   onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Expense', { from, to, workflowStatus }))} />
                 {open('accountsExpense', 'Открыть расходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Expense', { from, to })))}
               </>

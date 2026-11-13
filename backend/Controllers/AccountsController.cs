@@ -48,7 +48,8 @@ public class AccountsController : ControllerBase
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
         CancellationToken ct = default,
-        [FromQuery] string? workflowStatus = null)
+        [FromQuery] string? workflowStatus = null,
+        [FromQuery] bool summaryOnly = false)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -180,6 +181,7 @@ public class AccountsController : ControllerBase
                 Page = 1,
                 PageSize = pageSize,
                 Summary = new AccountsSummaryDto(),
+                ByWorkflowStatus = summaryOnly ? [] : null,
             });
         }
 
@@ -370,6 +372,19 @@ public class AccountsController : ControllerBase
             .ToList();
 
         var summary = BuildSummary(filteredGroups);
+        if (summaryOnly)
+        {
+            return Ok(new AccountsPageResponse
+            {
+                Total = filteredGroups.Count,
+                Page = 1,
+                PageSize = pageSize,
+                Summary = summary,
+                ByWorkflowStatus = filteredGroups
+                    .GroupBy(group => InvoiceWorkflowStatus.Normalize(group.Representative.WorkflowStatus))
+                    .Select(group => new DocumentWorkflowStatusCountDto(group.Key, group.Count())).ToList(),
+            });
+        }
         var orderedGroups = ApplyRegistrySort(filteredGroups, sortBy, sortDir).ToList();
         var total = orderedGroups.Count;
         var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)pageSize));

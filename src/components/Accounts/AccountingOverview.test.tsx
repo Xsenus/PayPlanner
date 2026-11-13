@@ -16,6 +16,7 @@ vi.mock('../../services/api', () => ({
     getMoneyExpenseCategories: vi.fn(),
     getMoneyOperationAccountSummaries: vi.fn(),
     getInvoicesSummary: vi.fn(),
+    getAccountsRegistry: vi.fn(),
     getInvoices: vi.fn(),
     getInvoiceReceivables: vi.fn(),
     getPayablesDashboard: vi.fn(),
@@ -724,6 +725,11 @@ describe('AccountingOverview', () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
       total: empty, pending: empty, paid: empty, overdue: empty,
+      byWorkflowStatus: [{ status: 'OnApproval', count: 7 }],
+    });
+    vi.mocked(apiService.getAccountsRegistry).mockResolvedValue({
+      total: 2, items: [], page: 1, pageSize: 1,
+      summary: { total: empty, pending: empty, paid: empty, overdue: empty, cancelled: empty },
       byWorkflowStatus: [{ status: 'OnApproval', count: 2 }],
     });
     vi.mocked(apiService.getActsSummary).mockResolvedValue({
@@ -737,9 +743,17 @@ describe('AccountingOverview', () => {
     const onOpenInvoiceJournal = vi.fn();
     render(<AccountingOverview {...props} canViewAccounts canViewActs onOpenActJournal={onOpenActJournal} onOpenInvoiceJournal={onOpenInvoiceJournal} />);
 
-    const invoice = within((await screen.findByText('Статусы доходных счетов')).closest('details')!);
-    const status = invoice.getByText('На согласовании');
+    const invoiceDetails = (await screen.findByText('Статусы доходных счетов')).closest('details')!;
+    expect(apiService.getAccountsRegistry).not.toHaveBeenCalled();
+    invoiceDetails.open = true;
+    fireEvent(invoiceDetails, new Event('toggle'));
+    const invoice = within(invoiceDetails);
+    const status = await invoice.findByText('На согласовании');
     expect(status.closest('dt')?.nextElementSibling?.textContent).toBe('2');
+    expect(apiService.getAccountsRegistry).toHaveBeenCalledWith(
+      { from: '2026-11-01', to: '2026-11-13', type: 'Income', summaryOnly: true, pageSize: 1 },
+      { signal: expect.any(AbortSignal) },
+    );
     fireEvent.click(status);
     expect(onOpenInvoiceJournal).toHaveBeenLastCalledWith('Income', { from: '2026-11-01', to: '2026-11-13', workflowStatus: 'OnApproval' });
     const act = within((await screen.findByText('Статусы актов')).closest('details')!);

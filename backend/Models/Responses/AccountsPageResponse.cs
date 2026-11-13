@@ -35,4 +35,5 @@ public sealed class AccountRegistryRowDto
 public sealed class AccountsPageResponse : PagedResponse<AccountRegistryRowDto>
 {
     public AccountsSummaryDto Summary { get; init; } = new();
+    public IReadOnlyList<DocumentWorkflowStatusCountDto>? ByWorkflowStatus { get; init; }
 }
