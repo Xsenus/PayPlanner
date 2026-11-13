@@ -38,6 +38,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [agreedAmount, setAgreedAmount] = useState('');
   const [overpaymentMode, setOverpaymentMode] = useState<'refund' | 'offset' | 'split'>('refund');
   const [offsetAmount, setOffsetAmount] = useState('');
+  const [lastSubmittedSettlementVersion, setLastSubmittedSettlementVersion] = useState<string | null>(null);
   const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
   const [checkError, setCheckError] = useState('');
   const [submitError, setSubmitError] = useState('');
@@ -72,7 +73,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
       : undefined;
     if (cancellation || submitting.current || !owner.isCurrent() || !check || !date || !terms.trim()
       || (requiresReason && !reason.trim()) || (requiresFinancialTerms && !financialTerms.trim())
-      || invalidOffset || (agreedAmount.trim() && !settlement)) return;
+      || settlementNeedsReview || invalidOffset || (agreedAmount.trim() && !settlement)) return;
     submitting.current = true;
     setBusy(true);
     setSubmitError('');
@@ -81,6 +82,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     } catch (error) {
       if (owner.isCurrent()) {
         setSubmitError(extractDisplayErrorMessage(error, 'Не удалось оформить расторжение.'));
+        setLastSubmittedSettlementVersion(settlement?.settlementVersion ?? null);
         setCheck(null);
         setAttempt(value => value + 1);
       }
@@ -92,7 +94,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
 
   async function cancelInstallments() {
     const reason = cancellationReason.trim();
-    if (!cancellation || !reason || cancellationConflict || !canCancelInstallments || submitting.current || !owner.isCurrent()) return;
+    if (!cancellation || !reason || cancellationConflict || settlementNeedsReview
+      || !canCancelInstallments || submitting.current || !owner.isCurrent()) return;
     submitting.current = true;
     setBusy(true);
     setSubmitError('');
@@ -153,6 +156,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const partialInstallmentClose = exceedsAgreedCancellation && debtToCancel > 0 && cancellation?.scope !== 'DirectInvoiceRemainder';
   const cancellationConflict = exceedsAgreedCancellation && !partialInstallmentClose;
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
+  const settlementNeedsReview = difference !== null && lastSubmittedSettlementVersion !== null
+    && check?.settlementVersion !== lastSubmittedSettlementVersion;
   const requiresFinancialTerms = Boolean(check?.hasStandaloneOutstanding || (check?.hasUnpaidInvoices && difference === null));
   return createPortal(
     <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
@@ -223,6 +228,15 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                   </label>}
                   {invalidOffset && <p className="text-red-700">Введите сумму к зачёту больше нуля и меньше переплаты, с точностью до копеек.</p>}
                 </>}
+                {settlementNeedsReview && (
+                  <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
+                    <p role="status">Данные счетов обновились. Проверьте новый расчёт, прежде чем сохранять соглашение.</p>
+                    <button type="button" className="font-semibold underline" onClick={() => {
+                      setLastSubmittedSettlementVersion(null);
+                      setSubmitError('');
+                    }}>Подтвердить новый расчёт</button>
+                  </div>
+                )}
               </div>
             )}
             {invoices.length > 0 && (
@@ -252,7 +266,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       {canCancelInstallments && <td className="px-3 py-2">
                         {(invoice.closableDirectOutstanding || invoice.closableInstallmentOutstanding || invoice.cancellableInstallmentAmount || 0) > 0
                           && invoice.installmentCancellationVersion && (
-                          <button type="button" disabled={cancellation !== null || invalidAgreedAmount} className="text-indigo-700 underline disabled:opacity-50"
+                          <button type="button" disabled={cancellation !== null || invalidAgreedAmount || settlementNeedsReview} className="text-indigo-700 underline disabled:opacity-50"
                             onClick={() => {
                               const version = invoice.installmentCancellationVersion;
                               if (!version) return;
@@ -388,7 +402,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
           {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" disabled={busy} onClick={close} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Отмена</button>
-            <button type="submit" disabled={busy || !check || invalidAgreedAmount || invalidOffset || cancellation !== null} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="submit" disabled={busy || !check || settlementNeedsReview || invalidAgreedAmount || invalidOffset || cancellation !== null} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy ? 'Оформляем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>

@@ -1563,4 +1563,39 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByLabelText('Финансовые условия')).toHaveProperty('required', true);
     expect(apiService.terminateContract).toHaveBeenCalledTimes(1);
   });
+
+  it('requires review before saving a recalculated overpayment', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, outstanding: 0, ownershipConfirmed: true };
+    const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
+      invoiceCount: 1, hasStandalonePayments: false };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({ ...check, settlementVersion: 'first', invoices: [{ ...invoice, paid: 1000 }] })
+      .mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [{ ...invoice, paid: 1200 }] });
+    const terminate = vi.mocked(apiService.terminateContract);
+    terminate.mockRejectedValueOnce(new Error('Данные для расчёта изменились.'))
+      .mockResolvedValueOnce({ ...contractFixture, status: 'Terminated' } as Contract);
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.change(await dialog.findByLabelText('Согласованная итоговая сумма по договору'), { target: { value: '900' } });
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });
+    fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'offset' } });
+    const submit = dialog.getByRole('button', { name: 'Оформить расторжение' });
+    fireEvent.click(submit);
+
+    const review = await dialog.findByRole('button', { name: 'Подтвердить новый расчёт' });
+    expect(dialog.getByText(/К зачёту 300\s₽/)).toBeTruthy();
+    expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'По соглашению сторон');
+    expect(submit).toHaveProperty('disabled', true);
+    fireEvent.submit(submit.closest('form')!);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(terminate.mock.calls[0][5]).toEqual({ agreedAmount: 900, settlementVersion: 'first', overpaymentToOffset: 100 });
+
+    fireEvent.click(review);
+    fireEvent.click(submit);
+    await waitFor(() => expect(terminate).toHaveBeenCalledTimes(2));
+    expect(terminate.mock.calls[1][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: 300 });
+  });
 });
