@@ -1535,10 +1535,10 @@
 | PUT | api/yandex-disk/text | YandexDiskController | SaveText | backend/Controllers/YandexDiskController.cs:628 | [Authorize] | да | нет |
 | PUT | api/yandex-disk/connections/{id}/text | YandexDiskController | SaveText | backend/Controllers/YandexDiskController.cs:645 | [Authorize] | да | нет |
 | POST | api/yandex-disk/crm/case-documents/{documentId:int}/upload | YandexDiskController | UploadCaseDocument | backend/Controllers/YandexDiskController.cs:663 | [Authorize] | да | нет |
-| POST | api/yandex-disk/crm/tasks/{taskId:int}/files/{fileId:int}/upload | YandexDiskController | UploadTaskFile | backend/Controllers/YandexDiskController.cs:752 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | GetCaseFolder | backend/Controllers/YandexDiskController.cs:978 | [Authorize] | да | нет |
-| PUT | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | SetCaseFolder | backend/Controllers/YandexDiskController.cs:990 | [Authorize] | да | нет |
-| DELETE | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | UnbindCaseFolder | backend/Controllers/YandexDiskController.cs:1036 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/files | YandexDiskController | ListCaseFolder | backend/Controllers/YandexDiskController.cs:1049 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/download | YandexDiskController | DownloadCaseFolderFile | backend/Controllers/YandexDiskController.cs:1075 | [Authorize] | да | нет |
-| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int} | YandexDiskController | UploadBoundCaseDocument | backend/Controllers/YandexDiskController.cs:1102 | [Authorize] | да | нет |
+| POST | api/yandex-disk/crm/tasks/{taskId:int}/files/{fileId:int}/upload | YandexDiskController | UploadTaskFile | backend/Controllers/YandexDiskController.cs:770 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | GetCaseFolder | backend/Controllers/YandexDiskController.cs:996 | [Authorize] | да | нет |
+| PUT | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | SetCaseFolder | backend/Controllers/YandexDiskController.cs:1008 | [Authorize] | да | нет |
+| DELETE | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | UnbindCaseFolder | backend/Controllers/YandexDiskController.cs:1054 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/files | YandexDiskController | ListCaseFolder | backend/Controllers/YandexDiskController.cs:1067 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/download | YandexDiskController | DownloadCaseFolderFile | backend/Controllers/YandexDiskController.cs:1093 | [Authorize] | да | нет |
+| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int} | YandexDiskController | UploadBoundCaseDocument | backend/Controllers/YandexDiskController.cs:1120 | [Authorize] | да | нет |

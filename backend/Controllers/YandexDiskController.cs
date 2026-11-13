@@ -692,12 +692,30 @@ public sealed class YandexDiskController : ControllerBase
             .Include(item => item.LegalEntity)
             .ApplyClientCaseVisibility(visibility)
             .FirstOrDefaultAsync(item => item.Id == document.ClientCaseId, ct);
-        if (clientCase is null || !_caseDocumentStorage.Exists(document.StoragePath))
+        if (clientCase is null)
         {
             return NotFound();
         }
 
-        await using var stream = System.IO.File.OpenRead(_caseDocumentStorage.ResolvePath(document.StoragePath));
+        var read = await ReadCaseDocumentForDiskAsync(document, ct);
+        await using var verifiedFile = read.File;
+        if (read.Status == ProductStorageReadStatus.Deleted) return NotFound();
+        if (read.Status != ProductStorageReadStatus.Legacy)
+        {
+            if (read.Status != ProductStorageReadStatus.Available || verifiedFile is null)
+                return UnavailableCaseDocumentCopy();
+            if (await RequirePermissionAsync(permission => permission.CanCreate, ct) is { } diskDenied)
+                return diskDenied;
+            if (await RequireSectionPermissionAsync(RolePermissionCatalog.Cases, permission => permission.CanExport, ct) is { } exportDenied)
+                return exportDenied;
+            var currentCase = await FindVisibleDiskCaseAsync(document.ClientCaseId, ct);
+            if (currentCase is null || currentCase.ClientId != clientCase.ClientId || currentCase.LegalEntityId != clientCase.LegalEntityId
+                || !await IsCurrentCaseDocumentAsync(document, ct))
+                return NotFound();
+        }
+        await using var localFile = OpenLegacyCaseDocumentForDisk(document, read.Status);
+        var stream = verifiedFile?.Content ?? localFile;
+        if (stream is null) return NotFound();
         return await ExecuteAndAuditAsync(
             () => _service.UploadCrmDocumentAsync(new YandexDiskCrmDocumentUpload(
                 stream,
@@ -1110,27 +1128,20 @@ public sealed class YandexDiskController : ControllerBase
         if (!TryCaseFolderPath(document.OriginalFileName, out var fileName) || fileName.Length == 0 || fileName.Contains('/'))
             return BadRequest("У документа некорректное имя файла.");
 
-        var read = _productStorageReader is null ? new ProductStorageReadResult(ProductStorageReadStatus.Legacy)
-            : await _productStorageReader.OpenReadAsync(LegacyStorageSources.CaseDocuments,
-                document.Id, document.OriginalFileName, document.ContentType, ct);
+        var read = await ReadCaseDocumentForDiskAsync(document, ct);
         await using var verifiedFile = read.File;
         if (read.Status == ProductStorageReadStatus.Deleted) return NotFound();
         if (read.Status != ProductStorageReadStatus.Legacy && (read.Status != ProductStorageReadStatus.Available || verifiedFile is null))
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, "Проверенная копия документа временно недоступна. Повторите отправку позже.");
+            return UnavailableCaseDocumentCopy();
         if (verifiedFile is not null)
         {
             // Reading and verifying a remote replica can take time. The same folder must still be authorized.
             var currentCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
             if (currentCase is null || await FindCaseFolderAsync(currentCase, ct) != binding) return NotFound();
-            if (!await _db.ClientCaseDocuments.AsNoTracking().AnyAsync(item => item.Id == documentId
-                && item.ClientCaseId == caseId && item.OriginalFileName == document.OriginalFileName
-                && item.ContentType == document.ContentType && item.StoragePath == document.StoragePath, ct))
-                return NotFound();
+            if (!await IsCurrentCaseDocumentAsync(document, ct)) return NotFound();
         }
 
-        await using var localFile = read.Status == ProductStorageReadStatus.Legacy && _caseDocumentStorage.Exists(document.StoragePath)
-            ? System.IO.File.OpenRead(_caseDocumentStorage.ResolvePath(document.StoragePath))
-            : null;
+        await using var localFile = OpenLegacyCaseDocumentForDisk(document, read.Status);
         var stream = read.Status == ProductStorageReadStatus.Legacy ? localFile : verifiedFile?.Content;
         if (stream is null) return NotFound();
         try
@@ -1146,6 +1157,27 @@ public sealed class YandexDiskController : ControllerBase
             return MapBoundFolderError(ex);
         }
     }
+
+    private Task<ProductStorageReadResult> ReadCaseDocumentForDiskAsync(ClientCaseDocument document, CancellationToken ct)
+        => _productStorageReader is null
+            ? Task.FromResult(new ProductStorageReadResult(ProductStorageReadStatus.Legacy))
+            : _productStorageReader.OpenReadAsync(LegacyStorageSources.CaseDocuments,
+                document.Id, document.OriginalFileName, document.ContentType, ct);
+
+    private Stream? OpenLegacyCaseDocumentForDisk(ClientCaseDocument document, ProductStorageReadStatus status)
+        => status == ProductStorageReadStatus.Legacy && _caseDocumentStorage.Exists(document.StoragePath)
+            ? System.IO.File.OpenRead(_caseDocumentStorage.ResolvePath(document.StoragePath))
+            : null;
+
+    private Task<bool> IsCurrentCaseDocumentAsync(ClientCaseDocument document, CancellationToken ct)
+        => _db.ClientCaseDocuments.AsNoTracking().AnyAsync(item => item.Id == document.Id
+            && item.ClientCaseId == document.ClientCaseId && item.OriginalFileName == document.OriginalFileName
+            && item.ContentType == document.ContentType && item.StoragePath == document.StoragePath
+            && item.DocumentKey == document.DocumentKey && item.Version == document.Version
+            && item.DocumentType == document.DocumentType && item.UploadedAt == document.UploadedAt, ct);
+
+    private ObjectResult UnavailableCaseDocumentCopy()
+        => StatusCode(StatusCodes.Status503ServiceUnavailable, "Проверенная копия документа временно недоступна. Повторите отправку позже.");
 
     private static ActionResult MapBoundFolderError(YandexDiskOperationException ex)
         => ex.OutcomeUnknown

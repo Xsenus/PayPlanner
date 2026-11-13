@@ -530,6 +530,56 @@ public sealed class YandexDiskControllerTests
     }
 
     [Fact]
+    public async Task CrmDiskUploadUsesVerifiedReplicaAndRechecksDocumentAfterRead()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var db = scope.Db;
+        var admin = await SeedUserAsync(db, permission => permission);
+        (await db.Roles.FindAsync(admin.RoleId))!.Name = "admin";
+        admin.IsApproved = true;
+        var clientCase = new ClientCase
+        {
+            Title = "Дело с резервной копией",
+            Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = admin.Id },
+            ResponsibleUserId = admin.Id,
+        };
+        var document = new ClientCaseDocument
+        {
+            ClientCase = clientCase, DocumentKey = "report", DocumentType = "Отчёт", Status = "Готов",
+            OriginalFileName = "report.pdf", StoredFileName = "report.pdf", StoragePath = "missing/report.pdf",
+            ContentType = "application/pdf", SizeBytes = 3,
+        };
+        db.ClientCaseDocuments.Add(document);
+        await db.SaveChangesAsync();
+        var service = new FakeYandexDiskService();
+        var reader = new BoundFolderProductReader(document.Id);
+        var controller = CreateController(db, service, CreateUserPrincipal(admin.Id), reader);
+
+        var unavailable = await controller.UploadCaseDocument(document.Id, false, default);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(unavailable.Result).StatusCode);
+        Assert.False(service.UploadCrmDocumentCalled);
+        reader.Status = ProductStorageReadStatus.Deleted;
+        Assert.IsType<NotFoundResult>((await controller.UploadCaseDocument(document.Id, false, default)).Result);
+        Assert.False(service.UploadCrmDocumentCalled);
+
+        reader.Status = ProductStorageReadStatus.Available;
+        reader.BeforeReadReturns = async () =>
+        {
+            document.OriginalFileName = "renamed.pdf";
+            await db.SaveChangesAsync();
+        };
+        Assert.IsType<NotFoundResult>((await controller.UploadCaseDocument(document.Id, false, default)).Result);
+        Assert.False(service.UploadCrmDocumentCalled);
+        Assert.False(reader.Stream!.CanRead);
+
+        reader.BeforeReadReturns = null;
+        var uploaded = await controller.UploadCaseDocument(document.Id, false, default);
+        Assert.True(uploaded.Value!.Success);
+        Assert.Equal(new byte[] { 1, 2, 3 }, service.CrmUploadContent);
+        Assert.False(reader.Stream!.CanRead);
+    }
+
+    [Fact]
     public async Task UploadTaskFile_AppliesTaskVisibilityScope()
     {
         await using var scope = await CreateDbScopeAsync();
@@ -1084,10 +1134,15 @@ public sealed class YandexDiskControllerTests
                 ],
             });
 
-        public Task<YandexDiskOperationResultDto> UploadCrmDocumentAsync(YandexDiskCrmDocumentUpload upload, CancellationToken cancellationToken = default)
+        public byte[]? CrmUploadContent { get; private set; }
+
+        public async Task<YandexDiskOperationResultDto> UploadCrmDocumentAsync(YandexDiskCrmDocumentUpload upload, CancellationToken cancellationToken = default)
         {
             UploadCrmDocumentCalled = true;
-            return Task.FromResult(new YandexDiskOperationResultDto { Success = true, Path = $"/CRM/{upload.OriginalFileName}" });
+            using var buffer = new MemoryStream();
+            await upload.Content.CopyToAsync(buffer, cancellationToken);
+            CrmUploadContent = buffer.ToArray();
+            return new YandexDiskOperationResultDto { Success = true, Path = $"/CRM/{upload.OriginalFileName}" };
         }
     }
 
