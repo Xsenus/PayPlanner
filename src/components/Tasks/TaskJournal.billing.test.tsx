@@ -514,7 +514,11 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(987, invoice.billingReconciliationUpdatedAt, {
       341: first.updatedAt, 342: null,
     });
-    await waitFor(() => expect(dialog.queryByText(first.title)).toBeNull());
+    expect(await dialog.findByText('Доступно связанных задач: 3')).toBeTruthy();
+    expect(dialog.getByRole('link', { name: `№${first.id} ${first.title}` }).getAttribute('href')).toBe('/tasks/341');
+    expect(dialog.getByRole('link', { name: `№${second.id} ${second.title}` }).getAttribute('href')).toBe('/tasks/342');
+    expect(dialog.getByText('Задачи, уже привязанные к счёту').closest('details')?.open).toBe(true);
+    await waitFor(() => expect(dialog.queryByRole('checkbox', { name: new RegExp(first.title) })).toBeNull());
   });
 
   it('refreshes both sides after a rejected link and retries only with current tasks and invoice', async () => {

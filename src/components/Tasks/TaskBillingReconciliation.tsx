@@ -50,10 +50,11 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
-function LinkedInvoiceTasks({ invoiceId, revision }: { invoiceId: number; revision: number }) {
-  const [expanded, setExpanded] = useState(false);
+function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
+  invoiceId: number; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
+}) {
   const [page, setPage] = useState(1);
-  const [result, setResult] = useState<{ page: number; revision: number; items: TaskJournalItem[]; total: number } | null>(null);
+  const [result, setResult] = useState<{ page: number; items: TaskJournalItem[]; total: number } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     if (!expanded) return;
@@ -62,14 +63,20 @@ function LinkedInvoiceTasks({ invoiceId, revision }: { invoiceId: number; revisi
       .then(data => {
         if (controller.signal.aborted) return;
         if (data.items.some(task => task.billingInvoiceId !== invoiceId)) throw new Error('Не удалось подтвердить связь задач со счётом.');
-        setResult({ page, revision, items: data.items, total: data.total });
+        setResult({ page, items: data.items, total: data.total });
       })
       .catch(reason => { if (!controller.signal.aborted) setError(extractDisplayErrorMessage(reason, 'Не удалось загрузить связанные задачи.')); });
     return () => controller.abort();
-  }, [expanded, invoiceId, page, revision]);
+  }, [expanded, invoiceId, page]);
 
-  const current = result?.page === page && result.revision === revision ? result : null;
-  return <details onToggle={event => { setError(''); setExpanded(event.currentTarget.open); }}>
+  const current = result?.page === page ? result : null;
+  return <details open={expanded} onToggle={event => {
+    const open = event.currentTarget.open;
+    if (open === expanded) return;
+    setError('');
+    setResult(null);
+    onExpandedChange(open);
+  }}>
     <summary className="cursor-pointer font-medium">Задачи, уже привязанные к счёту</summary>
     {expanded && <div className="mt-1 space-y-1">
       {error ? <p role="alert" className="text-rose-700">{error}</p> : !current ? <p role="status">Загружаем связанные задачи…</p>
@@ -91,7 +98,9 @@ function LinkedInvoiceTasks({ invoiceId, revision }: { invoiceId: number; revisi
   </details>;
 }
 
-function ReconciliationInvoiceDetails({ invoice, revision }: { invoice: Invoice; revision: number }) {
+function ReconciliationInvoiceDetails({ invoice, linkedTasksExpanded, onLinkedTasksExpandedChange }: {
+  invoice: Invoice; linkedTasksExpanded: boolean; onLinkedTasksExpandedChange: (expanded: boolean) => void;
+}) {
   const cases = [...new Set([
     ...(invoice.clientCases ?? []).map(item => item.title || `Дело №${item.id}`),
     ...(invoice.clientCaseTitle ? [invoice.clientCaseTitle] : []),
@@ -126,7 +135,7 @@ function ReconciliationInvoiceDetails({ invoice, revision }: { invoice: Invoice;
           ))}
         </ol>
       ) : !invoice.description?.trim() && <p>У счёта нет описания или позиций.</p>}
-      <LinkedInvoiceTasks key={invoice.id} invoiceId={invoice.id} revision={revision} />
+      <LinkedInvoiceTasks invoiceId={invoice.id} expanded={linkedTasksExpanded} onExpandedChange={onLinkedTasksExpandedChange} />
     </div>
   );
 }
@@ -141,6 +150,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [taskPage, setTaskPage] = useState(1);
   const [invoicePage, setInvoicePage] = useState(1);
   const [invoiceId, setInvoiceId] = useState<number | null>(null);
+  const [linkedTasksExpanded, setLinkedTasksExpanded] = useState(false);
   const [reload, setReload] = useState(0);
   const [search, setSearch] = useState('');
   const [invoiceSearch, setInvoiceSearch] = useState('');
@@ -336,6 +346,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setTaskPage(page);
   };
   const changeInvoicePage = (page: number) => {
+    setLinkedTasksExpanded(false);
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
   };
   const filterByContract = (contract: typeof contractFilter) => {
@@ -496,7 +507,13 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
             </form>
             {invoiceError ? <p role="alert" className="text-sm text-rose-700">{invoiceError}</p> : null}
             <SystemSelect aria-label="Счёт для сверки" className="form-input w-full" value={invoiceId ?? ''} disabled={busy || !invoices?.items.length}
-              onChange={event => { setInvoice(null); setInvoiceId(event.target.value ? Number(event.target.value) : null); }}>
+              onChange={event => {
+                const nextId = event.target.value ? Number(event.target.value) : null;
+                if (nextId === invoiceId) return;
+                setLinkedTasksExpanded(false);
+                setInvoice(null);
+                setInvoiceId(nextId);
+              }}>
               <option value="">{!invoices && !invoiceError ? 'Загружаем счета…' : invoices?.items.length ? 'Выберите счёт' : 'На этой странице счетов нет'}</option>
               {invoices?.items.map(item => <option key={item.id} value={item.id}>№{item.number} от {dateFormatter.format(new Date(item.date))} · {amountFormatter.format(item.amount)}</option>)}
             </SystemSelect>
@@ -507,7 +524,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
             </div> : null}
             {invoiceId && detailError ? <p role="alert" className="text-sm text-rose-700">{detailError}</p> : null}
             {invoiceId && !invoice && !detailError ? <p role="status" className="text-sm">Загружаем состав счёта…</p> : null}
-            {invoice ? <ReconciliationInvoiceDetails invoice={invoice} revision={reload} /> : null}
+            {invoice ? <ReconciliationInvoiceDetails key={`${invoice.id}:${reload}`} invoice={invoice}
+              linkedTasksExpanded={linkedTasksExpanded} onLinkedTasksExpandedChange={setLinkedTasksExpanded} /> : null}
           </section>
         </div>
         {tasks && selectedOnOtherPages.length > 0 && (
