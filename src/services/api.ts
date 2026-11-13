@@ -2039,6 +2039,12 @@ export interface SpreadsheetImportBatchDetailDto extends SpreadsheetImportBatchS
   operationsPageSize?: number;
 }
 
+export interface ContractDocumentCaseDto {
+  id: number;
+  title: string;
+  caseNumber: string;
+}
+
 export interface ContractCommentDto {
   id: number;
   contractId: number;
@@ -3799,6 +3805,10 @@ export class ApiService {
       pageSize: params?.pageSize ?? 20,
     });
     return this.request<PagedResult<Contract>>(`/contracts${q}`, { signal: options?.signal });
+  }
+
+  async getContractDocumentCases(id: number, page: number, options?: Pick<RequestInit, 'signal'>) {
+    return this.request<PagedResult<ContractDocumentCaseDto>>(`/contracts/${id}/document-cases${buildQuery({ page })}`, options);
   }
 
   async getContractComments(id: number, page: number, options?: Pick<RequestInit, 'signal'>) {

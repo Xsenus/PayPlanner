@@ -374,6 +374,30 @@ public class ContractsController : ControllerBase
         return dto is null ? NotFound() : Ok(dto);
     }
 
+    [HttpGet("{id:int}/document-cases")]
+    public async Task<ActionResult<PagedResponse<ContractDocumentCaseDto>>> GetDocumentCases(
+        int id, [FromQuery] int page = 1, CancellationToken ct = default)
+    {
+        var contractVisibility = await ResolveContractsVisibilityAsync(ct);
+        if (contractVisibility is null) return MissingContractsVisibilityResult();
+        var caseVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Cases, ct);
+        if (caseVisibility is null) return Forbid();
+
+        var visibleContract = BuildContractsListCountQuery(contractVisibility).Where(contract => contract.Id == id);
+        if (!await visibleContract.AnyAsync(ct)) return NotFound();
+
+        const int pageSize = 25;
+        var query = _db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(caseVisibility)
+            .Where(item => visibleContract.Any() && _db.ClientCaseContracts.Any(link => link.ContractId == id && link.ClientCaseId == item.Id));
+        var total = await query.CountAsync(ct);
+        page = Math.Clamp(page, 1, Math.Max(1, (total - 1) / pageSize + 1));
+        var items = await query.OrderBy(item => item.Title).ThenBy(item => item.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(item => new ContractDocumentCaseDto(item.Id, item.Title, item.CaseNumber))
+            .ToListAsync(ct);
+        return Ok(new PagedResponse<ContractDocumentCaseDto> { Items = items, Total = total, Page = page, PageSize = pageSize });
+    }
+
     [HttpGet("{id:int}/comments")]
     public async Task<ActionResult<PagedResponse<ContractCommentDto>>> GetComments(
         int id, [FromQuery] int page = 1, CancellationToken ct = default)

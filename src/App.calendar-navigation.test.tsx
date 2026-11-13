@@ -292,13 +292,15 @@ vi.mock('./components/Payments/Payments', () => ({
 }));
 
 vi.mock('./components/Contracts/ContractDetailPage', () => ({
-  ContractDetailPage: ({ contractId, onOpenMoneyEditor }: {
+  ContractDetailPage: ({ contractId, onOpenMoneyEditor, onOpenCaseDocuments }: {
     contractId: number;
     onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense') => void;
+    onOpenCaseDocuments?: (id: number) => void;
   }) => (
     <section data-testid="contract-detail">
       contract {contractId}
       <button type="button" onClick={() => onOpenMoneyEditor?.(146, 'Income')}>open contract payment</button>
+      {onOpenCaseDocuments && <button type="button" onClick={() => onOpenCaseDocuments(42)}>open contract case documents</button>}
     </section>
   ),
 }));
@@ -858,6 +860,16 @@ describe('App calendar client navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'finish employee payment' }));
     expect((await screen.findByTestId('contract-detail')).textContent).toContain('contract 77');
     expect(window.location.pathname).toBe('/contracts/77');
+  });
+
+  it('opens the documents tab of a case from the contract and returns to the contract', async () => {
+    window.history.replaceState({}, '', '/contracts/77');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open contract case documents' }));
+    expect((await screen.findByTestId('case-detail')).textContent).toContain('case 42');
+    expect(screen.getByTestId('case-navigation').textContent).toBe(JSON.stringify({ activeTab: 'documents' }));
+    fireEvent.click(screen.getByRole('button', { name: 'back from case' }));
+    expect((await screen.findByTestId('contract-detail')).textContent).toContain('contract 77');
   });
 
   it('clears stale settings section when opening the profile page', async () => {

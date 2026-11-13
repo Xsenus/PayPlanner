@@ -25,6 +25,43 @@ namespace PayPlanner.Api.Tests;
 public class ContractsControllerTests
 {
     [Fact]
+    public async Task DocumentCases_OnlyListsExplicitlyLinkedVisibleCases()
+    {
+        await using var db = await CreateContextAsync();
+        var (hiddenContractId, current) = await CreateHiddenContractDocumentFixtureAsync(db, "document-cases");
+        var client = await CreateClientAsync(db, email: "own-case@example.test");
+        client.ResponsibleUserId = current.Id;
+        var contract = new Contract { Number = "VISIBLE-DOCUMENT-CASES", Date = DateTime.UtcNow.Date };
+        contract.ClientContracts.Add(new ClientContract { ClientId = client.Id });
+        var visibleCase = new ClientCase { ClientId = client.Id, Title = "Открытое дело", CaseNumber = "22" };
+        var hiddenCase = new ClientCase { ClientId = client.Id, Title = "Скрытое дело", IsHiddenFromExecutor = true };
+        var unrelatedCase = new ClientCase { ClientId = client.Id, Title = "Другое дело" };
+        db.AddRange(contract, visibleCase, hiddenCase, unrelatedCase);
+        await db.SaveChangesAsync();
+        db.ClientCaseContracts.AddRange(
+            new ClientCaseContract { ContractId = contract.Id, ClientCaseId = visibleCase.Id },
+            new ClientCaseContract { ContractId = contract.Id, ClientCaseId = hiddenCase.Id });
+        await db.SaveChangesAsync();
+        var controller = CreateControllerForUser(db, current.Id);
+
+        Assert.IsType<ForbidResult>((await controller.GetDocumentCases(contract.Id)).Result);
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = current.RoleId,
+            Section = RolePermissionCatalog.Cases,
+            CanView = true,
+            ViewScope = DataVisibilityScope.Own,
+        });
+        await db.SaveChangesAsync();
+
+        Assert.IsType<NotFoundResult>((await controller.GetDocumentCases(hiddenContractId)).Result);
+        var result = Assert.IsType<OkObjectResult>((await controller.GetDocumentCases(contract.Id)).Result);
+        var page = Assert.IsType<PagedResponse<ContractDocumentCaseDto>>(result.Value);
+        Assert.Equal(1, page.Total);
+        Assert.Equal(new ContractDocumentCaseDto(visibleCase.Id, visibleCase.Title, "22"), Assert.Single(page.Items));
+    }
+
+    [Fact]
     public async Task Comments_RequireContractVisibilityAndEditPermissionForPosting()
     {
         await using var db = await CreateContextAsync();

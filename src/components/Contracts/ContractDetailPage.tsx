@@ -32,6 +32,7 @@ import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog'
 import { ContractTerminationDialog, type ContractTerminationInput } from './ContractTerminationDialog';
 import { ContractTasksPanel } from './ContractTasksPanel';
 import { ContractCommentsPanel } from './ContractCommentsPanel';
+import { ContractDocumentCases } from './ContractDocumentCases';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 interface Props {
@@ -42,6 +43,7 @@ interface Props {
   onOpenActEditor?: (actId: number) => void;
   onOpenMoneyEditor?: (paymentId: number, type: Payment['type']) => void;
   onOpenTask?: (taskId: number) => void;
+  onOpenCaseDocuments?: (caseId: number) => void;
 }
 
 type Tab = 'overview' | 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'comments' | 'history';
@@ -185,6 +187,7 @@ export function ContractDetailPage({
   onOpenActEditor,
   onOpenMoneyEditor,
   onOpenTask,
+  onOpenCaseDocuments,
 }: Props) {
   const { user } = useAuth();
   const isAdmin = (user?.role?.name ?? '').toLowerCase() === 'admin';
@@ -2422,6 +2425,13 @@ export function ContractDetailPage({
                 </button>
               </div>
             </div>
+          )}
+          {rolePermissions.cases?.canView && onOpenCaseDocuments && (
+            <ContractDocumentCases
+              key={JSON.stringify([editOwner.scope, rolePermissions.cases.viewScope])}
+              contractId={contract.id}
+              onOpenDocuments={onOpenCaseDocuments}
+            />
           )}
         </section>
       )}

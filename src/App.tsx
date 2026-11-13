@@ -2060,6 +2060,7 @@ function AppContent() {
                   void openPaymentPage(id, type, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } });
                 } : undefined}
                 onOpenTask={permissions.tasks.canView ? (id) => openTaskDetail(id, { returnTo: 'contractDetail' }) : undefined}
+                onOpenCaseDocuments={permissions.cases.canView ? (id) => openCaseDetailSection(id, 'documents') : undefined}
               />
             )
           : renderNoAccess('Раздел договоров недоступен для вашей роли.');

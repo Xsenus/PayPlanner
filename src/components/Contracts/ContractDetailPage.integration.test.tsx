@@ -20,6 +20,7 @@ const { dialogConfirmMock, dialogPromptMock, rolePermissionsResult, authState, d
     acts: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     payments: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     tasks: { canView: false, viewScope: 'own' },
+    cases: { canView: false, viewScope: 'own' },
     audit: { canView: false },
     contracts: { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: true, viewScope: 'all' },
   },
@@ -122,6 +123,7 @@ vi.mock('../../services/api', () => ({
     getPaymentsV2: vi.fn(),
     getTaskJournalItems: vi.fn(),
     getObjectAuditHistory: vi.fn(),
+    getContractDocumentCases: vi.fn(),
     getContractComments: vi.fn(),
     createContractComment: vi.fn(),
     getClientsV2: vi.fn(),
@@ -192,6 +194,7 @@ describe('ContractDetailPage integration', () => {
     Object.assign(rolePermissionsResult.acts, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.payments, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.tasks, { canView: false, viewScope: 'own' });
+    Object.assign(rolePermissionsResult.cases, { canView: false, viewScope: 'own' });
     rolePermissionsResult.audit.canView = false;
     vi.mocked(apiService.getContract).mockReset();
     vi.mocked(apiService.getContractRulesSettings).mockReset();
@@ -200,6 +203,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getPaymentsV2).mockReset();
     vi.mocked(apiService.getTaskJournalItems).mockReset();
     vi.mocked(apiService.getObjectAuditHistory).mockReset().mockResolvedValue([]);
+    vi.mocked(apiService.getContractDocumentCases).mockReset().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
     vi.mocked(apiService.getContractComments).mockReset().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
     vi.mocked(apiService.createContractComment).mockReset();
     vi.mocked(apiService.getClientsV2).mockReset();
@@ -473,6 +477,27 @@ describe('ContractDetailPage integration', () => {
     expect(screen.queryByRole('button', { name: 'Бух. документы' })).toBeNull();
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getActs).not.toHaveBeenCalled();
+  });
+
+  it('opens documents of a linked case and hides the list after case access is revoked', async () => {
+    rolePermissionsResult.cases.canView = true;
+    vi.mocked(apiService.getContractDocumentCases).mockResolvedValue({
+      items: [{ id: 42, title: 'Дело клиента', caseNumber: '22' }], total: 1, page: 1, pageSize: 25,
+    });
+    const open = vi.fn();
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenCaseDocuments={open} />);
+    await screen.findByRole('heading', { name: 'Договор № CTR-77' });
+    expect(apiService.getContractDocumentCases).not.toHaveBeenCalled();
+
+    const documents = await openContractDocuments();
+    fireEvent.click(await documents.findByRole('button', { name: 'Дело клиента · № 22' }));
+    expect(open).toHaveBeenCalledWith(42);
+    expect(apiService.getContractDocumentCases).toHaveBeenCalledWith(77, 1, { signal: expect.any(AbortSignal) });
+
+    rolePermissionsResult.cases.canView = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenCaseDocuments={open} />);
+    expect(documents.queryByRole('heading', { name: 'Документы связанных дел' })).toBeNull();
+    expect(apiService.getContractDocumentCases).toHaveBeenCalledOnce();
   });
 
   it('opens contract tasks on demand and uses the existing task navigation', async () => {
