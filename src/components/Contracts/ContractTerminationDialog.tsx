@@ -205,6 +205,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       <th scope="col" className="px-3 py-2 text-left">Счёт</th>
                       <th scope="col" className="px-3 py-2">Сумма</th>
                       <th scope="col" className="px-3 py-2">Оплачено</th>
+                      <th scope="col" className="px-3 py-2">Уже отменено</th>
                       <th scope="col" className="px-3 py-2">Остаток</th>
                       {canCancelInstallments && <th scope="col" className="px-3 py-2">Действия</th>}
                     </tr>
@@ -217,6 +218,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       </th>
                       <td className="px-3 py-2">{money(invoice.amount)}</td>
                       <td className="px-3 py-2">{money(invoice.paid)}</td>
+                      <td className="px-3 py-2">{money(invoice.cancelledOutstanding ?? 0)}</td>
                       <td className="px-3 py-2">{money(invoice.outstanding)}</td>
                       {canCancelInstallments && <td className="px-3 py-2">
                         {(invoice.closableDirectOutstanding || invoice.closableInstallmentOutstanding || invoice.cancellableInstallmentAmount || 0) > 0

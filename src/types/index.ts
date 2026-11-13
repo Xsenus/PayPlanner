@@ -3940,6 +3940,7 @@ export interface ContractTerminationCheck {
     installmentCancellationVersion?: string | null;
     closableInstallmentOutstanding?: number;
     closableDirectOutstanding?: number;
+    cancelledOutstanding?: number;
     installments?: {
       id: number;
       dueDate: string;

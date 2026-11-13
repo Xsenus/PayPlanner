@@ -1627,6 +1627,7 @@ public class InvoicesControllerCrudTests
         var refreshed = await contracts.GetTerminationCheck(contractId, default);
         var after = Assert.Single(Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(refreshed.Result).Value).Invoices);
         Assert.Equal(result.OutstandingAmount, after.Outstanding);
+        Assert.Equal((decimal)amountToClose, after.CancelledOutstanding);
         Assert.NotEqual(before.InstallmentCancellationVersion, after.InstallmentCancellationVersion);
         db.ChangeTracker.Clear();
         Assert.IsType<ConflictObjectResult>((await controller.Cancel(invoice.Id, request, default)).Result);
@@ -1683,7 +1684,23 @@ public class InvoicesControllerCrudTests
         Assert.Equal(0m, cancelled.PaidAmount);
         Assert.Empty(await db.MoneyOperations.ToListAsync());
         db.ChangeTracker.Clear();
+        var afterClosure = await contracts.GetTerminationCheck(contractId, default);
+        var refreshed = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(afterClosure.Result).Value);
+        Assert.Equal(400m, Assert.Single(refreshed.Invoices).CancelledOutstanding);
+        var version = Assert.IsType<string>(refreshed.SettlementVersion);
+        db.ChangeTracker.Clear();
         Assert.IsType<ConflictObjectResult>((await controller.Cancel(invoice.Id, request, default)).Result);
+        db.ChangeTracker.Clear();
+        var termination = await contracts.Terminate(contractId, new TerminateContractRequest
+        {
+            TerminationDate = date,
+            Terms = "Соглашение сторон",
+            Reason = "Согласовано при расторжении",
+            AgreedAmount = 600m,
+            SettlementVersion = version,
+        }, default);
+        var agreement = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(termination.Result).Value);
+        Assert.Contains("По счетам уже отменено неоплаченных остатков: 400,00 ₽.", agreement.TerminationFinancialTerms);
     }
 
     [Fact]

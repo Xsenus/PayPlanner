@@ -1451,6 +1451,7 @@ public class ContractsController : ControllerBase
 
             var paid = terminationCheck.Invoices.Sum(invoice => invoice.Paid);
             var currentDebt = terminationCheck.Invoices.Sum(invoice => invoice.Outstanding);
+            var cancelledDebt = terminationCheck.Invoices.Sum(invoice => invoice.CancelledOutstanding);
             var delta = agreedAmount - paid;
             var remainingDebt = Math.Max(0m, delta);
             var debtToCancel = Math.Max(0m, currentDebt - remainingDebt);
@@ -1461,6 +1462,8 @@ public class ContractsController : ControllerBase
                 : delta < 0m ? $"К возврату: {Money(-delta)}."
                 : "Доплата и возврат не требуются.";
             var settlement = $"Согласованная сумма: {Money(agreedAmount)}. Учтено оплат: {Money(paid)}. {outcome}";
+            if (cancelledDebt > 0m)
+                settlement += $" По счетам уже отменено неоплаченных остатков: {Money(cancelledDebt)}.";
             if (debtToCancel > 0m)
                 settlement += $" По соглашению подлежит отмене часть текущего долга: {Money(debtToCancel)}.";
             if (additionalDebt > 0m)
@@ -2232,13 +2235,19 @@ public class ContractsController : ControllerBase
                 var (cancellable, closable) = confirmed && outstanding > 0m ? GetCancellableInstallmentAmounts(payment) : (0m, 0m);
                 var direct = confirmed && payment.Invoice?.Payments.Count == 1
                     && InvoiceManagedPaymentRules.CanCloseDirectInvoiceRemainder(payment) ? outstanding : 0m;
+                IReadOnlyList<ContractTerminationInstallmentDto> installments = confirmed ? GetTerminationInstallments(payment) : [];
+                var cancelled = confirmed && payment.Status != PaymentStatus.Cancelled
+                    && payment.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled
+                    ? installments.Sum(item => item.CancelledAmount) + (payment.Invoice?.Payments
+                        .Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(item => item.Amount) ?? 0m)
+                    : 0m;
                 return new ContractTerminationInvoiceDto(payment.Id, payment.Invoice?.Number ?? payment.Account,
                     payment.Type.ToString(), payment.Amount, paid, outstanding, confirmed, cancellable,
-                    confirmed ? GetTerminationInstallments(payment) : [],
+                    installments,
                     (cancellable > 0m || closable > 0m || direct > 0m) && payment.Invoice is not null
                         ? InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, payment.Invoice.Payments
                             .Where(item => item.Id != payment.Id && InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)))
-                        : null, closable, direct);
+                        : null, closable, direct, cancelled);
             })
             .ToList();
         var unpaidInvoices = invoices.Where(invoice => invoice.Outstanding > 0m).ToList();
