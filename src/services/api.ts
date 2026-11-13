@@ -3804,6 +3804,7 @@ export class ApiService {
     actId?: number;
     paymentId?: number;
     status?: ContractStatus;
+    dateBasis?: 'signed' | 'terminated';
     search?: string;
     sortBy?: ContractsSortKey;
     sortDir?: SortDir;
@@ -3819,9 +3820,12 @@ export class ApiService {
   }
 
   async getContractStatusSummary(params: { from: string; to: string }, options?: Pick<RequestInit, 'signal'>) {
+    type ActivityCount = { count: number; fixedAmount?: number | null; fixedAmountCount?: number };
     return this.request<{
       total: number;
       byStatus: { status: ContractStatus | null; count: number; fixedAmount?: number | null; fixedAmountCount?: number }[];
+      signedInPeriod?: ActivityCount;
+      terminatedInPeriod?: ActivityCount;
     }>(
       `/contracts/summary${buildQuery(params)}`, options,
     );

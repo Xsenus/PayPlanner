@@ -1212,6 +1212,23 @@ export default function AccountingOverview({
           <Panel title="Договоры за период" result={contracts}>{summary => (
             <>
               <Metrics rows={[[ 'Всего договоров', summary.total ]]} />
+              {(summary.signedInPeriod || summary.terminatedInPeriod) && (
+                <dl className="mt-2 grid grid-cols-2 gap-2 text-sm">
+                  {([
+                    ['signed', 'Подписано за период', summary.signedInPeriod],
+                    ['terminated', 'Расторгнуто за период', summary.terminatedInPeriod],
+                  ] as const).map(([dateBasis, label, row]) => row && (
+                    <div key={dateBasis} className="rounded-lg bg-slate-50 px-3 py-2">
+                      <dt><button type="button" className="text-left font-medium text-indigo-700 hover:underline"
+                        onClick={() => onOpenContracts({ from, to, dateBasis })}>{label}</button></dt>
+                      <dd className="font-semibold tabular-nums">{row.count}</dd>
+                      {row.fixedAmount != null && <dd className="text-xs text-slate-600">
+                        {money(row.fixedAmount, 'RUB')} по договорам с фиксированной ценой
+                      </dd>}
+                    </div>
+                  ))}
+                </dl>
+              )}
               {summary.byStatus.some(row => row.fixedAmount != null) && (
                 <p className="mt-2 text-xs text-slate-600">Суммы по договорам с фиксированной ценой, у которых указана сумма.</p>
               )}

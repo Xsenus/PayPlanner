@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { apiService } from '../services/api';
 import type { Contract, ContractInput, ContractStatus } from '../types';
 import { extractDisplayErrorMessage } from '../utils/errorUtils';
+import type { ContractActivityDate } from '../utils/contracts';
 
 export type ContractsSortKey = 'date' | 'number' | 'amount' | 'createdAt';
 
@@ -15,6 +16,7 @@ export interface ContractsFilters {
   actId?: number;
   paymentId?: number;
   status?: ContractStatus;
+  dateBasis?: ContractActivityDate;
   search?: string;
   sortBy?: ContractsSortKey;
   sortDir?: 'asc' | 'desc';
@@ -107,6 +109,7 @@ export function useContracts(filters: ContractsFilters, readOwner?: DocumentRead
             actId: filters.actId,
             paymentId: filters.paymentId,
             status: filters.status,
+            dateBasis: filters.dateBasis,
             search: filters.search,
             sortBy: filters.sortBy,
             sortDir: filters.sortDir,
@@ -141,7 +144,7 @@ export function useContracts(filters: ContractsFilters, readOwner?: DocumentRead
         }
       }
     },
-    [enabled, filters.from, filters.to, filters.clientId, filters.invoiceId, filters.actId, filters.paymentId, filters.status, filters.search, filters.sortBy, filters.sortDir, filters.page, filters.pageSize, captureReadOwner],
+    [enabled, filters.from, filters.to, filters.clientId, filters.invoiceId, filters.actId, filters.paymentId, filters.status, filters.dateBasis, filters.search, filters.sortBy, filters.sortDir, filters.page, filters.pageSize, captureReadOwner],
   );
 
   useEffect(() => {

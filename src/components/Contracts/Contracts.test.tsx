@@ -208,6 +208,23 @@ describe('Contracts', () => {
     expect(vi.mocked(apiService.getContracts).mock.calls.every(([request]) => request?.status === 'Concluded')).toBe(true);
   });
 
+  it('filters by the event date supplied by the overview and can switch to contract dates', async () => {
+    const filters = { from: '2026-06-01', to: '2026-06-30', dateBasis: 'terminated' } as const;
+    render(<Contracts initialFilters={filters} />);
+    expect(await screen.findByText('DOG-17')).toBeTruthy();
+    const dateBasis = screen.getByLabelText('Отбор по дате');
+    expect(dateBasis).toHaveProperty('value', 'terminated');
+    expect(apiService.getContracts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...filters, status: undefined, page: 1 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    fireEvent.change(dateBasis, { target: { value: '' } });
+    await waitFor(() => expect(apiService.getContracts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ from: filters.from, to: filters.to, dateBasis: undefined }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    ));
+  });
+
   it('describes full invoicing in the journal separately from the contract status', async () => {
     vi.mocked(apiService.getContracts).mockResolvedValue({
       items: [{ ...concludedContract, invoiceAmountTotal: 31000, activeIncomeInvoiceAmountTotal: 21000 }],

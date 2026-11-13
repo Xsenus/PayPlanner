@@ -24,7 +24,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
 import type { Client, Contract, ContractStatus } from '../../types';
-import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractInvoicingMetrics, type ContractJournalFilters } from '../../utils/contracts';
+import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractInvoicingMetrics, type ContractActivityDate, type ContractJournalFilters } from '../../utils/contracts';
 import { toRuDate, toDateInputValue } from '../../utils/dateUtils';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -94,6 +94,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
 
   const [from, setFrom] = useState(initialFilters?.from ?? '');
   const [to, setTo] = useState(initialFilters?.to ?? '');
+  const [dateBasis, setDateBasis] = useState<ContractActivityDate | undefined>(initialFilters?.dateBasis);
   const [clientFilter, setClientFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | ContractStatus>(initialFilters?.status ?? 'all');
   const [search, setSearch] = useState('');
@@ -145,6 +146,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
   const { contracts, loading, refreshing, error, pagination, refresh } = useContracts({
     from: from || undefined,
     to: to || undefined,
+    dateBasis,
     clientId: Number.isNaN(clientIdFilter) ? undefined : clientIdFilter,
     status: statusFilter === 'all' ? undefined : statusFilter,
     search: debouncedSearch || undefined,
@@ -156,7 +158,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
 
   useEffect(() => {
     setPage(1);
-  }, [from, to, clientFilter, statusFilter, debouncedSearch, sortState, pageSize]);
+  }, [from, to, dateBasis, clientFilter, statusFilter, debouncedSearch, sortState, pageSize]);
 
   useEffect(() => {
     if (!canViewLinkedClients) {
@@ -259,6 +261,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
   const handleResetFilters = () => {
     setFrom('');
     setTo('');
+    setDateBasis(undefined);
     setClientFilter('all');
     setStatusFilter('all');
     setSearch('');
@@ -542,6 +545,17 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </label>
+            {initialFilters?.dateBasis && <label className="flex flex-col gap-1 text-sm text-slate-700">
+              Отбор по дате
+              <select value={dateBasis ?? ''} onChange={event => {
+                const value = event.target.value;
+                setDateBasis(value === 'signed' || value === 'terminated' ? value : undefined);
+              }} className="rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                <option value="">Дата договора</option>
+                <option value="signed">Дата подписания</option>
+                <option value="terminated">Дата расторжения</option>
+              </select>
+            </label>}
             {canViewLinkedClients ? (
               <LookupSelect
                 label={t('contractsClientFilter') ?? t('client') ?? 'Клиент'}

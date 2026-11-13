@@ -318,7 +318,7 @@ public class ContractsController : ControllerBase
         [FromQuery] string? search, [FromQuery] string? sortBy, [FromQuery] string? sortDir, [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20, CancellationToken ct = default, [FromQuery] string? status = null,
         [FromQuery] int? invoiceId = null, [FromQuery] int? actId = null, [FromQuery] int? paymentId = null,
-        [FromQuery] int? legalEntityId = null)
+        [FromQuery] int? legalEntityId = null, [FromQuery] string? dateBasis = null)
     {
         page = page <= 0 ? 1 : page;
         pageSize = pageSize <= 0 ? 20 : Math.Min(pageSize, 200);
@@ -334,9 +334,20 @@ public class ContractsController : ControllerBase
             return ValidationError(nameof(status), "Unknown contract status.");
         }
 
-        var query = ApplySort(ApplyFilters(BuildContractsListCountQuery(visibility), from, to, clientId, legalEntityId, invoiceId, actId, paymentId, normalizedStatus, search), sortBy, sortDir);
+        if (dateBasis is not (null or "signed" or "terminated"))
+            return ValidationError(nameof(dateBasis), "Неизвестный вид даты договора.");
+        if (dateBasis is not null && to?.Date == DateTime.MaxValue.Date)
+            return ValidationError(nameof(to), "Укажите допустимую дату окончания.");
+        var source = BuildContractsListCountQuery(visibility);
+        if (dateBasis is not null)
+        {
+            var timeZone = dateBasis == "signed" ? await ResolveContractTimeZoneAsync(ct) : TimeZoneInfo.Utc;
+            source = ApplyActivityPeriod(source, dateBasis, from, to, timeZone);
+            from = to = null;
+        }
+        var query = ApplySort(ApplyFilters(source, from, to, clientId, legalEntityId, invoiceId, actId, paymentId, normalizedStatus, search), sortBy, sortDir);
         var total = await query.CountAsync(ct);
-        var items = await ApplySort(ApplyFilters(BuildContractsListCountQuery(visibility), from, to, clientId, legalEntityId, invoiceId, actId, paymentId, normalizedStatus, search), sortBy, sortDir)
+        var items = await query
             .AsSplitQuery()
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
@@ -353,7 +364,10 @@ public class ContractsController : ControllerBase
         var visibility = await ResolveContractsVisibilityAsync(ct);
         if (visibility is null) return MissingContractsVisibilityResult();
 
-        var query = ApplyFilters(BuildContractsListCountQuery(visibility), from, to,
+        if (from.HasValue && to?.Date == DateTime.MaxValue.Date)
+            return ValidationError(nameof(to), "Укажите допустимую дату окончания.");
+        var source = BuildContractsListCountQuery(visibility);
+        var query = ApplyFilters(source, from, to,
             clientId: null, legalEntityId: null, invoiceId: null, actId: null, paymentId: null, status: null, search: null);
         var groups = await query.GroupBy(contract => new { contract.Status, contract.BillingMode })
             .Select(group => new
@@ -372,7 +386,52 @@ public class ContractsController : ControllerBase
                 return new ContractStatusCountDto(group.Key, group.Sum(item => item.Count),
                     fixedCount > 0 ? fixedGroups.Sum(item => item.Amount) : null, fixedCount);
             }).ToArray();
-        return Ok(new ContractStatusSummaryDto(groups.Sum(group => group.Count), byStatus));
+        if (!from.HasValue || !to.HasValue)
+            return Ok(new ContractStatusSummaryDto(groups.Sum(group => group.Count), byStatus));
+
+        var timeZone = await ResolveContractTimeZoneAsync(ct);
+        var signed = await CountActivityAsync(ApplyActivityPeriod(source, "signed", from, to, timeZone), ct);
+        var terminated = await CountActivityAsync(ApplyActivityPeriod(source, "terminated", from, to, timeZone), ct);
+        return Ok(new ContractStatusSummaryDto(groups.Sum(group => group.Count), byStatus, signed, terminated));
+    }
+
+    private static IQueryable<Contract> ApplyActivityPeriod(IQueryable<Contract> source, string dateBasis, DateTime? from, DateTime? to, TimeZoneInfo timeZone)
+    {
+        if (dateBasis == "terminated")
+        {
+            source = source.Where(item => item.TerminationDate != null);
+            if (from is { } start) source = source.Where(item => item.TerminationDate >= start.Date);
+            if (to is { } end) source = source.Where(item => item.TerminationDate <= end.Date);
+            return source;
+        }
+
+        source = source.Where(item => item.ConcludedAt != null);
+        if (from is { } signedFrom)
+        {
+            var start = CalendarTimeZoneHelper.FromUserLocalToUtc(signedFrom.Date, timeZone);
+            source = source.Where(item => item.ConcludedAt >= start);
+        }
+        if (to is { } signedTo)
+        {
+            var end = CalendarTimeZoneHelper.FromUserLocalToUtc(signedTo.Date.AddDays(1), timeZone);
+            source = source.Where(item => item.ConcludedAt < end);
+        }
+        return source;
+    }
+
+    private static async Task<ContractStatusCountDto> CountActivityAsync(IQueryable<Contract> source, CancellationToken ct)
+    {
+        var groups = await source.GroupBy(item => item.BillingMode)
+            .Select(group => new
+            {
+                BillingMode = group.Key,
+                Count = group.Count(),
+                AmountCount = group.Count(item => item.Amount.HasValue),
+                Amount = group.Sum(item => item.Amount),
+            }).ToListAsync(ct);
+        var fixedGroups = groups.Where(item => ContractBillingMode.Normalize(item.BillingMode) == ContractBillingMode.Fixed).ToArray();
+        var fixedCount = fixedGroups.Sum(item => item.AmountCount);
+        return new(null, groups.Sum(item => item.Count), fixedCount > 0 ? fixedGroups.Sum(item => item.Amount) : null, fixedCount);
     }
 
     [HttpGet("{id:int}")]

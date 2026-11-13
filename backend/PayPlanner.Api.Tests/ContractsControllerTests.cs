@@ -43,7 +43,15 @@ public class ContractsControllerTests
             BillingMode = billingMode,
             ClientContracts = [new ClientContract { ClientId = client.Id }],
         };
+        var previouslySigned = MakeContract("SIGNED-OLDER", start.AddDays(-5), ContractStatus.Terminated, 777.35m);
+        previouslySigned.ConcludedAt = DateTime.SpecifyKind(start.AddHours(-3), DateTimeKind.Utc);
+        previouslySigned.TerminationDate = end;
+        var signedAfter = MakeContract("SIGNED-AFTER", start.AddDays(-5), ContractStatus.Concluded, 900m);
+        signedAfter.ConcludedAt = DateTime.SpecifyKind(end.AddDays(1).AddHours(-3), DateTimeKind.Utc);
+        db.UserSettings.Add(new UserSetting { UserId = viewer.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "Europe/Moscow" });
         db.Contracts.AddRange(
+            previouslySigned,
+            signedAfter,
             MakeContract("SUMMARY-1", start, ContractStatus.Concluded, 1000.10m),
             MakeContract("SUMMARY-2", end, "concluded", 2000.25m, "fixed"),
             MakeContract("SUMMARY-3", end, ContractStatus.Terminated, 0m),
@@ -60,10 +68,20 @@ public class ContractsControllerTests
         Assert.Contains(new ContractStatusCountDto(ContractStatus.Terminated, 1, 0m, 1), summary.ByStatus);
         Assert.Contains(new ContractStatusCountDto(null, 1), summary.ByStatus);
         Assert.Equal(3, summary.ByStatus.Count);
+        Assert.Equal(new ContractStatusCountDto(null, 1, 777.35m, 1), summary.SignedInPeriod);
+        Assert.Equal(new ContractStatusCountDto(null, 1, 777.35m, 1), summary.TerminatedInPeriod);
         var journal = await CreateControllerForUser(db, viewer.Id).Get(
             start, end, clientId: null, search: null, sortBy: null, sortDir: null, status: ContractStatus.Concluded);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(journal).Value));
         Assert.Equal(4, json.RootElement.GetProperty("total").GetInt32());
+        foreach (var dateBasis in new[] { "signed", "terminated" })
+        {
+            var activity = await CreateControllerForUser(db, viewer.Id).Get(
+                start, end, clientId: null, search: null, sortBy: null, sortDir: null, dateBasis: dateBasis);
+            var payload = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(activity).Value);
+            Assert.Equal(1, payload.GetProperty("total").GetInt32());
+            Assert.Equal("SIGNED-OLDER", Assert.Single(payload.GetProperty("items").EnumerateArray()).GetProperty("Number").GetString());
+        }
     }
 
     [Fact]

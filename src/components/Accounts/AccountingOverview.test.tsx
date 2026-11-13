@@ -57,6 +57,8 @@ describe('AccountingOverview', () => {
         { status: 'Terminated', count: 1, fixedAmount: 0, fixedAmountCount: 1 },
         { status: null, count: 1 },
       ],
+      signedInPeriod: { count: 2, fixedAmount: 1200, fixedAmountCount: 1 },
+      terminatedInPeriod: { count: 4 },
     });
     render(<AccountingOverview {...props} canViewContracts />);
 
@@ -79,6 +81,10 @@ describe('AccountingOverview', () => {
     expect(apiService.getOwnCompanyOptions).not.toHaveBeenCalled();
     expect(apiService.getTaxRegisterBook).not.toHaveBeenCalled();
     const [period] = vi.mocked(apiService.getContractStatusSummary).mock.calls[0];
+    fireEvent.click(screen.getByRole('button', { name: 'Подписано за период' }));
+    expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, dateBasis: 'signed' });
+    fireEvent.click(screen.getByRole('button', { name: 'Расторгнуто за период' }));
+    expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, dateBasis: 'terminated' });
     fireEvent.click(screen.getByRole('button', { name: 'Подписан клиентом' }));
     expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, status: 'Concluded' });
     fireEvent.click(screen.getByRole('button', { name: 'Открыть договоры' }));
