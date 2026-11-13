@@ -26,6 +26,7 @@ export type AccountingOverviewView = {
   expandedDebtDocuments?: Partial<Record<Invoice['type'], string[]>>;
   expenseCurrency?: string;
   expandedExpenseCategories?: boolean;
+  upcomingPaymentPage?: number;
 };
 const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
 type OverviewProps = {
@@ -98,10 +99,13 @@ const loadIncomeInvoices = (period: Period, signal: AbortSignal) =>
 const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
   apiService.getInvoicesSummary({ ...period, type: 'Expense' }, { signal });
 const recentInvoiceLimit = 5;
+const upcomingPaymentPageSize = 5;
 const loadRecentInvoices = ({ from, to, type }: Period & { type: Invoice['type'] }, signal: AbortSignal) =>
   apiService.getInvoices({ from, to, type, page: 1, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc' }, { signal });
 const loadPayables = ({ includeOutstandingPayments }: { includeOutstandingPayments: boolean }, signal: AbortSignal) =>
   apiService.getPayablesDashboard(includeOutstandingPayments ? { includeOutstandingPayments: true } : undefined, { signal });
+const loadUpcomingPaymentsPage = ({ page }: { page: number }, signal: AbortSignal) =>
+  apiService.getPayablesDashboard({ upcomingPage: page }, { signal });
 const loadReceivables = (_period: Period, signal: AbortSignal) => apiService.getInvoiceReceivables({ signal });
 const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSummary(period, { signal });
 const loadContracts = ({ from, to }: Period, signal: AbortSignal) =>
@@ -710,6 +714,16 @@ export default function AccountingOverview({
   const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
   const payables = useOverviewData(canViewAccounts, payablesSnapshot, loadPayables);
+  const upcomingPaymentPage = currentView.upcomingPaymentPage ?? 1;
+  const upcomingPaymentSnapshot = useMemo(() => ({ ...currentSnapshot, page: upcomingPaymentPage }),
+    [currentSnapshot, upcomingPaymentPage]);
+  const upcomingPayments = useOverviewData(canViewAccounts && upcomingPaymentPage > 1, upcomingPaymentSnapshot, loadUpcomingPaymentsPage);
+  const upcomingResult = upcomingPaymentPage === 1 ? payables : upcomingPayments;
+  const displayedUpcomingPage = upcomingResult && 'data' in upcomingResult
+    ? upcomingResult.data.upcomingPaymentPage ?? 1 : upcomingPaymentPage;
+  const hasMoreUpcomingPayments = upcomingResult && 'data' in upcomingResult
+    && upcomingResult.data.upcomingPaymentPage != null
+    && displayedUpcomingPage * upcomingPaymentPageSize < (upcomingResult.data.upcomingPaymentCount ?? 0);
   const receivables = useOverviewData(canViewAccounts, currentSnapshot, loadReceivables);
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
@@ -848,7 +862,19 @@ export default function AccountingOverview({
           </>
         )}
         {canViewAccounts && (
-          <Panel title="Предстоящие расходные платежи" result={payables}>{summary => (
+          <Panel title="Предстоящие расходные платежи" result={upcomingResult} footer={
+            (upcomingPaymentPage > 1 || hasMoreUpcomingPayments) ? (
+              <nav aria-label="Страницы ближайших платежей" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                <button type="button" disabled={upcomingPaymentPage <= 1} className="rounded border px-2 py-1 disabled:opacity-50"
+                  onClick={() => setView({ upcomingPaymentPage: Math.max(1, displayedUpcomingPage - 1) })}>
+                  Предыдущие платежи
+                </button>
+                <span>Страница {displayedUpcomingPage}</span>
+                <button type="button" disabled={!hasMoreUpcomingPayments} className="rounded border px-2 py-1 disabled:opacity-50"
+                  onClick={() => setView({ upcomingPaymentPage: displayedUpcomingPage + 1 })}>Следующие платежи</button>
+              </nav>
+            ) : undefined
+          }>{summary => (
             <>
               <Metrics rows={[
                 ['К оплате сегодня и в следующие 7 дней', money(summary.upcomingOutstanding, 'RUB')],

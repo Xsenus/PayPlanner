@@ -4464,6 +4464,7 @@ export interface PayablesDashboard {
   upcomingOutstanding: number;
   upcomingPaymentCount?: number;
   upcomingPayments?: UpcomingPayable[];
+  upcomingPaymentPage?: number;
   supplierCount: number;
   paymentCount: number;
   dueBuckets: PayablesDueBucket[];

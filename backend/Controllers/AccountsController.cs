@@ -556,7 +556,8 @@ public class AccountsController : ControllerBase
         [FromQuery] string? clientIds = null,
         [FromQuery] string? clientRole = null,
         [FromQuery] bool includeOutstandingPayments = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] int upcomingPage = 1)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null)
@@ -672,6 +673,8 @@ public class AccountsController : ControllerBase
             .ToList();
 
         var upcomingRows = rows.Where(row => row.DueDate >= today && row.DueDate <= upcomingLimit).ToList();
+        const int upcomingPageSize = 5;
+        upcomingPage = Math.Clamp(upcomingPage, 1, Math.Max(1, (int)Math.Ceiling(upcomingRows.Count / (double)upcomingPageSize)));
         static UpcomingPayableDto ToPayable(PayablesDashboardPaymentRow row)
             => new(row.Id, row.SupplierName, row.AccountNumber, DateOnly.FromDateTime(row.DueDate), row.OutstandingAmount);
         var response = new PayablesDashboardDto
@@ -680,7 +683,9 @@ public class AccountsController : ControllerBase
             OverdueOutstanding = rows.Where(row => row.DueDate < today).Sum(row => row.OutstandingAmount),
             UpcomingOutstanding = upcomingRows.Sum(row => row.OutstandingAmount),
             UpcomingPaymentCount = upcomingRows.Count,
-            UpcomingPayments = upcomingRows.OrderBy(row => row.DueDate).ThenBy(row => row.Id).Take(5)
+            UpcomingPaymentPage = upcomingPage,
+            UpcomingPayments = upcomingRows.OrderBy(row => row.DueDate).ThenBy(row => row.Id)
+                .Skip((upcomingPage - 1) * upcomingPageSize).Take(upcomingPageSize)
                 .Select(ToPayable)
                 .ToList(),
             SupplierCount = rows.Select(row => row.SupplierId).Distinct().Count(),

@@ -891,6 +891,36 @@ public class AccountsControllerTests
     }
 
     [Fact]
+    public async Task GetPayablesDashboard_PagesUpcomingPaymentsWithoutChangingTotals()
+    {
+        await using var db = await CreateContextAsync();
+        var due = DateTime.UtcNow.Date.AddDays(3);
+        var payments = Enumerable.Range(1, 6).Select(index =>
+        {
+            var payment = CreatePayment(due, 100m * index, $"Upcoming payment {index}");
+            payment.Type = PaymentType.Expense;
+            payment.Status = PaymentStatus.Pending;
+            return payment;
+        }).ToArray();
+        db.Payments.AddRange(payments);
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        var first = await controller.GetPayablesDashboard(null, null, null);
+        var last = await controller.GetPayablesDashboard(null, null, null, upcomingPage: 99);
+        var firstPage = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(first.Result).Value);
+        var lastPage = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(last.Result).Value);
+        Assert.Equal(1, firstPage.UpcomingPaymentPage);
+        Assert.Equal(2, lastPage.UpcomingPaymentPage);
+        Assert.Equal(6, lastPage.UpcomingPaymentCount);
+        Assert.Equal(2_100m, firstPage.UpcomingOutstanding);
+        Assert.Equal(firstPage.UpcomingOutstanding, lastPage.UpcomingOutstanding);
+        var orderedIds = payments.Select(payment => payment.Id).OrderBy(id => id).ToArray();
+        Assert.Equal(orderedIds[..5], firstPage.UpcomingPayments.Select(payment => payment.Id).ToArray());
+        Assert.Equal(orderedIds[5], Assert.Single(lastPage.UpcomingPayments).Id);
+    }
+
+    [Fact]
     public async Task GetPayablesDashboard_UsesProfileTimeZoneForTodayBucket()
     {
         await using var db = await CreateContextAsync();

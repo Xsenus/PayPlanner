@@ -9,6 +9,7 @@ public class PayablesDashboardDto
     public decimal UpcomingOutstanding { get; set; }
 
     public int UpcomingPaymentCount { get; set; }
+    public int UpcomingPaymentPage { get; set; }
 
     public IReadOnlyList<UpcomingPayableDto> UpcomingPayments { get; set; } = [];
 
