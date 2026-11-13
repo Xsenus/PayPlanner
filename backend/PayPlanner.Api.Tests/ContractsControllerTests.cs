@@ -95,6 +95,51 @@ public class ContractsControllerTests
     }
 
     [Fact]
+    public async Task CreateAddendum_SavesOneEscapedDraftAndRequiresEditExportAndVisibility()
+    {
+        await using var db = await CreateContextAsync();
+        var (contractId, hiddenUser) = await CreateHiddenContractDocumentFixtureAsync(db, "addendum");
+        var editor = await CreateContractUserAsync(db, "addendum-editor", canCreate: false, canEdit: true, canDelete: false);
+        var noExport = await CreateContractUserAsync(db, "addendum-no-export", canCreate: false, canEdit: true, canDelete: false, canExport: false);
+        var controller = CreateControllerForUser(db, editor.Id);
+        var request = new CreateContractAddendumRequest
+        {
+            Number = "1/2026",
+            Date = new DateOnly(2026, 11, 13),
+            Terms = "Изменение срока\n<script>alert(1)</script>",
+            RequestId = Guid.NewGuid(),
+        };
+        Assert.IsType<NotFoundResult>((await CreateControllerForUser(db, hiddenUser.Id).CreateAddendum(contractId, request, CancellationToken.None)).Result);
+        Assert.IsType<ForbidResult>((await CreateControllerForUser(db, noExport.Id).CreateAddendum(contractId, request, CancellationToken.None)).Result);
+        var original = await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == contractId);
+
+        var created = Assert.IsType<ObjectResult>((await controller.CreateAddendum(contractId, request, CancellationToken.None)).Result);
+        Assert.Equal(StatusCodes.Status201Created, created.StatusCode);
+        var attachment = Assert.IsType<ContractAttachmentDto>(created.Value);
+        var retry = Assert.IsType<OkObjectResult>((await controller.CreateAddendum(contractId, request, CancellationToken.None)).Result);
+        Assert.Equal(attachment.Id, Assert.IsType<ContractAttachmentDto>(retry.Value).Id);
+        var changed = new CreateContractAddendumRequest
+        {
+            Number = request.Number,
+            Date = request.Date,
+            Terms = "Другие условия",
+            RequestId = request.RequestId,
+        };
+        Assert.IsType<ConflictObjectResult>((await controller.CreateAddendum(contractId, changed, CancellationToken.None)).Result);
+        Assert.Equal(1, await db.ContractAttachments.CountAsync());
+        var download = Assert.IsType<FileContentResult>(await controller.DownloadAttachment(contractId, attachment.Id, CancellationToken.None));
+        Assert.Equal("Дополнительное соглашение 1-2026 от 2026-11-13 (проект).doc", download.FileDownloadName);
+        var html = System.Text.Encoding.UTF8.GetString(download.FileContents);
+        Assert.Contains("Изменение срока<br>&lt;script&gt;", html);
+        Assert.DoesNotContain("<script>", html);
+
+        var current = await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == contractId);
+        Assert.Equal(original.Status, current.Status);
+        Assert.Equal(original.ValidUntil, current.ValidUntil);
+        Assert.Equal(original.SellerSnapshotJson, current.SellerSnapshotJson);
+    }
+
+    [Fact]
     public async Task DocumentCases_OnlyListsExplicitlyLinkedVisibleCases()
     {
         await using var db = await CreateContextAsync();

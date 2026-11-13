@@ -233,6 +233,42 @@ public static class ContractDocumentTemplateEngine
         return ReplaceTokens(templateHtml, tokens);
     }
 
+    public static string RenderAddendumDraftHtml(Contract contract, LegalEntity? mainCompany, string number, DateOnly date, string terms)
+    {
+        var seller = FirstNotEmpty(mainCompany?.FullName, mainCompany?.ShortName, "Исполнитель");
+        var customer = ResolveCustomerName(contract);
+
+        return $$"""
+            <!doctype html>
+            <html lang="ru">
+            <head>
+              <meta charset="utf-8">
+              <title>Дополнительное соглашение № {{Encode(number)}}</title>
+              <style>
+                body { font-family: "Times New Roman", serif; line-height: 1.45; }
+                h1, .subtitle { text-align: center; }
+                td { width: 50%; vertical-align: top; padding: 8px; }
+              </style>
+            </head>
+            <body>
+              <p class="subtitle">Проект</p>
+              <h1>Дополнительное соглашение № {{Encode(number)}}</h1>
+              <p class="subtitle">к договору № {{Encode(contract.Number)}} от {{Encode(FormatDate(contract.Date))}}</p>
+              <p>Дата соглашения: {{date.ToString("dd.MM.yyyy", RuCulture)}}</p>
+              <h2>Условия соглашения</h2>
+              <p>{{Encode(terms).ReplaceLineEndings("<br>")}}</p>
+              <h2>Стороны и подписи</h2>
+              <table style="width: 100%">
+                <tr>
+                  <td>Исполнитель<br>{{Encode(seller)}}<br>{{Encode(BuildLegalEntityRequisites(mainCompany, seller))}}<br><br>____________________</td>
+                  <td>Заказчик<br>{{Encode(customer)}}<br>{{Encode(ResolveCustomerRequisites(contract))}}<br><br>____________________</td>
+                </tr>
+              </table>
+            </body>
+            </html>
+            """;
+    }
+
     public static string RenderTerminationAgreementHtml(Contract contract, LegalEntity? mainCompany)
     {
         var sellerName = FirstNotEmpty(mainCompany?.FullName, mainCompany?.ShortName, "Исполнитель");

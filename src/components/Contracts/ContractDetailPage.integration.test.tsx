@@ -126,6 +126,7 @@ vi.mock('../../services/api', () => ({
     getContractDocumentCases: vi.fn(),
     getContractAttachments: vi.fn(),
     uploadContractAttachment: vi.fn(),
+    createContractAddendum: vi.fn(),
     downloadContractAttachment: vi.fn(),
     getContractComments: vi.fn(),
     createContractComment: vi.fn(),
@@ -209,6 +210,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractDocumentCases).mockReset().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
     vi.mocked(apiService.getContractAttachments).mockReset().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
     vi.mocked(apiService.uploadContractAttachment).mockReset();
+    vi.mocked(apiService.createContractAddendum).mockReset();
     vi.mocked(apiService.downloadContractAttachment).mockReset();
     vi.mocked(apiService.getContractComments).mockReset().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
     vi.mocked(apiService.createContractComment).mockReset();
@@ -500,6 +502,26 @@ describe('ContractDetailPage integration', () => {
     expect(await documents.findByRole('button', { name: file.name })).toBeTruthy();
     expect(apiService.uploadContractAttachment).toHaveBeenNthCalledWith(1, 77, file, expect.any(String));
     expect(vi.mocked(apiService.uploadContractAttachment).mock.calls[1]).toEqual(vi.mocked(apiService.uploadContractAttachment).mock.calls[0]);
+  });
+
+  it('retries saving the same agreement draft and opens its attachment', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const attachment = { id: 7, fileName: 'Дополнительное соглашение (проект).doc', sizeBytes: 300, uploadedBy: 'Сотрудник', uploadedAt: '2026-11-13T00:00:00Z' };
+    vi.mocked(apiService.createContractAddendum).mockRejectedValueOnce(new Error('Ответ не получен')).mockResolvedValueOnce(attachment);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Доп. соглашение' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Дополнительное соглашение' }));
+    fireEvent.change(dialog.getByLabelText('Номер соглашения'), { target: { value: '1/2026' } });
+    fireEvent.change(dialog.getByLabelText('Дата соглашения'), { target: { value: '2026-11-13' } });
+    fireEvent.change(dialog.getByLabelText('Условия соглашения'), { target: { value: 'Изменение срока' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Сохранить проект' }));
+    expect((await dialog.findByRole('alert')).textContent).toContain('Ответ не получен');
+    vi.mocked(apiService.getContractAttachments).mockResolvedValue({ items: [attachment], total: 1, page: 1, pageSize: 25 });
+    fireEvent.click(dialog.getByRole('button', { name: 'Сохранить проект' }));
+    expect(await screen.findByRole('button', { name: attachment.fileName })).toBeTruthy();
+    const calls = vi.mocked(apiService.createContractAddendum).mock.calls;
+    expect(calls[0]).toEqual([77, { number: '1/2026', date: '2026-11-13', terms: 'Изменение срока', requestId: expect.any(String) }]);
+    expect(calls[1]).toEqual(calls[0]);
   });
 
   it('opens documents of a linked case and hides the list after case access is revoked', async () => {

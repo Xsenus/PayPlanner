@@ -480,12 +480,64 @@ public class ContractsController : ControllerBase
         }
         if (!await BuildContractsListCountQuery(visibility).AnyAsync(item => item.Id == id, ct)) return NotFound();
 
+        return await SaveAttachmentAsync(id, userId.Value, uploadKey, fileName, buffer.GetBuffer(), checksum, ct);
+    }
+
+    [HttpPost("{id:int}/addendums")]
+    public async Task<ActionResult<ContractAttachmentDto>> CreateAddendum(
+        int id, [FromBody] CreateContractAddendumRequest request, CancellationToken ct)
+    {
+        if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        if (User.GetUserId() is not int userId) return Unauthorized();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, CanCreateAddendum, ct) is { } forbidden)
+            return forbidden;
+        var number = Normalize(request.Number);
+        var terms = Normalize(request.Terms);
+        if (number is null || number.Any(char.IsControl) || terms is null || request.Date == default || request.RequestId == Guid.Empty)
+            return BadRequest(new { message = "Укажите номер, дату и условия дополнительного соглашения." });
+
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        var contract = await BuildContractsListCountQuery(visibility)
+            .Include(item => item.ClientContracts).ThenInclude(link => link.Client)
+            .Include(item => item.LegalEntityContracts).ThenInclude(link => link.LegalEntity)
+            .AsSplitQuery().FirstOrDefaultAsync(item => item.Id == id, ct);
+        if (contract is null) return NotFound();
+        if (string.Equals(contract.Status, ContractStatus.Cancelled, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(contract.Status, ContractStatus.Terminated, StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { message = "Для аннулированного или расторгнутого договора нельзя подготовить дополнительное соглашение." });
+
+        var company = await ResolveContractSellerAsync(contract, await LoadMainCompanyAsync(ct), freeze: false, ct);
+        var html = ContractDocumentTemplateEngine.RenderAddendumDraftHtml(contract, company, number, request.Date, terms);
+        var bytes = Encoding.UTF8.GetBytes(html);
+        var fileNumber = string.Concat(number.Select(character =>
+            char.IsLetterOrDigit(character) || character is '-' or '_' ? character : '-'));
+        var fileDate = request.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var fileName = $"Дополнительное соглашение {fileNumber} от {fileDate} (проект).doc";
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, CanCreateAddendum, ct) is { } changedPermission)
+            return changedPermission;
+        visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        var latest = await BuildContractsListCountQuery(visibility).Where(item => item.Id == id)
+            .Select(item => new { item.Status, item.UpdatedAt }).SingleOrDefaultAsync(ct);
+        if (latest is null) return NotFound();
+        if (latest.Status != contract.Status || latest.UpdatedAt != contract.UpdatedAt)
+            return Conflict(new { message = "Договор изменился. Обновите карточку и подготовьте проект заново." });
+        var checksum = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        return await SaveAttachmentAsync(id, userId, request.RequestId, fileName, bytes, checksum, ct);
+    }
+
+    private static bool CanCreateAddendum(RolePermission permission) => permission.CanEdit && permission.CanExport;
+
+    private async Task<ActionResult<ContractAttachmentDto>> SaveAttachmentAsync(
+        int id, int userId, Guid uploadKey, string fileName, byte[] bytes, string checksum, CancellationToken ct)
+    {
         var existingQuery = _db.ContractAttachments.AsNoTracking().Where(item => item.ContractId == id && item.UploadKey == uploadKey)
             .Select(item => new { item.Id, item.FileName, item.SizeBytes, item.UploadedBy, item.UploadedAt, item.UploadedByUserId, item.Sha256 });
         var existing = await existingQuery.SingleOrDefaultAsync(ct);
         if (existing is null)
         {
-            var author = await _db.Users.AsNoTracking().Where(item => item.Id == userId.Value && item.IsActive && item.IsApproved)
+            var author = await _db.Users.AsNoTracking().Where(item => item.Id == userId && item.IsActive && item.IsApproved)
                 .Select(item => item.FullName).SingleOrDefaultAsync(ct);
             if (author is null) return Forbid();
             var attachment = new ContractAttachment
@@ -495,10 +547,10 @@ public class ContractsController : ControllerBase
                 FileName = fileName,
                 Sha256 = checksum,
                 UploadedBy = author,
-                UploadedByUserId = userId.Value,
+                UploadedByUserId = userId,
                 UploadedAt = DateTime.UtcNow,
-                SizeBytes = (int)buffer.Length,
-                Bytes = buffer.GetBuffer(),
+                SizeBytes = bytes.Length,
+                Bytes = bytes,
             };
             _db.ContractAttachments.Add(attachment);
             try
@@ -515,7 +567,7 @@ public class ContractsController : ControllerBase
             }
         }
 
-        if (existing.UploadedByUserId != userId.Value || existing.Sha256 != checksum || existing.FileName != fileName)
+        if (existing.UploadedByUserId != userId || existing.Sha256 != checksum || existing.FileName != fileName)
         {
             return Conflict(new { message = "Этот идентификатор уже использован для другой загрузки." });
         }

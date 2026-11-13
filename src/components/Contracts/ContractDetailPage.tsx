@@ -35,6 +35,7 @@ import { ContractTasksPanel } from './ContractTasksPanel';
 import { ContractCommentsPanel } from './ContractCommentsPanel';
 import { ContractDocumentCases } from './ContractDocumentCases';
 import { ContractAttachments } from './ContractAttachments';
+import { ContractAddendumDialog } from './ContractAddendumDialog';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 interface Props {
@@ -235,6 +236,10 @@ export function ContractDetailPage({
     requiresFinancialActionReason, contract?.status, contract?.updatedAt]));
   const [terminationRequest, setTerminationRequest] = useState<{ scope: string; owner: DocumentDeliveryRead } | null>(null);
   useEffect(() => { setTerminationRequest(null); }, [terminationOwner.scope]);
+  const addendumOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canExport, contract?.status, contract?.updatedAt, editMode]));
+  const [addendumRequest, setAddendumRequest] = useState<DocumentDeliveryRead | null>(null);
+  const [attachmentsRevision, setAttachmentsRevision] = useState(0);
+  useEffect(() => { setAddendumRequest(null); }, [addendumOwner.scope]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [messengerDeliveryOpen, setMessengerDeliveryOpen] = useState<string | null>(null);
   const [electronicSignatureOpen, setElectronicSignatureOpen] = useState<string | null>(null);
@@ -1109,7 +1114,7 @@ export function ContractDetailPage({
   return (
     <div className="p-3 lg:p-4">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <button onClick={() => { printOwner.invalidate(); delivery.invalidate(); editOwner.invalidate(); terminationOwner.invalidate(); accountingOwner.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2">
+        <button onClick={() => { printOwner.invalidate(); delivery.invalidate(); editOwner.invalidate(); terminationOwner.invalidate(); addendumOwner.invalidate(); accountingOwner.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2">
           <ArrowLeft className="h-4 w-4" />
           Назад
         </button>
@@ -1164,6 +1169,13 @@ export function ContractDetailPage({
               {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
               Аннулировать
             </button>
+            {canExport && (
+              <button type="button" disabled={workflowDisabled} onClick={() => setAddendumRequest(addendumOwner.capture())}
+                className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60">
+                <FileText className="h-4 w-4" />
+                Доп. соглашение
+              </button>
+            )}
             {!editMode ? (
               <button
                 onClick={startEditing}
@@ -2416,7 +2428,7 @@ export function ContractDetailPage({
               </div>
             </div>
           )}
-          <ContractAttachments key={printScope} contractId={contract.id} canEdit={canEditContract} canExport={canExport} />
+          <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id} canEdit={canEditContract} canExport={canExport} />
           {rolePermissions.cases?.canView && onOpenCaseDocuments && (
             <ContractDocumentCases
               key={JSON.stringify([editOwner.scope, rolePermissions.cases.viewScope])}
@@ -2471,6 +2483,15 @@ export function ContractDetailPage({
           onClose={() => setTerminationRequest(null)}
           onSubmit={input => submitTermination(input, terminationRequest.owner)} />
       ) : null}
+      {addendumRequest?.isCurrent() && canEditContract && canExport && !workflowDisabled && (
+        <ContractAddendumDialog contractId={contract.id} contractNumber={contract.number || String(contract.id)}
+          initialDate={todayYMD()} owner={addendumRequest} onClose={() => setAddendumRequest(null)}
+          onSaved={() => {
+            setAddendumRequest(null);
+            setAttachmentsRevision(value => value + 1);
+            setActiveTab('documents');
+          }} />
+      )}
       {imagePrintRequest && canView && canExport && contract.id === contractId && imagePrintRequest.scope === printScope && imagePrintRequest.documentId === contract.id ? (
         <DocumentImagePrintDialog key={`${contract.id}:${imagePrintRequest.generation}`} owner={imagePrintRequest.owner}
           documentName={`Договор № ${contract.number || contract.id}`} initialOptions={imagePrintRequest.initialOptions}

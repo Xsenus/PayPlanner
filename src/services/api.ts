@@ -3832,6 +3832,10 @@ export class ApiService {
     return this.request<ContractAttachmentDto>(`/contracts/${id}/attachments`, { method: 'POST', body });
   }
 
+  async createContractAddendum(id: number, data: { number: string; date: string; terms: string; requestId: string }) {
+    return this.request<ContractAttachmentDto>(`/contracts/${id}/addendums`, { method: 'POST', body: JSON.stringify(data) });
+  }
+
   async downloadContractAttachment(id: number, attachmentId: number) {
     const session = captureAuthSessionIdentity();
     const { response } = await this.fetchWithSessionRefresh(`${API_BASE_URL}/contracts/${id}/attachments/${attachmentId}`, { cache: 'no-store' });
