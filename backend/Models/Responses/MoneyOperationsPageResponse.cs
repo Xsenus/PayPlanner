@@ -50,6 +50,7 @@ public sealed class MoneyOperationListItemDto
     public DateTime CreatedAt { get; init; }
     public DateTime? UpdatedAt { get; init; }
     public bool IsReadonly { get; init; }
+    public bool IsInternalTransfer { get; init; }
     public int? RelatedPaymentId { get; init; }
     public int? CashOrderId { get; init; }
     public string? CashOrderNumber { get; init; }
@@ -98,6 +99,8 @@ public sealed class MoneyOperationDailyBalanceDto
     public decimal Income { get; init; }
     public decimal Expense { get; init; }
     public decimal ClosingBalance { get; init; }
+    public decimal ExternalIncome { get; init; }
+    public decimal ExternalExpense { get; init; }
     public int IncomeCount { get; init; }
     public int ExpenseCount { get; init; }
     public bool IsBalanced { get; init; } = true;
@@ -171,6 +174,8 @@ public sealed class MoneyOperationsSummaryDto
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)] public decimal? StartBalance { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)] public decimal? Income { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)] public decimal? Expense { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)] public decimal? ExternalIncome { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)] public decimal? ExternalExpense { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)] public decimal? EndBalance { get; init; }
     public string CurrencyStatus { get; init; } = "unknown";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]

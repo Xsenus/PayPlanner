@@ -156,6 +156,15 @@ public partial class MoneyOperationsControllerTests
             Assert.Equal(10m, response.TargetOperation.Amount);
             Assert.Equal(MoneyOperationDirection.Expense, response.SourceOperation.Direction);
             Assert.Equal(MoneyOperationDirection.Income, response.TargetOperation.Direction);
+            Assert.True(response.SourceOperation.IsInternalTransfer);
+            Assert.True(response.TargetOperation.IsInternalTransfer);
+            var journal = await controller.GetPaged(BankScopeDate, BankScopeDate, null, null, MoneyOperationAccountingType.Fact);
+            var page = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(journal.Result).Value);
+            Assert.All(page.Items, item => Assert.True(item.IsInternalTransfer));
+            Assert.Equal(10m, page.Summary.Income);
+            Assert.Equal(10m, page.Summary.Expense);
+            Assert.Equal(0m, page.Summary.ExternalIncome);
+            Assert.Equal(0m, page.Summary.ExternalExpense);
             Assert.Equal(2, await db.MoneyOperations.CountAsync());
             Assert.Single(await db.CashOrders.ToArrayAsync());
         }

@@ -183,17 +183,60 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(bankAccount.Name, response.TargetOperation.PaidAccountName);
         Assert.Equal(MoneyOperationMatchStatus.Ignored, response.SourceOperation.MatchStatus);
         Assert.Equal(MoneyOperationMatchStatus.Ignored, response.TargetOperation.MatchStatus);
+        Assert.True(response.SourceOperation.IsInternalTransfer);
+        Assert.True(response.TargetOperation.IsInternalTransfer);
 
         var operations = await db.MoneyOperations
             .OrderBy(item => item.Id)
             .ToListAsync();
         Assert.Equal(2, operations.Count);
+        Assert.All(operations, operation => Assert.True(operation.IsInternalTransfer));
+        var transferIds = await db.MoneyOperations.Select(operation => EF.Property<Guid?>(operation, "InternalTransferId"))
+            .Distinct().ToListAsync();
+        Assert.NotNull(Assert.Single(transferIds));
 
         var cashOrder = Assert.Single(await db.CashOrders.ToListAsync());
         Assert.Equal(response.TargetOperation.Id, cashOrder.MoneyOperationId);
         Assert.Equal(CashOrderType.Incoming, cashOrder.Type);
         Assert.Equal(CashOrderStatus.Posted, cashOrder.Status);
         Assert.Equal(12_000m, cashOrder.Amount);
+
+        var date = response.SourceOperation.Date;
+        var journal = await controller.GetPaged(date, date, null, null, MoneyOperationAccountingType.Fact);
+        var page = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(journal.Result).Value);
+        Assert.Equal(12_000m, page.Summary.Income);
+        Assert.Equal(12_000m, page.Summary.Expense);
+        Assert.Equal(0m, page.Summary.ExternalIncome);
+        Assert.Equal(0m, page.Summary.ExternalExpense);
+        Assert.All(page.Items, item => Assert.True(item.IsInternalTransfer));
+
+        var daily = await controller.GetDailyBalances(date, date, null, null);
+        var dailyRows = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationDailyBalanceDto>>(
+            Assert.IsType<OkObjectResult>(daily.Result).Value);
+        Assert.Equal(-12_000m, Assert.Single(dailyRows, row => row.MoneyAccountId == bankAccount.Id).ClosingBalance);
+        Assert.Equal(12_000m, Assert.Single(dailyRows, row => row.MoneyAccountId == cashAccount.Id).ClosingBalance);
+        Assert.All(dailyRows, row =>
+        {
+            Assert.Equal(0m, row.ExternalIncome);
+            Assert.Equal(0m, row.ExternalExpense);
+        });
+        var accountSummaries = await controller.GetAccountSummaries(date, date, null);
+        var accounts = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationAccountSummaryDto>>(
+            Assert.IsType<OkObjectResult>(accountSummaries.Result).Value);
+        Assert.Equal(-12_000m, Assert.Single(accounts, row => row.MoneyAccountId == bankAccount.Id).EndBalance);
+        Assert.Equal(12_000m, Assert.Single(accounts, row => row.MoneyAccountId == cashAccount.Id).EndBalance);
+
+        var expenses = await controller.GetExpenseCategories(date, date);
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<MoneyExpenseCategoryDto>>(
+            Assert.IsType<OkObjectResult>(expenses.Result).Value));
+        Assert.IsType<BadRequestObjectResult>(await controller.Update(response.SourceOperation.Id, new MoneyOperation
+        {
+            MoneyAccountId = bankAccount.Id, Amount = 10m, Currency = "RUB", Date = date,
+        }));
+        Assert.IsType<BadRequestObjectResult>(await controller.Delete(response.TargetOperation.Id, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await controller.LinkInvoice(response.TargetOperation.Id,
+            new MoneyOperationsController.LinkMoneyOperationInvoiceRequest { InvoiceId = 1 }, CancellationToken.None));
+        Assert.Equal(2, await db.MoneyOperations.CountAsync());
     }
 
     [Fact]

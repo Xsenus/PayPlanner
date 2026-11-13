@@ -8872,6 +8872,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<Guid?>("InternalTransferId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp without time zone");
 
@@ -8937,6 +8940,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
 
                     b.HasIndex("Source", "Date")
                         .HasDatabaseName("IX_MoneyOperations_Source_Date");
+
+                    b.HasIndex("InternalTransferId", "Direction")
+                        .IsUnique()
+                        .HasDatabaseName("IX_MoneyOperations_InternalTransferId_Direction")
+                        .HasFilter("\"InternalTransferId\" IS NOT NULL");
 
                     b.ToTable("MoneyOperations");
                 });

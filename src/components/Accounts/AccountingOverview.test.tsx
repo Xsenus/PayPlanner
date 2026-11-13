@@ -133,7 +133,10 @@ describe('AccountingOverview', () => {
     vi.setSystemTime(new Date('2026-01-15T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
       items: [], total: 0, page: 1, pageSize: 5,
-      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currencyStatus: 'empty', incomeCount: 0, expenseCount: 0, bySource: [] },
+      summary: {
+        startBalance: 0, endBalance: 320, income: 1_025, expense: 705, externalIncome: 325, externalExpense: 5,
+        currency: 'RUB', currencyStatus: 'single', incomeCount: 2, expenseCount: 2, bySource: [],
+      },
     });
     const row = {
       date: '2025-02-01', currency: 'RUB', accountName: 'Расчётный счёт', source: 'Bank',
@@ -143,12 +146,16 @@ describe('AccountingOverview', () => {
       .mockResolvedValueOnce([{ ...row, date: '2026-01-07' }])
       .mockResolvedValueOnce([
         row,
-        { ...row, date: '2025-02-28', income: 25, expense: 15 },
+        { ...row, date: '2025-02-28', income: 725, expense: 715, externalIncome: 25, externalExpense: 15 },
         { ...row, currency: 'USD', income: 12, expense: 2 },
         { ...row, currency: null, income: 999 },
       ])
       .mockResolvedValueOnce([{ ...row, date: '2026-01-07' }]);
     render(<AccountingOverview {...props} canViewMoney />);
+    const turnover = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    expect((await turnover.findByText('Поступления')).nextElementSibling?.textContent).toBe(formatCurrencySmart(325).full);
+    expect(turnover.getByText('Расходы').nextElementSibling?.textContent).toBe(formatCurrencySmart(5).full);
+    expect(turnover.getByText('Остаток на конец периода').nextElementSibling?.textContent).toBe(formatCurrencySmart(320).full);
 
     const panel = within(screen.getByRole('heading', { name: 'Динамика операций' }).closest('section')!);
     const period = panel.getByLabelText('Период графика');

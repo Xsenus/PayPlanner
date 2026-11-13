@@ -355,6 +355,7 @@ function createOperation(overrides: Partial<MoneyOperation> = {}): MoneyOperatio
     createdAt: overrides.createdAt ?? '2026-04-20T08:00:00Z',
     updatedAt: overrides.updatedAt ?? null,
     isReadonly: overrides.isReadonly ?? false,
+    isInternalTransfer: overrides.isInternalTransfer ?? false,
     relatedPaymentId: overrides.relatedPaymentId ?? null,
     cashOrderId: overrides.cashOrderId ?? null,
     cashOrderNumber: overrides.cashOrderNumber ?? null,
@@ -2314,6 +2315,21 @@ describe('MoneyOperations integration', () => {
 
     expect(await screen.findByText('Поставщик А')).toBeTruthy();
     expect(screen.getByText('Поставщик Б')).toBeTruthy();
+  });
+
+  it('shows an internal transfer and protects both editing and deletion in the journal', async () => {
+    operations = [
+      createOperation({ id: 71, counterpartyName: 'Собственная касса', isInternalTransfer: true }),
+      createOperation({ id: 72, counterpartyName: 'Внешний поставщик' }),
+    ];
+    render(<MoneyOperations source="Bank" />);
+
+    const transfer = within((await screen.findByText('Внутренний перевод')).closest('tr')!);
+    const regular = within(screen.getByText('Внешний поставщик').closest('tr')!);
+    expect(transfer.getByRole<HTMLButtonElement>('button', { name: 'Изменить' }).disabled).toBe(true);
+    expect(transfer.getByRole<HTMLButtonElement>('button', { name: 'Удалить' }).disabled).toBe(true);
+    expect(regular.getByRole<HTMLButtonElement>('button', { name: 'Изменить' }).disabled).toBe(false);
+    expect(regular.getByRole<HTMLButtonElement>('button', { name: 'Удалить' }).disabled).toBe(false);
   });
 
   it('shows total turnover cards across all money sources', async () => {

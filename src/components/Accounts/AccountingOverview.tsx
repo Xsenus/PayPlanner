@@ -417,8 +417,8 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
       }
       const day = monthly ? `${row.date.slice(0, 7)}-01` : row.date.slice(0, 10);
       const totals = days.get(day) ?? { day, income: 0, expense: 0 };
-      totals.income += row.income;
-      totals.expense += row.expense;
+      totals.income += row.externalIncome ?? row.income;
+      totals.expense += row.externalExpense ?? row.expense;
       days.set(day, totals);
     }
     return grouped;
@@ -545,15 +545,17 @@ export default function AccountingOverview({
         <div className="grid gap-4 lg:grid-cols-2">
           <Panel title="Денежные остатки и обороты" result={moneyResult}>{({ summary }) => {
             const currency = summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
+            const income = summary.externalIncome === undefined ? summary.income : summary.externalIncome;
+            const expense = summary.externalExpense === undefined ? summary.expense : summary.externalExpense;
             return (
               <>
                 {(summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown') && (
                   <p className="mb-3 text-sm text-amber-800">Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.</p>
                 )}
                 <Metrics rows={[
-                  ['Поступления', money(summary.income, currency)],
-                  ['Расходы', money(summary.expense, currency)],
-                  ['Чистый денежный поток', money(summary.income == null || summary.expense == null ? null : summary.income - summary.expense, currency)],
+                  ['Поступления', money(income, currency)],
+                  ['Расходы', money(expense, currency)],
+                  ['Чистый денежный поток', money(income == null || expense == null ? null : income - expense, currency)],
                   ['Остаток на конец периода', money(summary.endBalance, currency)],
                 ]} />
               </>

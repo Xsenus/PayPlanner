@@ -49,6 +49,7 @@ internal sealed class MoneyOperationQueryRow
     public DateTime CreatedAt { get; init; }
     public DateTime? UpdatedAt { get; init; }
     public bool IsReadonly { get; init; }
+    public bool IsInternalTransfer { get; init; }
     public int? RelatedPaymentId { get; init; }
     public int? CashOrderId { get; init; }
     public string? CashOrderNumber { get; init; }

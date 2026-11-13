@@ -206,6 +206,8 @@ public partial class MoneyOperationsController : ControllerBase
                     Expense = group
                         .Where(item => item.Direction == MoneyOperationDirection.Expense.ToString())
                         .Sum(item => item.Amount),
+                    ExternalIncome = group.Where(item => !item.IsInternalTransfer && item.Direction == nameof(MoneyOperationDirection.Income)).Sum(item => item.Amount),
+                    ExternalExpense = group.Where(item => !item.IsInternalTransfer && item.Direction == nameof(MoneyOperationDirection.Expense)).Sum(item => item.Amount),
                     IncomeCount = group.Count(item => item.Direction == MoneyOperationDirection.Income.ToString()),
                     ExpenseCount = group.Count(item => item.Direction == MoneyOperationDirection.Expense.ToString()),
                 })
@@ -325,6 +327,8 @@ public partial class MoneyOperationsController : ControllerBase
                     StartBalance = comparable ? startBalance : null,
                     Income = comparable ? income : null,
                     Expense = comparable ? expense : null,
+                    ExternalIncome = comparable ? factSummary?.ExternalIncome ?? 0m : null,
+                    ExternalExpense = comparable ? factSummary?.ExternalExpense ?? 0m : null,
                     EndBalance = comparable ? startBalance + income - expense : null,
                     CurrencyStatus = currencyStatus,
                     Currency = currencyStatus == "single" ? currencies[0] : null,
@@ -653,6 +657,7 @@ public partial class MoneyOperationsController : ControllerBase
         var rows = await SqliteRetryHelper.ExecuteAsync(
             token => ApplyMoneyOperationVisibility(BuildMoneyOperationsQuery(from, to, null,
                     MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, null, null, null, null), visibility)
+                .Where(item => !item.IsInternalTransfer)
                 .GroupBy(item => new
                 {
                     Currency = item.Currency == null || item.Currency.Trim() == "" ? null : item.Currency.Trim().ToUpper(),
@@ -1216,6 +1221,8 @@ public partial class MoneyOperationsController : ControllerBase
         if (operation is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
         if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
 
+        if (operation.InternalTransferId.HasValue)
+            return BadRequest("Внутренний перевод не участвует в сверке со счетами.");
         if (IsAppliedToInvoice(operation))
         {
             return BadRequest("Связанную со счётом денежную операцию нельзя пометить как игнорируемую без операции сторно.");
@@ -1268,6 +1275,8 @@ public partial class MoneyOperationsController : ControllerBase
             if (operation is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
             if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
 
+            if (operation.InternalTransferId.HasValue)
+                return BadRequest("Внутренний перевод не участвует в сверке со счетами.");
             if (!await CanAccessMoneyInvoiceAsync(operation, request.InvoiceId, forWrite: true, ct)) return Forbid();
 
             if (IsAppliedToInvoice(operation))
@@ -1467,9 +1476,11 @@ public partial class MoneyOperationsController : ControllerBase
         var paymentOrderNumber = string.IsNullOrWhiteSpace(request.PaymentOrderNumber)
             ? null
             : request.PaymentOrderNumber.Trim();
+        var internalTransferId = sourceAccount.CompanyId == targetAccount.CompanyId ? Guid.NewGuid() : (Guid?)null;
 
         var sourceOperation = new MoneyOperation
         {
+            InternalTransferId = internalTransferId,
             Source = sourceAccount.Source,
             Direction = MoneyOperationDirection.Expense,
             AccountingType = MoneyOperationAccountingType.Fact,
@@ -1493,6 +1504,7 @@ public partial class MoneyOperationsController : ControllerBase
 
         var targetOperation = new MoneyOperation
         {
+            InternalTransferId = internalTransferId,
             Source = targetAccount.Source,
             Direction = MoneyOperationDirection.Income,
             AccountingType = MoneyOperationAccountingType.Fact,
@@ -2140,6 +2152,8 @@ public partial class MoneyOperationsController : ControllerBase
             entity = await LockMoneyOperationAsync(entity, ct);
             if (entity is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
             if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
+            if (entity.InternalTransferId.HasValue)
+                return BadRequest("Списание и зачисление внутреннего перевода нельзя редактировать отдельно.");
             var originalCashAccount = lease.Accounts[entity.MoneyAccountId!.Value];
             if (await _db.CashOrders.AsNoTracking().AnyAsync(order => order.MoneyOperationId == entity.Id
                 && order.Status != CashOrderStatus.Cancelled && (order.MoneyAccountId.HasValue || order.CompanyId.HasValue)
@@ -2292,6 +2306,8 @@ public partial class MoneyOperationsController : ControllerBase
         if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
         var snapshot = await _db.MoneyOperations.AsNoTracking().SingleOrDefaultAsync(operation => operation.Id == id, ct);
         if (snapshot is null) return NotFound();
+        if (snapshot.InternalTransferId.HasValue)
+            return BadRequest("Списание и зачисление внутреннего перевода нельзя удалить отдельно.");
         if (IsAppliedToInvoice(snapshot))
             return BadRequest("Связанную со счётом денежную операцию нельзя удалить без операции сторно.");
         if (await IsImportedMoneyOperationAsync(snapshot, ct))
@@ -2303,6 +2319,8 @@ public partial class MoneyOperationsController : ControllerBase
         var entity = await LockMoneyOperationAsync(snapshot, ct);
         if (entity is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
         if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
+        if (entity.InternalTransferId.HasValue)
+            return BadRequest("Списание и зачисление внутреннего перевода нельзя удалить отдельно.");
         var account = lease.Accounts[entity.MoneyAccountId!.Value];
         if (entity.Source != account.Source || !string.Equals(entity.Currency?.Trim(), account.Currency?.Trim(), StringComparison.OrdinalIgnoreCase))
             return BadRequest("Происхождение денежной операции требует уточнения.");
@@ -2484,6 +2502,7 @@ public partial class MoneyOperationsController : ControllerBase
             CreatedAt = row.CreatedAt,
             UpdatedAt = row.UpdatedAt,
             IsReadonly = row.IsReadonly,
+            IsInternalTransfer = row.IsInternalTransfer,
             RelatedPaymentId = row.RelatedPaymentId,
             CashOrderId = row.CashOrderId,
             CashOrderNumber = row.CashOrderNumber,

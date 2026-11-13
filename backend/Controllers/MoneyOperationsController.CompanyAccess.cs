@@ -90,7 +90,8 @@ public partial class MoneyOperationsController
         if (await _db.MoneyOperations.Where(operation => operation.Id == snapshot.Id
                 && operation.MoneyAccountId == snapshot.MoneyAccountId && operation.UpdatedAt == snapshot.UpdatedAt
                 && operation.BankStatementImportBatchId == snapshot.BankStatementImportBatchId
-                && operation.SourceMovementKey == snapshot.SourceMovementKey)
+                && operation.SourceMovementKey == snapshot.SourceMovementKey
+                && operation.InternalTransferId == snapshot.InternalTransferId)
             .ExecuteUpdateAsync(setters => setters.SetProperty(operation => operation.Purpose, operation => operation.Purpose), ct) != 1)
             return null;
         var tracked = _db.MoneyOperations.Local.FirstOrDefault(operation => operation.Id == snapshot.Id);

@@ -8689,6 +8689,9 @@ namespace PayPlanner.Api.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("InternalTransferId")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("TEXT");
 
@@ -8754,6 +8757,11 @@ namespace PayPlanner.Api.Migrations
 
                     b.HasIndex("Source", "Date")
                         .HasDatabaseName("IX_MoneyOperations_Source_Date");
+
+                    b.HasIndex("InternalTransferId", "Direction")
+                        .IsUnique()
+                        .HasDatabaseName("IX_MoneyOperations_InternalTransferId_Direction")
+                        .HasFilter("\"InternalTransferId\" IS NOT NULL");
 
                     b.ToTable("MoneyOperations");
                 });

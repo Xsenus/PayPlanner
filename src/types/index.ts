@@ -2095,6 +2095,7 @@ export interface MoneyOperation {
   createdAt: string;
   updatedAt?: string | null;
   isReadonly?: boolean;
+  isInternalTransfer?: boolean;
   relatedPaymentId?: number | null;
   cashOrderId?: number | null;
   cashOrderNumber?: string | null;
@@ -2262,6 +2263,8 @@ export interface MoneyOperationDailyBalance {
   income: number;
   expense: number;
   closingBalance: number;
+  externalIncome?: number;
+  externalExpense?: number;
   incomeCount: number;
   expenseCount: number;
   isBalanced: boolean;
@@ -2323,6 +2326,8 @@ export interface MoneyOperationInvoiceCandidatePage {
 }
 
 export interface MoneyOperationsSummary {
+  externalIncome?: number | null;
+  externalExpense?: number | null;
   startBalance: number | null;
   income: number | null;
   expense: number | null;

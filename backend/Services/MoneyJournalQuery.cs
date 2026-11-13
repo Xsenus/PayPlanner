@@ -104,6 +104,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 Label = group.Max(item => item.MoneyAccountName ?? item.AccountName) ?? "Счёт не определён",
                 Income = group.Where(item => item.Direction == "Income").Sum(item => item.Amount),
                 Expense = group.Where(item => item.Direction == "Expense").Sum(item => item.Amount),
+                ExternalIncome = group.Where(item => !item.IsInternalTransfer && item.Direction == "Income").Sum(item => item.Amount),
+                ExternalExpense = group.Where(item => !item.IsInternalTransfer && item.Direction == "Expense").Sum(item => item.Amount),
                 IncomeCount = group.Count(item => item.Direction == "Income"),
                 ExpenseCount = group.Count(item => item.Direction == "Expense"),
             }).Take(maxBalanceRows + 1).ToListAsync(cancellationToken);
@@ -148,6 +150,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                     OpeningBalance = running,
                     Income = income,
                     Expense = expense,
+                    ExternalIncome = movement?.ExternalIncome ?? 0m,
+                    ExternalExpense = movement?.ExternalExpense ?? 0m,
                     ClosingBalance = closing,
                     IncomeCount = movement?.IncomeCount ?? 0,
                     ExpenseCount = movement?.ExpenseCount ?? 0,
@@ -341,6 +345,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 CreatedAt = operation.CreatedAt,
                 UpdatedAt = operation.UpdatedAt,
                 IsReadonly = false,
+                IsInternalTransfer = operation.InternalTransferId.HasValue,
                 RelatedPaymentId = null,
                 CashOrderId = _db.CashOrders
                     .Where(order => order.MoneyOperationId == operation.Id && order.Status != CashOrderStatus.Cancelled)
@@ -492,6 +497,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 CreatedAt = payment.CreatedAt,
                 UpdatedAt = null,
                 IsReadonly = true,
+                IsInternalTransfer = false,
                 RelatedPaymentId = payment.Id,
                 CashOrderId = _db.CashOrders
                     .Where(order => order.PaymentId == payment.Id && order.Status != CashOrderStatus.Cancelled)
@@ -851,6 +857,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
         public DateTime Date { get; init; }
         public decimal Income { get; init; }
         public decimal Expense { get; init; }
+        public decimal ExternalIncome { get; init; }
+        public decimal ExternalExpense { get; init; }
         public int IncomeCount { get; init; }
         public int ExpenseCount { get; init; }
         public MoneyBalancePartition Partition => new(CompanyId, AccountId, Source, Currency, LegacyName);

@@ -372,7 +372,7 @@ function renderMatchStatusBadge(
 
   if (item.matchStatus === 'ClarificationRequired') {
     const title = item.matchComment ?? 'Нужно проверить назначение и привязать счёт';
-    if (onClarify && !item.isReadonly && item.id > 0) {
+    if (onClarify && !isProtectedMoneyOperation(item) && item.id > 0) {
       return (
         <button
           type="button"
@@ -566,7 +566,19 @@ function renderSavedBalanceReconciliationBadge(
   );
 }
 
+function isProtectedMoneyOperation(item: MoneyOperation): boolean {
+  return Boolean(item.isReadonly || item.isInternalTransfer);
+}
+
 function getOperationOriginBadge(item: MoneyOperation) {
+  if (item.isInternalTransfer) {
+    return {
+      label: 'Внутренний перевод',
+      title: 'Списание и зачисление связаны. Чтобы вернуть деньги, оформите обратный перевод.',
+      className: 'bg-slate-100 text-slate-600',
+    };
+  }
+
   if (item.isReadonly) {
     return {
       label: 'Из графика',
@@ -2780,7 +2792,7 @@ export function MoneyOperations({
   const selectableOperationIds = useMemo(
     () =>
       selectionEnabled && canDeleteMoneyOperations
-        ? items.filter((item) => !item.isReadonly && item.id > 0 && !isAppliedToInvoice(item)).map((item) => item.id)
+        ? items.filter((item) => !isProtectedMoneyOperation(item) && item.id > 0 && !isAppliedToInvoice(item)).map((item) => item.id)
         : [],
     [canDeleteMoneyOperations, items, selectionEnabled],
   );
@@ -4110,7 +4122,7 @@ export function MoneyOperations({
     try {
       const operation = await apiService.getMoneyOperation(operationId, abort.signal);
       if (abort.signal.aborted || request !== bankImportDetailRequestRef.current || !isCurrentBankImportScope(scope)) return;
-      if (!operation || operation.id !== operationId || operation.source !== 'Bank' || operation.isReadonly) {
+      if (!operation || operation.id !== operationId || operation.source !== 'Bank' || isProtectedMoneyOperation(operation)) {
         throw new Error('Операция недоступна для уточнения. Обновите карточку выписки.');
       }
       if (batch?.moneyAccountId != null && operation.moneyAccountId !== batch.moneyAccountId) {
@@ -4504,14 +4516,14 @@ export function MoneyOperations({
 
   const handleEdit = (item: MoneyOperation) => {
     if (!canEditMoneyOperations) return;
-    if (item.isReadonly || item.id <= 0) return;
+    if (isProtectedMoneyOperation(item) || item.id <= 0) return;
     setEditingOperation(item);
     setModalOpen(true);
   };
 
   const handleDelete = (item: MoneyOperation) => {
     if (!canDeleteMoneyOperations) return;
-    if (item.isReadonly || item.id <= 0) return;
+    if (isProtectedMoneyOperation(item) || item.id <= 0) return;
     setConfirmDelete(item);
   };
 
@@ -4803,7 +4815,7 @@ export function MoneyOperations({
                                 <button
                                   type="button"
                                   onClick={() => handleEdit(item)}
-                                  disabled={Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations}
+                                  disabled={isProtectedMoneyOperation(item) || item.id <= 0 || !canEditMoneyOperations}
                                   className="rounded-md border border-amber-200 p-2 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40"
                                   aria-label="Уточнить"
                                   title="Уточнить операцию и привязать счёт">
@@ -4813,7 +4825,7 @@ export function MoneyOperations({
                               <button
                                 type="button"
                                 onClick={() => handleEdit(item)}
-                                disabled={Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations}
+                                disabled={isProtectedMoneyOperation(item) || item.id <= 0 || !canEditMoneyOperations}
                                 className="rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                                 aria-label="Изменить">
                                 <Pencil className="h-4 w-4" />
@@ -6201,7 +6213,7 @@ export function MoneyOperations({
                         <TableSelectCheckbox
                           aria-label={`Выбрать операцию ${item.id}`}
                           checked={selectedOperationIdSet.has(item.id)}
-                          disabled={!canDeleteMoneyOperations || item.isReadonly || item.id <= 0 || isAppliedToInvoice(item)}
+                          disabled={!canDeleteMoneyOperations || isProtectedMoneyOperation(item) || item.id <= 0 || isAppliedToInvoice(item)}
                           onChange={(event) => toggleOperationSelection(item.id, event.target.checked)}
                         />
                       </td>
@@ -6250,7 +6262,7 @@ export function MoneyOperations({
                           <button
                             type="button"
                             onClick={() => handleEdit(item)}
-                            disabled={Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations}
+                            disabled={isProtectedMoneyOperation(item) || item.id <= 0 || !canEditMoneyOperations}
                             className="rounded-md border border-amber-200 p-2 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40"
                             aria-label="Уточнить"
                             title="Уточнить операцию и привязать счёт">
@@ -6260,7 +6272,7 @@ export function MoneyOperations({
                         <button
                           type="button"
                           onClick={() => handleEdit(item)}
-                          disabled={Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations}
+                            disabled={isProtectedMoneyOperation(item) || item.id <= 0 || !canEditMoneyOperations}
                           className="rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                           aria-label="Изменить">
                           <Pencil className="h-4 w-4" />
@@ -6268,7 +6280,7 @@ export function MoneyOperations({
                         <button
                           type="button"
                           onClick={() => handleDelete(item)}
-                          disabled={Boolean(item.isReadonly) || item.id <= 0 || isAppliedToInvoice(item) || !canDeleteMoneyOperations}
+                          disabled={isProtectedMoneyOperation(item) || item.id <= 0 || isAppliedToInvoice(item) || !canDeleteMoneyOperations}
                           className="rounded-md border border-red-200 p-2 text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
                           aria-label="Удалить"
                           title={isAppliedToInvoice(item) ? 'Операция уже зачтена в счёте' : 'Удалить'}>

@@ -46,6 +46,9 @@ public class MoneyOperation
     // Assigned by the import service, never by the public money-operation form.
     [JsonIgnore]
     public string? SourceMovementKey { get; set; }
+    [JsonIgnore]
+    public Guid? InternalTransferId { get; internal set; }
+    public bool IsInternalTransfer => InternalTransferId.HasValue;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
     public ICollection<CashOrder> CashOrders { get; set; } = new List<CashOrder>();
