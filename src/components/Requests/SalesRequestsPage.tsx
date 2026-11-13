@@ -110,7 +110,7 @@ function SalesRequestStage({ title, statusId, total, query, savedPage, onPageCha
                 <span className="block break-words text-xs text-slate-600">
                   {SOURCE_LABELS[item.source] ?? item.source}{item.responsibleUserId ? ` · ${userName(item.responsibleUserId)}` : ''}
                 </span>
-                {item.slaDueAt && new Date(item.slaDueAt).getTime() < Date.now()
+                {item.slaDueAt && new Date(item.slaDueAt).getTime() <= Date.now()
                   ? <span className="block text-xs text-rose-700">Этап просрочен</span> : null}
               </button>
               {item.finalKind === 'None' && moveTargets.length > 0 && (
@@ -166,7 +166,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [statuses, setStatuses] = useState<SalesRequestStatusItem[]>([]);
   const [items, setItems] = useState<SalesRequestItem[]>([]);
   const [total, setTotal] = useState(0);
-  const [filters, setFilters] = useState({ statusId: '', source: '', responsibleUserId: '', q: '', closed: false, page: 1 });
+  const [filters, setFilters] = useState({ statusId: '', source: '', responsibleUserId: '', q: '', closed: false, overdueOnly: false, page: 1 });
   const [listStatus, setListStatus] = useState<{ filters: typeof filters; actorId: number | null; error?: string } | null>(null);
   const [assignees, setAssignees] = useState<TaskJournalAssignee[]>([]);
   const [detail, setDetail] = useState<SalesRequestDetail | null>(null);
@@ -205,7 +205,8 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     responsibleUserId: filters.responsibleUserId ? Number(filters.responsibleUserId) : undefined,
     q: filters.q.trim() || undefined,
     closed: filters.closed,
-  }), [filters.statusId, filters.source, filters.responsibleUserId, filters.q, filters.closed]);
+    overdueOnly: filters.overdueOnly || undefined,
+  }), [filters.statusId, filters.source, filters.responsibleUserId, filters.q, filters.closed, filters.overdueOnly]);
   const stagePageScope = useMemo(() => ({ stageQuery, currentUserId }), [stageQuery, currentUserId]);
   const [stagePages, setStagePages] = useState<{ scope: typeof stagePageScope; pages: Record<number, number> }>();
   const changeStagePage = useCallback((statusId: number, page: number) => {
@@ -240,11 +241,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     const sequence = ++listSequence.current;
     try {
       const page = await apiService.getSalesRequests({
-        statusId: filters.statusId ? Number(filters.statusId) : undefined,
-        source: filters.source || undefined,
-        responsibleUserId: filters.responsibleUserId ? Number(filters.responsibleUserId) : undefined,
-        q: filters.q.trim() || undefined,
-        closed: filters.closed,
+        ...stageQuery,
         pageSize: listPageSize,
         page: filters.page,
       });
@@ -259,7 +256,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         toast.error(message, 'Заявки');
       }
     }
-  }, [currentUserId, filters, toast]);
+  }, [currentUserId, filters, stageQuery, toast]);
 
   useEffect(() => {
     const sequence = detailSequence;
@@ -594,9 +591,19 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         </select>
         <input aria-label="Поиск" placeholder="Клиент, телефон, суть" value={filters.q} onChange={(event) => setFilters((prev) => ({ ...prev, q: event.target.value, page: 1 }))} className="w-56 rounded-lg border border-slate-300 px-2 py-1" />
         <label className="flex items-center gap-1">
-          <input type="checkbox" checked={filters.closed} onChange={(event) => setFilters((prev) => ({ ...prev, closed: event.target.checked, page: 1 }))} />
+          <input type="checkbox" checked={filters.closed} onChange={event => {
+            const closed = event.target.checked;
+            setFilters(prev => ({ ...prev, closed, overdueOnly: false, page: 1 }));
+          }} />
           Закрытые
         </label>
+        {!filters.closed && <label className="flex items-center gap-1">
+          <input type="checkbox" checked={filters.overdueOnly} onChange={event => {
+            const overdueOnly = event.target.checked;
+            setFilters(prev => ({ ...prev, overdueOnly, page: 1 }));
+          }} />
+          Только просроченные
+        </label>}
         {view === 'board' ? currentBoard?.data && <span className="text-slate-500">Всего: {currentBoard.data.total}</span>
           : currentListStatus && !currentListStatus.error && <span className="text-slate-500">Всего: {total}</span>}
         <div role="group" aria-label="Вид заявок" className="flex gap-1">
@@ -650,7 +657,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
                 <td className="px-2 py-1">{SOURCE_LABELS[item.source] ?? item.source}</td>
                 <td className="px-2 py-1">
                   {statusById.get(item.statusId)?.title ?? item.statusId}
-                  {item.slaDueAt && new Date(item.slaDueAt).getTime() < Date.now() ? <span className="ml-1 text-xs text-rose-600" title="Срок этапа истёк">просрочено</span> : null}
+                  {item.slaDueAt && new Date(item.slaDueAt).getTime() <= Date.now() ? <span className="ml-1 text-xs text-rose-600" title="Срок этапа истёк">просрочено</span> : null}
                 </td>
                 <td className="px-2 py-1">{userName(item.responsibleUserId)}</td>
                 <td className="px-2 py-1 text-right">{item.amount ? money(item.amount) : ''}</td>

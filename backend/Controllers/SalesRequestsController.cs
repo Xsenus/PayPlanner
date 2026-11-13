@@ -216,7 +216,7 @@ public class SalesRequestsController : ControllerBase
     public async Task<ActionResult<object>> List(
         [FromQuery] int? statusId, [FromQuery] string? source, [FromQuery] int? responsibleUserId, [FromQuery] string? q,
         [FromQuery] bool? closed, [FromQuery] int page = 1, [FromQuery] int pageSize = 30, CancellationToken ct = default,
-        [FromQuery] bool includeStageCounts = false)
+        [FromQuery] bool includeStageCounts = false, [FromQuery] bool overdueOnly = false)
     {
         if (await AccessAsync(ct) is not { } access || !Allowed(access, p => p.CanView))
         {
@@ -237,6 +237,14 @@ public class SalesRequestsController : ControllerBase
         {
             var text = q.Trim();
             query = query.Where(item => item.ClientName.Contains(text) || item.ClientPhone.Contains(text) || item.Summary.Contains(text));
+        }
+
+        if (overdueOnly)
+        {
+            var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            query = query.Where(item => item.FinalKind == SalesRequestFinalKinds.None
+                && _db.SalesRequestStatuses.Any(stage => stage.Id == item.StatusId && stage.IsActive && stage.SlaMinutes.HasValue
+                    && item.StatusEnteredAt.AddMinutes(stage.SlaMinutes.Value) <= now));
         }
 
         if (includeStageCounts)
@@ -498,7 +506,8 @@ public class SalesRequestsController : ControllerBase
     }
 
     private async Task<Dictionary<int, int>> SlaLimitsAsync(CancellationToken ct)
-        => await _db.SalesRequestStatuses.AsNoTracking().Where(item => item.SlaMinutes != null).ToDictionaryAsync(item => item.Id, item => item.SlaMinutes!.Value, ct);
+        => await _db.SalesRequestStatuses.AsNoTracking().Where(item => item.IsActive && item.SlaMinutes != null)
+            .ToDictionaryAsync(item => item.Id, item => item.SlaMinutes!.Value, ct);
 
     private async Task<SectionAccessContext?> GuardAsync(int id, Func<RolePermissionValues, bool> check, CancellationToken ct)
     {
@@ -518,5 +527,6 @@ public class SalesRequestsController : ControllerBase
         item.Id, item.CreatedAt, item.Source, item.ClientId, item.ClientName, item.ClientPhone, item.ClientCaseId,
         item.LinkedCaseWasClosed, item.Type, item.Summary, item.StatusId, item.StatusEnteredAt, item.ResponsibleUserId,
         item.Amount, item.Comment, item.FinalKind, item.ClosedAt, item.PaidPaymentId, item.ResultClientCaseId, item.Version,
-        item.FinalKind == SalesRequestFinalKinds.None && slaLimits is not null && slaLimits.TryGetValue(item.StatusId, out var limit) ? item.StatusEnteredAt.AddMinutes(limit) : null);
+        item.FinalKind == SalesRequestFinalKinds.None && slaLimits is not null && slaLimits.TryGetValue(item.StatusId, out var limit)
+            ? DateTime.SpecifyKind(item.StatusEnteredAt.AddMinutes(limit), DateTimeKind.Utc) : null);
 }

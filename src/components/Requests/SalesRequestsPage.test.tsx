@@ -189,6 +189,32 @@ describe('SalesRequestsPage', () => {
     await waitFor(() => expect(apiService.getSalesRequests).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, source: 'Call' })));
   });
 
+  it('applies the overdue filter to list pages, stage counts and board cards', async () => {
+    vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({
+      total: 1, stageCounts: [{ statusId: 1, total: 1 }],
+    });
+    vi.mocked(apiService.getSalesRequests).mockImplementation(async query => ({
+      total: query.overdueOnly ? 1 : 51, page: query.page ?? 1, pageSize: query.pageSize ?? 50,
+      items: [request({ summary: query.overdueOnly ? 'Просроченная заявка' : 'Обычная заявка' })],
+    }));
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics={false} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Следующие заявки' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Только просроченные' }));
+    await waitFor(() => expect(apiService.getSalesRequests).toHaveBeenLastCalledWith(
+      expect.objectContaining({ overdueOnly: true, page: 1, closed: false })));
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const board = within(screen.getByRole('region', { name: 'Доска заявок' }));
+    expect(await board.findByRole('button', { name: /Просроченная заявка/ })).toBeTruthy();
+    expect(apiService.getSalesRequestStageCounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ overdueOnly: true, closed: false }), expect.any(AbortSignal));
+    expect(apiService.getSalesRequests).toHaveBeenLastCalledWith(
+      expect.objectContaining({ overdueOnly: true, statusId: 1, page: 1 }), expect.anything());
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Закрытые' }));
+    expect(screen.queryByRole('checkbox', { name: 'Только просроченные' })).toBeNull();
+    expect(apiService.getSalesRequestStageCounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ overdueOnly: undefined, closed: true }), expect.any(AbortSignal));
+  });
+
   it('restores a stage page after saving a request and resets it when the filter changes', async () => {
     let summary = 'До правки';
     vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({ total: 11, stageCounts: [{ statusId: 1, total: 11 }] });

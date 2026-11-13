@@ -6747,11 +6747,11 @@ export class ApiService {
     return this.request<SalesRequestStatusItem[]>(includeInactive ? '/requests/statuses?includeInactive=true' : '/requests/statuses');
   }
 
-  async getSalesRequests(params: { statusId?: number; source?: string; responsibleUserId?: number; q?: string; closed?: boolean; page?: number; pageSize?: number }, options?: { signal?: AbortSignal }) {
+  async getSalesRequests(params: { statusId?: number; source?: string; responsibleUserId?: number; q?: string; closed?: boolean; overdueOnly?: boolean; page?: number; pageSize?: number }, options?: { signal?: AbortSignal }) {
     return this.request<SalesRequestPage>(`/requests${buildQuery(params)}`, options);
   }
 
-  async getSalesRequestStageCounts(params: { statusId?: number; source?: string; responsibleUserId?: number; q?: string; closed?: boolean }, signal?: AbortSignal) {
+  async getSalesRequestStageCounts(params: { statusId?: number; source?: string; responsibleUserId?: number; q?: string; closed?: boolean; overdueOnly?: boolean }, signal?: AbortSignal) {
     const query = buildQuery({ ...params, includeStageCounts: true });
     return this.request<{ total: number; stageCounts: { statusId: number; total: number }[] }>(`/requests${query}`, { signal });
   }

@@ -1340,6 +1340,44 @@ public class SalesRequestTests
     }
 
     [Fact]
+    public async Task Controller_FiltersOverdueStagesBeforeCountingAndPaging()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        var overdue = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        var recent = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        var foreign = (await f.Service.CreateAsync(NewRequest(f.Client), f.Admin.Id, default)).Value!;
+        var closed = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        var withoutLimit = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        Assert.True((await f.Service.SetSlaAsync(overdue.StatusId, 60, default)).Ok);
+        var now = DateTime.UtcNow;
+        overdue.StatusEnteredAt = now.AddMinutes(-90);
+        recent.StatusEnteredAt = now.AddMinutes(-10);
+        foreign.StatusEnteredAt = overdue.StatusEnteredAt;
+        closed.StatusEnteredAt = overdue.StatusEnteredAt;
+        closed.FinalKind = SalesRequestFinalKinds.Failure;
+        withoutLimit.StatusId = StatusId(db, "qualification");
+        withoutLimit.StatusEnteredAt = overdue.StatusEnteredAt;
+        await db.SaveChangesAsync();
+
+        var controller = ControllerFor(db, f.Manager);
+        var list = await controller.List(null, overdue.Source, null, null, false, pageSize: 1, overdueOnly: true);
+        var listData = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(list.Result).Value);
+        Assert.Equal(1, listData.GetProperty("total").GetInt32());
+        var listed = Assert.Single(listData.GetProperty("items").EnumerateArray());
+        Assert.Equal(overdue.Id, listed.GetProperty("Id").GetInt32());
+        Assert.Equal(DateTimeKind.Utc, listed.GetProperty("SlaDueAt").GetDateTime().Kind);
+
+        var board = await controller.List(null, overdue.Source, null, null, false, page: 2, pageSize: 1,
+            includeStageCounts: true, overdueOnly: true);
+        var boardData = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(board.Result).Value);
+        Assert.Equal(1, boardData.GetProperty("total").GetInt32());
+        var stage = Assert.Single(boardData.GetProperty("stageCounts").EnumerateArray());
+        Assert.Equal(overdue.StatusId, stage.GetProperty("statusId").GetInt32());
+        Assert.Equal(1, stage.GetProperty("total").GetInt32());
+    }
+
+    [Fact]
     public async Task Sla_MarksBreachOncePerStageEntry_AndLossReportGroupsByStage()
     {
         var f = await CreateAsync();
