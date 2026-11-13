@@ -496,6 +496,13 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     setLinkedTaskPosition(initialLinkedTaskPosition);
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
   };
+  const refreshInvoices = () => {
+    if (saving.current || bulk.busy) return;
+    setInvoices(null);
+    setInvoice(null);
+    setInvoiceListRetry(value => value + 1);
+    setInvoiceDetailRetry(value => value + 1);
+  };
   const filterInvoicesByCase = (nextCase: ReconciliationCase | null) => {
     if (nextCase?.id === invoiceCaseFilter?.id) return;
     changeInvoicePage(1);
@@ -697,7 +704,12 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             </div> : null}
           </section>
           <section className="space-y-2 rounded-lg border p-3">
-            <h3 className="font-semibold">{contractFilter && !showAllOwnerInvoices ? `Счета договора №${contractFilter.number}` : 'Существующие счета'}</h3>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="font-semibold">{contractFilter && !showAllOwnerInvoices ? `Счета договора №${contractFilter.number}` : 'Существующие счета'}</h3>
+              <button type="button" className="text-sm font-medium underline disabled:opacity-50"
+                disabled={busy || bulk.busy || (!invoices && !invoiceError)}
+                onClick={refreshInvoices}>Обновить счета</button>
+            </div>
             {contractFilter && <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" checked={showAllOwnerInvoices} disabled={busy} onChange={event => {
                 changeInvoicePage(1);
