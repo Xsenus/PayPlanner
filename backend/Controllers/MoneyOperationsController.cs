@@ -149,7 +149,9 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] string? search = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] string? expenseCurrency = null,
+        [FromQuery] string? expenseCategory = null)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 5, 200);
@@ -171,11 +173,11 @@ public partial class MoneyOperationsController : ControllerBase
                 ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
                 : null;
             var query = ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
+                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
                     visibility);
             var openingQuery = from.HasValue && from.Value.Date > DateTime.MinValue.Date
                 ? ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
+                    BuildMoneyOperationsQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
                     visibility)
                 : null;
             if (!supportsCurrencyContract &&
@@ -356,7 +358,9 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] string? categoryName = null,
         [FromQuery] int? linkedInvoiceId = null,
         [FromQuery] string? search = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] string? expenseCurrency = null,
+        [FromQuery] string? expenseCategory = null)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
@@ -373,7 +377,7 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
                         visibility)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
@@ -405,7 +409,9 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] string? categoryName = null,
         [FromQuery] int? linkedInvoiceId = null,
         [FromQuery] string? search = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] string? expenseCurrency = null,
+        [FromQuery] string? expenseCategory = null)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
@@ -422,7 +428,7 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
                         visibility)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
@@ -451,7 +457,9 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] string? categoryName = null,
         [FromQuery] int? linkedInvoiceId = null,
         [FromQuery] string? search = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] string? expenseCurrency = null,
+        [FromQuery] string? expenseCategory = null)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
@@ -468,7 +476,7 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
                         visibility)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
@@ -497,7 +505,9 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] string? categoryName = null,
         [FromQuery] int? linkedInvoiceId = null,
         [FromQuery] string? search = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] string? expenseCurrency = null,
+        [FromQuery] string? expenseCategory = null)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
@@ -514,7 +524,7 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
                         visibility)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
@@ -847,8 +857,25 @@ public partial class MoneyOperationsController : ControllerBase
         string? accountName,
         string? categoryName,
         string? search,
-        int? requestedInvoiceId = null)
-        => CreateMoneyJournalQuery(requestedInvoiceId).Build(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search);
+        int? requestedInvoiceId = null,
+        string? expenseCurrency = null,
+        string? expenseCategory = null)
+    {
+        var query = CreateMoneyJournalQuery(requestedInvoiceId)
+            .Build(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search);
+        if (string.IsNullOrWhiteSpace(expenseCurrency))
+            return query;
+
+        var currency = expenseCurrency.Trim().ToUpperInvariant();
+        var category = expenseCategory?.Trim();
+        query = query.Where(item => !item.IsInternalTransfer
+            && item.Direction == nameof(MoneyOperationDirection.Expense)
+            && item.AccountingType == nameof(MoneyOperationAccountingType.Fact)
+            && item.Currency != null && item.Currency.Trim().ToUpper() == currency);
+        return string.IsNullOrEmpty(category)
+            ? query.Where(item => item.CategoryName == null || item.CategoryName.Trim() == "")
+            : query.Where(item => item.CategoryName != null && item.CategoryName.Trim() == category);
+    }
 
 
 

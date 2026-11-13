@@ -6,7 +6,7 @@ import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { InvoiceAllocationHistory } from '../Money/InvoiceAllocationHistory';
 import { apiService } from '../../services/api';
-import type { ContractStatus, DocumentWorkflowStatusCount, Invoice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
+import type { ContractStatus, DocumentWorkflowStatusCount, Invoice, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -17,6 +17,7 @@ import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LAB
 
 type Period = { from: string; to: string };
 export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
+export type AccountingMoneyPeriod = Period & { expenseSlice?: MoneyExpenseSlice };
 type QuickPeriod = 'today' | 'current_week' | 'current_month';
 export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
@@ -33,7 +34,7 @@ type OverviewProps = {
   canViewTaxRegister: boolean;
   onNavigate: (tab: Tab) => void;
   onOpenInvoiceJournal?: (type: Invoice['type'], period: Period) => void;
-  onOpenMoneyJournal?: (tab: AccountingMoneyTab, period: Period) => void;
+  onOpenMoneyJournal?: (tab: AccountingMoneyTab, period: AccountingMoneyPeriod) => void;
   onOpenContracts: (filters: ContractJournalFilters) => void;
   onOpenInvoice: (id: number, type: Invoice['type']) => void;
   onOpenPayment?: (id: number, type: Invoice['type']) => void;
@@ -494,7 +495,10 @@ function SupplierDebts({ suppliers, onOpenPayment, expandedGroups, onToggle }: {
   );
 }
 
-function ExpenseCategories({ rows }: { rows: Awaited<ReturnType<typeof loadExpenseCategories>> }) {
+function ExpenseCategories({ rows, onOpen }: {
+  rows: Awaited<ReturnType<typeof loadExpenseCategories>>;
+  onOpen?: (slice: MoneyExpenseSlice) => void;
+}) {
   const [selected, setSelected] = useState('');
   const currencies = [...new Set(rows.flatMap(row => row.currency && /^[A-Z]{3}$/.test(row.currency) ? [row.currency] : []))].sort();
   const currency = currencies.includes(selected) ? selected : currencies[0];
@@ -503,8 +507,10 @@ function ExpenseCategories({ rows }: { rows: Awaited<ReturnType<typeof loadExpen
   const total = categories.reduce((sum, row) => sum + row.amount, 0);
   const shown = categories.slice(0, 6);
   const other = categories.slice(6).reduce((sum, row) => sum + row.amount, 0);
-  const groups = [...shown.map(row => ({ label: row.category ?? 'Без категории', amount: row.amount })),
-    ...(other > 0 ? [{ label: 'Остальные категории', amount: other }] : [])];
+  const groups = [...shown.map(row => ({
+    label: row.category ?? 'Без категории', amount: row.amount,
+    slice: { expenseCurrency: currency, expenseCategory: row.category ?? undefined },
+  })), ...(other > 0 ? [{ label: 'Остальные категории', amount: other, slice: undefined }] : [])];
   const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
 
   return (
@@ -524,10 +530,13 @@ function ExpenseCategories({ rows }: { rows: Awaited<ReturnType<typeof loadExpen
         <>
           <p className="mb-2 text-sm font-medium text-slate-900">Всего расходов {money(total, currency)}</p>
           <ul className="space-y-2 text-sm">
-            {groups.map(({ label, amount }, index) => (
+            {groups.map(({ label, amount, slice }, index) => (
               <li key={index}>
                 <div className="mb-1 flex flex-wrap justify-between gap-x-2">
-                  <span className="min-w-0 break-words">{label}</span>
+                  {onOpen && slice ? (
+                    <button type="button" className="min-w-0 break-words text-left font-medium text-indigo-700 hover:underline"
+                      onClick={() => onOpen(slice)}>{label}</button>
+                  ) : <span className="min-w-0 break-words">{label}</span>}
                   <span className="tabular-nums">{money(amount, currency)} · {percent.format(amount / total)}</span>
                 </div>
                 <div aria-hidden="true" className="h-1.5 overflow-hidden rounded bg-slate-100">
@@ -763,7 +772,8 @@ export default function AccountingOverview({
           )}>
             {rows => <Movements rows={rows} period={movementPeriod} monthly={annualMovements} />}
           </Panel>
-          <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows} />}</Panel>
+          <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows}
+            onOpen={onOpenMoneyJournal && (expenseSlice => onOpenMoneyJournal('moneyTotal', { from, to, expenseSlice }))} />}</Panel>
           <Panel title="Последние операции" result={moneyResult}>{({ items }) => (
             <>
               <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />

@@ -4433,6 +4433,11 @@ export interface PayablesDueBucket {
   count: number;
 }
 
+export interface MoneyExpenseSlice {
+  expenseCurrency: string;
+  expenseCategory?: string;
+}
+
 export interface PayablesSupplierGroup {
   supplierId?: number | null;
   supplierName: string;

@@ -1761,6 +1761,14 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Contains(new MoneyExpenseCategoryDto("RUB", "Аренда", 1000m), rows);
         Assert.Contains(new MoneyExpenseCategoryDto("RUB", null, 30m), rows);
         Assert.Contains(new MoneyExpenseCategoryDto("USD", "Аренда", 50m), rows);
+
+        var rent = await controller.GetPaged(day, day, null, null, null, expenseCurrency: "rub", expenseCategory: "Аренда");
+        var rentPage = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(rent.Result).Value);
+        Assert.Equal(2, rentPage.Total);
+        Assert.Equal(1000m, rentPage.Summary.Expense);
+        var unclassified = await controller.GetPaged(day, day, null, null, null, expenseCurrency: "RUB");
+        var unclassifiedPage = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(unclassified.Result).Value);
+        Assert.Equal(30m, Assert.Single(unclassifiedPage.Items).Amount);
     }
 
     [Fact]

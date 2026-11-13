@@ -58,6 +58,7 @@ import type {
   BankStatementImportCreatedOperation,
   MoneyAccount,
   MoneyOperation,
+  MoneyExpenseSlice,
   MoneyOperationAccountSummary,
   MoneyOperationAccountingType,
   MoneyOperationsSummary,
@@ -2921,7 +2922,7 @@ export function MoneyOperations({
 }: {
   source: MoneyTab;
   onOpenInvoice?: (invoiceId: number, type?: 'Income' | 'Expense') => void;
-  overviewPeriod?: { from: string; to: string };
+  overviewPeriod?: { from: string; to: string; expenseSlice?: MoneyExpenseSlice };
   onBackToAccountingOverview?: () => void;
 }) {
   const { user } = useAuth();
@@ -2944,7 +2945,8 @@ export function MoneyOperations({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [manualSearchTerm, setManualSearchTerm] = useState<string | null>(null);
-  const [directionFilter, setDirectionFilter] = useState<'all' | MoneyOperationDirection>('all');
+  const [expenseSlice, setExpenseSlice] = useState(overviewPeriod?.expenseSlice);
+  const [directionFilter, setDirectionFilter] = useState<'all' | MoneyOperationDirection>(expenseSlice ? 'Expense' : 'all');
   const [accountingTypeFilter, setAccountingTypeFilter] = useState<'all' | MoneyOperationAccountingType>(overviewPeriod ? 'Fact' : 'all');
   const [totalSourceFilter, setTotalSourceFilter] = useState<'all' | MoneyOperationSource>('all');
   const [moneyAccountId, setMoneyAccountId] = useState<number | ''>('');
@@ -2963,7 +2965,7 @@ export function MoneyOperations({
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editingOperation, setEditingOperation] = useState<MoneyOperation | null>(null);
-  const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>('total');
+  const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>(overviewPeriod ? 'cashflow' : 'total');
   const [confirmDelete, setConfirmDelete] = useState<MoneyOperation | null>(null);
   const [transferPair, setTransferPair] = useState<{
     operation: MoneyOperation;
@@ -3129,6 +3131,7 @@ export function MoneyOperations({
     moneyAccountId: moneyAccountId === '' ? undefined : moneyAccountId,
     accountName: accountName || undefined,
     categoryName: categoryName.trim() || undefined,
+    expenseSlice,
     search: effectiveSearch,
     page,
     pageSize: effectivePageSize,
@@ -3488,7 +3491,7 @@ export function MoneyOperations({
         key: 'direction',
         label: 'Движение',
         value: MONEY_DIRECTION_FILTER_LABELS[directionFilter],
-        onClear: () => setDirectionFilter('all'),
+        onClear: () => { setDirectionFilter('all'); setExpenseSlice(undefined); },
       });
     }
     if (accountingTypeFilter !== 'all') {
@@ -3496,7 +3499,7 @@ export function MoneyOperations({
         key: 'accountingType',
         label: 'Учет',
         value: MONEY_ACCOUNTING_FILTER_LABELS[accountingTypeFilter],
-        onClear: () => setAccountingTypeFilter('all'),
+        onClear: () => { setAccountingTypeFilter('all'); setExpenseSlice(undefined); },
       });
     }
     if (categoryName.trim()) {
@@ -3505,6 +3508,14 @@ export function MoneyOperations({
         label: 'Статья',
         value: categoryName.trim(),
         onClear: () => setCategoryName(''),
+      });
+    }
+    if (expenseSlice) {
+      filters.push({
+        key: 'expenseSlice',
+        label: 'Структура расходов',
+        value: `${expenseSlice.expenseCategory ?? 'Без категории'} · ${expenseSlice.expenseCurrency}`,
+        onClear: () => setExpenseSlice(undefined),
       });
     }
     if (source === 'Total' && totalSourceFilter !== 'all') {
@@ -3517,7 +3528,7 @@ export function MoneyOperations({
     }
 
     return filters;
-  }, [accountName, accountingTypeFilter, categoryName, directionFilter, source, totalSourceFilter]);
+  }, [accountName, accountingTypeFilter, categoryName, directionFilter, expenseSlice, source, totalSourceFilter]);
 
   useEffect(() => {
     if (!modalOpen || responsibles.length > 0) {
@@ -4130,6 +4141,7 @@ export function MoneyOperations({
         moneyAccountId: moneyAccountId === '' ? undefined : moneyAccountId,
         accountName: accountName || undefined,
         categoryName: categoryName.trim() || undefined,
+        ...expenseSlice,
         search: effectiveSearch,
       });
       const url = URL.createObjectURL(blob);
@@ -4166,6 +4178,7 @@ export function MoneyOperations({
         moneyAccountId: moneyAccountId === '' ? undefined : moneyAccountId,
         accountName: accountName || undefined,
         categoryName: categoryName.trim() || undefined,
+        ...expenseSlice,
         search: effectiveSearch,
       });
       const url = URL.createObjectURL(blob);
@@ -4202,6 +4215,7 @@ export function MoneyOperations({
         moneyAccountId: moneyAccountId === '' ? undefined : moneyAccountId,
         accountName: accountName || undefined,
         categoryName: categoryName.trim() || undefined,
+        ...expenseSlice,
         search: effectiveSearch,
       });
       const url = URL.createObjectURL(blob);
@@ -4238,6 +4252,7 @@ export function MoneyOperations({
         moneyAccountId: moneyAccountId === '' ? undefined : moneyAccountId,
         accountName: accountName || undefined,
         categoryName: categoryName.trim() || undefined,
+        ...expenseSlice,
         search: effectiveSearch,
       });
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
@@ -4842,6 +4857,7 @@ export function MoneyOperations({
     categoryName,
     effectiveSearch,
     directionFilter,
+    expenseSlice,
     from,
     moneyAccountId,
     pageSize,
@@ -5240,7 +5256,14 @@ export function MoneyOperations({
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">Журнал движений</h2>
-                  <p className="text-sm text-slate-500">Все фактические и плановые операции из разделов денег.</p>
+                  {expenseSlice && (
+                    <button type="button" className="mt-1 inline-flex items-center gap-1 rounded-full border border-indigo-200 px-2 py-1 text-sm text-indigo-700"
+                      aria-label={`Сбросить фильтр ${expenseSlice.expenseCategory ?? 'Без категории'} · ${expenseSlice.expenseCurrency}`}
+                      onClick={() => setExpenseSlice(undefined)}>
+                      {expenseSlice.expenseCategory ?? 'Без категории'} · {expenseSlice.expenseCurrency}
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <SystemSelect
@@ -5255,7 +5278,7 @@ export function MoneyOperations({
                   </SystemSelect>
                   <SystemSelect
                     value={directionFilter}
-                    onChange={(event) => setDirectionFilter(event.target.value as 'all' | MoneyOperationDirection)}
+                    onChange={(event) => { setDirectionFilter(event.target.value as 'all' | MoneyOperationDirection); setExpenseSlice(undefined); }}
                     className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
                     <option value="all">Все движения</option>
                     <option value="Income">Приход</option>
@@ -5263,7 +5286,7 @@ export function MoneyOperations({
                   </SystemSelect>
                   <SystemSelect
                     value={accountingTypeFilter}
-                    onChange={(event) => setAccountingTypeFilter(event.target.value as 'all' | MoneyOperationAccountingType)}
+                    onChange={(event) => { setAccountingTypeFilter(event.target.value as 'all' | MoneyOperationAccountingType); setExpenseSlice(undefined); }}
                     className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
                     <option value="all">Факт и план</option>
                     <option value="Fact">Факт</option>
@@ -6477,7 +6500,7 @@ export function MoneyOperations({
                       Приход/Расход
                       <SystemSelect
                         value={directionFilter}
-                        onChange={(event) => setDirectionFilter(event.target.value as 'all' | MoneyOperationDirection)}
+                        onChange={(event) => { setDirectionFilter(event.target.value as 'all' | MoneyOperationDirection); setExpenseSlice(undefined); }}
                         className="rounded-lg border border-slate-200 px-3 py-2">
                         <option value="all">Все</option>
                         <option value="Income">Приход</option>
@@ -6488,7 +6511,7 @@ export function MoneyOperations({
                       Учет
                       <SystemSelect
                         value={accountingTypeFilter}
-                        onChange={(event) => setAccountingTypeFilter(event.target.value as 'all' | MoneyOperationAccountingType)}
+                        onChange={(event) => { setAccountingTypeFilter(event.target.value as 'all' | MoneyOperationAccountingType); setExpenseSlice(undefined); }}
                         className="rounded-lg border border-slate-200 px-3 py-2">
                         <option value="all">Факт и план</option>
                         <option value="Fact">Факт</option>
@@ -6499,7 +6522,7 @@ export function MoneyOperations({
                       Статья
                       <input
                         value={categoryName}
-                        onChange={(event) => setCategoryName(event.target.value)}
+                        onChange={(event) => { setCategoryName(event.target.value); setExpenseSlice(undefined); }}
                         list="money-operation-category-filter-options"
                         className="rounded-lg border border-slate-200 px-3 py-2"
                         placeholder="Например: услуги"
@@ -6518,6 +6541,7 @@ export function MoneyOperations({
                           setMoneyAccountId('');
                           setAccountName('');
                           setCategoryName('');
+                          setExpenseSlice(undefined);
                           setDirectionFilter('all');
                           setAccountingTypeFilter('all');
                           setShowFilters(false);

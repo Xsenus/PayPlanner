@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiService } from '../services/api';
 import type {
   MoneyOperation,
+  MoneyExpenseSlice,
   MoneyOperationAccountingType,
   MoneyOperationDirection,
   MoneyOperationsSummary,
@@ -17,6 +18,7 @@ export interface MoneyOperationsFilters {
   moneyAccountId?: number;
   accountName?: string;
   categoryName?: string;
+  expenseSlice?: MoneyExpenseSlice;
   search?: string;
   page?: number;
   pageSize?: number;
@@ -51,6 +53,7 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
       moneyAccountId: filters.moneyAccountId,
       accountName: filters.accountName,
       categoryName: filters.categoryName,
+      ...filters.expenseSlice,
       search: filters.search,
       page: filters.page,
       pageSize: filters.pageSize,
@@ -60,6 +63,7 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
       filters.accountingType,
       filters.categoryName,
       filters.direction,
+      filters.expenseSlice,
       filters.from,
       filters.moneyAccountId,
       filters.page,

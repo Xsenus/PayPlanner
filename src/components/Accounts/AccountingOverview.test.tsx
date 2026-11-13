@@ -288,15 +288,22 @@ describe('AccountingOverview', () => {
       { currency: 'USD', category: 'Подписки', amount: 5 },
       { currency: null, category: 'Без валюты', amount: 5000 },
     ]);
-    render(<AccountingOverview {...props} canViewMoney />);
+    const onOpenMoneyJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewMoney onOpenMoneyJournal={onOpenMoneyJournal} />);
     const panel = within(screen.getByRole('heading', { name: 'Структура расходов' }).closest('section')!);
     expect(await panel.findByText(/^Всего расходов 1 000 ₽$/)).toBeTruthy();
     expect(within(panel.getByText('Аренда').closest('li')!).getByText(/^750 ₽ · 75 %$/)).toBeTruthy();
     expect(within(panel.getByText('Без категории').closest('li')!).getByText(/^250 ₽ · 25 %$/)).toBeTruthy();
     expect(panel.getByText(/без указанной валюты исключены/)).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: 'Без категории' }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal',
+      { from: expect.any(String), to: expect.any(String), expenseSlice: { expenseCurrency: 'RUB' } });
     fireEvent.change(panel.getByLabelText('Валюта расходов'), { target: { value: 'USD' } });
     expect(panel.queryByText('Аренда')).toBeNull();
     expect(within(panel.getByText('Подписки').closest('li')!).getByText(/^5 \$ · 100 %$/)).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: 'Подписки' }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal',
+      { from: expect.any(String), to: expect.any(String), expenseSlice: { expenseCurrency: 'USD', expenseCategory: 'Подписки' } });
     expect(apiService.getMoneyExpenseCategories).toHaveBeenCalledWith(
       { from: expect.any(String), to: expect.any(String) }, { signal: expect.any(AbortSignal) },
     );

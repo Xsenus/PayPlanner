@@ -21,7 +21,7 @@ import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
-import type { AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
+import type { AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
@@ -346,7 +346,7 @@ function AppContent() {
     scope: string; type: 'Income' | 'Expense'; period: { from: string; to: string };
   } | null>(null);
   const [overviewMoneyJournal, setOverviewMoneyJournal] = useState<{
-    scope: string; tab: AccountingMoneyTab; period: { from: string; to: string };
+    scope: string; tab: AccountingMoneyTab; period: AccountingMoneyPeriod;
   } | null>(null);
   const [contractPaymentReturn, setContractPaymentReturn] = useState<Extract<PaymentReturnContext, { tab: 'contractDetail' }> | null>(null);
   const [contractDocumentReturn, setContractDocumentReturn] = useState<{ contractId: number; position: ContractDocumentListPosition } | null>(null);
@@ -2004,7 +2004,7 @@ function AppContent() {
         const period = overviewMoneyJournal?.scope === overviewScope && overviewMoneyJournal.tab === tab
           ? overviewMoneyJournal.period : undefined;
         return <MoneyOperations
-          key={period ? `overview-${tab}-${period.from}-${period.to}` : undefined}
+          key={period ? JSON.stringify([tab, period]) : undefined}
           source={sources[tab]}
           overviewPeriod={period}
           onBackToAccountingOverview={period ? () => handleTabChange('accountingOverview') : undefined}

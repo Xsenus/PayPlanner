@@ -1689,6 +1689,23 @@ describe('MoneyOperations integration', () => {
     ));
   });
 
+  it.each(['Total', 'Bank'] as const)('keeps the exact expense category and currency in the %s journal', async (source) => {
+    const user = userEvent.setup();
+    render(<MoneyOperations source={source} overviewPeriod={{ from: '2026-06-01', to: '2026-06-30',
+      expenseSlice: { expenseCurrency: 'USD', expenseCategory: 'Аренда' } }} />);
+    const filters = { direction: 'Expense', accountingType: 'Fact', expenseCurrency: 'USD', expenseCategory: 'Аренда' };
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(expect.objectContaining(filters), expectAbortOptions()));
+    if (source === 'Bank') {
+      await clickJournalAction(user, 'CSV');
+      expect(exportMoneyOperationsCsvMock).toHaveBeenCalledWith(expect.objectContaining(filters));
+    } else {
+      expect(screen.getByRole('heading', { name: 'Журнал движений' })).toBeTruthy();
+    }
+    await user.click(screen.getByRole('button', { name: 'Сбросить фильтр Аренда · USD' }));
+    await waitFor(() => expect(getMoneyOperationsPagedMock.mock.lastCall?.[0]).not.toHaveProperty('expenseCurrency'));
+    expect(getMoneyOperationsPagedMock.mock.lastCall?.[0]).toEqual(expect.objectContaining({ direction: 'Expense', accountingType: 'Fact' }));
+  });
+
   it('applies the money journal search immediately from the find button', async () => {
     const user = userEvent.setup();
 
