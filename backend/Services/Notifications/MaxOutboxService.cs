@@ -37,8 +37,14 @@ public static class MaxMessageTemplateCatalog
         .ToDictionary(group => group.Key, group => group.Select(definition => definition.Key).ToArray(), StringComparer.Ordinal);
 
     internal static string CreateNotificationPayload(string notificationType, string? sourceKey = null)
-        => PayloadPrefix + notificationType + (sourceKey is { Length: > 64 }
-            && (CaseCourtNotificationDeliveryGuard.IsManaged(sourceKey) || CaseCourtLegacyKey.IsCandidate(sourceKey)) ? "\n" + sourceKey : "");
+    {
+        var key = sourceKey?.Trim();
+        var retainKey = key is { Length: > 64 and <= 512 } && !key.Contains('\n')
+            && (CaseCourtNotificationDeliveryGuard.IsManaged(key) || CaseCourtLegacyKey.IsCandidate(key)
+                || (UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task
+                    && key.StartsWith("task:", StringComparison.Ordinal)));
+        return PayloadPrefix + notificationType + (retainKey ? "\n" + key : "");
+    }
 
     internal static bool RequiresCourtSource(string type) => type is UserNotificationTypes.CaseCourtEvent or UserNotificationTypes.CourtHearing
         or UserNotificationTypes.CourtStatusChanged or UserNotificationTypes.CourtDecisionRecorded
@@ -434,7 +440,8 @@ public sealed class MaxOutboxProcessor(
                 .Distinct()
                 .ToArray();
             var recipientPreferences = await MaxNotificationRecipientPolicy.LoadAsync(db, notificationRecipientIds, ct);
-            var eventKeys = notificationMessages.Select(message => message.EventKey).Distinct().ToArray();
+            var sourceKeys = notificationMessages.ToDictionary(message => message.Id, ReadNotificationSourceKey);
+            var eventKeys = sourceKeys.Values.OfType<string>().Distinct().ToArray();
             var notificationSources = eventKeys.Length == 0
                 ? new Dictionary<(int RecipientUserId, string EventKey), NotificationSource>()
                 : (await db.UserNotifications.AsNoTracking()
@@ -533,7 +540,9 @@ public sealed class MaxOutboxProcessor(
                     try
                     {
                         var payload = _protector.Unprotect(message.ProtectedText);
-                        notificationSources.TryGetValue((userId, message.EventKey), out source);
+                        var originalSourceKey = MaxMessageTemplateCatalog.SourceKey(payload, message.EventKey);
+                        if (originalSourceKey is not null)
+                            notificationSources.TryGetValue((userId, originalSourceKey), out source);
                         var notificationType = MaxMessageTemplateCatalog.ResolveNotificationType(payload, source?.Type);
                         if (notificationType is null
                             || !UserNotificationPreferenceSettings.IsChannelEnabled(preferences, notificationType, NotificationChannels.Max))
@@ -544,11 +553,19 @@ public sealed class MaxOutboxProcessor(
                             continue;
                         }
                         resolvedNotificationType = notificationType;
-                        var originalSourceKey = MaxMessageTemplateCatalog.SourceKey(payload, message.EventKey);
                         if (originalSourceKey is null && MaxMessageTemplateCatalog.RequiresCourtSource(notificationType))
                         {
                             message.Status = MaxOutboxStatuses.Cancelled;
                             message.LastErrorCode = "court-source-unresolved";
+                            message.UpdatedAt = now;
+                            continue;
+                        }
+                        if (originalSourceKey is null && message.TaskId.HasValue
+                            && (notificationType is UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskCompleted
+                                or UserNotificationTypes.TaskReminder))
+                        {
+                            message.Status = MaxOutboxStatuses.Cancelled;
+                            message.LastErrorCode = "task-source-unresolved";
                             message.UpdatedAt = now;
                             continue;
                         }
@@ -657,6 +674,13 @@ public sealed class MaxOutboxProcessor(
                     if (UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task)
                     {
                         var frontend = MaxTaskNotificationPresentation.FrontendUri(configuration);
+                        if (message.TaskId is int recordedTaskId
+                            && (!MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var linkedTaskId)
+                                || linkedTaskId != recordedTaskId))
+                        {
+                            await CancelAsync(message, "task-link-invalid", ct);
+                            continue;
+                        }
                         if (notificationType == UserNotificationTypes.TaskReminder
                             && !MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out _))
                         {
@@ -793,6 +817,20 @@ public sealed class MaxOutboxProcessor(
             await db.SaveChangesAsync(ct);
         }
         return messages.Count;
+    }
+
+    private string? ReadNotificationSourceKey(MaxOutboxMessage message)
+    {
+        if (!message.EventKey.StartsWith("sha256:", StringComparison.Ordinal)) return message.EventKey;
+        try
+        {
+            return MaxMessageTemplateCatalog.SourceKey(_protector.Unprotect(message.ProtectedText), message.EventKey);
+        }
+        catch (CryptographicException)
+        {
+            // The normal payload check records the failure when this item is processed.
+            return null;
+        }
     }
 
     private static Task<string?> ReadCurrentAssignmentTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,

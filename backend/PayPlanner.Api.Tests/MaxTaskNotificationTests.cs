@@ -212,7 +212,7 @@ public sealed partial class MaxOutboxServiceTests
         var task = await AddMaxTaskAsync(fixture);
         var request = TaskRequest(fixture, task, UserNotificationTypes.TaskChanged) with
         {
-            EventKey = $"task:{task.Id}:changed:example",
+            EventKey = $"task:{task.Id}:changed:{new string('x', 72)}",
         };
         fixture.Db.UserNotifications.Add(new UserNotification
         {
@@ -248,6 +248,10 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("missing-event", false)]
     [InlineData("different-event-type", false)]
     [InlineData("invalid-link", false)]
+    [InlineData("long-current", true)]
+    [InlineData("long-missing-key", false)]
+    [InlineData("long-reopened", false)]
+    [InlineData("long-mismatched-link", false)]
     public async Task TaskCompletionSendsOnlyForTheCurrentTransitionAndAuthor(string change, bool shouldSend)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -257,7 +261,8 @@ public sealed partial class MaxOutboxServiceTests
         var completion = new TaskStatusNotificationOutbox
         {
             TaskJournalItemId = task.Id,
-            EventKey = $"task:{task.Id}:status:{Guid.NewGuid():N}",
+            EventKey = change.StartsWith("long-", StringComparison.Ordinal)
+                ? $"task:{task.Id}:status:{new string('x', 72)}" : $"task:{task.Id}:status:{Guid.NewGuid():N}",
             EventType = change == "different-event-type" ? "approval" : "completion",
             ActorName = "Исполнитель",
             CreatedAt = fixture.Now,
@@ -270,9 +275,17 @@ public sealed partial class MaxOutboxServiceTests
         {
             EventKey = change == "legacy" ? $"task:{task.Id}:completed" : completion.EventKey,
             ActionUrl = change == "invalid-link" ? "https://crm.example.test/" : request.ActionUrl,
+            TaskId = change switch
+            {
+                "long-mismatched-link" => task.Id + 1,
+                _ when change.StartsWith("long-", StringComparison.Ordinal) => task.Id,
+                _ => null,
+            },
         }, CancellationToken.None);
+        if (change == "long-missing-key")
+            fixture.SetPayload(message, MaxMessageTemplateCatalog.CreateNotificationPayload(UserNotificationTypes.TaskCompleted));
 
-        if (change is "reopened" or "completed-again")
+        if (change is "reopened" or "completed-again" or "long-reopened")
         {
             task.Status = "inProgress";
             await fixture.Db.SaveChangesAsync();
@@ -297,7 +310,13 @@ public sealed partial class MaxOutboxServiceTests
 
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
         Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
-        Assert.Equal(shouldSend ? null : change == "invalid-link" ? "task-completion-link-invalid" : "task-completion-no-longer-current", message.LastErrorCode);
+        Assert.Equal(shouldSend ? null : change switch
+        {
+            "invalid-link" => "task-completion-link-invalid",
+            "long-mismatched-link" => "task-link-invalid",
+            "long-missing-key" => "task-source-unresolved",
+            _ => "task-completion-no-longer-current",
+        }, message.LastErrorCode);
     }
 
     [Theory]
