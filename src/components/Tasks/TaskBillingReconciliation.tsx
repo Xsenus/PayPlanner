@@ -539,11 +539,12 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     setWriteError(''); setResult(null); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
-  const retryTaskList = () => {
+  const refreshTaskList = () => {
     if (taskActionsDisabled || saving.current || bulk.busy) return;
     const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
     setSelectionToRefresh(ids.length ? ids : null);
     setRefreshNotice('');
+    setTasks(null);
     setTaskListRetry(value => value + 1);
   };
   const linkSelected = async () => {
@@ -595,7 +596,12 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         )}
         <div className="grid gap-3 lg:grid-cols-2">
           <section className="space-y-2 rounded-lg border p-3">
-            <h3 className="font-semibold">Платные задачи без счёта{tasks ? ` (${tasks.total})` : ''}</h3>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="font-semibold">Платные задачи без счёта{tasks ? ` (${tasks.total})` : ''}</h3>
+              <button type="button" className="text-sm font-medium underline disabled:opacity-50"
+                disabled={taskActionsDisabled || bulk.busy || !tasks || Boolean(taskError) || Boolean(writeError)}
+                onClick={refreshTaskList}>Обновить задачи</button>
+            </div>
             <form className="flex gap-2" onSubmit={event => {
               event.preventDefault();
               searchTasks(taskSearchInput.trim());
@@ -625,8 +631,8 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             </div>}
             {taskError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
               <p>{taskError}</p>
-              <button type="button" disabled={taskActionsDisabled} className="font-medium underline"
-                onClick={retryTaskList}>Повторить загрузку задач</button>
+              <button type="button" disabled={taskActionsDisabled || bulk.busy} className="font-medium underline"
+                onClick={refreshTaskList}>Повторить загрузку задач</button>
             </div> : null}
             {!tasks && !taskError ? <p role="status" className="text-sm">Загружаем задачи…</p> : null}
             {tasks?.items.length === 0 ? <p className="text-sm">{taskSearch && tasks.total === 0

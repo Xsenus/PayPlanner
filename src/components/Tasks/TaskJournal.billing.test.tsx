@@ -912,6 +912,21 @@ describe('TaskJournal', () => {
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(1);
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
     expect(link).toHaveProperty('disabled', false);
+
+    const freshVersion = '2026-10-24T04:05:06.7654321Z';
+    tasks[1] = { ...second, title: 'Работа после редактирования', updatedAt: freshVersion };
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи' }));
+    expect(link).toHaveProperty('disabled', true);
+    expect(dialog.getByText('Состав для сверки')).toBeTruthy();
+    expect(await dialog.findByRole('checkbox', { name: /Работа после редактирования/ })).toHaveProperty('checked', true);
+    await waitFor(() => expect(link).toHaveProperty('disabled', false));
+    expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
+    expect(apiMock.getInvoice).toHaveBeenCalledTimes(1);
+    apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...tasks[1], billingInvoiceId: invoice.id }]);
+    fireEvent.click(link);
+    await waitFor(() => expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(
+      invoice.id, null, { [second.id]: freshVersion },
+    ));
   });
 
   it('refreshes both sides after a rejected link and retries only with current tasks and invoice', async () => {
