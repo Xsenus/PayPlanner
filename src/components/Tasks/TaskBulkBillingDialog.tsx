@@ -3,7 +3,7 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import type { ContractTaskBillingMode } from '../../services/api';
 import type { TaskBillingBulkItemResult } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
-import { BILLING_REASONS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
+import { BILLING_REASONS, billingPreview, billingSummary, getBillingPreviewReason, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, excludedRetryIds, onRetrySelection, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
@@ -30,6 +30,11 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const title = internalOnly ? 'Отметить задачи как внутренние' : 'Массовая смена учёта задач';
   const hasCompletedTasks = Boolean(snapshot?.tasks.some(task => task.status === 'done'));
   const hasContractTasks = Boolean(snapshot?.tasks.some(task => task.billingContractId != null || task.billingMode));
+  const previewReasons = !attempted ? tasks.map(task =>
+    getBillingPreviewReason(task, target, includeCompleted, previewContractMode)) : [];
+  const eligibleCount = previewReasons.filter(reason => reason === null).length;
+  const protectedCount = previewReasons.filter(reason => reason === 'invoiced' || reason === 'contractorPaymentProtected').length;
+  const otherCount = previewReasons.length - eligibleCount - protectedCount;
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
   return <div className="fixed inset-0 z-[2300] flex items-center justify-center bg-slate-950/50 p-3">
     <div ref={container} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation(); onKeyDown(event); }}
@@ -44,11 +49,19 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {policyLoading ? <p className="text-sm">Проверяем настройку учёта договорных задач…</p> : null}
         {policyError ? <p role="alert" className="text-sm text-rose-700">{policyError}</p> : null}
         {(!internalOnly || hasContractTasks) && <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={allowContracts} disabled={busy || attempted || (!allowContracts && (!policyReady || contractMode !== 'allowFutureClassification'))} onChange={(event) => onAllowContracts(event.target.checked)} />Также включить договорные задачи без счетов и выплат, сохранив договор и его сумму</label>}
-        {internalOnly ? (
-          <p className="text-xs text-slate-600">Подходящие задачи будут отмечены как неоплачиваемые. Счета и выплаты проверяются перед сохранением.
-            {hasContractTasks && policyReady && contractMode !== 'allowFutureClassification' ? ' Изменение договорных задач отключено в настройках.' : ''}
-          </p>
-        ) : <p className="text-xs text-slate-600">{policyReady && contractMode === 'allowFutureClassification' ? 'Договорные задачи включаются только по отдельной отметке выше. Меняется дальнейший учёт; договор, его сумма, способ расчёта и прежние начисления сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Включение договорных задач отключено или ещё не подтверждено.'} Задачи со счётом или созданной выплатой, завершённые задачи с выплатой по результату, отменённые и недоступные задачи будут пропущены. Договорные задачи также пропускаются, если предусмотрена выплата исполнителю или её расчёт требует отдельной проверки. Суммы, счета, выплаты, статус, результат и файлы не меняются. Предварительная оценка ниже не гарантирует изменение.</p>}
+        {hasContractTasks && policyReady && contractMode !== 'allowFutureClassification' ? (
+          <p className="text-xs text-slate-600">Изменение договорных задач отключено в настройках.</p>
+        ) : null}
+        {!attempted && scopeCurrent ? (
+          <section aria-label="Предварительная оценка смены учёта" className="rounded border border-slate-200 bg-slate-50 p-2 text-sm">
+            <dl className="grid gap-1 sm:grid-cols-3">
+              <div><dt>Предварительно подходят</dt><dd className="font-semibold">{eligibleCount}</dd></div>
+              <div><dt>На проверку счёта или выплаты</dt><dd className="font-semibold">{protectedCount}</dd></div>
+              <div><dt>Пропуск по условиям</dt><dd className="font-semibold">{otherCount}</dd></div>
+            </dl>
+            <p className="mt-1 text-xs text-slate-600">Перед сохранением сервер проверит каждую задачу. Меняется только дальнейший учёт.</p>
+          </section>
+        ) : null}
         {!scopeCurrent ? <p role="alert" className="text-sm text-amber-800">Изменилась страница, компания или право редактирования. Отправка исходного набора заблокирована. Вернитесь к исходной области либо явно замените выбор.</p> : null}
         {outcomes.length ? <p role="status" className="text-sm font-semibold">{billingSummary(outcomes)}</p> : null}
         {outcomes.length > 0 && unresolved.length < tasks.length && (unresolved.length > 0 || isFiltered) ? (

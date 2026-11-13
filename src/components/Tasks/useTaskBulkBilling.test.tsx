@@ -30,6 +30,33 @@ beforeEach(() => {
 });
 
 describe('shared safe bulk billing dialog', () => {
+  it('summarizes a mixed selection and updates the preview before submitting', async () => {
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    render(<Harness tasks={[
+      { ...rows[0], id: 1 },
+      { ...rows[0], id: 2, status: 'done' },
+      { ...rows[0], id: 3, billingInvoiceId: 87 },
+      { ...rows[0], id: 4, contractorPaymentId: 32 },
+      { ...rows[0], id: 5, billingContractId: 12, billingMode: 'Actual' },
+    ]} />);
+    await open();
+    const summary = within(screen.getByRole('region', { name: 'Предварительная оценка смены учёта' }));
+    const count = (label: string) => summary.getByText(label).nextElementSibling?.textContent;
+    expect(count('Предварительно подходят')).toBe('1');
+    expect(count('На проверку счёта или выплаты')).toBe('2');
+    expect(count('Пропуск по условиям')).toBe('2');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить выбранные завершённые/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
+    expect(count('Предварительно подходят')).toBe('3');
+    expect(count('На проверку счёта или выплаты')).toBe('2');
+    expect(count('Пропуск по условиям')).toBe('0');
+    expect(mocks.bulk).not.toHaveBeenCalled();
+    submit();
+    await waitFor(() => expect(mocks.applied).toHaveBeenCalledOnce());
+    expect(mocks.bulk.mock.calls[0][0].ids).toEqual([1, 2, 3, 4, 5]);
+    expect(screen.queryByRole('region', { name: 'Предварительная оценка смены учёта' })).toBeNull();
+  });
+
   it('refuses conflicting versions of one selected task before opening or sending', () => {
     const conflicting = [rows[0], { ...rows[0], updatedAt: null as unknown as string }];
     render(<Harness tasks={conflicting} />);
