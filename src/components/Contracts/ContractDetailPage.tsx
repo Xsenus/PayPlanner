@@ -43,7 +43,7 @@ interface Props {
   onOpenTask?: (taskId: number) => void;
 }
 
-type Tab = 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'history';
+type Tab = 'overview' | 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'history';
 
 type ClientTableColumnKey = 'name' | 'company' | 'comment';
 type InvoiceTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'status';
@@ -111,6 +111,7 @@ function mapVisibleColumns<K extends string>(
 }
 
 const tabLabels: Record<Tab, string> = {
+  overview: 'Обзор',
   clients: 'Контрагенты',
   invoices: 'Счета',
   acts: 'Акты',
@@ -232,7 +233,7 @@ export function ContractDetailPage({
     allowManualNumberEdit: true,
   });
   const [amountInput, setAmountInput] = useState('');
-  const [activeTab, setActiveTab] = useState<Tab>('clients');
+  const [activeTab, setActiveTab] = useState<Tab>('overview');
   const [loading, setLoading] = useState(true);
   const [workflowSaving, setWorkflowSaving] = useState(false);
   const canCancelInstallments = canViewInvoices && (isAdmin || rolePermissions.accounts.canEdit);
@@ -521,7 +522,7 @@ export function ContractDetailPage({
 
   useEffect(() => {
     if (!visibleTabs.includes(activeTab)) {
-      setActiveTab(visibleTabs[0] ?? 'clients');
+      setActiveTab('overview');
     }
   }, [activeTab, visibleTabs]);
 
@@ -1080,22 +1081,6 @@ export function ContractDetailPage({
     }
   };
 
-  const executionMetrics = getContractExecutionMetrics(contract ?? {
-    billingMode: 'Fixed',
-    amount: null,
-    invoiceAmountTotal: 0,
-  } as Contract);
-  const effectiveAmount = getContractEffectiveAmount(contract ?? {
-    billingMode: 'Fixed',
-    amount: null,
-    invoiceAmountTotal: 0,
-  } as Contract);
-  const reconciliationWarnings = getContractReconciliationWarnings(contract ?? {
-    billingMode: 'Fixed',
-    amount: null,
-    invoiceAmountTotal: 0,
-    actAmountTotal: 0,
-  } as Contract);
   const isTerminated = contract?.status === 'Terminated';
   const isCancelled = contract?.status === 'Cancelled';
   const canCreateTerminationAgreement = Boolean(isTerminated && contract?.terminationDate && contract?.terminationTerms?.trim());
@@ -1121,6 +1106,10 @@ export function ContractDetailPage({
       </div>
     );
   }
+
+  const executionMetrics = getContractExecutionMetrics(contract);
+  const effectiveAmount = getContractEffectiveAmount(contract);
+  const reconciliationWarnings = getContractReconciliationWarnings(contract);
 
   return (
     <div className="p-3 lg:p-4">
@@ -1217,34 +1206,6 @@ export function ContractDetailPage({
             {contractStatusLabels[contract.status ?? 'Draft']}
           </span>
         </div>
-        {!editMode && (
-          <dl className="mt-4 grid grid-cols-1 gap-4 border-t border-slate-100 pt-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
-            {[
-              ['Дата договора', formatDate(contract.date)],
-              ['Дата начала действия', formatDate(contract.startDate)],
-              ['Срок действия', contract.isOpenEnded ? 'До исполнения обязательств' : formatDate(contract.validUntil)],
-              ['Режим договора', getContractBillingModeLabel(contract.billingMode)],
-              ...(contract.sentForSigningAt ? [['Передан на подписание', formatDate(contract.sentForSigningAt)]] : []),
-              ...(contract.concludedAt ? [['Заключён', formatDate(contract.concludedAt)]] : []),
-              ...(contract.terminationDate ? [['Расторгнут', formatDate(contract.terminationDate)]] : []),
-              ...(contract.cancelledAt ? [['Аннулирован', formatDate(contract.cancelledAt)]] : []),
-            ].map(([label, value]) => (
-              <div key={label}><dt className="text-slate-600">{label}</dt><dd className="mt-1 font-medium text-slate-900">{value}</dd></div>
-            ))}
-            {contract.description && <div className="sm:col-span-2 lg:col-span-4">
-              <dt className="text-slate-600">Описание</dt>
-              <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{contract.description}</dd>
-            </div>}
-            {contract.terminationTerms && <div className="sm:col-span-2 lg:col-span-4">
-              <dt className="text-slate-600">Условия расторжения</dt>
-              <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{contract.terminationTerms}</dd>
-            </div>}
-            {contract.cancelledReason && <div className="sm:col-span-2 lg:col-span-4">
-              <dt className="text-slate-600">Причина аннулирования</dt>
-              <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{contract.cancelledReason}</dd>
-            </div>}
-          </dl>
-        )}
       </section>
 
       {editMode && <fieldset disabled={saving} className="mb-4 grid grid-cols-1 gap-3 rounded border bg-white p-4 md:grid-cols-2 lg:grid-cols-4">
@@ -1412,63 +1373,6 @@ export function ContractDetailPage({
           </label>
       </fieldset>}
 
-      <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-6">
-        <div className="rounded border bg-white p-4">
-          <div className="text-xs uppercase tracking-wide text-slate-500">Сумма договора</div>
-          <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(effectiveAmount)}</div>
-          <div className="mt-1 text-xs text-slate-500">{getContractBillingModeLabel(contract.billingMode)}</div>
-        </div>
-        <div className="rounded border bg-white p-4">
-          <div className="text-xs uppercase tracking-wide text-slate-500">Сумма счетов в договоре</div>
-          <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.invoiceAmountTotal)}</div>
-        </div>
-        <div className="rounded border bg-white p-4">
-          <div className="text-xs uppercase tracking-wide text-slate-500">Сумма актов</div>
-          <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.actAmountTotal)}</div>
-          <div className="mt-1 text-xs text-slate-500">Ручные акты и акты по счетам договора</div>
-        </div>
-        <div className="rounded border bg-white p-4">
-          <div className="text-xs uppercase tracking-wide text-slate-500">Сумма платежей</div>
-          <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.paymentAmountTotal)}</div>
-          <div className="mt-1 text-xs text-slate-500">По платежам, связанным с договором</div>
-        </div>
-        <div className="rounded border bg-white p-4">
-          <div className="text-xs uppercase tracking-wide text-slate-500">Исполнение</div>
-          <div className="mt-2 text-xl font-semibold text-slate-900">{executionMetrics.label}</div>
-          <div className="mt-1 text-xs text-slate-500">
-            {executionMetrics.percent !== null ? `${executionMetrics.percent}%` : 'Сумма считается по счетам в договоре'}
-            {executionMetrics.delta !== null ? ` · Остаток ${formatAmount(executionMetrics.delta)}` : ''}
-          </div>
-        </div>
-        <div className="rounded border bg-white p-4">
-          <div className="text-xs uppercase tracking-wide text-slate-500">Наша организация</div>
-          <div className="mt-2 text-sm">
-            <DocumentSellerPicker
-              kind="contract"
-              documentId={contract.id}
-              companyId={contract.sellerCompanyId}
-              branchId={contract.sellerBranchId}
-              frozen={contract.sellerFrozen}
-              snapshotInfo={contract.sellerSnapshotInfo}
-              canEdit={rolePermissions.contracts.canEdit}
-            />
-          </div>
-        </div>
-      </div>
-
-      {reconciliationWarnings.length > 0 ? (
-        <div className="mb-4 flex gap-3 rounded border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <div className="space-y-1">
-            {reconciliationWarnings.map((warning) => (
-              <div key={warning.kind}>
-                {warning.label}: {formatAmount(warning.amount)} · разница {formatAmount(warning.difference)}
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
-
       <nav aria-label="Разделы договора" className="mb-3 flex flex-wrap items-center gap-2">
         {visibleTabs.filter(tab => tab !== 'invoices' && tab !== 'acts').map((tab) => (
           <button
@@ -1512,6 +1416,100 @@ export function ContractDetailPage({
           ariaLabel="Бухгалтерские документы договора"
         />
       </nav>
+
+      <section aria-labelledby="contract-overview-heading" hidden={activeTab !== 'overview'} className="space-y-3">
+        <h2 id="contract-overview-heading" className="sr-only">Обзор договора</h2>
+        {!editMode && (
+          <div className="rounded border bg-white p-3">
+            <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                ['Дата договора', formatDate(contract.date)],
+                ['Дата начала действия', formatDate(contract.startDate)],
+                ['Срок действия', contract.isOpenEnded ? 'До исполнения обязательств' : formatDate(contract.validUntil)],
+                ['Режим договора', getContractBillingModeLabel(contract.billingMode)],
+                ...(contract.sentForSigningAt ? [['Передан на подписание', formatDate(contract.sentForSigningAt)]] : []),
+                ...(contract.concludedAt ? [['Заключён', formatDate(contract.concludedAt)]] : []),
+                ...(contract.terminationDate ? [['Расторгнут', formatDate(contract.terminationDate)]] : []),
+                ...(contract.cancelledAt ? [['Аннулирован', formatDate(contract.cancelledAt)]] : []),
+              ].map(([label, value]) => (
+                <div key={label}><dt className="text-slate-600">{label}</dt><dd className="mt-1 font-medium text-slate-900">{value}</dd></div>
+              ))}
+              {[
+                ['Описание', contract.description],
+                ['Причина расторжения', contract.terminationReason],
+                ['Условия расторжения', contract.terminationTerms],
+                ['Финансовые условия расторжения', contract.terminationFinancialTerms],
+                ['Причина аннулирования', contract.cancelledReason],
+              ].map(([label, value]) => value && (
+                <div key={label} className="sm:col-span-2 lg:col-span-4">
+                  <dt className="text-slate-600">{label}</dt>
+                  <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="rounded border bg-white p-4">
+            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма договора</div>
+            <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(effectiveAmount)}</div>
+            <div className="mt-1 text-xs text-slate-500">{getContractBillingModeLabel(contract.billingMode)}</div>
+          </div>
+          <div className="rounded border bg-white p-4">
+            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма счетов в договоре</div>
+            <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.invoiceAmountTotal)}</div>
+          </div>
+          <div className="rounded border bg-white p-4">
+            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма актов</div>
+            <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.actAmountTotal)}</div>
+            <div className="mt-1 text-xs text-slate-500">Ручные акты и акты по счетам договора</div>
+          </div>
+          <div className="rounded border bg-white p-4">
+            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма платежей</div>
+            <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.paymentAmountTotal)}</div>
+            <div className="mt-1 text-xs text-slate-500">По платежам, связанным с договором</div>
+          </div>
+          <div className="rounded border bg-white p-4">
+            <div className="text-xs uppercase tracking-wide text-slate-500">Выставлено по договору</div>
+            <div className="mt-2 text-xl font-semibold text-slate-900">{executionMetrics.label}</div>
+            <div className="mt-1 text-xs text-slate-500">
+              {executionMetrics.percent !== null ? `${executionMetrics.percent}%` : 'Сумма считается по счетам в договоре'}
+              {executionMetrics.delta !== null && (
+                executionMetrics.delta < 0
+                  ? ` · Сверх суммы ${formatAmount(-executionMetrics.delta)}`
+                  : ` · Осталось выставить ${formatAmount(executionMetrics.delta)}`
+              )}
+            </div>
+          </div>
+          <div className="rounded border bg-white p-4">
+            <div className="text-xs uppercase tracking-wide text-slate-500">Наша организация</div>
+            <div className="mt-2 text-sm">
+              <DocumentSellerPicker
+                kind="contract"
+                documentId={contract.id}
+                companyId={contract.sellerCompanyId}
+                branchId={contract.sellerBranchId}
+                frozen={contract.sellerFrozen}
+                snapshotInfo={contract.sellerSnapshotInfo}
+                canEdit={rolePermissions.contracts.canEdit}
+              />
+            </div>
+          </div>
+        </div>
+
+        {reconciliationWarnings.length > 0 ? (
+          <div className="flex gap-3 rounded border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="space-y-1">
+              {reconciliationWarnings.map((warning) => (
+                <div key={warning.kind}>
+                  {warning.label}: {formatAmount(warning.amount)} · разница {formatAmount(warning.difference)}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </section>
 
       {activeTab === 'clients' && (
         <div className="rounded border bg-white">

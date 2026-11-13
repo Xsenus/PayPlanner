@@ -524,6 +524,26 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getObjectAuditHistory).toHaveBeenCalledOnce();
   });
 
+  it('opens on the overview with amounts and settlement terms, then switches to the working lists', async () => {
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture, status: 'Terminated', terminationDate: '2026-11-12',
+      invoiceAmountTotal: 50_000, terminationFinancialTerms: 'Возврат по соглашению сторон',
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const overview = await screen.findByRole('region', { name: 'Обзор договора' });
+    expect(screen.getByRole('button', { name: 'Обзор' }).getAttribute('aria-current')).toBe('true');
+    expect(within(overview).getByText('Возврат по соглашению сторон')).toBeTruthy();
+    expect(within(overview).getByText(/80% · Осталось выставить/)).toBeTruthy();
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+    expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Контрагенты' }));
+    expect(screen.queryByRole('region', { name: 'Обзор договора' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Контрагенты договора' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    expect(screen.getByRole('region', { name: 'Обзор договора' })).toBe(overview);
+  });
+
   it('keeps contract clients as plain text when clients section is hidden', async () => {
     Object.assign(rolePermissionsResult.clients, { canView: false });
     const onOpenClient = vi.fn();
@@ -540,6 +560,7 @@ describe('ContractDetailPage integration', () => {
       expect(apiService.getContract).toHaveBeenCalledWith(77);
     });
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Контрагенты' }));
     expect(screen.getByText('Клиент 1')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Клиент 1' })).toBeNull();
     expect(onOpenClient).not.toHaveBeenCalled();
@@ -562,6 +583,7 @@ describe('ContractDetailPage integration', () => {
     });
 
     fireEvent.click(await screen.findByRole('button', { name: 'Редактировать' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Контрагенты' }));
 
     const addCounterpartyButton = screen.getByRole('button', { name: 'Добавить контрагента' }) as HTMLButtonElement;
     expect(addCounterpartyButton.disabled).toBe(true);
