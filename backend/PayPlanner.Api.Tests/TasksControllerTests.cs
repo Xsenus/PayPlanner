@@ -10651,14 +10651,18 @@ public partial class TasksControllerTests : IDisposable
         Assert.True(await db.TaskJournalComments.AnyAsync(item => item.TaskJournalItemId == task.Id));
     }
 
-    [Fact]
-    public async Task UpdateApproval_FinalApproverCanApproveAndCompleteTask()
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(true, "  ")]
+    [InlineData(false, null)]
+    [InlineData(true, "Документы подготовлены")]
+    public async Task UpdateApproval_FinalApproverRespectsCompletionResultSetting(bool resultRequired, string? taskResult)
     {
         await using var db = await CreateContextAsync();
         var author = await CreateAdminUserAsync(db, "author-approval-complete@example.com", "Автор");
         var approver = await CreateAdminUserAsync(db, "approver-approval-complete@example.com", "Согласующий");
         var client = await CreateClientAsync(db, "Клиент финального согласования");
-        var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, result: null);
+        var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, result: taskResult);
         task.Status = "onApproval";
         task.Participants.Add(new TaskJournalParticipant
         {
@@ -10668,6 +10672,10 @@ public partial class TasksControllerTests : IDisposable
             Email = approver.Email,
             ApprovalStatus = "pending",
         });
+        if (!resultRequired)
+        {
+            db.SystemSettings.Add(new SystemSetting { Key = "tasks.requireCompletionResult", Value = "false" });
+        }
         await db.SaveChangesAsync();
         var notifications = new RecordingNotificationService();
         var controller = CreateController(db, notifications, approver);
@@ -10678,10 +10686,24 @@ public partial class TasksControllerTests : IDisposable
             FinalAction = "complete",
         }, CancellationToken.None);
 
+        if (resultRequired && string.IsNullOrWhiteSpace(taskResult))
+        {
+            var failure = Assert.IsType<BadRequestObjectResult>(result.Result);
+            Assert.Contains("Перед завершением задачи заполните результат", failure.Value?.ToString(), StringComparison.Ordinal);
+            db.ChangeTracker.Clear();
+            var stored = await db.TaskJournalItems.Include(item => item.Participants).SingleAsync(item => item.Id == task.Id);
+            Assert.Equal("onApproval", stored.Status);
+            Assert.Equal(taskResult, stored.Result);
+            Assert.Equal("pending", Assert.Single(stored.Participants, item => item.Role == "approver").ApprovalStatus);
+            Assert.Empty(notifications.CompletedTaskIds);
+            Assert.False(await db.TaskStatusNotificationOutboxes.AnyAsync(item => item.TaskJournalItemId == task.Id));
+            return;
+        }
+
         var ok = Assert.IsType<OkObjectResult>(result.Result);
         var dto = Assert.IsType<TaskJournalItemDto>(ok.Value);
         Assert.Equal("done", dto.Status);
-        Assert.Equal("Задача выполнена.", dto.Result);
+        Assert.Equal(taskResult ?? string.Empty, dto.Result);
         Assert.Contains(dto.Participants, item =>
             item.Role == "approver"
             && item.UserId == approver.Id

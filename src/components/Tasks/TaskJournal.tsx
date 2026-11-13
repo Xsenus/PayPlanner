@@ -7486,6 +7486,7 @@ function TaskCompletionResultPrompt({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
+  const resultMissing = requireCompletionResult && !result.trim();
   const keepsInBillingQueue = task?.billingStatus === 'unbilled' && eyebrow === 'Завершение задачи';
 
   const selectFiles = (files: FileList | null) => {
@@ -7543,7 +7544,7 @@ function TaskCompletionResultPrompt({
         ) : null}
 
         <label className="mt-5 block text-sm font-semibold text-slate-700" htmlFor="task-completion-result">
-          Результат
+          Результат{requireCompletionResult && ' (обязательно)'}
         </label>
         <textarea
           id="task-completion-result"
@@ -7553,10 +7554,14 @@ function TaskCompletionResultPrompt({
           rows={7}
           placeholder={TASK_COMPLETION_RESULT_HINT}
           autoFocus
+          aria-required={requireCompletionResult}
+          aria-describedby="task-completion-result-hint"
           disabled={saving}
         />
-        <p className="mt-2 text-sm text-slate-500">
-          {requireCompletionResult ? TASK_COMPLETION_RESULT_HINT : 'Можно оставить пустым, если результат не требуется.'}
+        <p id="task-completion-result-hint" className="mt-2 text-sm text-slate-500">
+          {resultMissing
+            ? eyebrow === 'Завершение задачи' ? TASK_COMPLETION_RESULT_REQUIRED_MESSAGE : TASK_APPROVAL_RESULT_REQUIRED_MESSAGE
+            : requireCompletionResult ? TASK_COMPLETION_RESULT_HINT : 'Можно оставить пустым, если результат не требуется.'}
         </p>
         {task?.id ? (
           <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
@@ -7624,7 +7629,7 @@ function TaskCompletionResultPrompt({
           <button
             type="button"
             onClick={() => onSubmit(selectedFiles)}
-            disabled={saving}
+            disabled={saving || resultMissing}
             className="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60 sm:w-auto"
           >
             {saving ? 'Сохраняем...' : submitLabel}

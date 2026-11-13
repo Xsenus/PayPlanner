@@ -776,6 +776,13 @@ describe('TaskJournal', () => {
     const actionName = targetStatus === 'done' ? 'Завершить задачу' : 'Отправить на согласование';
     fireEvent.click(within(card).getAllByRole('button', { name: targetStatus === 'done' ? 'Завершить' : actionName }).at(-1)!);
     await screen.findByRole('heading', { name: 'Добавить результат по задаче' });
+    const submit = screen.getAllByRole('button', { name: actionName }).at(-1)!;
+    expect(submit).toHaveProperty('disabled', true);
+    const resultInput = screen.getByLabelText('Результат (обязательно)');
+    fireEvent.change(resultInput, { target: { value: '  ' } });
+    expect(submit).toHaveProperty('disabled', true);
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
     apiMock.uploadTaskJournalFile.mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'));
     apiMock.getTaskFileUploadKey.mockReturnValue('pending-key');
     apiMock.getTaskFileUploadStates.mockResolvedValue([{ uploadKey: 'pending-key', fileName: 'результат.pdf',
@@ -783,6 +790,7 @@ describe('TaskJournal', () => {
     const file = new File(['Итоговый документ'], 'результат.pdf', { type: 'application/pdf' });
     fireEvent.change(screen.getByTestId('task-completion-file-input'), { target: { files: [file] } });
     fireEvent.change(document.getElementById('task-completion-result')!, { target: { value: 'Работа выполнена.' } });
+    expect(submit).toHaveProperty('disabled', false);
     fireEvent.click(screen.getAllByRole('button', { name: actionName }).at(-1)!);
     expect(await screen.findByText(/Задача пока не завершена и не отправлена/)).toBeTruthy();
     expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();

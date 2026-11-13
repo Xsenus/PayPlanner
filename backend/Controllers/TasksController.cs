@@ -5513,6 +5513,12 @@ public class TasksController : ControllerBase
         var isFinalApprovalDecision = string.Equals(decision, "approved", StringComparison.OrdinalIgnoreCase)
             && approvers.All(item => ReferenceEquals(item, participant)
                 || string.Equals(item.ApprovalStatus, "approved", StringComparison.OrdinalIgnoreCase));
+        if (isFinalApprovalDecision && completesTaskAfterApproval && string.IsNullOrWhiteSpace(entity.Result)
+            && (await GetTaskJournalSettingsAsync(ct)).RequireCompletionResult)
+        {
+            return BadRequest(new { message = "Перед завершением задачи заполните результат. Можно согласовать задачу и вернуть её исполнителю для заполнения." });
+        }
+
         participant.ApprovalStatus = decision;
         participant.Resolution = resolution;
         participant.RespondedAt = DateTime.UtcNow;
@@ -5529,11 +5535,6 @@ public class TasksController : ControllerBase
         else if (approvers.All(item => string.Equals(item.ApprovalStatus, "approved", StringComparison.OrdinalIgnoreCase)))
         {
             entity.Status = isFinalApprovalDecision && completesTaskAfterApproval ? "done" : "approved";
-            if (string.Equals(entity.Status, "done", StringComparison.OrdinalIgnoreCase)
-                && string.IsNullOrWhiteSpace(entity.Result))
-            {
-                entity.Result = "Задача выполнена.";
-            }
         }
         else if (!string.Equals(entity.Status, "overdueApproval", StringComparison.OrdinalIgnoreCase))
         {
