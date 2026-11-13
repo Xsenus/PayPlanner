@@ -21,6 +21,8 @@ import { parseInstant } from '../../utils/timeZoneDate';
 import {
   getClientCaseDocumentIdFromNotification,
   getClientCaseIdFromNotification,
+  getTaskIdFromNotification,
+  getTaskTitleFromNotification,
   parseUserNotificationMetadata,
 } from '../../utils/userNotificationMetadata';
 
@@ -54,10 +56,9 @@ function buildToastDescription(notification: RealtimeUserNotification): string {
   const value = notification.bodyPreview?.trim() || notification.title.trim();
   const shorten = (text: string, limit: number) => text.length > limit ? text.slice(0, limit - 3).trimEnd() + '...' : text;
   if (notification.type === 'taskChanged') {
-    const metadata = parseUserNotificationMetadata(notification.metadataJson);
-    const taskTitle = typeof metadata.taskTitle === 'string' ? metadata.taskTitle.replace(/\s+/g, ' ').trim() : '';
+    const taskTitle = getTaskTitleFromNotification(notification);
     const bodyTaskTitle = value.match(/(?:^|\r?\n)Задача:[ \t]*([^\r\n]+)/i)?.[1].trim();
-    const taskId = getTaskChangeId(notification);
+    const taskId = getTaskIdFromNotification(notification, notification.taskJournalItemId);
     const name = taskTitle || bodyTaskTitle;
     const taskContext = name ? 'Задача: ' + shorten(name, 78) : taskId ? 'Задача №' + taskId : '';
     const changes = value.match(/(?:^|\r?\n)Изменения:[ \t]*\r?\n([\s\S]*?)(?:\r?\n[ \t]*\r?\n|$)/i)?.[1]
@@ -78,13 +79,6 @@ function buildToastDescription(notification: RealtimeUserNotification): string {
     return [taskContext, shorten(details, 220)].filter(Boolean).join('\n');
   }
   return shorten(value, 220);
-}
-
-function getTaskChangeId(notification: RealtimeUserNotification): number | null {
-  const objectTaskId = notification.objectType === 'task' ? notification.objectId : null;
-  const linkedTaskId = notification.taskJournalItemId;
-  if (objectTaskId && linkedTaskId && objectTaskId !== linkedTaskId) return null;
-  return linkedTaskId ?? objectTaskId ?? null;
 }
 
 function toRealtimeNotification(item: UserNotificationDto, recipientUserId: number): RealtimeUserNotification {
@@ -309,7 +303,8 @@ function resolveToastAction(
   notification: RealtimeUserNotification,
   handlers: RealtimeToastHandlers,
 ): RealtimeToastAction {
-  const taskId = notification.type === 'taskChanged' ? getTaskChangeId(notification) : notification.taskJournalItemId;
+  const taskId = notification.type === 'taskChanged'
+    ? getTaskIdFromNotification(notification, notification.taskJournalItemId) : notification.taskJournalItemId;
   if (taskId && handlers.onOpenTask) {
     return {
       label: 'Открыть задачу',

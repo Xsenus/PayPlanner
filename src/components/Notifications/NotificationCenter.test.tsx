@@ -522,6 +522,40 @@ describe('NotificationCenter', () => {
     expect(onOpenTask).toHaveBeenCalledWith(479);
   });
 
+  it('shows the task name and opens an older task change using its linked object', async () => {
+    const onOpenTask = vi.fn();
+    const item = createNotification({
+      id: 90, type: 'taskChanged', title: 'Задача изменена', bodyPreview: 'Срок перенесён',
+      objectType: 'task', objectId: 481, taskId: null,
+      metadataJson: JSON.stringify({ taskTitle: ' Проверить   документы ' }),
+    });
+    apiMock.getUserNotifications.mockResolvedValue(createPage([item]));
+    render(<NotificationCenter onOpenTask={onOpenTask} />);
+
+    expect(await screen.findByText('Задача: Проверить документы')).toBeTruthy();
+    expect(screen.getByText('Задача #481')).toBeTruthy();
+    const openTask = screen.getByRole('button', { name: 'К задаче' });
+    expect(fireEvent.keyDown(openTask, { key: 'Enter' })).toBe(true);
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    fireEvent.click(openTask);
+    expect(onOpenTask).toHaveBeenCalledExactlyOnceWith(481);
+    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(90, { suppressAuthSessionExpired: true }));
+  });
+
+  it('omits the task action for conflicting IDs and keeps a task name already present in the message once', async () => {
+    const item = createNotification({
+      id: 91, type: 'taskChanged', title: 'Задача изменена', bodyPreview: 'Задача: Согласовать договор',
+      objectType: 'task', objectId: 482, taskId: 483,
+      metadataJson: JSON.stringify({ taskTitle: 'Согласовать договор' }),
+    });
+    apiMock.getUserNotifications.mockResolvedValue(createPage([item]));
+    render(<NotificationCenter onOpenTask={vi.fn()} />);
+
+    await screen.findByText('Задача: Согласовать договор');
+    expect(screen.getAllByText('Задача: Согласовать договор')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'К задаче' })).toBeNull();
+  });
+
   it('opens linked task even when marking the notification as read fails', async () => {
     const onOpenTask = vi.fn();
     const item = createNotification({

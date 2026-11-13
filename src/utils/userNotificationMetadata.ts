@@ -32,6 +32,17 @@ export function parseUserNotificationMetadata(metadataJson?: string | null): Rec
   }
 }
 
+export function getTaskIdFromNotification(notification: NotificationMetadataSource, linkedTaskId?: number | null): number | null {
+  const taskId = readPositiveInteger(linkedTaskId);
+  const objectTaskId = notification.objectType === 'task' ? readPositiveInteger(notification.objectId) : null;
+  return taskId && objectTaskId && taskId !== objectTaskId ? null : taskId ?? objectTaskId;
+}
+
+export function getTaskTitleFromNotification(notification: NotificationMetadataSource): string {
+  const { taskTitle } = parseUserNotificationMetadata(notification.metadataJson);
+  return typeof taskTitle === 'string' ? taskTitle.replace(/\s+/g, ' ').trim() : '';
+}
+
 export function getClientCaseDocumentIdFromNotification(notification: NotificationMetadataSource): number | null {
   const metadata = parseUserNotificationMetadata(notification.metadataJson);
   return readPositiveInteger(metadata.clientCaseDocumentId);

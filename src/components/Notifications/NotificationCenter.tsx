@@ -66,6 +66,8 @@ import { WebPushDevicePanel } from './WebPushDevicePanel';
 import {
   getClientCaseDocumentIdFromNotification,
   getClientCaseIdFromNotification,
+  getTaskIdFromNotification,
+  getTaskTitleFromNotification,
   parseUserNotificationMetadata,
 } from '../../utils/userNotificationMetadata';
 import type { PaymentKind } from '../../types';
@@ -543,12 +545,8 @@ export function NotificationCenter({
     return updated;
   };
 
-  const handleOpenTask = (item: UserNotificationDto) => {
-    if (!item.taskId || !onOpenTask) {
-      return;
-    }
-
-    onOpenTask(item.taskId);
+  const handleOpenTask = (item: UserNotificationDto, taskId: number) => {
+    onOpenTask?.(taskId);
 
     if (!item.isRead) {
       apiService
@@ -1420,6 +1418,10 @@ export function NotificationCenter({
                   );
                   const caseDocumentId = getClientCaseDocumentIdFromNotification(item);
                   const caseId = getClientCaseIdFromNotification(item);
+                  const taskId = getTaskIdFromNotification(item, item.taskId);
+                  const taskTitle = item.type === 'taskChanged' ? getTaskTitleFromNotification(item) : '';
+                  const showTaskTitle = taskTitle && !item.title.includes(taskTitle)
+                    && !item.bodyPreview?.replace(/\s+/g, ' ').includes(taskTitle);
               const isCaseInactivity = CASE_INACTIVITY_NOTIFICATION_TYPES.has(item.type) && Boolean(caseId);
               const caseButtonLabel = caseDocumentId && onOpenCaseDocument ? 'К документам' : 'К делу';
               return (
@@ -1438,7 +1440,7 @@ export function NotificationCenter({
                   tabIndex={0}
                   onClick={() => void markRead(item)}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
+                    if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                       event.preventDefault();
                       void markRead(item);
                     }
@@ -1474,10 +1476,11 @@ export function NotificationCenter({
                             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700">Архив</span>
                           ) : null}
                         </div>
+                        {showTaskTitle ? <p className="mt-1 break-words text-sm font-medium text-slate-700">Задача: {taskTitle}</p> : null}
                         <p className="mt-1 whitespace-pre-line text-sm leading-6 text-slate-600">{item.bodyPreview}</p>
                         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">
                           <span>{formatDateTime(item.createdAt, timeZoneId)}</span>
-                          {item.taskId ? <span>Задача #{item.taskId}</span> : null}
+                          {taskId ? <span>Задача #{taskId}</span> : null}
                           {item.objectType === 'case' && item.objectId ? <span>Дело #{item.objectId}</span> : null}
                           {caseDocumentId ? <span>Документ #{caseDocumentId}</span> : null}
                           {linkedObjectLabel && item.objectId ? <span>{linkedObjectLabel.replace('К ', '')} #{item.objectId}</span> : null}
@@ -1494,13 +1497,13 @@ export function NotificationCenter({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-start gap-2 xl:justify-end">
-                    {item.taskId ? (
+                    {taskId && onOpenTask ? (
                       <button
                         type="button"
                         disabled={itemBusy}
                         onClick={(event) => {
                           event.stopPropagation();
-                          void handleOpenTask(item);
+                          handleOpenTask(item, taskId);
                         }}
                         className="inline-flex h-9 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 text-sm font-medium text-blue-700 transition hover:bg-blue-100 disabled:cursor-wait disabled:opacity-60"
                       >
