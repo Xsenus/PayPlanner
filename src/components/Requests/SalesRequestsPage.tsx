@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
+import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService } from '../../services/api';
 import type {
   SalesRequestClientCaseOption,
@@ -13,6 +14,7 @@ import type {
 } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatLocalYMD } from '../../utils/dateUtils';
+import { formatDateTimeInTimeZone, parseInstant } from '../../utils/timeZoneDate';
 import { SalesRequestFunnelSettings } from './SalesRequestFunnelSettings';
 import { SalesRequestInvoice } from './SalesRequestInvoice';
 import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
@@ -46,8 +48,11 @@ const EVENT_LABELS: Record<string, string> = {
   FieldsChanged: 'Изменены данные',
   TaskCreated: 'Создана задача',
   TasksForceClosed: 'Задачи закрыты принудительно',
+  CaseCreated: 'Создано дело',
+  SlaBreached: 'Срок этапа истёк',
 };
 
+const isStageOverdue = (dueAt?: string | null) => Boolean(dueAt && parseInstant(dueAt).getTime() <= Date.now());
 const money = (value: number) => value.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 const listPageSize = 50;
 const stagePageSize = 10;
@@ -110,7 +115,7 @@ function SalesRequestStage({ title, statusId, total, query, savedPage, onPageCha
                 <span className="block break-words text-xs text-slate-600">
                   {SOURCE_LABELS[item.source] ?? item.source}{item.responsibleUserId ? ` · ${userName(item.responsibleUserId)}` : ''}
                 </span>
-                {item.slaDueAt && new Date(item.slaDueAt).getTime() <= Date.now()
+                {isStageOverdue(item.slaDueAt)
                   ? <span className="block text-xs text-rose-700">Этап просрочен</span> : null}
               </button>
               {item.finalKind === 'None' && moveTargets.length > 0 && (
@@ -163,6 +168,7 @@ const emptyForm = () => ({
 export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allowConfigure = false, initialRequestId = null, currentUserId = null, canOpenTasks = false, onOpenCaseTasks }: SalesRequestsPageProps) {
   const toast = useToast();
   const dialog = useDialog();
+  const timeZone = useUserTimeZone();
   const [statuses, setStatuses] = useState<SalesRequestStatusItem[]>([]);
   const [items, setItems] = useState<SalesRequestItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -519,6 +525,9 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
 
   const openStatuses = detail ? statuses.filter((item) => item.id !== detail.request.statusId && item.isActive !== false) : [];
   const finalClosed = detail ? detail.request.finalKind !== 'None' : false;
+  const stageEnteredAt = detail ? formatDateTimeInTimeZone(detail.request.statusEnteredAt, timeZone) : '';
+  const stageDueAt = detail?.request.slaDueAt ? formatDateTimeInTimeZone(detail.request.slaDueAt, timeZone) : '';
+  const stageOverdue = isStageOverdue(detail?.request.slaDueAt);
 
   return (
     <section className="space-y-3 p-3 lg:p-4" data-testid="sales-requests-page">
@@ -657,7 +666,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
                 <td className="px-2 py-1">{SOURCE_LABELS[item.source] ?? item.source}</td>
                 <td className="px-2 py-1">
                   {statusById.get(item.statusId)?.title ?? item.statusId}
-                  {item.slaDueAt && new Date(item.slaDueAt).getTime() <= Date.now() ? <span className="ml-1 text-xs text-rose-600" title="Срок этапа истёк">просрочено</span> : null}
+                  {isStageOverdue(item.slaDueAt) ? <span className="ml-1 text-xs text-rose-600" title="Срок этапа истёк">просрочено</span> : null}
                 </td>
                 <td className="px-2 py-1">{userName(item.responsibleUserId)}</td>
                 <td className="px-2 py-1 text-right">{item.amount ? money(item.amount) : ''}</td>
@@ -791,11 +800,27 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
             <button type="button" className="text-sm text-slate-500 hover:text-slate-800" onClick={closeDetail}>Закрыть</button>
           </div>
           <p className="mt-2 whitespace-pre-wrap text-sm">{detail.request.summary}</p>
+          {!finalClosed && (stageEnteredAt || stageDueAt) && <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+            {stageEnteredAt && <div>
+              <dt className="text-slate-600">На этапе с</dt>
+              <dd><time dateTime={parseInstant(detail.request.statusEnteredAt).toISOString()}>{stageEnteredAt}</time></dd>
+            </div>}
+            {stageDueAt && detail.request.slaDueAt && <div>
+              <dt className="text-slate-600">Срок этапа</dt>
+              <dd className={stageOverdue ? 'text-rose-700' : undefined}>
+                <time dateTime={parseInstant(detail.request.slaDueAt).toISOString()}>{stageDueAt}</time>
+                {stageOverdue && ' · просрочен'}
+              </dd>
+            </div>}
+          </dl>}
           {detail.request.comment ? <p className="mt-1 text-xs text-slate-500">{detail.request.comment}</p> : null}
           <SalesRequestInvoice key={`${detail.request.id}:${currentUserId}`} requestId={detail.request.id} version={detail.request.version}
             canEdit={allowEdit && !finalClosed && !editing && !busy}
             onSaved={(item, previousVersion) => setDetail((current) => current?.request.id === item.id && current.request.version === previousVersion
-              ? { ...current, request: item } : current)} />
+              ? { ...current, request: { ...item, slaDueAt: item.statusId === current.request.statusId
+                && parseInstant(item.statusEnteredAt).getTime() === parseInstant(current.request.statusEnteredAt).getTime()
+                && item.finalKind === 'None'
+                ? item.slaDueAt ?? current.request.slaDueAt : item.slaDueAt } } : current)} />
           {onOpenCaseTasks && typeof detail.request.clientCaseId === 'number'
             && Number.isSafeInteger(detail.request.clientCaseId) && detail.request.clientCaseId > 0 ? (
               <div className="mt-2 text-sm">
@@ -908,7 +933,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           <ul className="mt-1 space-y-0.5 text-xs text-slate-600">
             {detail.events.map((event) => (
               <li key={event.id}>
-                {event.createdAt.slice(0, 16).replace('T', ' ')} · {EVENT_LABELS[event.kind] ?? event.kind}
+                {formatDateTimeInTimeZone(event.createdAt, timeZone)} · {EVENT_LABELS[event.kind] ?? event.kind}
                 {event.toStatusId ? ` → ${statusById.get(event.toStatusId)?.title ?? ''}` : ''}
                 {event.comment ? ` · ${event.comment}` : ''}
                 {event.userId ? ` · ${userName(event.userId)}` : ''}

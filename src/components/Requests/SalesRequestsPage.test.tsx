@@ -14,6 +14,8 @@ vi.mock('../../hooks/useToast', () => ({
   useToast: () => toast,
 }));
 
+vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'Asia/Novosibirsk' }));
+
 vi.mock('../../hooks/useDialog', () => ({
   useDialog: () => ({ confirm, prompt: vi.fn() }),
 }));
@@ -250,6 +252,19 @@ describe('SalesRequestsPage', () => {
 
     expect(await screen.findByTestId('sales-request-detail')).toBeTruthy();
     expect(apiService.getSalesRequest).toHaveBeenCalledWith(7);
+  });
+
+  it('shows the stage deadline and history in the profile time zone', async () => {
+    vi.mocked(apiService.getSalesRequest).mockResolvedValue({
+      ...detail(request({ statusEnteredAt: '2025-10-10T18:00:00', slaDueAt: '2025-10-10T19:00:00Z' })),
+      events: [{ id: 1, kind: 'SlaBreached', toStatusId: 1, createdAt: '2025-10-10T19:00:00' }],
+    });
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics={false} initialRequestId={7} />);
+    const card = within(await screen.findByTestId('sales-request-detail'));
+    expect(card.getByText('На этапе с').nextElementSibling?.textContent).toMatch(/11\.10\.2025.*01:00/);
+    expect(card.getByText('Срок этапа').nextElementSibling?.textContent).toMatch(/11\.10\.2025.*02:00.*просрочен/);
+    expect(card.getByText(/11\.10\.2025.*02:00.*Срок этапа истёк.*Новая/)).toBeTruthy();
+    expect(card.queryByText(/SlaBreached/)).toBeNull();
   });
 
   it.each([true, false])('shows a task link only with task access: %s', async (canOpenTasks) => {

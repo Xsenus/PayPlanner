@@ -102,7 +102,7 @@
 | SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 95 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
 | SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 112 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
 | SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 238 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
-| SalesRequestsPage | src/components/Requests/SalesRequestsPage.tsx | 117 | да | docs/claude-branch-review-2026-10-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-requests-roadmap-2026-10-14.md |
+| SalesRequestsPage | src/components/Requests/SalesRequestsPage.tsx | 122 | да | docs/claude-branch-review-2026-10-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-requests-roadmap-2026-10-14.md |
 | RoleModal | src/components/Roles/RoleModal.tsx | 121 | нет | docs/full-project-audit-2026-06-10.md |
 | S3Storage | src/components/S3Storage/S3Storage.tsx | 773 | да | docs/date-time-inventory.md, docs/development-pause-plan-2026-09-30.md, docs/file-upload-limits-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/http-integration-error-coverage-2026-06-10.md, docs/s3-storage-acceptance-checklist.md, docs/storage-s3-backup-audit-2026-09-22.md, docs/unpushed-changes-map-2026-10-03.md |
 | TaskJournalSettings | src/components/Settings/TaskJournalSettings.tsx | 998 | да | docs/action-map-pay-20-task-cards-2026-10-12.md, docs/payplanner-task-billing-bulk-plan-2026-10-23.md, docs/payplanner-visual-comparison-2026-10-23.md, docs/task-template-current-state-2026-07-09.md |
