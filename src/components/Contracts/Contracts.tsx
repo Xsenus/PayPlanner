@@ -24,7 +24,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
 import type { Client, Contract, ContractStatus } from '../../types';
-import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractExecutionMetrics, type ContractJournalFilters } from '../../utils/contracts';
+import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractInvoicingMetrics, type ContractJournalFilters } from '../../utils/contracts';
 import { toRuDate, toDateInputValue } from '../../utils/dateUtils';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -377,7 +377,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
             <span className="font-medium text-slate-900">{formatMoney(getContractEffectiveAmount(contract))}</span>
             <span className="text-xs text-slate-500">
               {getContractBillingModeLabel(contract.billingMode)}
-              {contract.billingMode === 'Fixed' ? ` · ${getContractExecutionMetrics(contract).label}` : ''}
+              {contract.billingMode === 'Fixed' ? ` · ${getContractInvoicingMetrics(contract).label}` : ''}
             </span>
           </div>
         );

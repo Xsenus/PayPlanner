@@ -727,7 +727,26 @@ describe('ContractDetailPage integration', () => {
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const overview = within(await screen.findByRole('region', { name: 'Обзор договора' }));
     expect(overview.getByText('Выставлена вся сумма')).toBeTruthy();
+    expect(overview.getByRole('progressbar', { name: 'Выставлено по договору' })).toHaveProperty('value', 100);
     expect(overview.queryByText(/Осталось выставить|Исполнен/)).toBeNull();
+  });
+
+  it.each([
+    ['Fixed', null, 5000, null],
+    ['Actual', 10000, 5000, null],
+    ['Fixed', 10000, 12000, '120% от суммы договора'],
+  ] as const)('shows invoicing progress for %s amount %s and invoices %s only with a target', async (billingMode, amount, invoiceAmountTotal, progress) => {
+    vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, billingMode, amount, invoiceAmountTotal });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const overview = within(await screen.findByRole('region', { name: 'Обзор договора' }));
+    const bar = overview.queryByRole('progressbar', { name: 'Выставлено по договору' });
+    if (progress) {
+      expect(bar?.getAttribute('aria-valuetext')).toBe(progress);
+      expect(bar).toHaveProperty('value', 100);
+      expect(overview.getByText('Выставлено сверх суммы')).toBeTruthy();
+    } else {
+      expect(bar).toBeNull();
+    }
   });
 
   it('keeps failed comment text and displays the saved comment in the discussion and overview', async () => {

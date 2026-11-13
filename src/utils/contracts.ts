@@ -16,8 +16,6 @@ export const DEFAULT_CONTRACT_STATUS_LABELS: Record<ContractStatus, string> = {
   Cancelled: 'Аннулирован',
 };
 
-export type ContractExecutionState = 'actual' | 'pending' | 'in_progress' | 'completed' | 'overrun';
-
 export type ContractReconciliationKind = 'invoices' | 'acts';
 
 export type ContractReconciliationWarning = {
@@ -40,16 +38,14 @@ export function getContractEffectiveAmount(contract: Pick<Contract, 'billingMode
   return contract.amount ?? null;
 }
 
-export function getContractExecutionMetrics(contract: Pick<Contract, 'billingMode' | 'amount' | 'invoiceAmountTotal'>): {
-  state: ContractExecutionState;
+export function getContractInvoicingMetrics(contract: Pick<Contract, 'billingMode' | 'amount' | 'invoiceAmountTotal'>): {
   label: string;
   percent: number | null;
   delta: number | null;
 } {
   if (contract.billingMode === 'Actual') {
     return {
-      state: 'actual',
-      label: 'По факту',
+      label: 'Оплата по факту',
       percent: null,
       delta: null,
     };
@@ -60,10 +56,9 @@ export function getContractExecutionMetrics(contract: Pick<Contract, 'billingMod
 
   if (target <= 0) {
     return {
-      state: used > 0 ? 'overrun' : 'pending',
-      label: used > 0 ? 'Сверх суммы' : 'Не начат',
+      label: 'Сумма договора не задана',
       percent: null,
-      delta: target - used,
+      delta: null,
     };
   }
 
@@ -71,18 +66,18 @@ export function getContractExecutionMetrics(contract: Pick<Contract, 'billingMod
   const delta = target - used;
 
   if (used <= 0) {
-    return { state: 'pending', label: 'Не начат', percent: 0, delta };
+    return { label: 'Счета ещё не выставлены', percent: 0, delta };
   }
 
   if (used < target) {
-    return { state: 'in_progress', label: 'В работе', percent, delta };
+    return { label: 'Выставлена часть суммы', percent, delta };
   }
 
   if (used === target) {
-    return { state: 'completed', label: 'Исполнен', percent: 100, delta: 0 };
+    return { label: 'Выставлена вся сумма', percent: 100, delta: 0 };
   }
 
-  return { state: 'overrun', label: 'Превышен', percent, delta };
+  return { label: 'Выставлено сверх суммы', percent, delta };
 }
 
 export function getContractReconciliationWarnings(

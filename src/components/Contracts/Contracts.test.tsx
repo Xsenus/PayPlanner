@@ -207,6 +207,15 @@ describe('Contracts', () => {
     expect(vi.mocked(apiService.getContracts).mock.calls.every(([request]) => request?.status === 'Concluded')).toBe(true);
   });
 
+  it('describes full invoicing in the journal separately from the contract status', async () => {
+    vi.mocked(apiService.getContracts).mockResolvedValue({
+      items: [{ ...concludedContract, invoiceAmountTotal: 21000 }], page: 1, pageSize: 20, total: 1,
+    });
+    render(<Contracts />);
+    expect(await screen.findByText(/Выставлена вся сумма/)).toBeTruthy();
+    expect(screen.queryByText('Исполнен')).toBeNull();
+  });
+
   it('keeps client links and client filter closed when clients section is hidden', async () => {
     useRolePermissionsMock.mockReturnValue({
       ...defaultRolePermissions,

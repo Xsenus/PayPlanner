@@ -15,7 +15,7 @@ import {
   DEFAULT_CONTRACT_STATUS_LABELS,
   getContractBillingModeLabel,
   getContractEffectiveAmount,
-  getContractExecutionMetrics,
+  getContractInvoicingMetrics,
   getContractReconciliationWarnings,
 } from '../../utils/contracts';
 import { fromInputToApiDate, todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
@@ -1240,7 +1240,7 @@ export function ContractDetailPage({
     );
   }
 
-  const executionMetrics = getContractExecutionMetrics(contract);
+  const invoicing = getContractInvoicingMetrics(contract);
   const effectiveAmount = getContractEffectiveAmount(contract);
   const reconciliationWarnings = getContractReconciliationWarnings(contract);
   const lifecycle: { label: string; date?: string | null; target?: 'invoices' | 'acts' | 'money'; direction?: Invoice['type'] }[] = [
@@ -1581,6 +1581,29 @@ export function ContractDetailPage({
 
       <section aria-labelledby="contract-overview-heading" hidden={activeTab !== 'overview'} className="space-y-3">
         <h2 id="contract-overview-heading" className="sr-only">Обзор договора</h2>
+        {!editMode && contract.billingMode === 'Fixed' && (
+          <section aria-labelledby="contract-invoicing-heading" className="rounded border bg-white p-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 id="contract-invoicing-heading" className="font-semibold">Выставлено по договору</h3>
+              <p className="text-sm font-medium text-slate-700">{invoicing.label}</p>
+            </div>
+            {invoicing.percent !== null && (
+              <>
+                <progress aria-labelledby="contract-invoicing-heading"
+                  aria-valuetext={`${invoicing.percent}% от суммы договора`}
+                  className="mt-2 h-2 w-full accent-emerald-600" max={100} value={Math.min(invoicing.percent, 100)} />
+                <p className="mt-1 text-sm text-slate-600">
+                  {invoicing.percent}%
+                  {invoicing.delta !== null && (
+                    invoicing.delta < 0
+                      ? ` · Сверх суммы ${formatAmount(-invoicing.delta)}`
+                      : invoicing.delta > 0 ? ` · Осталось выставить ${formatAmount(invoicing.delta)}` : ''
+                  )}
+                </p>
+              </>
+            )}
+          </section>
+        )}
         {!editMode && (
           <div className="rounded border bg-white p-3">
             <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
@@ -1719,20 +1742,6 @@ export function ContractDetailPage({
               <button type="button" onClick={() => openFinancialList('money')}
                 className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть платежи договора</button>
             )}
-          </div>
-          <div className="rounded border bg-white p-4">
-            <div className="text-xs uppercase tracking-wide text-slate-500">Выставлено по договору</div>
-            <div className="mt-2 text-xl font-semibold text-slate-900">
-              {executionMetrics.state === 'completed' ? 'Выставлена вся сумма' : executionMetrics.label}
-            </div>
-            <div className="mt-1 text-xs text-slate-500">
-              {executionMetrics.percent !== null ? `${executionMetrics.percent}%` : 'Сумма считается по счетам в договоре'}
-              {executionMetrics.delta !== null && (
-                executionMetrics.delta < 0
-                  ? ` · Сверх суммы ${formatAmount(-executionMetrics.delta)}`
-                  : executionMetrics.delta > 0 ? ` · Осталось выставить ${formatAmount(executionMetrics.delta)}` : ''
-              )}
-            </div>
           </div>
         </div>
 
