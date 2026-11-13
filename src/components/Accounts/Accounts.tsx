@@ -1,4 +1,5 @@
 import { PaymentCreateAdoptedError } from '../../services/paymentCreateAttempts';
+import { getInvoiceCreationScope, readPendingInvoiceCreations, setPendingInvoiceCreation } from '../../utils/invoiceCreationRecovery';
 import { SystemSelect } from '../ui/SystemSelect';
 import {
   AlertTriangle,
@@ -655,6 +656,13 @@ export function Accounts({
     user?.id, user?.role?.id, modalOpen, pageEditingInvoiceId, routeInvoiceId, canCreate, canEdit, permissions.accounts.canView,
   ]));
   const submitting = invoiceSaveOwner.busy;
+  const invoiceCreationScope = getInvoiceCreationScope(user?.id);
+  const recoveryOwner = useDocumentDeliveryOwner(JSON.stringify([
+    invoiceCreationScope, permissions.accounts.canView, modalOpen, pageEditingInvoiceId, routeInvoiceId,
+  ]));
+  const [, setRecoveryRevision] = useState(0);
+  const [recoveryMessage, setRecoveryMessage] = useState<{ scope: string | null; text: string } | null>(null);
+  const pendingInvoiceCreations = readPendingInvoiceCreations(invoiceCreationScope);
   const [tableMenuPosition, setTableMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const [changeResponsibleOpen, setChangeResponsibleOpen] = useState(false);
   const [changeResponsibleSubmitting, setChangeResponsibleSubmitting] = useState(false);
@@ -1480,6 +1488,37 @@ export function Accounts({
     onOpenClient?.(clientId);
   };
 
+  const openCreatedInvoice = (saved: Invoice) => {
+    createdInvoiceSeedId.current = saved.id;
+    setPageEditingInvoiceId(saved.id);
+    setPageEditingInvoice(saved);
+    setPageInvoiceLoading(false);
+    onRouteInvoiceChange?.(saved.id);
+  };
+
+  const recoverInvoiceCreation = async (requestId: string) => {
+    const operation = recoveryOwner.begin('recover');
+    if (!operation) return;
+    setRecoveryMessage(null);
+    try {
+      const saved = await apiService.getInvoiceCreationResult(requestId);
+      if (!operation.isCurrent()) return;
+      if (!saved) {
+        setRecoveryMessage({ scope: invoiceCreationScope, text: 'Сохранение пока не подтверждено. Проверьте результат ещё раз.' });
+        return;
+      }
+      setPendingInvoiceCreation(invoiceCreationScope, requestId, false);
+      setRecoveryRevision(revision => revision + 1);
+      openCreatedInvoice(saved);
+      void refreshAccounts();
+    } catch (error) {
+      if (operation.isCurrent())
+        setRecoveryMessage({ scope: invoiceCreationScope, text: extractDisplayErrorMessage(error, 'Не удалось проверить сохранение счёта.') });
+    } finally {
+      operation.finish();
+    }
+  };
+
   const submitInvoice = async (payload: InvoiceInput) => {
     const operation = invoiceSaveOwner.begin('save');
     if (!operation) return;
@@ -1495,8 +1534,16 @@ export function Accounts({
         toast.success('Изменения по счету сохранены.', 'Счет обновлен');
         void refreshAccounts();
       } else {
+        if (payload.createRequestId) {
+          setPendingInvoiceCreation(invoiceCreationScope, payload.createRequestId, true);
+          setRecoveryRevision(revision => revision + 1);
+        }
         const saved = await apiService.createInvoice(payload);
         if (!operation.isCurrent()) return;
+        if (payload.createRequestId) {
+          setPendingInvoiceCreation(invoiceCreationScope, payload.createRequestId, false);
+          setRecoveryRevision(revision => revision + 1);
+        }
         if (payload.billingTaskIds?.length) {
           window.dispatchEvent(new CustomEvent(TASK_JOURNAL_EVENT, { detail: { bulkBillingIds: payload.billingTaskIds } }));
         }
@@ -1507,13 +1554,7 @@ export function Accounts({
         }
         toast.success('Счет успешно создан.', 'Счет сохранен');
         closeModal();
-        if (permissions.accounts.canView) {
-          createdInvoiceSeedId.current = saved.id;
-          setPageEditingInvoiceId(saved.id);
-          setPageEditingInvoice(saved);
-          setPageInvoiceLoading(false);
-          onRouteInvoiceChange?.(saved.id);
-        }
+        if (permissions.accounts.canView) openCreatedInvoice(saved);
       }
     } catch (err) {
       if (operation.isCurrent()) setModalError(extractDisplayErrorMessage(err, 'Не удалось сохранить счет.'));
@@ -2699,6 +2740,33 @@ export function Accounts({
           )}
           </div>
         </div>
+
+        {permissions.accounts.canView && !modalOpen && pendingInvoiceCreations.length > 0 && (
+          <div className="mb-4 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+            <p>Есть запросы на создание счёта, результат которых ещё не подтверждён.</p>
+            <ul className="flex flex-wrap gap-2">
+              {pendingInvoiceCreations.map((requestId, index) => (
+                <li key={requestId}>
+                  <button type="button" className="font-medium text-indigo-700 hover:underline"
+                    disabled={recoveryOwner.busy}
+                    onClick={() => void recoverInvoiceCreation(requestId)}>
+                    {pendingInvoiceCreations.length === 1 ? 'Проверить сохранение счёта' : `Проверить сохранение счёта ${index + 1}`}
+                  </button>
+                  <button type="button" className="ml-2 text-slate-600 hover:underline"
+                    disabled={recoveryOwner.busy}
+                    onClick={() => {
+                      setPendingInvoiceCreation(invoiceCreationScope, requestId, false);
+                      setRecoveryMessage(null);
+                      setRecoveryRevision(revision => revision + 1);
+                    }}>
+                    Скрыть
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {recoveryMessage?.scope === invoiceCreationScope && <p role="status">{recoveryMessage.text}</p>}
+          </div>
+        )}
 
         <div className="mb-6 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-stretch gap-4">

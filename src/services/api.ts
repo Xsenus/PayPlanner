@@ -4829,6 +4829,10 @@ export class ApiService {
     return this.request<Invoice>('/invoices', { method: 'POST', body: JSON.stringify(payload) });
   }
 
+  async getInvoiceCreationResult(requestId: string) {
+    return this.request<Invoice | undefined>(`/invoices/creation-result/${encodeURIComponent(requestId)}`, { cache: 'no-store' });
+  }
+
   async updateInvoice(id: number, payload: InvoiceInput) {
     return this.request<Invoice>(`/invoices/${id}`, {
       method: 'PUT',

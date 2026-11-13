@@ -126,9 +126,17 @@ public class InvoicesControllerValidationTests
         var request = CreateRequest("", clientId, new DateTime(2027, 1, 1));
         request.AssignNumberOnSave = true;
         request.CreateRequestId = Guid.NewGuid();
+        var requestId = request.CreateRequestId.Value;
+        Assert.IsType<NoContentResult>((await controller.GetCreationResult(requestId, default)).Result);
 
         var created = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
         db.ChangeTracker.Clear();
+        var recovered = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetCreationResult(requestId, default)).Result).Value);
+        Assert.Equal(created.Id, recovered.Id);
+        var otherActorId = await CreateUserAsync(db, "Другой бухгалтер", roleName: "admin");
+        var otherController = CreateController(db, isAdmin: true, userId: otherActorId);
+        Assert.IsType<NoContentResult>((await otherController.GetCreationResult(requestId, default)).Result);
         var replay = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>((await controller.Create(request, default)).Result).Value);
         Assert.Equal(created.Id, replay.Id);
         Assert.Equal("1", replay.Number);
@@ -140,6 +148,7 @@ public class InvoicesControllerValidationTests
         Assert.Equal(1, await db.InvoiceCreateReceipts.CountAsync());
 
         Assert.IsType<NoContentResult>(await controller.Delete(created.Id, default));
+        Assert.IsType<NotFoundResult>((await controller.GetCreationResult(requestId, default)).Result);
         Assert.IsType<NotFoundResult>((await controller.Create(request, default)).Result);
         Assert.Equal(1, await db.InvoiceCreateReceipts.CountAsync());
     }

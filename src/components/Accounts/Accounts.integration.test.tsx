@@ -15,6 +15,7 @@ const {
   getLegalEntitiesMock,
   getContractsMock,
   getInvoiceMock,
+  getInvoiceCreationResultMock,
   updateInvoiceMock,
   invoiceModalPropsSpy,
   paymentModalPropsSpy,
@@ -39,6 +40,7 @@ const {
   getLegalEntitiesMock: vi.fn(),
   getContractsMock: vi.fn(),
   getInvoiceMock: vi.fn(),
+  getInvoiceCreationResultMock: vi.fn(),
   updateInvoiceMock: vi.fn(),
   invoiceModalPropsSpy: vi.fn(),
   paymentModalPropsSpy: vi.fn(),
@@ -319,6 +321,7 @@ vi.mock('../../services/api', () => ({
     createInvoice: createInvoiceMock,
     createPayment: createPaymentMock,
     getInvoice: getInvoiceMock,
+    getInvoiceCreationResult: getInvoiceCreationResultMock,
     updateInvoice: updateInvoiceMock,
     getClients: getClientsMock,
     getLegalEntities: getLegalEntitiesMock,
@@ -601,6 +604,7 @@ describe('Accounts integration', () => {
     getLegalEntitiesMock.mockReset();
     getContractsMock.mockReset();
     getInvoiceMock.mockReset();
+    getInvoiceCreationResultMock.mockReset();
     updateInvoiceMock.mockReset();
     invoiceModalPropsSpy.mockReset();
     paymentModalPropsSpy.mockReset();
@@ -694,6 +698,38 @@ describe('Accounts integration', () => {
     await screen.findByTestId('invoice-modal');
     expect(invoiceModalPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ open: true, mode: 'create', resumeDraft: draft }));
     expect(handled).toHaveBeenCalledWith(123);
+  });
+
+  it('recovers a saved invoice after reload without submitting another create request', async () => {
+    localStorage.setItem('pp_token', 'test-session');
+    localStorage.setItem('pp.auth-session-epoch.v1', 'invoice-recovery-session');
+    const requestId = 'b5ab1bcf-68bb-432f-b50d-8f59eaad96ee';
+    const draft = { mode: 'create', presentation: 'modal', pageViewMode: false,
+      form: { type: 'Income' }, lineItems: [], selectedActs: [], selectedClientCaseIds: [] } as unknown as InvoiceEditorDraftState;
+    createInvoiceMock.mockRejectedValueOnce(new Error('Соединение прервано'));
+    const editor = render(<Accounts defaultType="Income" initialCreateDraft={{ key: 1, draft }} />);
+    await screen.findByTestId('invoice-modal');
+    const props = invoiceModalPropsSpy.mock.lastCall?.[0] as { onSubmit: (payload: unknown) => Promise<void> };
+    await act(async () => props.onSubmit({ type: 'Income', createRequestId: requestId }));
+    editor.unmount();
+
+    localStorage.setItem('pp.auth-session-epoch.v1', 'another-session');
+    const otherSession = render(<Accounts defaultType="Income" />);
+    expect(screen.queryByRole('button', { name: 'Проверить сохранение счёта' })).toBeNull();
+    otherSession.unmount();
+
+    localStorage.setItem('pp.auth-session-epoch.v1', 'invoice-recovery-session');
+    getInvoiceCreationResultMock.mockResolvedValueOnce(undefined).mockResolvedValueOnce(createInvoice({ id: 882, number: '24' }));
+    const routeChange = vi.fn();
+    render(<Accounts defaultType="Income" onRouteInvoiceChange={routeChange} />);
+    const check = await screen.findByRole('button', { name: 'Проверить сохранение счёта' });
+    fireEvent.click(check);
+    expect(await screen.findByText(/Сохранение пока не подтверждено/)).toBeTruthy();
+    fireEvent.click(check);
+    await waitFor(() => expect(routeChange).toHaveBeenCalledWith(882));
+    expect(getInvoiceCreationResultMock.mock.calls).toEqual([[requestId], [requestId]]);
+    expect(createInvoiceMock).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem(`pp.invoice-creation.v1:7:invoice-recovery-session:${requestId}`)).toBeNull();
   });
 
   it.each([true, false])('refreshes the task queue only after invoice creation succeeds: %s', async (success) => {

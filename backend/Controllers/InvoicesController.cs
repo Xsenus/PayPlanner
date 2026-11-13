@@ -1908,6 +1908,23 @@ public class InvoicesController : ControllerBase
         return Created($"/api/invoices/{dto.Id}", dto);
     }
 
+    [HttpGet("creation-result/{requestId:guid}")]
+    public async Task<ActionResult<InvoiceDto>> GetCreationResult(Guid requestId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var actorId = User.GetUserId();
+        if (actorId is not > 0) return Unauthorized();
+        if (await RequireAccountsPermissionAsync(permission => permission.CanView, ct) is { } forbidden)
+            return forbidden;
+
+        var paymentId = await _db.InvoiceCreateReceipts.AsNoTracking()
+            .Where(item => item.ActorUserId == actorId && item.RequestId == requestId)
+            .Select(item => (int?)item.PaymentId)
+            .SingleOrDefaultAsync(ct);
+        if (paymentId is null) return NoContent();
+        return await GetById(paymentId.Value, ct);
+    }
+
     private async Task<ActionResult<InvoiceDto>?> ReplayInvoiceCreateAsync(int actorId, Guid requestId, string payloadIdentity, CancellationToken ct)
     {
         var receipt = await _db.InvoiceCreateReceipts.AsNoTracking()
