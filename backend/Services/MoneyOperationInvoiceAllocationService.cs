@@ -13,7 +13,7 @@ namespace PayPlanner.Api.Services;
 /// Общий расчёт оплаты счёта из денежной операции, включая его платежи рассрочки.
 /// Проверка прав, повторного применения и транзакция выполняются вызывающим механизмом.
 /// </summary>
-public static class MoneyOperationInvoiceAllocationService
+public static partial class MoneyOperationInvoiceAllocationService
 {
     private const int MaximumRelatedPayments = 5000;
     internal const int MaximumInvoicesPerDistribution = 20;
@@ -95,25 +95,8 @@ public static class MoneyOperationInvoiceAllocationService
         bool allowOverpayment, IReadOnlyCollection<Payment>? loadedPayments, decimal? expectedOutstanding,
         int? actorUserId, CancellationToken ct)
     {
-        var graph = db.Payments.Where(payment => payment.InvoiceId == invoiceId);
-        var ids = await graph.AsNoTracking().OrderBy(payment => payment.Id).Select(payment => payment.Id).Take(MaximumRelatedPayments + 1).ToArrayAsync(ct);
-        if (ids.Length == 0 || ids.Length > MaximumRelatedPayments)
-            throw new MoneyInvoiceAllocationException("Состав платежей счёта требует отдельной сверки; неполное распределение не выполнялось.");
-        if (loadedPayments is not null && !ids.SequenceEqual(loadedPayments.Select(payment => payment.Id).Order()))
-            throw new MoneyInvoiceAllocationException("Передан неполный или изменённый граф платежей счёта.");
-        if (db.Database.IsNpgsql())
-            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"Payments\" WHERE \"Id\" = ANY ({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT", ct);
-        else if (db.Database.IsSqlite())
-            await graph.ExecuteUpdateAsync(set => set.SetProperty(payment => payment.Date, payment => payment.Date), ct);
-        else throw new NotSupportedException("Invoice allocation supports SQLite and PostgreSQL only.");
-        var currentIds = await graph.AsNoTracking().OrderBy(payment => payment.Id).Select(payment => payment.Id).Take(MaximumRelatedPayments + 1).ToArrayAsync(ct);
-        if (!ids.SequenceEqual(currentIds)) throw new DbUpdateConcurrencyException("Invoice allocation graph changed.");
-        if (await graph.HasAmbiguousInvoiceLinksAsync(ct)) throw new MoneyInvoiceAllocationException(InvoiceQueryExtensions.ConflictMessage);
-        if (await PaymentCreditInvariantScope.CancellationProtectedPayments(db, allowDirectRemainder: true)
-            .AnyAsync(payment => ids.Contains(payment.Id), ct))
-            throw new MoneyInvoiceAllocationException(PaymentCreditInvariantScope.CancellationProtectedMessage);
         var targetType = operation.Direction == MoneyOperationDirection.Expense ? PaymentType.Expense : PaymentType.Income;
-        var payments = await ReloadGraphAsync(db, graph, ct);
+        var payments = await LockAndReadInvoicePaymentsAsync(db, invoiceId, loadedPayments, ct);
         var companyId = await db.MoneyAccounts.AsNoTracking().Where(account => account.Id == operation.MoneyAccountId).Select(account => account.CompanyId).SingleOrDefaultAsync(ct);
         if (companyId is not > 0 || payments.Any(payment => payment.Type != targetType || payment.SellerCompanyId != companyId))
             throw new MoneyInvoiceAllocationException("Денежная операция и все платежи счёта должны относиться к одной собственной компании и направлению.");
@@ -224,6 +207,29 @@ public static class MoneyOperationInvoiceAllocationService
         await db.SaveChangesAsync(ct);
         if (!await credit.KeepsAppliedCreditAsync(ct)) throw new MoneyInvoiceAllocationException(PaymentCreditInvariantScope.RejectionMessage);
         foreach (var allocation in allocations) db.Entry(allocation).State = EntityState.Detached;
+    }
+
+    private static async Task<List<Payment>> LockAndReadInvoicePaymentsAsync(PaymentContext db, int invoiceId,
+        IReadOnlyCollection<Payment>? loadedPayments, CancellationToken ct)
+    {
+        var graph = db.Payments.Where(payment => payment.InvoiceId == invoiceId);
+        var ids = await graph.AsNoTracking().OrderBy(payment => payment.Id).Select(payment => payment.Id).Take(MaximumRelatedPayments + 1).ToArrayAsync(ct);
+        if (ids.Length == 0 || ids.Length > MaximumRelatedPayments)
+            throw new MoneyInvoiceAllocationException("Состав платежей счёта требует отдельной сверки; неполное распределение не выполнялось.");
+        if (loadedPayments is not null && !ids.SequenceEqual(loadedPayments.Select(payment => payment.Id).Order()))
+            throw new MoneyInvoiceAllocationException("Передан неполный или изменённый граф платежей счёта.");
+        if (db.Database.IsNpgsql())
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"Payments\" WHERE \"Id\" = ANY ({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT", ct);
+        else if (db.Database.IsSqlite())
+            await graph.ExecuteUpdateAsync(set => set.SetProperty(payment => payment.Date, payment => payment.Date), ct);
+        else throw new NotSupportedException("Invoice allocation supports SQLite and PostgreSQL only.");
+        var currentIds = await graph.AsNoTracking().OrderBy(payment => payment.Id).Select(payment => payment.Id).Take(MaximumRelatedPayments + 1).ToArrayAsync(ct);
+        if (!ids.SequenceEqual(currentIds)) throw new DbUpdateConcurrencyException("Invoice allocation graph changed.");
+        if (await graph.HasAmbiguousInvoiceLinksAsync(ct)) throw new MoneyInvoiceAllocationException(InvoiceQueryExtensions.ConflictMessage);
+        if (await PaymentCreditInvariantScope.CancellationProtectedPayments(db, allowDirectRemainder: true)
+            .AnyAsync(payment => ids.Contains(payment.Id), ct))
+            throw new MoneyInvoiceAllocationException(PaymentCreditInvariantScope.CancellationProtectedMessage);
+        return await ReloadGraphAsync(db, graph, ct);
     }
 
     // One projection refreshes every mapped scalar, including hidden audit and

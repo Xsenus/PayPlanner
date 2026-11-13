@@ -217,6 +217,39 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
             await transaction.RollbackAsync();
         }
         Assert.Equal(committed, await SnapshotAsync(db));
+
+        var operation = await db.MoneyOperations.SingleAsync(row => row.Id == fixture.OperationId);
+        operation.LinkedInvoiceId = fixture.Payment.InvoiceId;
+        operation.MatchStatus = MoneyOperationMatchStatus.Matched;
+        await db.SaveChangesAsync();
+        var secondPayment = await db.Payments.SingleAsync(row => row.Id == second.ChildId);
+        secondPayment.PaidAmount = 86m;
+        await db.SaveChangesAsync();
+        var changed = await SnapshotAsync(db);
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<MoneyInvoiceAllocationException>(() =>
+                MoneyOperationInvoiceAllocationService.RestoreDistributedPaymentsAsync(db, operation, default));
+            Assert.Equal(changed, await SnapshotAsync(db));
+            await transaction.RollbackAsync();
+        }
+
+        secondPayment.PaidAmount = 85m;
+        secondPayment.Notes = "Комментарий после сверки";
+        await db.SaveChangesAsync();
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            await MoneyOperationInvoiceAllocationService.RestoreDistributedPaymentsAsync(db, operation, default);
+            Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync(row => row.Id == fixture.Payment.ChildId)).PaidAmount);
+            var restored = await db.Payments.AsNoTracking().SingleAsync(row => row.Id == second.ChildId);
+            Assert.Equal(25m, restored.PaidAmount);
+            Assert.Equal("Комментарий после сверки", restored.Notes);
+            Assert.Equal(2, await db.MoneyOperationInvoiceAllocations.CountAsync());
+            // The public operation must record the reversal before it can commit.
+            await transaction.RollbackAsync();
+        }
+        db.ChangeTracker.Clear();
+        Assert.Equal(85m, (await db.Payments.AsNoTracking().SingleAsync(row => row.Id == second.ChildId)).PaidAmount);
     }
 
     [Fact]

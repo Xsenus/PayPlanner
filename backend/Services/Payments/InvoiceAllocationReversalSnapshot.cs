@@ -24,4 +24,20 @@ internal sealed record InvoiceAllocationPaymentState(
     int? ClientId, int? LegalEntityId, int? ExpenseClientId, int? ExpenseLegalEntityId, int? ContractId,
     decimal Amount, decimal PaidAmount, PaymentStatus Status, int? PaymentStatusId, string WorkflowStatus, bool IsPaid,
     DateOnly Date, DateOnly PlannedDate, DateOnly? PaidDate, DateOnly? LastPaymentDate,
-    DateOnly? PaymentDocumentDate, string? PaymentOrderNumber);
+    DateOnly? PaymentDocumentDate, string? PaymentOrderNumber)
+{
+    public void RestoreSettlement(Payment payment)
+    {
+        payment.PaidAmount = PaidAmount;
+        payment.Status = Status;
+        payment.PaymentStatusId = PaymentStatusId;
+        payment.InvoiceWorkflowStatus = WorkflowStatus;
+        payment.IsPaid = IsPaid;
+        payment.Date = Date.ToDateTime(TimeOnly.MinValue);
+        payment.PlannedDate = PlannedDate.ToDateTime(TimeOnly.MinValue);
+        payment.PaidDate = PaidDate?.ToDateTime(TimeOnly.MinValue);
+        payment.LastPaymentDate = LastPaymentDate?.ToDateTime(TimeOnly.MinValue);
+        payment.PaymentDocumentDate = PaymentDocumentDate?.ToDateTime(TimeOnly.MinValue);
+        payment.PaymentOrderNumber = PaymentOrderNumber;
+    }
+}
