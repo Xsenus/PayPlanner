@@ -464,7 +464,8 @@ public class SalesRequestsController : ControllerBase
     [HttpGet("journal")]
     public async Task<ActionResult<object>> Journal(
         [FromQuery] string? kind, [FromQuery] DateTime? from, [FromQuery] DateTime? to,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default)
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default,
+        [FromQuery] bool useProfileDates = false)
     {
         if (await AccessAsync(ct) is not { } access || !Allowed(access, p => p.CanView && p.CanViewAnalytics))
         {
@@ -475,17 +476,28 @@ public class SalesRequestsController : ControllerBase
         pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
         if ((long)(page - 1) * pageSize > int.MaxValue || to?.Date == DateTime.MaxValue.Date || (from.HasValue && to.HasValue && from.Value.Date > to.Value.Date))
             return BadRequest(new { message = "Укажите корректный период и страницу." });
+        var timeZone = useProfileDates
+            ? await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, access.Visibility.UserId, ct)
+            : TimeZoneInfo.Utc;
         var visibleRequests = _db.SalesRequests.AsNoTracking().ApplySalesRequestVisibility(access.Visibility).Select(item => item.Id);
         var query = _db.SalesRequestEvents.AsNoTracking().Where(item => visibleRequests.Contains(item.SalesRequestId));
         if (!string.IsNullOrWhiteSpace(kind)) query = query.Where(item => item.Kind == kind);
-        if (from.HasValue) query = query.Where(item => item.CreatedAt >= from.Value.Date);
-        if (to.HasValue) query = query.Where(item => item.CreatedAt < to.Value.Date.AddDays(1));
+        if (from.HasValue)
+        {
+            var start = CalendarTimeZoneHelper.FromUserLocalToUtc(from.Value.Date, timeZone);
+            query = query.Where(item => item.CreatedAt >= start);
+        }
+        if (to.HasValue)
+        {
+            var end = CalendarTimeZoneHelper.FromUserLocalToUtc(to.Value.Date.AddDays(1), timeZone);
+            query = query.Where(item => item.CreatedAt < end);
+        }
         var total = await query.CountAsync(ct);
         var items = await query.OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.Id)
             .Skip((page - 1) * pageSize).Take(pageSize)
             .Select(item => new { item.Id, item.SalesRequestId, item.Kind, item.FromStatusId, item.ToStatusId, item.UserId, item.Comment, item.CreatedAt })
             .ToListAsync(ct);
-        return Ok(new { total, page, pageSize, items });
+        return Ok(new { total, page, pageSize, items, timeZoneId = useProfileDates ? CalendarTimeZoneHelper.ResolveIanaTimeZoneId(timeZone) : null });
     }
 
     [HttpGet("report")]

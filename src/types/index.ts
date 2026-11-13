@@ -337,6 +337,7 @@ export interface SalesRequestJournalPage {
   total: number;
   page: number;
   pageSize: number;
+  timeZoneId?: string;
   items: Array<SalesRequestEvent & { salesRequestId: number }>;
 }
 

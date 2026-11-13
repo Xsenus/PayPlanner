@@ -1164,6 +1164,43 @@ public class SalesRequestTests
     }
 
     [Fact]
+    public async Task Journal_ProfileDatesUseLocalMidnightForBothBoundsAndPreserveDefaultUtc()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        db.RolePermissions.Single(item => item.RoleId == f.Manager.RoleId).CanViewAnalytics = true;
+        db.UserSettings.Add(new UserSetting
+        {
+            UserId = f.Manager.Id,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = "Asia/Novosibirsk",
+        });
+        await db.SaveChangesAsync();
+        var request = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        var day = new DateTime(2026, 10, 11);
+        var firstMoment = day.AddHours(-7);
+        var nextDay = firstMoment.AddDays(1);
+        const string kind = SalesRequestEventKinds.FieldsChanged;
+        var first = new SalesRequestEvent { SalesRequestId = request.Id, Kind = kind, CreatedAt = firstMoment };
+        var last = new SalesRequestEvent { SalesRequestId = request.Id, Kind = kind, CreatedAt = nextDay.AddSeconds(-1) };
+        var after = new SalesRequestEvent { SalesRequestId = request.Id, Kind = kind, CreatedAt = nextDay };
+        db.SalesRequestEvents.AddRange(
+            new SalesRequestEvent { SalesRequestId = request.Id, Kind = kind, CreatedAt = firstMoment.AddSeconds(-1) },
+            first, last, after);
+        await db.SaveChangesAsync();
+
+        var controller = ControllerFor(db, f.Manager);
+        var profile = await controller.Journal(kind, day, day, useProfileDates: true);
+        var profileJson = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(profile.Result).Value);
+        Assert.Equal("Asia/Novosibirsk", profileJson.GetProperty("timeZoneId").GetString());
+        Assert.Equal(new[] { last.Id, first.Id }, profileJson.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("Id").GetInt32()).ToArray());
+
+        var utc = await controller.Journal(kind, day, day);
+        var utcJson = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(utc.Result).Value);
+        Assert.Equal(new[] { after.Id, last.Id }, utcJson.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("Id").GetInt32()).ToArray());
+    }
+
+    [Fact]
     public async Task Controller_DeniesRolesWithoutSection_AndHidesForeignRequestsInOwnScope()
     {
         var f = await CreateAsync();

@@ -1230,7 +1230,7 @@
 | POST | api/requests/{id:int}/transition | SalesRequestsController | Transition | backend/Controllers/SalesRequestsController.cs:438 | [Authorize] | нет | нет |
 | POST | api/requests/{id:int}/tasks | SalesRequestsController | CreateTask | backend/Controllers/SalesRequestsController.cs:450 | [Authorize] | нет | нет |
 | GET | api/requests/journal | SalesRequestsController | Journal | backend/Controllers/SalesRequestsController.cs:464 | [Authorize] | да | docs/pay-33-36-implementation-log-2026-10-09.md |
-| GET | api/requests/report | SalesRequestsController | Report | backend/Controllers/SalesRequestsController.cs:491 | [Authorize] | да | нет |
+| GET | api/requests/report | SalesRequestsController | Report | backend/Controllers/SalesRequestsController.cs:503 | [Authorize] | да | нет |
 | GET | api/[controller]/month | StatsController | Month | backend/Controllers/StatsController.cs:21 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Payments)] | да | нет |
 | GET | api/sticky-notes/boards | StickyNotesController | GetBoards | backend/Controllers/StickyNotesController.cs:63 | [Authorize] | да | нет |
 | POST | api/sticky-notes/boards | StickyNotesController | CreateBoard | backend/Controllers/StickyNotesController.cs:100 | [Authorize] | нет | нет |

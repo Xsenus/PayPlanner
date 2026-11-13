@@ -8,9 +8,8 @@ import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 const pageSize = 50;
 const initialFilters = { kind: '', from: '', to: '' };
 
-export function SalesRequestJournal({ labels, timeZone, statusName, userName, onOpenRequest }: {
+export function SalesRequestJournal({ labels, statusName, userName, onOpenRequest }: {
   labels: Record<string, string>;
-  timeZone: string;
   statusName: (id: number) => string;
   userName: (id: number) => string;
   onOpenRequest: (id: number) => void;
@@ -40,6 +39,7 @@ export function SalesRequestJournal({ labels, timeZone, statusName, userName, on
   }, [query]);
 
   const data = current?.data;
+  const journalTimeZone = data?.timeZoneId ?? 'UTC';
   const pages = data ? Math.ceil(data.total / data.pageSize) : 0;
 
   return <section aria-label="Журнал заявок" className="space-y-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
@@ -54,16 +54,17 @@ export function SalesRequestJournal({ labels, timeZone, statusName, userName, on
           {Object.entries(labels).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
         </select>
       </label>
-      <label className="grid gap-1">С даты (UTC)
+      <label className="grid gap-1">С даты
         <input type="date" max="9999-12-30" value={filters.from} onChange={event => setFilters(previous => ({ ...previous, from: event.target.value }))}
           className="rounded border border-slate-300 px-2 py-1" />
       </label>
-      <label className="grid gap-1">По дату (UTC)
+      <label className="grid gap-1">По дату
         <input type="date" max="9999-12-30" value={filters.to} onChange={event => setFilters(previous => ({ ...previous, to: event.target.value }))}
           className="rounded border border-slate-300 px-2 py-1" />
       </label>
       <button type="submit" disabled={invalidPeriod} className="rounded border border-slate-300 px-2 py-1 disabled:opacity-50">Применить фильтры журнала</button>
     </form>
+    {data && <p className="text-slate-500">Часовой пояс журнала: {journalTimeZone}</p>}
     {invalidPeriod && <p className="text-rose-700">Дата окончания должна быть не раньше даты начала.</p>}
     {!current && <p role="status">Загрузка журнала…</p>}
     {current?.error && <div className="flex flex-wrap items-center gap-2">
@@ -74,7 +75,7 @@ export function SalesRequestJournal({ labels, timeZone, statusName, userName, on
       <table className="w-full text-left">
         <thead><tr><th scope="col">Время</th><th scope="col">Заявка</th><th scope="col">Событие</th><th scope="col">Этап</th><th scope="col">Инициатор</th><th scope="col">Комментарий</th></tr></thead>
         <tbody>{data.items.map(item => <tr key={item.id} className="align-top">
-          <td className="whitespace-nowrap pr-2">{formatDateTimeInTimeZone(item.createdAt, timeZone)}</td>
+          <td className="whitespace-nowrap pr-2">{formatDateTimeInTimeZone(item.createdAt, journalTimeZone)}</td>
           <td className="pr-2"><button type="button" className="whitespace-nowrap text-blue-700 underline"
             onClick={() => onOpenRequest(item.salesRequestId)}>Заявка №{item.salesRequestId}</button></td>
           <td className="pr-2">{labels[item.kind] ?? item.kind}</td>

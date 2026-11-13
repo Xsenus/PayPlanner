@@ -6820,7 +6820,7 @@ export class ApiService {
   }
 
   async getSalesRequestJournal(params: { kind?: string; from?: string; to?: string; page: number; pageSize: number }, signal: AbortSignal) {
-    return this.request<SalesRequestJournalPage>(`/requests/journal${buildQuery(params)}`, { signal, cache: 'no-store' });
+    return this.request<SalesRequestJournalPage>(`/requests/journal${buildQuery({ ...params, useProfileDates: true })}`, { signal, cache: 'no-store' });
   }
 
   async getOwnCompanyOptions(options?: { signal?: AbortSignal }) {

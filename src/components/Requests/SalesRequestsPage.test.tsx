@@ -414,7 +414,7 @@ describe('SalesRequestsPage', () => {
   it('filters and pages the shared journal on the server and opens the request from an event', async () => {
     const getJournal = vi.mocked(apiService.getSalesRequestJournal);
     getJournal.mockImplementation(async query => ({
-      total: 51, page: query.page, pageSize: query.pageSize,
+      total: 51, page: query.page, pageSize: query.pageSize, timeZoneId: 'Asia/Novosibirsk',
       items: [{ id: query.page, salesRequestId: 7, kind: 'StatusChanged', fromStatusId: 1, toStatusId: 2,
         userId: 1, createdAt: '2025-10-10T19:00:00Z', comment: query.page === 2 ? 'На второй странице' : 'Оплата подтверждена' }],
     }));
@@ -423,6 +423,7 @@ describe('SalesRequestsPage', () => {
     const journal = within(screen.getByRole('region', { name: 'Журнал заявок' }));
     await journal.findByText('Оплата подтверждена');
     expect(journal.getByText(/11\.10\.2025.*02:00/)).toBeTruthy();
+    expect(journal.getByText('Часовой пояс журнала: Asia/Novosibirsk')).toBeTruthy();
     expect(journal.getByText('Новая → Оплачено')).toBeTruthy();
     expect(await journal.findByText('Аня')).toBeTruthy();
     await userEvent.click(journal.getByRole('button', { name: 'Следующая страница' }));
@@ -430,11 +431,11 @@ describe('SalesRequestsPage', () => {
     expect(getJournal).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, pageSize: 50 }), expect.any(AbortSignal));
 
     await userEvent.selectOptions(journal.getByLabelText('Событие'), 'StatusChanged');
-    fireEvent.change(journal.getByLabelText('С даты (UTC)'), { target: { value: '2025-10-01' } });
-    fireEvent.change(journal.getByLabelText('По дату (UTC)'), { target: { value: '2025-10-31' } });
+    fireEvent.change(journal.getByLabelText('С даты'), { target: { value: '2025-10-11' } });
+    fireEvent.change(journal.getByLabelText('По дату'), { target: { value: '2025-10-11' } });
     await userEvent.click(journal.getByRole('button', { name: 'Применить фильтры журнала' }));
     expect(getJournal).toHaveBeenLastCalledWith({
-      kind: 'StatusChanged', from: '2025-10-01', to: '2025-10-31', page: 1, pageSize: 50,
+      kind: 'StatusChanged', from: '2025-10-11', to: '2025-10-11', page: 1, pageSize: 50,
     }, expect.any(AbortSignal));
     await userEvent.click(await journal.findByRole('button', { name: 'Заявка №7' }));
     expect(apiService.getSalesRequest).toHaveBeenCalledWith(7);

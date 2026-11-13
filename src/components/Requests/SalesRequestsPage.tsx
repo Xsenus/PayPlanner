@@ -582,7 +582,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         }} /> : null}
       {analyticsPanel === 'report' && allowAnalytics && <SalesRequestReportPanel key={currentUserId ?? 'anonymous'} sourceLabels={SOURCE_LABELS} />}
       {analyticsPanel === 'journal' && allowAnalytics && <SalesRequestJournal key={currentUserId ?? 'anonymous'}
-        labels={EVENT_LABELS} timeZone={timeZone} statusName={id => statusById.get(id)?.title ?? `№${id}`}
+        labels={EVENT_LABELS} statusName={id => statusById.get(id)?.title ?? `№${id}`}
         userName={userName} onOpenRequest={id => void openDetail(id)} />}
 
       <div className="flex flex-wrap items-end gap-2 text-sm">
