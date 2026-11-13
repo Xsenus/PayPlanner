@@ -515,6 +515,28 @@ describe('TaskJournal', () => {
     expect(reopened.getByRole('button', { name: 'Обновить оставшиеся задачи' })).toBeTruthy();
     expect(reopened.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
     expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(1);
+    if (!hasUpdates) {
+      const retryVersion = '2026-10-24T03:04:05.7654321Z';
+      apiMock.getTaskJournalItem.mockImplementationOnce(async () => ({ ...task, updatedAt: retryVersion }));
+      apiMock.getTaskJournalItem.mockImplementationOnce(async () => ({
+        ...remaining, clientId: 11, title: 'Работа другого клиента после переноса', updatedAt: retryVersion,
+      }));
+      apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({
+        requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
+        items: [{ id: task.id, outcome: 'updated', reason: null, updatedAt: retryVersion }],
+      });
+      fireEvent.click(reopened.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+      await reopened.findByText(/Задача больше не относится к этому клиенту/);
+      expect(reopened.queryByText('Работа другого клиента после переноса', { exact: false })).toBeNull();
+      const retry = reopened.getByRole('button', { name: 'Подтвердить повтор оставшихся' });
+      await waitFor(() => expect(retry).toHaveProperty('disabled', false));
+      fireEvent.click(retry);
+      await reopened.findByText(/Изменено: 1/);
+      expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenLastCalledWith({
+        ids: [task.id], billingClassification: 'internal', includeCompleted: true,
+        expectedUpdatedAtById: { [task.id]: retryVersion },
+      });
+    }
     if (hasUpdates) {
       apiMock.getTaskJournalItem.mockResolvedValueOnce({ ...remaining, updatedAt });
       fireEvent.click(reopened.getByRole('button', { name: 'Обновить оставшиеся задачи' }));

@@ -15,6 +15,7 @@ type Params = {
   loading?: boolean;
   keepUnresolvedOnClose?: boolean;
   internalOnly?: boolean;
+  canRetryTask?: (task: TaskJournalItem) => boolean;
   onApplied: (result: TaskBillingBulkResult) => void;
   onResult?: (items: TaskBillingBulkItemResult[]) => void;
 };
@@ -219,6 +220,10 @@ export function useTaskBulkBilling(params: Params) {
           try {
             const task = await apiService.getTaskJournalItem(id);
             if (!task || task.id !== id) throw new Error('Не удалось подтвердить свежие сведения выбранной задачи.');
+            if (live.current.canRetryTask && !live.current.canRetryTask(task)) {
+              failures[id] = 'Задача больше не относится к этому клиенту или недоступна для редактирования. В повтор не включена.';
+              continue;
+            }
             fetched.set(id, task);
           } catch (reason) {
             const unavailable = isHttpErrorStatus(reason, 403) || isHttpErrorStatus(reason, 404);

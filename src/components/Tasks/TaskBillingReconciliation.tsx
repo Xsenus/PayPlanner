@@ -333,6 +333,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     loading: taskActionsDisabled || tasks === null || Boolean(writeError),
     keepUnresolvedOnClose: true,
     internalOnly: true,
+    canRetryTask: task => hasOwner(task) && canEditTask(task),
     onApplied: (response) => {
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
       reloadTasks(ids);
