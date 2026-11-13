@@ -1794,6 +1794,10 @@ export function ContractDetailPage({
             </div>
           </div>
         ) : null}
+        {activeTab === 'overview' && !editMode && canView && contract.id === contractId && (
+          <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id}
+            canEdit={false} canExport={canExport} onOpenDocuments={() => setActiveTab('documents')} />
+        )}
       </section>
 
       {activeTab === 'clients' && (

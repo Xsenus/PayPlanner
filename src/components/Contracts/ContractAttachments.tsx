@@ -7,11 +7,13 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 
 const MAXIMUM_BYTES = 25 * 1024 * 1024;
 
-export function ContractAttachments({ contractId, canEdit, canExport }: {
+export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocuments }: {
   contractId: number;
   canEdit: boolean;
   canExport: boolean;
+  onOpenDocuments?: () => void;
 }) {
+  const preview = onOpenDocuments !== undefined;
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const [selection, setSelection] = useState<{ file: File; key: string } | null>(null);
@@ -76,9 +78,21 @@ export function ContractAttachments({ contractId, canEdit, canExport }: {
   };
 
   return (
-    <section aria-labelledby="contract-attachments-heading" className="space-y-2 border-t border-slate-100 pt-3 text-sm">
-      <h3 id="contract-attachments-heading" className="font-medium">Вложения к договору</h3>
-      {canEdit && (
+    <section aria-labelledby="contract-attachments-heading" className={preview
+      ? 'space-y-2 rounded border bg-white p-3 text-sm'
+      : 'space-y-2 border-t border-slate-100 pt-3 text-sm'}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="contract-attachments-heading" className="font-medium">{preview ? 'Последние вложения договора' : 'Вложения к договору'}</h3>
+        {preview && (
+          <button type="button" onClick={onOpenDocuments} className="font-medium text-blue-700 hover:underline">
+            Все документы
+          </button>
+        )}
+      </div>
+      {preview && outcome && 'data' in outcome && outcome.data.total > 3 && (
+        <p className="text-xs text-slate-600">Показано 3 из {outcome.data.total}</p>
+      )}
+      {!preview && canEdit && (
         <form className="flex flex-wrap items-end gap-2" onSubmit={event => void upload(event)}>
           <label className="block min-w-0">
             <span className="block pb-1 text-slate-600">Файл до 25 МБ</span>
@@ -104,7 +118,7 @@ export function ContractAttachments({ contractId, canEdit, canExport }: {
       ) : outcome.data.items.length === 0 ? <p className="text-slate-600">Вложений пока нет.</p> : (
         <>
           <ul className="divide-y divide-slate-100">
-            {outcome.data.items.map(item => (
+            {(preview ? outcome.data.items.slice(0, 3) : outcome.data.items).map(item => (
               <li key={item.id} className="py-2">
                 {canExport ? <button type="button" disabled={owner.busy} className="text-left font-medium text-blue-700 [overflow-wrap:anywhere] hover:underline disabled:opacity-60"
                   onClick={() => void download(item)}>{item.fileName}</button> :
@@ -113,7 +127,7 @@ export function ContractAttachments({ contractId, canEdit, canExport }: {
               </li>
             ))}
           </ul>
-          {outcome.data.total > outcome.data.pageSize && (
+          {!preview && outcome.data.total > outcome.data.pageSize && (
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" disabled={outcome.data.page <= 1} onClick={() => setPage(outcome.data.page - 1)} className="rounded border px-2 py-1 disabled:opacity-60">Предыдущая</button>
               <span>Страница {outcome.data.page} из {Math.ceil(outcome.data.total / outcome.data.pageSize)}</span>

@@ -575,6 +575,28 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getActs).not.toHaveBeenCalled();
   });
 
+  it('shows the three newest contract attachments and opens the complete list with the same export rights', async () => {
+    rolePermissionsResult.contracts.canExport = false;
+    const items = [4, 3, 2, 1].map(id => ({
+      id, fileName: `Вложение ${id}.pdf`, sizeBytes: 1024, uploadedBy: 'Сотрудник', uploadedAt: '2026-11-13T00:00:00Z',
+    }));
+    vi.mocked(apiService.getContractAttachments).mockResolvedValue({ items, total: 4, page: 1, pageSize: 25 });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const preview = within(await screen.findByRole('region', { name: 'Последние вложения договора' }));
+    expect(await preview.findByText('Вложение 4.pdf')).toBeTruthy();
+    expect(preview.getAllByRole('listitem')).toHaveLength(3);
+    expect(preview.queryByText('Вложение 1.pdf')).toBeNull();
+    expect(preview.queryByRole('button', { name: 'Вложение 4.pdf' })).toBeNull();
+    expect(apiService.getContractAttachments).toHaveBeenCalledExactlyOnceWith(77, 1, { signal: expect.any(AbortSignal) });
+    expect(preview.getByText('Показано 3 из 4')).toBeTruthy();
+    fireEvent.click(preview.getByRole('button', { name: 'Все документы' }));
+    const documents = within(await screen.findByRole('region', { name: 'Вложения к договору' }));
+    expect(await documents.findByText('Вложение 1.pdf')).toBeTruthy();
+    expect(documents.getAllByRole('listitem')).toHaveLength(4);
+    expect(screen.queryByRole('region', { name: 'Последние вложения договора' })).toBeNull();
+    expect(apiService.downloadContractAttachment).not.toHaveBeenCalled();
+  });
+
   it('reuses the upload key after a failed attachment upload and lists the saved file', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     const file = new File(['signed'], 'Договор.pdf');
