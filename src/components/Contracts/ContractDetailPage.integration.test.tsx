@@ -1999,6 +1999,33 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the saved termination when the submit response was lost', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const getContract = vi.mocked(apiService.getContract);
+    getContract.mockResolvedValueOnce(contractFixture).mockResolvedValueOnce({
+      ...contractFixture, status: 'Terminated', terminationDate: '2026-05-22',
+      terminationTerms: 'Сохранённые условия', terminationFinancialTerms: 'Сохранённый расчёт',
+    });
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce({
+      hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
+    });
+    const terminate = vi.mocked(apiService.terminateContract);
+    terminate.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    await dialog.findByText('По договору нет счетов с неоплаченным остатком.');
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'Условия в открытом окне' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
+
+    expect(await screen.findByText('Сохранённые условия')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: /Расторжение договора/ })).toBeNull();
+    expect(screen.getByText('Сохранённый расчёт')).toBeTruthy();
+    expect(getContract).toHaveBeenLastCalledWith(77, { cache: 'no-store' });
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(apiService.getContractTerminationCheck)).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves the agreed amount and requires reviewed manual terms when automatic settlement becomes unavailable', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, paid: 1000, outstanding: 0, ownershipConfirmed: true };

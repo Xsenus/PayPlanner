@@ -20,7 +20,7 @@ import {
   getContractReconciliationWarnings,
 } from '../../utils/contracts';
 import { fromInputToApiDate, todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { useToast } from '../../hooks/useToast';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
 import { TablePagination } from '../ui/TablePagination';
@@ -1022,15 +1022,32 @@ export function ContractDetailPage({
 
   const submitTermination = async (input: ContractTerminationInput, owner: DocumentDeliveryRead) => {
     if (!contract || !owner.isCurrent()) return;
-    const updated = await apiService.terminateContract(contract.id, input.date, input.terms, input.reason, input.financialTerms, input.settlement);
-    if (!owner.isCurrent()) return;
-    if (updated.id !== contract.id || updated.status !== 'Terminated') {
-      throw new Error('CRM не подтвердила расторжение договора.');
+    const id = contract.id;
+    let updated: Contract;
+    let statusRecovered = false;
+    try {
+      updated = await apiService.terminateContract(id, input.date, input.terms, input.reason, input.financialTerms, input.settlement);
+      if (updated.id !== id || updated.status !== 'Terminated') {
+        throw new Error('CRM не подтвердила расторжение договора.');
+      }
+    } catch (error) {
+      if (!owner.isCurrent()) return;
+      if ([400, 401, 403, 404, 422].some(status => isHttpErrorStatus(error, status))) throw error;
+      const current = await apiService.getContract(id, { cache: 'no-store' }).catch(() => null);
+      if (!owner.isCurrent()) return;
+      if (current?.id !== id || current.status !== 'Terminated') throw error;
+      updated = current;
+      statusRecovered = true;
     }
+    if (!owner.isCurrent()) return;
     setContract(updated);
     setAmountInput(formatAmountInput(updated.billingMode === 'Fixed' ? updated.amount : null));
     setTerminationRequest(null);
-    toast.success('Договор расторгнут.', 'Статус договора обновлён');
+    if (statusRecovered) {
+      toast.info('Договор уже расторгнут. В карточке показаны сохранённые условия.', 'Статус договора обновлён');
+    } else {
+      toast.success('Договор расторгнут.', 'Статус договора обновлён');
+    }
   };
 
   const runWorkflowAction = async (action: 'markNotSigned' | 'sendToSigning' | 'markConcluded' | 'cancel') => {

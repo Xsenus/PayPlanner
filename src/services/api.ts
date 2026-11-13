@@ -3895,8 +3895,8 @@ export class ApiService {
     });
   }
 
-  async getContract(id: number) {
-    return this.request<Contract>(`/contracts/${id}`);
+  async getContract(id: number, options?: { cache?: RequestCache }) {
+    return this.request<Contract>(`/contracts/${id}`, options);
   }
 
   async getNextContractNumber(date: string, excludeId?: number) {

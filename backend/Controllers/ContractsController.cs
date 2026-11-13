@@ -1538,25 +1538,21 @@ public class ContractsController : ControllerBase
             return reasonError;
         }
 
-        if (request.AgreedAmount.HasValue)
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+            return forbidden;
+        if (!await _db.Contracts.AsNoTracking().ApplyContractVisibility(visibility).AnyAsync(contract => contract.Id == id, ct))
+            return NotFound();
+        return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
-            var visibility = await ResolveContractsVisibilityAsync(ct);
-            if (visibility is null) return MissingContractsVisibilityResult();
-            if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
-                return forbidden;
-            if (!await _db.Contracts.AsNoTracking().ApplyContractVisibility(visibility).AnyAsync(contract => contract.Id == id, ct))
-                return NotFound();
-            return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
-            {
-                await lease.AcquireContractAsync(id, null, ct);
-                return await TerminateCoreAsync(id, request, terms, terminationReason, lease, ct);
-            }, ct);
-        }
-        return await TerminateCoreAsync(id, request, terms, terminationReason, null, ct);
+            await lease.AcquireContractAsync(id, null, ct);
+            return await TerminateCoreAsync(id, request, terms, terminationReason, lease, ct);
+        }, ct);
     }
 
     private async Task<ActionResult<ContractDto>> TerminateCoreAsync(int id, TerminateContractRequest request,
-        string terms, string? terminationReason, FinancialSourceLease? lease, CancellationToken ct)
+        string terms, string? terminationReason, FinancialSourceLease lease, CancellationToken ct)
     {
         var contract = await LoadEditableContractDetailAsync(id, ct);
         if (contract is null) return NotFound();
@@ -1568,6 +1564,8 @@ public class ContractsController : ControllerBase
         {
             return BadRequest("Аннулированный договор нельзя расторгнуть.");
         }
+        if (string.Equals(contract.Status, ContractStatus.Terminated, StringComparison.OrdinalIgnoreCase))
+            return Conflict("Договор уже расторгнут. Откройте сохранённые условия в карточке договора.");
 
         var terminationCheck = BuildTerminationCheck(contract);
         var financialTerms = Normalize(request.FinancialTerms);
@@ -1586,7 +1584,7 @@ public class ContractsController : ControllerBase
         {
             if (agreedAmount < 0m || agreedAmount > 9_999_999_999_999m || decimal.Round(agreedAmount, 2) != agreedAmount)
                 return BadRequest("Укажите неотрицательную итоговую сумму с точностью до копеек.");
-            if (contract.Status == ContractStatus.Terminated || !CanCalculateTerminationSettlement(terminationCheck)
+            if (!CanCalculateTerminationSettlement(terminationCheck)
                 || !string.Equals(request.SettlementVersion, BuildTerminationSettlementVersion(contract, terminationCheck), StringComparison.Ordinal))
                 return Conflict("Данные для расчёта изменились. Проверьте счета и подтвердите расторжение повторно.");
 
@@ -1637,7 +1635,7 @@ public class ContractsController : ControllerBase
         ApplyAuditReason(terminationReason);
 
         await _db.SaveChangesAsync(ct);
-        if (lease is not null) await lease.CommitAsync(ct);
+        await lease.CommitAsync(ct);
         await SendContractTerminationNotificationAsync(contract, ct);
 
         var updatedContract = await BuildContractDetailQuery().FirstAsync(c => c.Id == contract.Id, ct);

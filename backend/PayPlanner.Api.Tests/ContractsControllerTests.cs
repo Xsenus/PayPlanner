@@ -988,11 +988,21 @@ public class ContractsControllerTests
         Assert.Equal("Без взаимных штрафов", dto.TerminationFinancialTerms);
         Assert.DoesNotContain("Z", JsonSerializer.Serialize(new { dto.TerminationDate }));
 
+        var retry = await controller.Terminate(createdDto.Id, new TerminateContractRequest
+        {
+            TerminationDate = new DateTime(2026, 5, 3),
+            Reason = "Другая причина",
+            Terms = "Другие условия",
+            FinancialTerms = "Другая сумма",
+        }, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(retry.Result);
+
         db.ChangeTracker.Clear();
         var stored = await db.Contracts.AsNoTracking().SingleAsync(contract => contract.Id == createdDto.Id);
         Assert.Equal(ContractStatus.Terminated, stored.Status);
         AssertLocalDate(stored.TerminationDate, 2026, 5, 2);
         Assert.Equal("Услуги прекращаются с даты расторжения", stored.TerminationTerms);
+        Assert.Equal("Без взаимных штрафов", stored.TerminationFinancialTerms);
     }
 
     [Theory]
