@@ -324,10 +324,14 @@ public sealed partial class MaxOutboxServiceTests
             await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None);
 
         var guardedTypes = new[] { UserNotificationTypes.CaseCourtEvent, UserNotificationTypes.CourtHearing, UserNotificationTypes.CourtStatusChanged,
-            UserNotificationTypes.CourtDecisionRecorded, UserNotificationTypes.CourtDecisionPublished, UserNotificationTypes.CaseProceduralDeadline };
+            UserNotificationTypes.CourtDecisionRecorded, UserNotificationTypes.CourtDecisionPublished,
+            UserNotificationTypes.CaseProceduralDeadline, UserNotificationTypes.TaskReminder };
         var guardedCount = types.Count(type => guardedTypes.Contains(type.Key));
         Assert.Equal(types.Length, await fixture.Db.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Sent
-            || item.Status == MaxOutboxStatuses.Cancelled && item.LastErrorCode == "court-source-unresolved"));
+            || item.Status == MaxOutboxStatuses.Cancelled
+                && (item.LastErrorCode == "court-source-unresolved" || item.LastErrorCode == "task-reminder-link-invalid")));
+        Assert.Equal(1, await fixture.Db.MaxOutboxMessages.CountAsync(item =>
+            item.Status == MaxOutboxStatuses.Cancelled && item.LastErrorCode == "task-reminder-link-invalid"));
         Assert.Equal(guardedCount, await fixture.Db.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Cancelled));
         Assert.Equal(types.Length - guardedCount, await fixture.Db.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Sent));
         Assert.Equal(types.Where(type => !guardedTypes.Contains(type.Key)).Select(type => MaxMessageTemplateCatalog.RenderNotification(type.Key))

@@ -139,6 +139,13 @@ public class WebPushNotificationService : IWebPushNotificationService
                 continue;
             }
 
+            if (!await TaskReminderDeliveryGuard.CanSendAsync(_context, notification, cancellationToken))
+            {
+                delivery.Status = NotificationDeliveryStatus.Skipped;
+                delivery.Error = "Напоминание больше не относится к активной задаче получателя.";
+                continue;
+            }
+
             if (!config.Ready)
             {
                 delivery.Status = NotificationDeliveryStatus.Skipped;
@@ -266,6 +273,14 @@ public class WebPushNotificationService : IWebPushNotificationService
         };
         _context.NotificationDeliveries.Add(retry);
         await _context.SaveChangesAsync(cancellationToken);
+
+        if (!await TaskReminderDeliveryGuard.CanSendAsync(_context, notification, cancellationToken))
+        {
+            retry.Status = NotificationDeliveryStatus.Skipped;
+            retry.Error = "Напоминание больше не относится к активной задаче получателя.";
+            await _context.SaveChangesAsync(cancellationToken);
+            return retry;
+        }
 
         if (!config.Ready)
         {

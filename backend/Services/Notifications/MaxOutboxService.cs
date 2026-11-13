@@ -585,6 +585,12 @@ public sealed class MaxOutboxProcessor(
                     if (UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task)
                     {
                         var frontend = MaxTaskNotificationPresentation.FrontendUri(configuration);
+                        if (notificationType == UserNotificationTypes.TaskReminder
+                            && !MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out _))
+                        {
+                            await CancelAsync(message, "task-reminder-link-invalid", ct);
+                            continue;
+                        }
                         if (actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true)
                         {
                             if (!MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var taskId))
@@ -595,9 +601,15 @@ public sealed class MaxOutboxProcessor(
                             var principal = new ClaimsPrincipal(new ClaimsIdentity(
                                 [new Claim(ClaimTypes.NameIdentifier, message.RecipientUserId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))], "MAX"));
                             var access = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
-                            var title = access?.Permission?.CanView == true
-                                ? await db.TaskJournalItems.AsNoTracking().Where(task => task.Id == taskId)
-                                    .ApplyTaskVisibility(access.Visibility, db).Select(task => task.Title).SingleOrDefaultAsync(ct) : null;
+                            string? title = null;
+                            if (access?.Permission?.CanView == true)
+                            {
+                                var tasks = db.TaskJournalItems.AsNoTracking().Where(task => task.Id == taskId)
+                                    .ApplyTaskVisibility(access.Visibility, db);
+                                if (notificationType == UserNotificationTypes.TaskReminder)
+                                    tasks = tasks.ForCurrentAssignee(message.RecipientUserId.Value);
+                                title = await tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
+                            }
                             if (title is null)
                             {
                                 await CancelAsync(message, "task-access-revoked", ct);

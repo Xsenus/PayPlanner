@@ -38,6 +38,49 @@ public sealed partial class MaxOutboxServiceTests
         fixture.Request() with { NotificationType = type, ActionUrl = $"https://crm.example.test/tasks/{task.Id}", ActionText = "Открыть задачу" };
 
     [Theory]
+    [InlineData(" done ", "assignee", true, false)]
+    [InlineData("CANCELLED", "assignee", true, false)]
+    [InlineData("new", "observer", false, false)]
+    [InlineData("new", "assignee", false, true)]
+    [InlineData("new", "observer", true, true)]
+    public async Task TaskReminder_ChecksStatusAndAssignmentAtDelivery(
+        string status, string role, bool primaryAssignee, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        await fixture.Db.SaveChangesAsync();
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder), CancellationToken.None);
+
+        task.Status = status;
+        task.AssigneeUserId = primaryAssignee ? fixture.UserId : null;
+        task.Participants.Add(new TaskJournalParticipant { UserId = fixture.UserId, Role = role });
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+        Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
+    }
+
+    [Fact]
+    public async Task TaskReminder_DoesNotDeliverWithoutVerifiedTaskLink()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with
+        {
+            ActionUrl = "https://crm.example.test/",
+        };
+        var message = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+        Assert.Empty(api.Messages);
+        Assert.Equal("task-reminder-link-invalid", message.LastErrorCode);
+    }
+
+    [Theory]
     [InlineData(UserNotificationTypes.TaskAssigned)]
     [InlineData(UserNotificationTypes.TaskChanged)]
     [InlineData(UserNotificationTypes.TaskComment)]

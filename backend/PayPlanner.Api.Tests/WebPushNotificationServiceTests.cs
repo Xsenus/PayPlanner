@@ -334,6 +334,68 @@ public class WebPushNotificationServiceTests
         Assert.Contains("Push subscription is gone", subscription.LastError, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("done", true, false, false)]
+    [InlineData("cancelled", true, false, false)]
+    [InlineData("new", false, false, false)]
+    [InlineData("new", true, true, false)]
+    [InlineData("done", true, false, true)]
+    [InlineData("new", false, false, true)]
+    [InlineData("new", true, true, true)]
+    public async Task TaskReminder_WebPushChecksCurrentTask(string status, bool assigned, bool shouldSend, bool retry)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserWithSubscriptionAsync(db, "reminder-push@example.com");
+        var subscription = await db.UserPushSubscriptions.SingleAsync();
+        var task = new TaskJournalItem
+        {
+            Title = "Тестовое напоминание",
+            ObjectName = "Тестовый объект",
+            Status = "new",
+            AssigneeUserId = user.Id,
+            DueAt = DateTime.UtcNow,
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var notification = CreateNotification(user.Id, new UserNotification
+        {
+            Type = UserNotificationTypes.TaskReminder,
+            EventKey = $"task:{task.Id}:reminder",
+            Title = "Напоминание",
+            ObjectType = "task",
+            ObjectId = task.Id,
+            TaskJournalItemId = task.Id,
+        });
+        db.UserNotifications.Add(notification);
+        await db.SaveChangesAsync();
+        var original = new NotificationDelivery
+        {
+            EventKey = notification.EventKey,
+            Channel = NotificationChannels.WebPush,
+            RecipientUserId = user.Id,
+            RecipientAddress = subscription.Endpoint,
+            Status = NotificationDeliveryStatus.Failed,
+        };
+        if (retry)
+        {
+            db.NotificationDeliveries.Add(original);
+            await db.SaveChangesAsync();
+        }
+
+        task.Status = status;
+        task.AssigneeUserId = assigned ? user.Id : null;
+        await db.SaveChangesAsync();
+        var service = new SuccessfulWebPushNotificationService(db, notification.EventKey);
+
+        if (retry)
+            await service.RetryDeliveryAsync(original.Id);
+        else
+            await service.SendUserNotificationAsync(notification);
+
+        Assert.Equal(shouldSend ? NotificationDeliveryStatus.Sent : NotificationDeliveryStatus.Skipped,
+            (await db.NotificationDeliveries.SingleAsync(delivery => delivery.Id != original.Id)).Status);
+    }
+
     [Fact]
     public async Task SendUserNotificationAsync_DeactivatesSubscriptionWhenVapidCredentialsDoNotMatch()
     {
@@ -342,8 +404,8 @@ public class WebPushNotificationServiceTests
         var subscription = await db.UserPushSubscriptions.SingleAsync(item => item.UserId == user.Id);
         var notification = CreateNotification(user.Id, new UserNotification
         {
-            Type = UserNotificationTypes.TaskReminder,
-            EventKey = "task:90:reminder",
+            Type = UserNotificationTypes.TaskAssigned,
+            EventKey = "task:90:assigned",
             Title = "Просроченная задача",
             BodyPreview = "Проверьте задачу.",
             Tone = "red",
