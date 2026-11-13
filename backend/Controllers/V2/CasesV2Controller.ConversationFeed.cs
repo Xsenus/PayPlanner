@@ -14,7 +14,8 @@ public partial class CasesV2Controller
 
     [HttpGet("{id:int}/conversation/feed")]
     public async Task<ActionResult<CaseConversationFeedPage>> GetConversationFeed(
-        int id, [FromQuery] string? before, [FromQuery] string? search, CancellationToken ct)
+        int id, [FromQuery] string? before, [FromQuery] string? search, CancellationToken ct,
+        [FromQuery] DateOnly? fromDate = null, [FromQuery] DateOnly? toDate = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
             return forbidden;
@@ -25,9 +26,13 @@ public partial class CasesV2Controller
 
         var term = search?.Trim();
         if (term is { Length: > 120 }) return BadRequest("Введите не более 120 символов для поиска.");
+        if (!IsValidConversationPeriod(fromDate, toDate))
+            return BadRequest("Укажите допустимый период. Дата начала должна быть не позже даты окончания.");
+        var timeZone = CalendarTimeZoneHelper.ResolveTimeZone(history.TimeZoneId);
+        var (start, end) = ResolveConversationPeriod(fromDate, toDate, timeZone);
         // The legacy entry IDs are line positions. Reject a cursor if those lines may have shifted.
         var snapshot = Convert.ToHexString(SHA256.HashData(
-            JsonSerializer.SerializeToUtf8Bytes(new { history.EventHistory, history.TimeZoneId, Search = term })));
+            JsonSerializer.SerializeToUtf8Bytes(new { history.EventHistory, history.TimeZoneId, Search = term, fromDate, toDate })));
         CaseConversationCursor? cursor = null;
         if (!string.IsNullOrEmpty(before))
         {
@@ -37,8 +42,10 @@ public partial class CasesV2Controller
                 return Conflict(new { message = "Переписка изменилась. Загрузите её с начала." });
         }
 
-        var timeZone = CalendarTimeZoneHelper.ResolveTimeZone(history.TimeZoneId);
         var caseEntries = MapCaseConversation(id, history.EventHistory, timeZone)
+            .Where(entry => (!start.HasValue && !end.HasValue)
+                || entry.OccurredAt is { } occurredAt
+                && (!start.HasValue || occurredAt >= start.Value) && (!end.HasValue || occurredAt < end.Value))
             .Where(entry => cursor is null || CompareConversationPosition(
                 entry.OccurredAt ?? DateTime.MinValue, false, entry.Id, cursor) < 0)
             .ToList();
@@ -61,7 +68,7 @@ public partial class CasesV2Controller
         if (await ResolveTaskVisibilityAsync(ct) is { } taskVisibility)
         {
             var visibleCase = _db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(visibility).Where(item => item.Id == id);
-            var query = BuildTaskConversationQuery(id, visibleCase, taskVisibility);
+            var query = FilterTaskConversationPeriod(BuildTaskConversationQuery(id, visibleCase, taskVisibility), start, end);
             if (cursor is not null)
             {
                 var beforeTime = cursor.OccurredAt;
@@ -91,6 +98,14 @@ public partial class CasesV2Controller
         }
         return Ok(new CaseConversationFeedPage(entries, nextBefore));
     }
+
+    private static bool IsValidConversationPeriod(DateOnly? from, DateOnly? to)
+        => from != DateOnly.MinValue && to != DateOnly.MaxValue && to != DateOnly.MinValue
+            && (!from.HasValue || !to.HasValue || from.Value <= to.Value);
+
+    private static (DateTime? Start, DateTime? End) ResolveConversationPeriod(DateOnly? from, DateOnly? to, TimeZoneInfo timeZone)
+        => (from.HasValue ? CalendarTimeZoneHelper.FromUserLocalToUtc(from.Value.ToDateTime(TimeOnly.MinValue), timeZone) : null,
+            to.HasValue ? CalendarTimeZoneHelper.FromUserLocalToUtc(to.Value.AddDays(1).ToDateTime(TimeOnly.MinValue), timeZone) : null);
 
     private static int CompareConversationPosition(DateTime occurredAt, bool isTask, int id, CaseConversationCursor cursor)
     {

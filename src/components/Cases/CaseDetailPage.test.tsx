@@ -4294,6 +4294,28 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
   });
 
+  it('validates the conversation period and keeps it when opening the older page', async () => {
+    const feed = vi.mocked(apiService.getCaseConversationFeed);
+    feed.mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [], nextBefore: 'older-in-period' })
+      .mockResolvedValueOnce({ items: [] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText('Пока нет доступных сообщений.');
+    fireEvent.change(screen.getByLabelText('С даты'), { target: { value: '2026-05-20' } });
+    fireEvent.change(screen.getByLabelText('По дату'), { target: { value: '2026-05-19' } });
+    expect(screen.getByRole('button', { name: 'Найти' })).toHaveProperty('disabled', true);
+    expect(feed).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('По дату'), { target: { value: '2026-05-20' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await waitFor(() => expect(feed).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      fromDate: '2026-05-20', toDate: '2026-05-20', before: 'older-in-period',
+    })));
+  });
+
   it('sends a case message from the combined feed and refreshes from the first page', async () => {
     const entry = { id: 19, clientCaseId: 15, text: 'Общий ответ по делу', occurredAt: '2026-05-18T11:00:00Z', kind: 'message' };
     vi.mocked(apiService.getCaseConversationFeed)

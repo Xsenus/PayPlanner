@@ -5,6 +5,7 @@ import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import type { CaseConversationFeedPage, CaseTaskConversationMessage, ClientCaseConversationAttachment } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
+import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 
 const CHAT_NOTIFICATION_TYPES = new Set(['chatMessage', 'chatMention', 'chatReply']);
 const CONVERSATION_REFRESH_INTERVAL = 30_000;
@@ -13,13 +14,16 @@ type TaskConversationRequest = {
   before?: string | number;
   publication?: number;
   search?: string;
+  fromDate?: string;
+  toDate?: string;
   task?: Pick<CaseTaskConversationMessage, 'taskId' | 'taskTitle'>;
 };
 
-export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, onOpenTask, onDownloadCaseFile }: {
+export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, timeZoneId, onOpenTask, onDownloadCaseFile }: {
   caseId: number;
   includeCaseMessages?: boolean;
   publication?: number;
+  timeZoneId: string;
   onOpenTask?: (id: number) => void;
   onDownloadCaseFile?: (file: ClientCaseConversationAttachment) => void;
 }) {
@@ -27,6 +31,9 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   const [nextBefore, setNextBefore] = useState<string | number | null>(null);
   const [request, setRequest] = useState<TaskConversationRequest>({});
   const [searchInput, setSearchInput] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const invalidPeriod = Boolean(fromDate && toDate && fromDate > toDate);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState<string | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
@@ -43,7 +50,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     setLoading(true);
     setReadError(null);
     if (!before) setRefreshAvailable(false);
-    const options = { search: request.search, signal: controller.signal };
+    const options = { search: request.search, fromDate: request.fromDate, toDate: request.toDate, signal: controller.signal };
     const load = allSources
       ? apiService.getCaseConversationFeed(caseId, {
           ...options, before: typeof before === 'string' ? before : undefined,
@@ -80,7 +87,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
         setRefreshAvailable(true);
         return;
       }
-      setRequest({ search: request.search, task: request.task });
+      setRequest({ ...request, before: undefined });
     };
     const schedule = () => {
       if (loading || pending !== undefined) return;
@@ -112,13 +119,13 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     };
   }, [before, capture, loading, request]);
 
-  const loadFirstPage = (filters: Omit<TaskConversationRequest, 'before'>) => {
+  const loadFirstPage = (filters: TaskConversationRequest) => {
     setMessages([]);
     setNextBefore(null);
     setLoading(true);
     setReadError(null);
     setRefreshAvailable(false);
-    setRequest({ search: filters.search, task: filters.task });
+    setRequest({ ...filters, before: undefined });
   };
 
   const download = async (file: CaseTaskConversationMessage['attachments'][number]) => {
@@ -140,17 +147,34 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       <form role="search" aria-label="Поиск в переписке" className="flex flex-wrap gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          loadFirstPage({ search: searchInput.trim() || undefined, task: request.task });
+          if (!invalidPeriod) loadFirstPage({
+            ...request, search: searchInput.trim() || undefined, fromDate: fromDate || undefined, toDate: toDate || undefined,
+          });
         }}>
         <input type="search" value={searchInput} maxLength={120}
           aria-label="Текст сообщения, автор или имя файла"
           placeholder="Текст, автор или имя файла"
           onChange={(event) => setSearchInput(event.target.value)}
           className="min-w-0 flex-1 basis-48 rounded-lg border border-slate-200 px-3 py-2 text-sm" />
-        <button type="submit" className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium">Найти</button>
-        {request.search ? <button type="button" className="px-2 text-sm text-blue-700 hover:underline"
-          onClick={() => { setSearchInput(''); loadFirstPage({ task: request.task }); }}>Сбросить поиск</button> : null}
+        <label className="grid gap-1 text-xs text-slate-700">С даты
+          <input type="date" value={fromDate} min="0001-01-02" max={toDate || '9999-12-30'}
+            onChange={event => setFromDate(event.target.value)} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" />
+        </label>
+        <label className="grid gap-1 text-xs text-slate-700">По дату
+          <input type="date" value={toDate} min={fromDate || '0001-01-02'} max="9999-12-30"
+            onChange={event => setToDate(event.target.value)} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" />
+        </label>
+        <button type="submit" disabled={invalidPeriod}
+          className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium disabled:opacity-50">Найти</button>
+        {request.search || request.fromDate || request.toDate ? <button type="button" className="px-2 text-sm text-blue-700 hover:underline"
+          onClick={() => {
+            setSearchInput('');
+            setFromDate('');
+            setToDate('');
+            loadFirstPage({ task: request.task });
+          }}>Сбросить поиск</button> : null}
       </form>
+      {invalidPeriod && <p role="alert" className="text-sm text-amber-900">Дата начала должна быть не позже даты окончания.</p>}
       <button type="button" disabled={loading} onClick={() => loadFirstPage(request)}
         className="text-sm font-medium text-blue-700 hover:underline disabled:opacity-50">
         {refreshAvailable ? 'Проверить новые сообщения' : 'Обновить переписку'}
@@ -158,7 +182,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       {request.task ? <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">{request.task.taskTitle}</span>
         <button type="button" className="text-blue-700 hover:underline"
-          onClick={() => loadFirstPage({ search: request.search })}>{includeCaseMessages ? 'Показать всю переписку' : 'Показать все задачи'}</button>
+          onClick={() => loadFirstPage({ ...request, task: undefined })}>{includeCaseMessages ? 'Показать всю переписку' : 'Показать все задачи'}</button>
       </div> : null}
       {readError ? <div role="alert" className="text-sm text-amber-900">
         {readError}{' '}
@@ -172,7 +196,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
               {message.taskTitle}
             </button> : <span className="font-semibold text-slate-800">{message.taskTitle}</span>}
             <span className="text-xs text-slate-500">
-              {message.authorName || 'Сотрудник'} · {new Date(message.createdAt).toLocaleString('ru-RU')}
+              {message.authorName || 'Сотрудник'} · {formatDateTimeInTimeZone(message.createdAt, timeZoneId)}
             </span>
           </div>
           <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{message.text}</p>
@@ -181,7 +205,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
             {file.fileName}
           </button>)}
           {!request.task ? <button type="button" aria-label={`Только сообщения задачи «${message.taskTitle}»`}
-            onClick={() => loadFirstPage({ search: request.search, task: { taskId: message.taskId, taskTitle: message.taskTitle } })}
+            onClick={() => loadFirstPage({ ...request, task: { taskId: message.taskId, taskTitle: message.taskTitle } })}
             className="text-xs text-blue-700 hover:underline">Только эта задача</button> : null}
         </article>
       ) : caseMessage ? (
@@ -190,7 +214,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
             <span className="font-semibold text-slate-800">{caseMessage.kind === 'comment' ? 'Комментарий по делу' : 'Сообщение по делу'}</span>
             <span className="text-xs text-slate-500">
               {caseMessage.authorName || 'Сотрудник'}
-              {caseMessage.occurredAt ? ` · ${new Date(caseMessage.occurredAt).toLocaleString('ru-RU')}` : ''}
+              {caseMessage.occurredAt ? ` · ${formatDateTimeInTimeZone(caseMessage.occurredAt, timeZoneId)}` : ''}
             </span>
           </div>
           <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{caseMessage.text}</p>
@@ -202,7 +226,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       ) : null)}
       {loading ? <p role="status" className="text-sm text-slate-500">Загрузка переписки…</p> : null}
       {!loading && !readError && messages.length === 0 ? <p className="text-sm text-slate-500">
-        {request.search ? 'По этому запросу ничего не найдено.' : 'Пока нет доступных сообщений.'}
+        {request.search || request.fromDate || request.toDate ? 'По этому запросу ничего не найдено.' : 'Пока нет доступных сообщений.'}
       </p> : null}
       {!loading && nextBefore ? <button type="button" onClick={() => setRequest({ ...request, before: nextBefore, publication })}
         className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">Загрузить более ранние сообщения</button> : null}

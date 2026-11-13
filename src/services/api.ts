@@ -7329,24 +7329,30 @@ export class ApiService {
   }
 
   async getCaseTaskConversation(caseId: number, options: {
-    beforeId?: number; taskId?: number; search?: string; signal?: AbortSignal;
+    beforeId?: number; taskId?: number; search?: string; fromDate?: string; toDate?: string; signal?: AbortSignal;
   } = {}) {
     options.signal?.throwIfAborted();
     const params = new URLSearchParams();
     if (options.beforeId) params.set('beforeId', String(options.beforeId));
     if (options.taskId) params.set('taskId', String(options.taskId));
     if (options.search) params.set('search', options.search);
+    if (options.fromDate) params.set('fromDate', options.fromDate);
+    if (options.toDate) params.set('toDate', options.toDate);
     const query = params.size ? `?${params}` : '';
     return this.request<import('../types').CaseTaskConversationPage>(
       `/v2/cases/${caseId}/conversation/tasks${query}`, { signal: options.signal, cache: 'no-store' },
     );
   }
 
-  async getCaseConversationFeed(caseId: number, options: { before?: string; search?: string; signal?: AbortSignal }) {
+  async getCaseConversationFeed(caseId: number, options: {
+    before?: string; search?: string; fromDate?: string; toDate?: string; signal?: AbortSignal;
+  }) {
     options.signal?.throwIfAborted();
     const params = new URLSearchParams();
     if (options.before) params.set('before', options.before);
     if (options.search) params.set('search', options.search);
+    if (options.fromDate) params.set('fromDate', options.fromDate);
+    if (options.toDate) params.set('toDate', options.toDate);
     return this.request<import('../types').CaseConversationFeedPage>(
       `/v2/cases/${caseId}/conversation/feed${params.size ? `?${params}` : ''}`,
       { signal: options.signal, cache: 'no-store' },

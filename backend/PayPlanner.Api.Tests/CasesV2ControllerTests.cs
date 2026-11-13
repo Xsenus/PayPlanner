@@ -14500,6 +14500,23 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Null(second.NextBefore);
         Assert.NotNull(Assert.Single((await Read(outsider)).Items).CaseMessage);
 
+        var day = new DateOnly(2026, 5, 18);
+        var start = CalendarTimeZoneHelper.FromUserLocalToUtc(day.ToDateTime(TimeOnly.MinValue), CalendarTimeZoneHelper.ResolveTimeZone(null));
+        db.InternalChatMessages.AddRange(new[] { start.AddMinutes(-1), start, start.AddDays(1).AddMinutes(-1), start.AddDays(1) }
+            .Select((createdAt, index) => new InternalChatMessage
+            {
+                ThreadId = thread.Id, CaseIdAtPublication = clientCase.Id, CreatedAt = createdAt, Text = $"Граница {index}",
+            }));
+        await db.SaveChangesAsync();
+        var bounded = await controller.GetConversationFeed(clientCase.Id, null, "Граница", default, day, day);
+        var boundedPage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(bounded.Result).Value);
+        Assert.Equal(new[] { "Граница 2", "Граница 1" }, boundedPage.Items.Select(item => item.TaskMessage?.Text));
+        var taskBounded = await controller.GetTaskConversation(clientCase.Id, null, task.Id, "Граница", default, day, day);
+        var taskPage = Assert.IsType<CasesV2Controller.CaseTaskConversationPage>(Assert.IsType<OkObjectResult>(taskBounded.Result).Value);
+        Assert.Equal(new[] { "Граница 2", "Граница 1" }, taskPage.Items.Select(item => item.Text));
+        Assert.IsType<BadRequestObjectResult>((await controller.GetConversationFeed(clientCase.Id, null, null, default, day, day.AddDays(-1))).Result);
+        Assert.IsType<ConflictObjectResult>((await controller.GetConversationFeed(clientCase.Id, first.NextBefore, "АКТ", default, day, day)).Result);
+
         clientCase.EventHistory = "19.05.2026 10:00: Внутреннее сообщение: Исправлен акт. Автор: Владелец.";
         await db.SaveChangesAsync();
         Assert.IsType<ConflictObjectResult>((await controller.GetConversationFeed(clientCase.Id, first.NextBefore, "АКТ", default)).Result);

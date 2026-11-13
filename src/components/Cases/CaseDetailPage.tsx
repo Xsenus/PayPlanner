@@ -5513,6 +5513,7 @@ function CaseDetailScreen({
               {canViewTasks && conversationSource !== 'case' ? (
                 <CaseTaskConversation key={conversationSource} caseId={caseId} includeCaseMessages={conversationSource === 'all'}
                   publication={conversationSource === 'all' ? conversationPublication : undefined}
+                  timeZoneId={caseTimeZoneId}
                   onOpenTask={onOpenTask} onDownloadCaseFile={(attachment) => void downloadConversationAttachment(attachment)} />
               ) : conversationLoading ? (
                 <LoadingBlock label="Загрузка переписки по делу..." />

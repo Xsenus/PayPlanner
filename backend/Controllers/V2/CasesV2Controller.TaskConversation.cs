@@ -10,7 +10,8 @@ public partial class CasesV2Controller
 {
     [HttpGet("{id:int}/conversation/tasks")]
     public async Task<ActionResult<CaseTaskConversationPage>> GetTaskConversation(
-        int id, [FromQuery] int? beforeId, [FromQuery] int? taskId, [FromQuery] string? search, CancellationToken ct)
+        int id, [FromQuery] int? beforeId, [FromQuery] int? taskId, [FromQuery] string? search, CancellationToken ct,
+        [FromQuery] DateOnly? fromDate = null, [FromQuery] DateOnly? toDate = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
             return forbidden;
@@ -27,9 +28,25 @@ public partial class CasesV2Controller
 
         var term = search?.Trim();
         if (term is { Length: > 120 }) return BadRequest("Введите не более 120 символов для поиска.");
+        if (!IsValidConversationPeriod(fromDate, toDate))
+            return BadRequest("Укажите допустимый период. Дата начала должна быть не позже даты окончания.");
+        if (fromDate.HasValue || toDate.HasValue)
+        {
+            var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, visibility.UserId, ct);
+            var (start, end) = ResolveConversationPeriod(fromDate, toDate, timeZone);
+            query = FilterTaskConversationPeriod(query, start, end);
+        }
         var rows = await ReadTaskConversationRowsAsync(query, term, CaseConversationPageSize + 1, chronological: false, ct);
         return Ok(new CaseTaskConversationPage(rows.Take(CaseConversationPageSize).ToArray(),
             rows.Count > CaseConversationPageSize ? rows[CaseConversationPageSize - 1].Id : null));
+    }
+
+    private static IQueryable<InternalChatMessage> FilterTaskConversationPeriod(
+        IQueryable<InternalChatMessage> query, DateTime? start, DateTime? end)
+    {
+        if (start.HasValue) query = query.Where(message => message.CreatedAt >= start.Value);
+        if (end.HasValue) query = query.Where(message => message.CreatedAt < end.Value);
+        return query;
     }
 
     private IQueryable<InternalChatMessage> BuildTaskConversationQuery(int caseId,
