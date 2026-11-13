@@ -10,7 +10,7 @@
 - HTTP endpoints: 997; с прямой тестовой связью: 712.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 541.
 - Критичных endpoints без прямой тестовой связи: 238.
-- Реальных HTML-форм: 32; с найденной тестовой связью: 23.
+- Реальных HTML-форм: 33; с найденной тестовой связью: 24.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
 - Исходящих HTTP-интеграций: 12; с найденной тестовой связью: 12.
 
@@ -100,6 +100,7 @@
 | MoneyTransferPairDialog | src/components/Money/MoneyTransferPairDialog.tsx | 83 | нет | нет |
 | ClientPortalPage | src/components/Public/ClientPortalPage.tsx | 223 | да | нет |
 | SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 80 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
+| SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 97 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
 | RoleModal | src/components/Roles/RoleModal.tsx | 121 | нет | docs/full-project-audit-2026-06-10.md |
 | S3Storage | src/components/S3Storage/S3Storage.tsx | 773 | да | docs/date-time-inventory.md, docs/development-pause-plan-2026-09-30.md, docs/file-upload-limits-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/http-integration-error-coverage-2026-06-10.md, docs/s3-storage-acceptance-checklist.md, docs/storage-s3-backup-audit-2026-09-22.md, docs/unpushed-changes-map-2026-10-03.md |
 | TaskJournalSettings | src/components/Settings/TaskJournalSettings.tsx | 998 | да | docs/action-map-pay-20-task-cards-2026-10-12.md, docs/payplanner-task-billing-bulk-plan-2026-10-23.md, docs/payplanner-visual-comparison-2026-10-23.md, docs/task-template-current-state-2026-07-09.md |

@@ -503,6 +503,41 @@ describe('SalesRequestFunnelSettings', () => {
 });
 
 describe('SalesRequestFunnelSettings auto advance', () => {
+  it('renames a stage on the board and in an open request after a successful save', async () => {
+    vi.clearAllMocks();
+    const original = { ...statuses[0], rules: [{ id: 5, title: 'Принять заявку', dueInMinutes: 30 }] };
+    const renamed = { ...original, title: 'Первичная консультация' };
+    let finishReload: (value: SalesRequestStatusItem[]) => void = () => {};
+    vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValueOnce([original, ...statuses.slice(1)])
+      .mockImplementationOnce(() => new Promise(resolve => { finishReload = resolve; }));
+    vi.mocked(apiService.getTaskJournalAssignees).mockResolvedValue([]);
+    vi.mocked(apiService.getSalesRequests).mockResolvedValue({ total: 1, page: 1, pageSize: 10, items: [request()] });
+    vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({ total: 1, stageCounts: [{ statusId: 1, total: 1 }] });
+    vi.mocked(apiService.getSalesRequest).mockResolvedValue(detail());
+    vi.mocked(apiService.saveSalesRequestStatus).mockResolvedValue({ ...renamed, rules: [] });
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} allowConfigure />);
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const board = within(screen.getByRole('region', { name: 'Доска заявок' }));
+    await userEvent.click(await board.findByRole('button', { name: /№7 · Иванов Иван/ }));
+    const card = within(await screen.findByTestId('sales-request-detail'));
+    expect(card.getByText(/^Новая ·/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Настройка воронки' }));
+    const settings = within(screen.getByTestId('sales-request-funnel-settings'));
+    await userEvent.click(settings.getByRole('button', { name: /^Новая/ }));
+    const input = settings.getByRole('textbox', { name: 'Название этапа' });
+    await userEvent.clear(input);
+    await userEvent.type(input, '  Первичная консультация  ');
+    await userEvent.click(settings.getByRole('button', { name: 'Сохранить название' }));
+
+    expect(await board.findByRole('heading', { name: renamed.title })).toBeTruthy();
+    expect(card.getByText(/^Первичная консультация ·/)).toBeTruthy();
+    expect(within(screen.getByRole('combobox', { name: 'Статус' })).getByRole('option', { name: renamed.title })).toBeTruthy();
+    expect(settings.getByRole('button', { name: /Первичная консультация.*правил: 1/ })).toBeTruthy();
+    expect(apiService.saveSalesRequestStatus).toHaveBeenCalledExactlyOnceWith(1, { title: renamed.title });
+    expect(apiService.transitionSalesRequest).not.toHaveBeenCalled();
+    await act(async () => finishReload([renamed, ...statuses.slice(1)]));
+  });
+
   it('updates the board order only after the stage order is saved', async () => {
     vi.clearAllMocks();
     const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация', sortOrder: 9 };

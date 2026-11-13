@@ -10,7 +10,7 @@ interface SalesRequestFunnelSettingsProps {
   statuses: SalesRequestStatusItem[];
   assignees: TaskJournalAssignee[];
   onChanged: () => void;
-  onOrderSaved: (statusId: number, sortOrder: number) => void;
+  onStageSaved: (status: Pick<SalesRequestStatusItem, 'id' | 'title' | 'sortOrder'>) => void;
 }
 
 const FINAL_LABELS: Record<string, string> = { None: '', Success: ' · финал: успех', Failure: ' · финал: провал' };
@@ -24,7 +24,7 @@ const TYPES: Array<[string, string]> = [['New', 'Новый'], ['Fixed', 'Фик
  * Настройка воронки заявок (только администратор): названия статусов, новые статусы и правила
  * «при входе в статус создать задачу». Изменения действуют на будущие переходы, созданные задачи не меняются.
  */
-export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onOrderSaved }: SalesRequestFunnelSettingsProps) {
+export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onStageSaved }: SalesRequestFunnelSettingsProps) {
   const toast = useToast();
   const [openId, setOpenId] = useState<number | null>(null);
   const [rules, setRules] = useState<RuleDraft[]>([]);
@@ -77,6 +77,23 @@ export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onO
             </div>
             {openId === status.id ? (
               <div className="mt-2 space-y-2">
+                <form key={status.title} className="flex flex-wrap items-end gap-2" onSubmit={event => {
+                  event.preventDefault();
+                  if (busy) return;
+                  const title = String(new FormData(event.currentTarget).get('stageTitle') ?? '').trim();
+                  if (!title || title.length > 100 || title === status.title) return;
+                  void run(async () => {
+                    onStageSaved(await apiService.saveSalesRequestStatus(status.id, { title }));
+                  }, 'Не удалось сохранить название этапа.');
+                }}>
+                  <label className="grid min-w-0 gap-1">
+                    Название этапа
+                    <input name="stageTitle" required maxLength={100} defaultValue={status.title} disabled={busy}
+                      className="w-64 max-w-full rounded-lg border border-slate-300 px-2 py-1" />
+                  </label>
+                  <button type="submit" disabled={busy}
+                    className="rounded-lg border border-slate-200 px-2 py-1 disabled:opacity-50">Сохранить название</button>
+                </form>
                 <form key={status.sortOrder} className="flex flex-wrap items-end gap-2" onSubmit={event => {
                   event.preventDefault();
                   if (busy) return;
@@ -86,8 +103,7 @@ export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onO
                   if (!Number.isInteger(sortOrder) || sortOrder < -2147483648 || sortOrder > 2147483647
                     || sortOrder === status.sortOrder) return;
                   void run(async () => {
-                    const saved = await apiService.saveSalesRequestStatus(status.id, { sortOrder });
-                    onOrderSaved(saved.id, saved.sortOrder);
+                    onStageSaved(await apiService.saveSalesRequestStatus(status.id, { sortOrder }));
                   }, 'Не удалось сохранить порядок этапа.');
                 }}>
                   <label className="grid gap-1">
