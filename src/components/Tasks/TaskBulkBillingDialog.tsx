@@ -12,7 +12,7 @@ const PREVIEW_GROUPS = [
 ] as const;
 type PreviewGroup = typeof PREVIEW_GROUPS[number][0];
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, excludedRetryIds, onRetrySelection, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, excludedRetryIds, onRetrySelection, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onNarrowSelection, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   internalOnly?: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
@@ -21,6 +21,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   excludedRetryIds: ReadonlySet<number>; onRetrySelection: (id: number, selected: boolean) => void;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
+  onNarrowSelection: (ids: number[]) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
@@ -141,19 +142,28 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
           </label>
         ) : null}
         {scopeCurrent && snapshot && (contractGroups.size > 1 || activeContract) ? (
-          <label className="block text-sm">
-            Показать задачи по договору
-            <SystemSelect aria-label="Фильтр по договору" value={activeContract}
-              onChange={event => setContractFilter(event.target.value ? { snapshot, key: event.target.value } : null)}>
-              <option value="">Все выбранные задачи</option>
-              {Array.from(contractGroups, ([key, { label, count }]) => (
-                <option key={key} value={key}>{label} ({count})</option>
-              ))}
-            </SystemSelect>
-            {activeContract && <span className="block text-xs text-slate-600">
-              Показано {visibleTasks.length} из {tasksForReview.length}. Общий выбор для операции сохраняется.
-            </span>}
-          </label>
+          <div className="space-y-1">
+            <label className="block text-sm">
+              Показать задачи по договору
+              <SystemSelect aria-label="Фильтр по договору" value={activeContract}
+                onChange={event => setContractFilter(event.target.value ? { snapshot, key: event.target.value } : null)}>
+                <option value="">Все выбранные задачи</option>
+                {Array.from(contractGroups, ([key, { label, count }]) => (
+                  <option key={key} value={key}>{label} ({count})</option>
+                ))}
+              </SystemSelect>
+            </label>
+            {activeContract && <p className="text-xs text-slate-600">
+              Показано {visibleTasks.length} из {tasks.length} выбранных задач.
+            </p>}
+            {activeContract && showPreview && !refreshRequired && activeContract !== 'unconfirmed'
+              && visibleTasks.length > 0 && visibleTasks.length < tasks.length && (
+                <button type="button" disabled={busy} onClick={() => onNarrowSelection(visibleTasks.map(task => task.id))}
+                  className="rounded border border-blue-200 px-2 py-1 text-sm font-medium text-blue-700 disabled:opacity-50">
+                  Оставить только показанные задачи ({visibleTasks.length})
+                </button>
+              )}
+          </div>
         ) : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
         {!refreshRequired && refreshedTaskIds && <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}.{Object.keys(readErrors).length > 0 ? ' Недоступные строки не включены.' : ''}</p>}

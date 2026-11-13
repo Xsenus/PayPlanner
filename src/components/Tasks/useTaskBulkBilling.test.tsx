@@ -71,6 +71,33 @@ describe('shared safe bulk billing dialog', () => {
     expect(screen.queryByRole('region', { name: 'Предварительная оценка смены учёта' })).toBeNull();
   });
 
+  it('explicitly narrows the operation to the visible contract rows before confirming', async () => {
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    render(<Harness tasks={[
+      { ...rows[0], billingContractId: 12, billingMode: 'Actual' },
+      { ...rows[1], billingContractId: 13, billingMode: 'Actual' },
+      { ...rows[0], id: 3, billingContractId: 12, billingMode: 'Actual', billingInvoiceId: 87 },
+    ]} />);
+    await open();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Предварительно подходят: 2' }));
+    fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Оставить только показанные задачи (1)' }));
+
+    expect(screen.getByText(/^Зафиксировано: 1\./)).toBeTruthy();
+    expect(screen.queryByText('#2 · Выбранная 2')).toBeNull();
+    expect(screen.queryByText('#3 · Выбранная 1')).toBeNull();
+    expect(mocks.bulk).not.toHaveBeenCalled();
+    submit();
+    await waitFor(() => expect(mocks.applied).toHaveBeenCalledOnce());
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Изменить учёт выбранных задач (1)?' }));
+    expect(mocks.bulk).toHaveBeenCalledExactlyOnceWith({
+      ids: [1], billingClassification: 'internal', includeCompleted: false, allowContractClassification: true,
+      expectedUpdatedAtById: { '1': rows[0].updatedAt },
+    });
+    expect(screen.queryByRole('button', { name: /Оставить только показанные/ })).toBeNull();
+  });
+
   it('refuses conflicting versions of one selected task before opening or sending', () => {
     const conflicting = [rows[0], { ...rows[0], updatedAt: null as unknown as string }];
     render(<Harness tasks={conflicting} />);

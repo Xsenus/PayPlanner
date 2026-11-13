@@ -126,6 +126,14 @@ export function useTaskBulkBilling(params: Params) {
     } catch (reason) { if (mounted.current) setError(extractDisplayErrorMessage(reason, 'Не удалось заменить выбор.')); }
     finally { saving.current = false; if (mounted.current) setBusy(false); }
   };
+  const narrowSelection = (ids: number[]) => {
+    if (saving.current || !snapshot || attempted || refreshRequired || !currentScope()) return;
+    const selected = new Set(ids);
+    const tasks = snapshot.tasks.filter(task => selected.has(task.id));
+    if (!tasks.length || tasks.length !== selected.size || tasks.length === snapshot.tasks.length) return;
+    setSnapshot({ ...snapshot, tasks });
+    setError('');
+  };
   const apply = async () => {
     if (saving.current || !snapshot || !candidates.length || refreshRequired || !currentScope() || !policyReady
       || (allowContracts && policy?.mode !== 'allowFutureClassification')) return;
@@ -243,7 +251,7 @@ export function useTaskBulkBilling(params: Params) {
       }}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
       onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
-      onReplace={() => void replace()} onClose={() => {
+      onReplace={() => void replace()} onNarrowSelection={narrowSelection} onClose={() => {
         if (saving.current) return;
         policyRequest.current += 1; setPolicy(null); setOpen(false);
         if (params.resetOnClose) setSnapshot(null);
