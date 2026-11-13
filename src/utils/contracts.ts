@@ -1,5 +1,7 @@
 import type { Contract, ContractBillingMode, ContractStatus } from '../types';
 
+export type ContractJournalFilters = { from: string; to: string; status?: ContractStatus };
+
 export const DEFAULT_CONTRACT_STATUS_LABELS: Record<ContractStatus, string> = {
   Draft: 'Черновик',
   NotSigned: 'Не подписан',

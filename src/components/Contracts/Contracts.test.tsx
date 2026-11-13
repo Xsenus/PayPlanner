@@ -195,6 +195,18 @@ describe('Contracts', () => {
     });
   });
 
+  it('loads the journal with the dates and status supplied by the accounting overview', async () => {
+    const filters = { from: '2026-06-01', to: '2026-06-30', status: 'Concluded' } as const;
+    render(<Contracts initialFilters={filters} />);
+    expect(await screen.findByText('DOG-17')).toBeTruthy();
+    expect(screen.getByLabelText('Статус')).toHaveProperty('value', 'Concluded');
+    expect(apiService.getContracts).toHaveBeenCalledWith(
+      expect.objectContaining({ ...filters, page: 1 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(vi.mocked(apiService.getContracts).mock.calls.every(([request]) => request?.status === 'Concluded')).toBe(true);
+  });
+
   it('keeps client links and client filter closed when clients section is hidden', async () => {
     useRolePermissionsMock.mockReturnValue({
       ...defaultRolePermissions,

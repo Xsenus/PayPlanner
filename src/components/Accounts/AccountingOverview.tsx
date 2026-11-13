@@ -8,7 +8,7 @@ import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
-import { DEFAULT_CONTRACT_STATUS_LABELS } from '../../utils/contracts';
+import { DEFAULT_CONTRACT_STATUS_LABELS, type ContractJournalFilters } from '../../utils/contracts';
 import { getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 
 type Period = { from: string; to: string };
@@ -19,6 +19,7 @@ type OverviewProps = {
   canViewContracts: boolean;
   canViewTaxRegister: boolean;
   onNavigate: (tab: Tab) => void;
+  onOpenContracts: (filters: ContractJournalFilters) => void;
 };
 type Result<T> = { data: T } | { error: string };
 
@@ -271,7 +272,7 @@ function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
 }
 
 export default function AccountingOverview({
-  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate,
+  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenContracts,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
   const today = todayYMDInTimeZone(timeZone);
@@ -432,7 +433,11 @@ export default function AccountingOverview({
                     const count = summary.byStatus.find(row => row.status === status)?.count;
                     return count ? (
                       <div key={status} className="flex justify-between gap-2 py-1">
-                        <dt>{contractLabels[status]}</dt><dd className="tabular-nums">{count}</dd>
+                        <dt>
+                          <button type="button" className="text-left font-medium text-indigo-700 hover:underline"
+                            onClick={() => onOpenContracts({ from, to, status })}>{contractLabels[status]}</button>
+                        </dt>
+                        <dd className="tabular-nums">{count}</dd>
                       </div>
                     ) : null;
                   })}
@@ -443,7 +448,8 @@ export default function AccountingOverview({
                   ))}
                 </dl>
               )}
-              {open('contracts', 'Открыть договоры')}
+              <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline"
+                onClick={() => onOpenContracts({ from, to })}>Открыть договоры</button>
             </>
           )}</Panel>
         )}

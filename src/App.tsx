@@ -19,6 +19,7 @@ import { RouteErrorBoundary } from './components/ui/RouteErrorBoundary';
 import { DoubleHorizontalScrollbars } from './components/ui/DoubleHorizontalScrollbars';
 import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
+import type { ContractJournalFilters } from './utils/contracts';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
@@ -365,6 +366,7 @@ function AppContent() {
   const [caseInvoiceCreateDraft, setCaseInvoiceCreateDraft] = useState<CaseInvoiceCreateDraft | null>(null);
   const [casePaymentCreateDraft, setCasePaymentCreateDraft] = useState<CasePaymentCreateDraft | null>(null);
   const [contractReturnTab, setContractReturnTab] = useState<Tab | null>(getInitialContractReturnTab);
+  const [contractJournalFilters, setContractJournalFilters] = useState<ContractJournalFilters>();
   const [clientReturnTab, setClientReturnTab] = useState<{
     tab: Tab;
     contractId?: number | null;
@@ -909,6 +911,7 @@ function AppContent() {
       if (tab !== 'contractDetail') {
         setContractReturnTab(null);
       }
+      setContractJournalFilters(undefined);
 
       if (tab !== 'actDetail') {
         setSelectedActId(null);
@@ -962,6 +965,7 @@ function AppContent() {
       setClientReturnTab(null);
       setTaskReturnTab(null);
       setContractReturnTab(null);
+      setContractJournalFilters(undefined);
     }
     setActiveTab(switchingOwner ? getStoredLastTab(user.id) : getInitialTab(user.id));
     hasEstablishedRouteOwner.current = true;
@@ -2008,6 +2012,11 @@ function AppContent() {
               canViewContracts={permissions.contracts.canView}
               canViewTaxRegister={isAdminRole}
               onNavigate={handleTabChange}
+              onOpenContracts={filters => {
+                if (!permissions.contracts.canView) return;
+                handleTabChange('contracts');
+                setContractJournalFilters(filters);
+              }}
             />
           : renderNoAccess('Обзор бухгалтерии недоступен для вашей роли.');
 
@@ -2027,6 +2036,7 @@ function AppContent() {
         return permissions.contracts.canView
           ? (
               <Contracts
+                initialFilters={contractJournalFilters}
                 onOpenContract={(id) => {
                   openContractDetail(id);
                 }}

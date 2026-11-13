@@ -24,7 +24,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
 import type { Client, Contract, ContractStatus } from '../../types';
-import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractExecutionMetrics } from '../../utils/contracts';
+import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractExecutionMetrics, type ContractJournalFilters } from '../../utils/contracts';
 import { toRuDate, toDateInputValue } from '../../utils/dateUtils';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -39,6 +39,7 @@ type SortState = { key: ContractsSortKey; direction: 'asc' | 'desc' };
 const CONTRACT_STATUS_ORDER: ContractStatus[] = ['Draft', 'NotSigned', 'RequiresClientSignature', 'OnApproval', 'Approved', 'ApprovalRejected', 'NeedsCorrection', 'OnSigning', 'Concluded', 'Terminated', 'Cancelled'];
 
 interface ContractsProps {
+  initialFilters?: ContractJournalFilters;
   onOpenContract?: (id: number) => void;
   onOpenClient?: (id: number) => void;
 }
@@ -80,7 +81,7 @@ function formatMoney(value?: number | null) {
   }).format(value);
 }
 
-export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
+export function Contracts({ initialFilters, onOpenContract, onOpenClient }: ContractsProps) {
   const { user } = useAuth();
   const { setActiveTab } = useTabNavigation();
   const rolePermissions = useRolePermissions(user?.role?.id);
@@ -91,10 +92,10 @@ export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
   const { t } = useTranslation();
   const documentStatusSettings = useDocumentStatusSettings({ enabled: permissions.canView, ownerScope: JSON.stringify([user?.id, user?.role?.id, permissions]) });
 
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [from, setFrom] = useState(initialFilters?.from ?? '');
+  const [to, setTo] = useState(initialFilters?.to ?? '');
   const [clientFilter, setClientFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | ContractStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | ContractStatus>(initialFilters?.status ?? 'all');
   const [search, setSearch] = useState('');
   const [sortState, setSortState] = useState<SortState>({ key: 'date', direction: 'desc' });
   const [page, setPage] = useState(1);
@@ -565,6 +566,9 @@ export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
               >
                 <option value="all">Все статусы</option>
+                {statusFilter !== 'all' && !contractStatusCodes.includes(statusFilter) && (
+                  <option value={statusFilter}>{contractStatusLabels[statusFilter]}</option>
+                )}
                 {contractStatusCodes.map((status) => (
                   <option key={status} value={status}>
                     {contractStatusLabels[status]}

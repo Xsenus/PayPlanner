@@ -55,6 +55,10 @@ public class ContractsControllerTests
         Assert.Contains(new ContractStatusCountDto(ContractStatus.Terminated, 1), summary.ByStatus);
         Assert.Contains(new ContractStatusCountDto(null, 1), summary.ByStatus);
         Assert.Equal(3, summary.ByStatus.Count);
+        var journal = await CreateControllerForUser(db, viewer.Id).Get(
+            start, end, clientId: null, search: null, sortBy: null, sortDir: null, status: ContractStatus.Concluded);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(journal).Value));
+        Assert.Equal(2, json.RootElement.GetProperty("total").GetInt32());
     }
 
     [Fact]

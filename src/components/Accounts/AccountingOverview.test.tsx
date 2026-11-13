@@ -27,6 +27,7 @@ const props = {
   canViewContracts: false,
   canViewTaxRegister: false,
   onNavigate: vi.fn(),
+  onOpenContracts: vi.fn(),
 };
 
 describe('AccountingOverview', () => {
@@ -53,8 +54,11 @@ describe('AccountingOverview', () => {
     expect(apiService.getActsSummary).not.toHaveBeenCalled();
     expect(apiService.getOwnCompanyOptions).not.toHaveBeenCalled();
     expect(apiService.getTaxRegisterBook).not.toHaveBeenCalled();
+    const [period] = vi.mocked(apiService.getContractStatusSummary).mock.calls[0];
+    fireEvent.click(screen.getByRole('button', { name: 'Подписан клиентом' }));
+    expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, status: 'Concluded' });
     fireEvent.click(screen.getByRole('button', { name: 'Открыть договоры' }));
-    expect(props.onNavigate).toHaveBeenCalledWith('contracts');
+    expect(props.onOpenContracts).toHaveBeenLastCalledWith(period);
   });
 
   it('shows confirmed balances by source and currency even when the journal totals are mixed', async () => {

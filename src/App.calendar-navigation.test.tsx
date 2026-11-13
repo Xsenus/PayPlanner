@@ -292,15 +292,36 @@ vi.mock('./components/Payments/Payments', () => ({
 }));
 
 vi.mock('./components/Contracts/ContractDetailPage', () => ({
-  ContractDetailPage: ({ contractId, onOpenMoneyEditor, onOpenCaseDocuments }: {
+  ContractDetailPage: ({ contractId, onBack, onOpenMoneyEditor, onOpenCaseDocuments }: {
     contractId: number;
+    onBack: () => void;
     onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense') => void;
     onOpenCaseDocuments?: (id: number) => void;
   }) => (
     <section data-testid="contract-detail">
       contract {contractId}
+      <button type="button" onClick={onBack}>back from contract</button>
       <button type="button" onClick={() => onOpenMoneyEditor?.(146, 'Income')}>open contract payment</button>
       {onOpenCaseDocuments && <button type="button" onClick={() => onOpenCaseDocuments(42)}>open contract case documents</button>}
+    </section>
+  ),
+}));
+
+vi.mock('./components/Accounts/AccountingOverview', () => ({
+  default: ({ onOpenContracts }: {
+    onOpenContracts: (filters: { from: string; to: string; status: 'Concluded' }) => void;
+  }) => (
+    <button type="button" onClick={() => onOpenContracts({ from: '2026-06-01', to: '2026-06-30', status: 'Concluded' })}>
+      open filtered contracts
+    </button>
+  ),
+}));
+
+vi.mock('./components/Contracts/Contracts', () => ({
+  Contracts: ({ initialFilters, onOpenContract }: { initialFilters?: object; onOpenContract: (id: number) => void }) => (
+    <section>
+      <span data-testid="contract-journal-filters">{JSON.stringify(initialFilters)}</span>
+      <button type="button" onClick={() => onOpenContract(77)}>open contract from journal</button>
     </section>
   ),
 }));
@@ -848,6 +869,18 @@ describe('App calendar client navigation', () => {
       expect(screen.getByTestId('user-detail-section').textContent).toBe('contractorBalance');
       expect(`${window.location.pathname}${window.location.search}`).toBe('/?ppTab=userDetail&userId=10');
     });
+  });
+
+  it('passes accounting filters to the contract journal and preserves them when opening a contract', async () => {
+    window.history.replaceState({}, '', '/?ppTab=accountingOverview');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open filtered contracts' }));
+    const filters = JSON.stringify({ from: '2026-06-01', to: '2026-06-30', status: 'Concluded' });
+    expect((await screen.findByTestId('contract-journal-filters')).textContent).toBe(filters);
+    fireEvent.click(screen.getByRole('button', { name: 'open contract from journal' }));
+    expect(await screen.findByTestId('contract-detail')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'back from contract' }));
+    expect((await screen.findByTestId('contract-journal-filters')).textContent).toBe(filters);
   });
 
   it('opens a payment from a contract and returns to the same contract', async () => {

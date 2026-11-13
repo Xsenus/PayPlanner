@@ -2950,7 +2950,11 @@ public class ContractsController : ControllerBase
                 c.ContractPayments.Any(link => link.PaymentId == paymentId.Value)
                 || c.Payments.Any(payment => payment.Id == paymentId.Value && payment.DocumentKind != DocumentKind.Invoice));
         }
-        if (!string.IsNullOrWhiteSpace(status)) query = query.Where(c => c.Status == status);
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            var normalizedStatus = status.ToUpperInvariant();
+            query = query.Where(c => c.Status.Trim().ToUpper() == normalizedStatus);
+        }
         if (!string.IsNullOrWhiteSpace(search))
         {
             var rawTerm = search.Trim();
