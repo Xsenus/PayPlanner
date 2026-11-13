@@ -35,6 +35,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDialog } from '../../hooks/useDialog';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
+import type { AccountingMoneyPeriod } from '../Accounts/AccountingOverview';
 import { useMoneyOperations } from '../../hooks/useMoneyOperations';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
@@ -58,7 +59,6 @@ import type {
   BankStatementImportCreatedOperation,
   MoneyAccount,
   MoneyOperation,
-  MoneyExpenseSlice,
   MoneyOperationAccountSummary,
   MoneyOperationAccountingType,
   MoneyOperationsSummary,
@@ -2922,7 +2922,7 @@ export function MoneyOperations({
 }: {
   source: MoneyTab;
   onOpenInvoice?: (invoiceId: number, type?: 'Income' | 'Expense') => void;
-  overviewPeriod?: { from: string; to: string; expenseSlice?: MoneyExpenseSlice };
+  overviewPeriod?: AccountingMoneyPeriod;
   onBackToAccountingOverview?: () => void;
 }) {
   const { user } = useAuth();
@@ -2946,6 +2946,8 @@ export function MoneyOperations({
   const [search, setSearch] = useState('');
   const [manualSearchTerm, setManualSearchTerm] = useState<string | null>(null);
   const [expenseSlice, setExpenseSlice] = useState(overviewPeriod?.expenseSlice);
+  const [turnoverCurrency, setTurnoverCurrency] = useState(overviewPeriod?.turnoverCurrency);
+  const turnoverFilterLabel = turnoverCurrency ? `Оборот без внутренних переводов · ${turnoverCurrency}` : null;
   const [directionFilter, setDirectionFilter] = useState<'all' | MoneyOperationDirection>(expenseSlice ? 'Expense' : 'all');
   const [accountingTypeFilter, setAccountingTypeFilter] = useState<'all' | MoneyOperationAccountingType>(overviewPeriod ? 'Fact' : 'all');
   const [totalSourceFilter, setTotalSourceFilter] = useState<'all' | MoneyOperationSource>('all');
@@ -3132,6 +3134,7 @@ export function MoneyOperations({
     accountName: accountName || undefined,
     categoryName: categoryName.trim() || undefined,
     expenseSlice,
+    turnoverCurrency,
     search: effectiveSearch,
     page,
     pageSize: effectivePageSize,
@@ -3499,7 +3502,7 @@ export function MoneyOperations({
         key: 'accountingType',
         label: 'Учет',
         value: MONEY_ACCOUNTING_FILTER_LABELS[accountingTypeFilter],
-        onClear: () => { setAccountingTypeFilter('all'); setExpenseSlice(undefined); },
+        onClear: () => { setAccountingTypeFilter('all'); setExpenseSlice(undefined); setTurnoverCurrency(undefined); },
       });
     }
     if (categoryName.trim()) {
@@ -3518,6 +3521,14 @@ export function MoneyOperations({
         onClear: () => setExpenseSlice(undefined),
       });
     }
+    if (turnoverFilterLabel) {
+      filters.push({
+        key: 'turnoverCurrency',
+        label: 'Динамика операций',
+        value: turnoverFilterLabel,
+        onClear: () => setTurnoverCurrency(undefined),
+      });
+    }
     if (source === 'Total' && totalSourceFilter !== 'all') {
       filters.push({
         key: 'source',
@@ -3528,7 +3539,7 @@ export function MoneyOperations({
     }
 
     return filters;
-  }, [accountName, accountingTypeFilter, categoryName, directionFilter, expenseSlice, source, totalSourceFilter]);
+  }, [accountName, accountingTypeFilter, categoryName, directionFilter, expenseSlice, source, totalSourceFilter, turnoverFilterLabel]);
 
   useEffect(() => {
     if (!modalOpen || responsibles.length > 0) {
@@ -4142,6 +4153,7 @@ export function MoneyOperations({
         accountName: accountName || undefined,
         categoryName: categoryName.trim() || undefined,
         ...expenseSlice,
+        turnoverCurrency,
         search: effectiveSearch,
       });
       const url = URL.createObjectURL(blob);
@@ -4179,6 +4191,7 @@ export function MoneyOperations({
         accountName: accountName || undefined,
         categoryName: categoryName.trim() || undefined,
         ...expenseSlice,
+        turnoverCurrency,
         search: effectiveSearch,
       });
       const url = URL.createObjectURL(blob);
@@ -4216,6 +4229,7 @@ export function MoneyOperations({
         accountName: accountName || undefined,
         categoryName: categoryName.trim() || undefined,
         ...expenseSlice,
+        turnoverCurrency,
         search: effectiveSearch,
       });
       const url = URL.createObjectURL(blob);
@@ -4253,6 +4267,7 @@ export function MoneyOperations({
         accountName: accountName || undefined,
         categoryName: categoryName.trim() || undefined,
         ...expenseSlice,
+        turnoverCurrency,
         search: effectiveSearch,
       });
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
@@ -4858,6 +4873,7 @@ export function MoneyOperations({
     effectiveSearch,
     directionFilter,
     expenseSlice,
+    turnoverCurrency,
     from,
     moneyAccountId,
     pageSize,
@@ -5152,7 +5168,7 @@ export function MoneyOperations({
           <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white px-6 py-4">
             <div>
               <div className="text-lg font-semibold text-slate-900">Обороты</div>
-              <p className="text-sm text-slate-500">Свод по банку, кассе, картам и электронным кошелькам.</p>
+              <p className="text-sm text-slate-500">{turnoverFilterLabel ?? 'Свод по банку, кассе, картам и электронным кошелькам.'}</p>
             </div>
             <div className="flex flex-wrap items-end gap-3">
               <label className="flex flex-col gap-1 text-xs font-medium uppercase tracking-wide text-slate-400">
@@ -5185,7 +5201,7 @@ export function MoneyOperations({
 
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <div className="text-sm text-slate-500">Баланс на начало</div>
+              <div className="text-sm text-slate-500">{turnoverCurrency ? 'Поток до начала периода' : 'Баланс на начало'}</div>
               <div className="mt-1 text-xl font-semibold text-amber-600">{formatSummaryAmount(totalRows.total.start)}</div>
               <div className="mt-3 h-0.5 w-full rounded-full bg-amber-400"></div>
               <div className="mt-2 text-xs text-slate-400">{formatDate(from)}</div>
@@ -5203,7 +5219,7 @@ export function MoneyOperations({
               <div className="mt-2 text-xs text-slate-400">Все источники</div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <div className="text-sm text-slate-500">Общий баланс</div>
+              <div className="text-sm text-slate-500">{turnoverCurrency ? 'Накопленный поток на конец' : 'Общий баланс'}</div>
               <div className="mt-1 text-xl font-semibold text-blue-700">{formatSummaryAmount(totalRows.total.end)}</div>
               <div className="mt-3 h-0.5 w-full rounded-full bg-blue-500"></div>
               <div className="mt-2 text-xs text-slate-400">{formatDate(to)}</div>
@@ -5224,10 +5240,10 @@ export function MoneyOperations({
                 <thead className="bg-slate-50 text-slate-500">
                   <tr>
                     <th className="px-4 py-3 text-left font-medium">Кошелёк</th>
-                    <th className="px-4 py-3 text-left font-medium">Баланс на начало периода</th>
+                    <th className="px-4 py-3 text-left font-medium">{turnoverCurrency ? 'Поток до начала периода' : 'Баланс на начало периода'}</th>
                     <th className="px-4 py-3 text-left font-medium">Приход</th>
                     <th className="px-4 py-3 text-left font-medium">Расход</th>
-                    <th className="px-4 py-3 text-left font-medium">Баланс на конец периода</th>
+                    <th className="px-4 py-3 text-left font-medium">{turnoverCurrency ? 'Накопленный поток на конец' : 'Баланс на конец периода'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -5256,6 +5272,14 @@ export function MoneyOperations({
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">Журнал движений</h2>
+                  {turnoverFilterLabel && (
+                    <button type="button" className="mt-1 inline-flex items-center gap-1 rounded-full border border-indigo-200 px-2 py-1 text-sm text-indigo-700"
+                      aria-label={`Сбросить фильтр ${turnoverFilterLabel}`}
+                      onClick={() => setTurnoverCurrency(undefined)}>
+                      {turnoverFilterLabel}
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
                   {expenseSlice && (
                     <button type="button" className="mt-1 inline-flex items-center gap-1 rounded-full border border-indigo-200 px-2 py-1 text-sm text-indigo-700"
                       aria-label={`Сбросить фильтр ${expenseSlice.expenseCategory ?? 'Без категории'} · ${expenseSlice.expenseCurrency}`}
@@ -5286,7 +5310,7 @@ export function MoneyOperations({
                   </SystemSelect>
                   <SystemSelect
                     value={accountingTypeFilter}
-                    onChange={(event) => { setAccountingTypeFilter(event.target.value as 'all' | MoneyOperationAccountingType); setExpenseSlice(undefined); }}
+                    onChange={(event) => { setAccountingTypeFilter(event.target.value as 'all' | MoneyOperationAccountingType); setExpenseSlice(undefined); setTurnoverCurrency(undefined); }}
                     className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
                     <option value="all">Факт и план</option>
                     <option value="Fact">Факт</option>
@@ -6511,7 +6535,7 @@ export function MoneyOperations({
                       Учет
                       <SystemSelect
                         value={accountingTypeFilter}
-                        onChange={(event) => { setAccountingTypeFilter(event.target.value as 'all' | MoneyOperationAccountingType); setExpenseSlice(undefined); }}
+                        onChange={(event) => { setAccountingTypeFilter(event.target.value as 'all' | MoneyOperationAccountingType); setExpenseSlice(undefined); setTurnoverCurrency(undefined); }}
                         className="rounded-lg border border-slate-200 px-3 py-2">
                         <option value="all">Факт и план</option>
                         <option value="Fact">Факт</option>
@@ -6542,6 +6566,7 @@ export function MoneyOperations({
                           setAccountName('');
                           setCategoryName('');
                           setExpenseSlice(undefined);
+                          setTurnoverCurrency(undefined);
                           setDirectionFilter('all');
                           setAccountingTypeFilter('all');
                           setShowFilters(false);

@@ -19,7 +19,7 @@ type Period = { from: string; to: string };
 export type AccountingActPeriod = Period & { workflowStatus?: ActWorkflowStatus };
 export type AccountingInvoicePeriod = Period & { workflowStatus?: InvoiceWorkflowStatus };
 export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
-export type AccountingMoneyPeriod = Period & { expenseSlice?: MoneyExpenseSlice };
+export type AccountingMoneyPeriod = Period & { expenseSlice?: MoneyExpenseSlice; turnoverCurrency?: string };
 type QuickPeriod = 'today' | 'current_week' | 'current_month';
 export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
@@ -747,7 +747,7 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
   monthly: boolean;
   selectedCurrency?: string;
   onCurrencyChange: (currency: string) => void;
-  onOpen?: (period: Period) => void;
+  onOpen?: (period: AccountingMoneyPeriod) => void;
 }) {
   const byCurrency = useMemo(() => {
     const grouped = new Map<string, Map<string, { day: string; income: number; expense: number }>>();
@@ -779,14 +779,15 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
   const hasUnclassified = rows.some(row => !row.currency || !/^[A-Z]{3}$/.test(row.currency));
   const formatDate = (date: string) => monthly ? toRuDate(date).slice(3) : toRuDate(date);
   const openDate = (day: string) => {
+    if (!onOpen || !currency) return;
     if (!monthly) {
-      onOpen?.({ from: day, to: day });
+      onOpen({ from: day, to: day, turnoverCurrency: currency });
       return;
     }
     const nextMonth = new Date(`${monthOffset(day, 1)}T00:00:00Z`);
     nextMonth.setUTCDate(0);
     const lastDay = nextMonth.toISOString().slice(0, 10);
-    onOpen?.({ from: day < period.from ? period.from : day, to: lastDay > period.to ? period.to : lastDay });
+    onOpen({ from: day < period.from ? period.from : day, to: lastDay > period.to ? period.to : lastDay, turnoverCurrency: currency });
   };
 
   return (
@@ -819,7 +820,7 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
           <details className="mt-2 text-sm">
             <summary className="cursor-pointer font-medium text-slate-700">{monthly ? 'Суммы по месяцам' : 'Суммы по дням'}</summary>
             <p className="mt-2 text-slate-600">С {toRuDate(period.from)} по {toRuDate(period.to)}</p>
-            {onOpen && <p className="mt-1 text-slate-600">По нажатию на дату открывается журнал операций за день или месяц со всеми валютами, включая внутренние переводы.</p>}
+            {onOpen && <p className="mt-1 text-slate-600">Нажмите дату, чтобы открыть операции за этот период в выбранной валюте. Внутренние переводы исключены.</p>}
             <table className="mt-2 w-full text-right tabular-nums">
               <thead><tr><th className="text-left" scope="col">{monthly ? 'Месяц' : 'Дата'}</th><th scope="col">Поступления</th><th scope="col">Расходы</th><th scope="col">Чистый поток</th></tr></thead>
               <tbody>{chart.map(day => (

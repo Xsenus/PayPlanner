@@ -19,6 +19,7 @@ export interface MoneyOperationsFilters {
   accountName?: string;
   categoryName?: string;
   expenseSlice?: MoneyExpenseSlice;
+  turnoverCurrency?: string;
   search?: string;
   page?: number;
   pageSize?: number;
@@ -54,6 +55,7 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
       accountName: filters.accountName,
       categoryName: filters.categoryName,
       ...filters.expenseSlice,
+      turnoverCurrency: filters.turnoverCurrency,
       search: filters.search,
       page: filters.page,
       pageSize: filters.pageSize,
@@ -71,6 +73,7 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
       filters.search,
       filters.source,
       filters.to,
+      filters.turnoverCurrency,
     ],
   );
 

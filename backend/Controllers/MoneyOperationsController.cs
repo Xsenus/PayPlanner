@@ -151,7 +151,8 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] int pageSize = 25,
         CancellationToken ct = default,
         [FromQuery] string? expenseCurrency = null,
-        [FromQuery] string? expenseCategory = null)
+        [FromQuery] string? expenseCategory = null,
+        [FromQuery] string? turnoverCurrency = null)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 5, 200);
@@ -173,11 +174,11 @@ public partial class MoneyOperationsController : ControllerBase
                 ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
                 : null;
             var query = ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
+                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory, turnoverCurrency),
                     visibility);
             var openingQuery = from.HasValue && from.Value.Date > DateTime.MinValue.Date
                 ? ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
+                    BuildMoneyOperationsQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory, turnoverCurrency),
                     visibility)
                 : null;
             if (!supportsCurrencyContract &&
@@ -360,7 +361,8 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] string? search = null,
         CancellationToken ct = default,
         [FromQuery] string? expenseCurrency = null,
-        [FromQuery] string? expenseCategory = null)
+        [FromQuery] string? expenseCategory = null,
+        [FromQuery] string? turnoverCurrency = null)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
@@ -377,7 +379,7 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory, turnoverCurrency),
                         visibility)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
@@ -411,7 +413,8 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] string? search = null,
         CancellationToken ct = default,
         [FromQuery] string? expenseCurrency = null,
-        [FromQuery] string? expenseCategory = null)
+        [FromQuery] string? expenseCategory = null,
+        [FromQuery] string? turnoverCurrency = null)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
@@ -428,7 +431,7 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory, turnoverCurrency),
                         visibility)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
@@ -459,7 +462,8 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] string? search = null,
         CancellationToken ct = default,
         [FromQuery] string? expenseCurrency = null,
-        [FromQuery] string? expenseCategory = null)
+        [FromQuery] string? expenseCategory = null,
+        [FromQuery] string? turnoverCurrency = null)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
@@ -476,7 +480,7 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory, turnoverCurrency),
                         visibility)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
@@ -507,7 +511,8 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] string? search = null,
         CancellationToken ct = default,
         [FromQuery] string? expenseCurrency = null,
-        [FromQuery] string? expenseCategory = null)
+        [FromQuery] string? expenseCategory = null,
+        [FromQuery] string? turnoverCurrency = null)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
@@ -524,7 +529,7 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId, expenseCurrency, expenseCategory, turnoverCurrency),
                         visibility)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
@@ -859,10 +864,19 @@ public partial class MoneyOperationsController : ControllerBase
         string? search,
         int? requestedInvoiceId = null,
         string? expenseCurrency = null,
-        string? expenseCategory = null)
+        string? expenseCategory = null,
+        string? turnoverCurrency = null)
     {
         var query = CreateMoneyJournalQuery(requestedInvoiceId)
             .Build(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search);
+        if (!string.IsNullOrWhiteSpace(turnoverCurrency))
+        {
+            var normalizedTurnoverCurrency = turnoverCurrency.Trim().ToUpperInvariant();
+            query = query.Where(item => !item.IsInternalTransfer
+                && item.AccountingType == nameof(MoneyOperationAccountingType.Fact)
+                && item.Currency != null && item.Currency.Trim().ToUpper() == normalizedTurnoverCurrency);
+        }
+
         if (string.IsNullOrWhiteSpace(expenseCurrency))
             return query;
 

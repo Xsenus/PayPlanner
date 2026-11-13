@@ -220,6 +220,11 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             Assert.Equal(0m, row.ExternalIncome);
             Assert.Equal(0m, row.ExternalExpense);
         });
+        var externalJournal = await controller.GetPaged(date, date, null, null, null, turnoverCurrency: "rub");
+        var externalPage = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(externalJournal.Result).Value);
+        Assert.Empty(externalPage.Items);
+        Assert.Equal(0, externalPage.Total);
+
         var accountSummaries = await controller.GetAccountSummaries(date, date, null);
         var accounts = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationAccountSummaryDto>>(
             Assert.IsType<OkObjectResult>(accountSummaries.Result).Value);
@@ -1750,6 +1755,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             Operation(30m, "RUB", null, MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day),
             Operation(50m, "USD", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day),
             Operation(100m, "RUB", "Аренда", MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact, day),
+            Operation(700m, "RUB", "Плановый платёж", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Plan, day),
             Operation(500m, "RUB", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day.AddDays(1)),
             Operation(300m, "RUB", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day.AddDays(-1)));
         await db.SaveChangesAsync();
@@ -1769,6 +1775,18 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var unclassified = await controller.GetPaged(day, day, null, null, null, expenseCurrency: "RUB");
         var unclassifiedPage = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(unclassified.Result).Value);
         Assert.Equal(30m, Assert.Single(unclassifiedPage.Items).Amount);
+
+        var turnover = await controller.GetPaged(day, day, null, null, null, turnoverCurrency: " rub ");
+        var turnoverPage = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(turnover.Result).Value);
+        Assert.Equal(4, turnoverPage.Total);
+        Assert.Equal(100m, turnoverPage.Summary.Income);
+        Assert.Equal(1030m, turnoverPage.Summary.Expense);
+        var csv = Assert.IsType<FileContentResult>(
+            await controller.ExportCsv(day, day, null, null, null, turnoverCurrency: "USD"));
+        var csvText = Encoding.UTF8.GetString(csv.FileContents);
+        Assert.Contains(";USD;", csvText);
+        Assert.DoesNotContain(";RUB;", csvText);
+        Assert.DoesNotContain("Плановый платёж", csvText);
     }
 
     [Fact]

@@ -182,7 +182,7 @@ describe('AccountingOverview', () => {
     fireEvent.click(await panel.findByText('Суммы по дням'));
     expect(panel.getByRole('rowheader', { name: '07.01.2026' })).toBeTruthy();
     fireEvent.click(panel.getByRole('button', { name: '07.01.2026' }));
-    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2026-01-07', to: '2026-01-07' });
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2026-01-07', to: '2026-01-07', turnoverCurrency: 'RUB' });
     fireEvent.change(period, { target: { value: 'annual' } });
     fireEvent.click(await panel.findByText('Суммы по месяцам'));
     expect(apiService.getMoneyOperationDailyBalances).toHaveBeenNthCalledWith(
@@ -194,13 +194,15 @@ describe('AccountingOverview', () => {
       [325, 15, 310].map(value => formatCurrencySmart(value, { currency: 'RUB' }).full));
     expect(panel.getByRole('rowheader', { name: '01.2026' })).toBeTruthy();
     fireEvent.click(panel.getByRole('button', { name: '02.2025' }));
-    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2025-02-01', to: '2025-02-28' });
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2025-02-01', to: '2025-02-28', turnoverCurrency: 'RUB' });
     fireEvent.click(panel.getByRole('button', { name: '01.2026' }));
-    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2026-01-01', to: '2026-01-15' });
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2026-01-01', to: '2026-01-15', turnoverCurrency: 'RUB' });
     expect(panel.getByText(/без указанной валюты в график не входят/)).toBeTruthy();
     fireEvent.change(panel.getByLabelText('Валюта'), { target: { value: 'USD' } });
     expect(february().getAllByRole('cell').map(cell => cell.textContent)).toEqual(
       [12, 2, 10].map(value => formatCurrencySmart(value, { currency: 'USD' }).full));
+    fireEvent.click(panel.getByRole('button', { name: '02.2025' }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2025-02-01', to: '2025-02-28', turnoverCurrency: 'USD' });
 
     fireEvent.change(period, { target: { value: 'selected' } });
     fireEvent.click(await panel.findByText('Суммы по дням'));

@@ -815,7 +815,7 @@ describe('apiService money operations', () => {
     const controller = new AbortController();
 
     await apiService.getMoneyOperationsPaged(
-      { source: 'Bank', direction: 'Income', search: 'аванс', page: 2, pageSize: 25 },
+      { source: 'Bank', direction: 'Income', search: 'аванс', page: 2, pageSize: 25, turnoverCurrency: 'USD' },
       { signal: controller.signal },
     );
 
@@ -823,6 +823,7 @@ describe('apiService money operations', () => {
     expect(String(url)).toContain('/money-operations/paged?');
     expect(String(url)).toContain('source=Bank');
     expect(String(url)).toContain('page=2');
+    expect(String(url)).toContain('turnoverCurrency=USD');
     expect(options?.signal).toBe(controller.signal);
     expect(new Headers(options?.headers).get('X-PayPlanner-Currency-Contract')).toBe('1');
   });

@@ -9560,6 +9560,7 @@ export class ApiService {
       categoryName?: string;
       expenseCurrency?: string;
       expenseCategory?: string;
+      turnoverCurrency?: string;
       linkedInvoiceId?: number;
       search?: string;
       page?: number;
@@ -9585,6 +9586,7 @@ export class ApiService {
     categoryName?: string;
     expenseCurrency?: string;
     expenseCategory?: string;
+    turnoverCurrency?: string;
     linkedInvoiceId?: number;
     search?: string;
   }) {
@@ -9621,6 +9623,7 @@ export class ApiService {
     categoryName?: string;
     expenseCurrency?: string;
     expenseCategory?: string;
+    turnoverCurrency?: string;
     linkedInvoiceId?: number;
     search?: string;
   }) {
@@ -9657,6 +9660,7 @@ export class ApiService {
     categoryName?: string;
     expenseCurrency?: string;
     expenseCategory?: string;
+    turnoverCurrency?: string;
     linkedInvoiceId?: number;
     search?: string;
   }) {
@@ -9693,6 +9697,7 @@ export class ApiService {
     categoryName?: string;
     expenseCurrency?: string;
     expenseCategory?: string;
+    turnoverCurrency?: string;
     linkedInvoiceId?: number;
     search?: string;
   }) {

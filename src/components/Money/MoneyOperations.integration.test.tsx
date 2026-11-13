@@ -1706,6 +1706,24 @@ describe('MoneyOperations integration', () => {
     expect(getMoneyOperationsPagedMock.mock.lastCall?.[0]).toEqual(expect.objectContaining({ direction: 'Expense', accountingType: 'Fact' }));
   });
 
+  it('opens actual turnover in the chart currency and can clear the turnover filter', async () => {
+    const user = userEvent.setup();
+    const range = { from: '2026-06-01', to: '2026-06-30' };
+    render(<MoneyOperations source="Total" overviewPeriod={{ ...range, turnoverCurrency: 'USD' }} />);
+
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...range, accountingType: 'Fact', turnoverCurrency: 'USD' }), expectAbortOptions(),
+    ));
+    expect(screen.getByRole('heading', { name: 'Журнал движений' })).toBeTruthy();
+    expect(screen.queryByText('Общий баланс')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Сбросить фильтр Оборот без внутренних переводов · USD' }));
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...range, accountingType: 'Fact', turnoverCurrency: undefined }), expectAbortOptions(),
+    ));
+    expect(screen.getByText('Общий баланс')).toBeTruthy();
+  });
+
   it('applies the money journal search immediately from the find button', async () => {
     const user = userEvent.setup();
 
@@ -4669,23 +4687,29 @@ describe('MoneyOperations integration', () => {
     const dialog = await screen.findByRole('dialog', { name: 'statement.csv' });
     const close = within(dialog).getByRole('button', { name: 'Закрыть импорт' });
     const rollback = within(dialog).getByRole('button', { name: /Откатить импорт выписки/ });
+    const reconcileOnly = within(dialog).getByRole('checkbox', { name: 'Только операции к сверке' });
+    const openOperation = within(dialog).getByRole('button', { name: 'Открыть денежную операцию строки 2' });
     await waitFor(() => expect(document.activeElement).toBe(close));
     await user.tab();
     expect(document.activeElement).toBe(within(dialog).getByRole('searchbox'));
     await user.tab();
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Найти' }));
     await user.tab();
-    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Открыть денежную операцию строки 2' }));
+    expect(document.activeElement).toBe(reconcileOnly);
+    const operationActions = [
+      openOperation,
+      within(dialog).getByRole('button', { name: 'Сверить перевод по строке 2' }),
+      within(dialog).getByRole('button', { name: 'Сверить со счётом строку 2' }),
+      rollback,
+    ];
+    for (const action of operationActions) {
+      await user.tab();
+      expect(document.activeElement).toBe(action);
+    }
     await user.tab();
-    expect(document.activeElement).toBe(rollback);
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Открыть денежную операцию строки 2' }));
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Найти' }));
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(within(dialog).getByRole('searchbox'));
-    await user.tab({ shift: true });
     expect(document.activeElement).toBe(close);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(rollback);
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
     expect(document.activeElement).toBe(opener);
