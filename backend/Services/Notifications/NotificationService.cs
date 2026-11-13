@@ -974,7 +974,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     "amber",
                     task,
-                    new { actorUserId, actorName, previousAssigneeUserId, previousAssigneeName, task.AssigneeUserId, task.AssigneeName, hasAssigneeChange = true },
+                    new { actorUserId, actorName, taskTitle = task.Title, previousAssigneeUserId, previousAssigneeName, task.AssigneeUserId, task.AssigneeName, hasAssigneeChange = true },
                     cancellationToken,
                     changedRecipientNotificationChannels[userId]);
             }
@@ -1024,7 +1024,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     "amber",
                     task,
-                    new { actorUserId, actorName, changeLabels, previousAssigneeUserId, previousAssigneeName, task.AssigneeUserId, task.AssigneeName, hasAssigneeChange = true },
+                    new { actorUserId, actorName, taskTitle = task.Title, changeLabels, previousAssigneeUserId, previousAssigneeName, task.AssigneeUserId, task.AssigneeName, hasAssigneeChange = true },
                     cancellationToken,
                     changedRecipientNotificationChannels[userId]);
             }
@@ -4191,7 +4191,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     tone,
                     task,
-                    new { actorUserId, actorName, changeLabels = relevantChanges, hasDueAtChange },
+                    new { actorUserId, actorName, taskTitle = task.Title, changeLabels = relevantChanges, hasDueAtChange },
                     cancellationToken,
                     recipientNotificationChannels[userId]);
             }

@@ -672,7 +672,8 @@ describe('RealtimeNotificationToasts', () => {
   });
 
   it('identifies the task when the change preview has no title', async () => {
-    render(<RealtimeNotificationToasts userId={5} />);
+    const onOpenTask = vi.fn();
+    render(<RealtimeNotificationToasts userId={5} onOpenTask={onOpenTask} />);
     await waitFor(() => expect(connectionState.start).toHaveBeenCalledTimes(1));
     act(() => {
       connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
@@ -691,6 +692,25 @@ describe('RealtimeNotificationToasts', () => {
 
     expect(toastMock.showToast).toHaveBeenCalledWith(expect.objectContaining({
       description: 'Задача №778\nИсполнитель: Анна → Андрей',
+      actionLabel: 'Открыть задачу',
+    }));
+    act(() => toastMock.showToast.mock.calls[0][0].onAction());
+    expect(onOpenTask).toHaveBeenCalledExactlyOnceWith(778);
+  });
+
+  it('keeps the task name when the custom template has no changes block', async () => {
+    render(<RealtimeNotificationToasts userId={5} />);
+    await waitFor(() => expect(connectionState.start).toHaveBeenCalledTimes(1));
+    act(() => {
+      connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
+        id: 85, recipientUserId: 5, type: 'taskChanged', eventKey: 'task:778:changed:5',
+        title: 'Изменена задача', bodyPreview: 'Дата перенесена на 28 сентября.', tone: 'amber',
+        objectType: 'task', objectId: 778, taskJournalItemId: 778,
+        metadataJson: JSON.stringify({ taskTitle: 'Проверить\nдоговор' }), createdAt: '2026-09-27T10:00:00Z',
+      });
+    });
+    expect(toastMock.showToast).toHaveBeenCalledWith(expect.objectContaining({
+      description: 'Задача: Проверить договор\nДата перенесена на 28 сентября.',
     }));
   });
 

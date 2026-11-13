@@ -54,17 +54,17 @@ function buildToastDescription(notification: RealtimeUserNotification): string {
   const value = notification.bodyPreview?.trim() || notification.title.trim();
   const shorten = (text: string, limit: number) => text.length > limit ? text.slice(0, limit - 3).trimEnd() + '...' : text;
   if (notification.type === 'taskChanged') {
+    const metadata = parseUserNotificationMetadata(notification.metadataJson);
+    const taskTitle = typeof metadata.taskTitle === 'string' ? metadata.taskTitle.replace(/\s+/g, ' ').trim() : '';
+    const bodyTaskTitle = value.match(/(?:^|\r?\n)Задача:[ \t]*([^\r\n]+)/i)?.[1].trim();
+    const taskId = getTaskChangeId(notification);
+    const name = taskTitle || bodyTaskTitle;
+    const taskContext = name ? 'Задача: ' + shorten(name, 78) : taskId ? 'Задача №' + taskId : '';
     const changes = value.match(/(?:^|\r?\n)Изменения:[ \t]*\r?\n([\s\S]*?)(?:\r?\n[ \t]*\r?\n|$)/i)?.[1]
       ?.split(/\r?\n/)
       .map((line) => line.trim().replace(/^-\s*/, ''))
       .filter(Boolean);
     if (changes?.length) {
-      const metadata = parseUserNotificationMetadata(notification.metadataJson);
-      const taskTitle = typeof metadata.taskTitle === 'string' ? metadata.taskTitle.trim().split(/\r?\n/, 1)[0] : '';
-      const bodyTaskTitle = value.match(/(?:^|\r?\n)Задача:[ \t]*([^\r\n]+)/i)?.[1].trim();
-      const taskId = notification.taskJournalItemId ?? (notification.objectType === 'task' ? notification.objectId : null);
-      const name = taskTitle || bodyTaskTitle;
-      const taskContext = name ? 'Задача: ' + shorten(name, 78) : taskId ? 'Задача №' + taskId : '';
       const priority = (change: string) => /^(Постановщик|Срок|Исполнитель):/i.test(change) ? 0 : 1;
       const summary = changes
         .map((change, index) => ({ change, index }))
@@ -74,8 +74,17 @@ function buildToastDescription(notification: RealtimeUserNotification): string {
         .join('\n');
       return [taskContext, shorten(summary, 220)].filter(Boolean).join('\n');
     }
+    const details = value.replace(/(^|\r?\n)Задача:[ \t]*[^\r\n]+/i, '$1').trim();
+    return [taskContext, shorten(details, 220)].filter(Boolean).join('\n');
   }
   return shorten(value, 220);
+}
+
+function getTaskChangeId(notification: RealtimeUserNotification): number | null {
+  const objectTaskId = notification.objectType === 'task' ? notification.objectId : null;
+  const linkedTaskId = notification.taskJournalItemId;
+  if (objectTaskId && linkedTaskId && objectTaskId !== linkedTaskId) return null;
+  return linkedTaskId ?? objectTaskId ?? null;
 }
 
 function toRealtimeNotification(item: UserNotificationDto, recipientUserId: number): RealtimeUserNotification {
@@ -300,10 +309,11 @@ function resolveToastAction(
   notification: RealtimeUserNotification,
   handlers: RealtimeToastHandlers,
 ): RealtimeToastAction {
-  if (notification.taskJournalItemId && handlers.onOpenTask) {
+  const taskId = notification.type === 'taskChanged' ? getTaskChangeId(notification) : notification.taskJournalItemId;
+  if (taskId && handlers.onOpenTask) {
     return {
       label: 'Открыть задачу',
-      run: () => handlers.onOpenTask?.(notification.taskJournalItemId!),
+      run: () => handlers.onOpenTask?.(taskId),
     };
   }
 
