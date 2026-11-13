@@ -2567,7 +2567,7 @@ export function MoneyOperations({
   const [editingOperation, setEditingOperation] = useState<MoneyOperation | null>(null);
   const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>('total');
   const [confirmDelete, setConfirmDelete] = useState<MoneyOperation | null>(null);
-  const [transferPairOperation, setTransferPairOperation] = useState<MoneyOperation | null>(null);
+  const [transferPair, setTransferPair] = useState<{ operation: MoneyOperation; scope: BankStatementImportScope } | null>(null);
   const [pendingUnallocatedAdvanceOperation, setPendingUnallocatedAdvanceOperation] = useState<MoneyOperation | null>(null);
   const [selectedOperationIds, setSelectedOperationIds] = useState<number[]>([]);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
@@ -2996,6 +2996,7 @@ export function MoneyOperations({
   };
   const isCurrentBankImportScope = (scope: BankStatementImportScope) =>
     bankImportMountedRef.current && bankImportScopeRef.current === scope;
+  const activeTransferPair = transferPair?.scope === bankImportScopeRef.current ? transferPair : null;
   const closeBankImportDetail = () => {
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
@@ -3004,7 +3005,8 @@ export function MoneyOperations({
     setBankImportDetailsLoading(false);
     setBankImportOpeningOperationId(null);
   };
-  const handleBankImportKeyDown = useModalFocusTrap(bankImportDialogRef, Boolean(selectedBankImport) && !modalOpen, closeBankImportDetail, bankImportCloseRef);
+  const handleBankImportKeyDown = useModalFocusTrap(bankImportDialogRef,
+    Boolean(selectedBankImport) && !modalOpen && !activeTransferPair, closeBankImportDetail, bankImportCloseRef);
   useEffect(() => {
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
@@ -4119,7 +4121,9 @@ export function MoneyOperations({
     }
   };
 
-  const handleOpenImportedOperation = async (operationId: number, batch?: BankStatementImportBatchDetail) => {
+  const handleOpenImportedOperation = async (
+    operationId: number, batch?: BankStatementImportBatchDetail, action: 'edit' | 'transfer' = 'edit',
+  ) => {
     if (!permissions.payments.canView || !canEditMoneyOperations || operationId <= 0) return;
     const scope = bankImportScopeRef.current;
     const request = ++bankImportDetailRequestRef.current;
@@ -4131,11 +4135,21 @@ export function MoneyOperations({
     try {
       const operation = await apiService.getMoneyOperation(operationId, abort.signal);
       if (abort.signal.aborted || request !== bankImportDetailRequestRef.current || !isCurrentBankImportScope(scope)) return;
-      if (!operation || operation.id !== operationId || operation.source !== 'Bank' || isProtectedMoneyOperation(operation)) {
+      if (!operation || operation.id !== operationId || operation.source !== 'Bank') {
         throw new Error('Операция недоступна для уточнения. Обновите карточку выписки.');
       }
       if (batch?.moneyAccountId != null && operation.moneyAccountId !== batch.moneyAccountId) {
         throw new Error('Счёт операции изменился. Обновите карточку выписки перед уточнением.');
+      }
+      if (action === 'transfer' || operation.isInternalTransfer) {
+        if (!canReviewTransferPair(operation)) {
+          throw new Error('Для подтверждения перевода нужна фактическая операция с денежным счётом. Сверенные счета и авансы разбираются отдельно.');
+        }
+        setTransferPair({ operation, scope });
+        return;
+      }
+      if (isProtectedMoneyOperation(operation)) {
+        throw new Error('Операция недоступна для уточнения. Обновите карточку выписки.');
       }
       bankImportOperationEditorRef.current = { scope, operationId, batchId: batch?.id ?? null,
         page: batch?.rowsPage ?? 1, search: batch?.rowsSearch ?? '' };
@@ -4540,7 +4554,7 @@ export function MoneyOperations({
     if (!canEditMoneyOperations || !canReviewTransferPair(item)) return null;
     const label = item.isInternalTransfer ? 'Открыть внутренний перевод' : 'Связать как внутренний перевод';
     return (
-      <button type="button" aria-label={label} title={label} onClick={() => setTransferPairOperation(item)}
+      <button type="button" aria-label={label} title={label} onClick={() => setTransferPair({ operation: item, scope: bankImportScopeRef.current })}
         className="rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-50">
         <Link2 className="h-4 w-4" />
       </button>
@@ -5467,6 +5481,15 @@ export function MoneyOperations({
                           onClick={() => void handleOpenImportedOperation(operation.id)}>
                           Открыть
                         </button>
+                        {operation.matchStatus !== 'Matched' && (
+                          <button type="button"
+                            className="ml-2 rounded-md border border-blue-200 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                            aria-label={`Сверить перевод по операции импорта ${operation.id}`}
+                            disabled={!canEditMoneyOperations || bankImportOpeningOperationId !== null}
+                            onClick={() => void handleOpenImportedOperation(operation.id, undefined, 'transfer')}>
+                            Сверить перевод
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -6374,7 +6397,8 @@ export function MoneyOperations({
 
       {selectedBankImport &&
         createPortal(
-          <div aria-hidden={modalOpen || undefined} style={modalOpen ? { display: 'none' } : undefined}
+          <div aria-hidden={modalOpen || Boolean(activeTransferPair) || undefined}
+            style={modalOpen || activeTransferPair ? { display: 'none' } : undefined}
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3 sm:p-4">
             <div ref={bankImportDialogRef} role="dialog" aria-modal="true" aria-labelledby="bank-import-dialog-title"
               onKeyDown={handleBankImportKeyDown}
@@ -6525,10 +6549,16 @@ export function MoneyOperations({
                         <td className="px-3 py-2 text-slate-500">{row.message || '—'}</td>
                         <td className="px-3 py-2 text-right">
                           {row.moneyOperationId != null && row.moneyOperationId > 0 ? (
-                            <button type="button" aria-label={`Открыть денежную операцию строки ${row.rowNumber}`}
-                              disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
-                              onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport)}
-                              className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Открыть операцию</button>
+                            <div className="flex flex-wrap justify-end gap-1">
+                              <button type="button" aria-label={`Открыть денежную операцию строки ${row.rowNumber}`}
+                                disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
+                                onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport)}
+                                className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Открыть операцию</button>
+                              <button type="button" aria-label={`Сверить перевод по строке ${row.rowNumber}`}
+                                disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
+                                onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'transfer')}
+                                className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Сверить перевод</button>
+                            </div>
                           ) : <span className="text-xs text-slate-400">Операция не создана</span>}
                         </td>
                       </tr>
@@ -6562,12 +6592,13 @@ export function MoneyOperations({
           document.body,
         )}
 
-      {transferPairOperation && canEditMoneyOperations && (
-        <MoneyTransferPairDialog key={transferPairOperation.id} operation={transferPairOperation}
-          onClose={() => setTransferPairOperation(null)}
+      {activeTransferPair && canEditMoneyOperations && (
+        <MoneyTransferPairDialog key={activeTransferPair.operation.id} operation={activeTransferPair.operation}
+          onClose={() => setTransferPair(null)}
           onSaved={() => {
-            setTransferPairOperation(null);
-            toast.success(transferPairOperation.isInternalTransfer ? 'Подтверждение снято.' : 'Внутренний перевод подтверждён.', 'Деньги');
+            if (!isCurrentBankImportScope(activeTransferPair.scope)) return;
+            setTransferPair(null);
+            toast.success(activeTransferPair.operation.isInternalTransfer ? 'Подтверждение снято.' : 'Внутренний перевод подтверждён.', 'Деньги');
             void reload();
           }}
         />

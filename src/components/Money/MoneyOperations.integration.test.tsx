@@ -4352,6 +4352,27 @@ describe('MoneyOperations integration', () => {
       cursor: cursor ?? null, search: search ?? null, hasMore: !cursor && !search, nextCursor: !cursor && !search ? 'page-two' : null,
     });
 
+    it('confirms a transfer directly from a filtered bank statement without losing the import page', async () => {
+      const user = userEvent.setup();
+      prepare();
+      getMoneyTransferCandidatesMock.mockResolvedValue([
+        createOperation({ id: 72, direction: 'Income', moneyAccountId: 102, accountName: 'Резервный счёт', amount: 25000 }),
+      ]);
+      changeMoneyTransferPairMock.mockResolvedValue(undefined);
+      const { dialog } = await openBatch(user);
+      await filteredSecondPage(user, dialog);
+      await user.click(within(dialog).getByRole('button', { name: 'Сверить перевод по строке 51' }));
+      const pair = await screen.findByRole('dialog', { name: 'Подтвердить внутренний перевод' });
+      expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
+      expect(getMoneyOperationMock).toHaveBeenCalledWith(44, expect.any(AbortSignal));
+      await user.click(await within(pair).findByRole('radio', { name: /№ 72.*Резервный счёт/ }));
+      await user.click(within(pair).getByRole('button', { name: 'Подтвердить' }));
+      await waitFor(() => expect(changeMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(44, 72, false));
+      const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+      expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
+      expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
+    });
+
     it('pages invoice candidates forward and back without applying a draft search or selecting a document', async () => {
       const user = userEvent.setup();
       prepare();
