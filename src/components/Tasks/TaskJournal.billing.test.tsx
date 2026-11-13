@@ -537,7 +537,7 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Добавить подходящие задачи на странице (1)' }));
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
     expect(dialog.queryByRole('button', { name: /Добавить подходящие задачи на странице/ })).toBeNull();
-    expect(dialog.getByText('Частично оплачен')).toBeTruthy();
+    expect(dialog.getByText('Частично оплачен', { selector: 'dd' })).toBeTruthy();
     expect(dialog.getByText('Оплачено').nextElementSibling?.textContent).toMatch(/250,00\s*₽/);
     expect(dialog.getByText('Остаток к оплате').nextElementSibling?.textContent).toMatch(/750,00\s*₽/);
     expect(dialog.getByText('Работы за октябрь по соглашению')).toBeTruthy();
@@ -576,14 +576,17 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(dialog.queryByRole('checkbox', { name: new RegExp(first.title) })).toBeNull());
   });
 
-  it('combines invoice date and case filters without losing selected tasks', async () => {
+  it('combines invoice date, payment status and case filters without losing selected tasks', async () => {
     const task = createTask({ id: 341, title: 'Работа по старому счёту', clientCaseTitle: 'Дело для сверки', billingStatus: 'unbilled' });
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Completed',
       clientId: task.clientId, clientCaseId: task.clientCaseId, description: 'Состав старого счёта' };
-    apiMock.getInvoices.mockImplementation(async query => ({
-      items: query?.from === '2026-10-01' ? [invoice] : [], total: query?.from === '2026-10-01' ? 1 : 0,
-    }));
-    apiMock.getInvoice.mockResolvedValue(invoice);
+    const pendingInvoice = { ...invoice, id: 988, number: 'СВ-988', status: 'Pending' };
+    apiMock.getInvoices.mockImplementation(async query => {
+      const items = query?.from === '2026-10-01'
+        ? [invoice, pendingInvoice].filter(item => !query.status || item.status === query.status) : [];
+      return { items, total: items.length };
+    });
+    apiMock.getInvoice.mockResolvedValueOnce({ ...invoice, status: 'Processing' }).mockResolvedValue(invoice);
     await renderJournal([task], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '1 задача без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа по старому счёту' }));
@@ -597,30 +600,36 @@ describe('TaskJournal', () => {
     expect(dialog.getByText('Дата начала позже даты окончания.')).toBeTruthy();
     expect(apiMock.getInvoices).toHaveBeenCalledTimes(1);
     fireEvent.change(dialog.getByLabelText('Дата счёта с'), { target: { value: '2026-10-01' } });
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Статус оплаты счёта/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Оплачен' }));
     fireEvent.click(find);
     const picker = dialog.getByRole('combobox', { name: /^Счёт для сверки/ });
     await waitFor(() => expect(picker).toHaveProperty('disabled', false));
     expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
-      from: '2026-10-01', to: '2026-10-31', sortBy: 'date', sortDir: 'desc', page: 1, activeOnly: true,
+      from: '2026-10-01', to: '2026-10-31', status: 'Completed', sortBy: 'date', sortDir: 'desc', page: 1, activeOnly: true,
     }), expect.anything());
     const taskReads = apiMock.getTaskJournalItems.mock.calls.length;
     fireEvent.click(dialog.getByRole('button', { name: 'Показать счета по делу: Дело для сверки' }));
     expect(dialog.getByText('Счета по делу «Дело для сверки»')).toBeTruthy();
     await waitFor(() => expect(picker).toHaveProperty('disabled', false));
     expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
-      from: '2026-10-01', to: '2026-10-31', caseId: task.clientCaseId, page: 1,
+      from: '2026-10-01', to: '2026-10-31', status: 'Completed', caseId: task.clientCaseId, page: 1,
     }), expect.anything());
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(taskReads);
     fireEvent.click(picker);
+    expect(screen.queryByRole('option', { name: /СВ-988/ })).toBeNull();
     fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    expect(await dialog.findByText('Счёт изменился или недоступен. Выберите счёт заново.')).toBeTruthy();
+    expect(dialog.queryByText('Состав старого счёта')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Повторить загрузку состава счёта' }));
     await dialog.findByText('Состав старого счёта');
     fireEvent.click(dialog.getByRole('button', { name: 'Снять отбор по делу' }));
     await waitFor(() => expect(apiMock.getInvoices).toHaveBeenLastCalledWith(
-      expect.objectContaining({ from: '2026-10-01', to: '2026-10-31', caseId: undefined, page: 1 }), expect.anything()));
+      expect.objectContaining({ from: '2026-10-01', to: '2026-10-31', status: 'Completed', caseId: undefined, page: 1 }), expect.anything()));
     expect(dialog.queryByText('Состав старого счёта')).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Сбросить поиск счетов' }));
     await waitFor(() => expect(apiMock.getInvoices).toHaveBeenLastCalledWith(
-      expect.objectContaining({ from: undefined, to: undefined, page: 1 }), expect.anything()));
+      expect.objectContaining({ from: undefined, to: undefined, status: undefined, page: 1 }), expect.anything()));
     expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
   });
 

@@ -75,7 +75,10 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
 
 const initialLinkedTaskPosition = { page: 1, searchInput: '', search: '' };
 type LinkedTaskPosition = typeof initialLinkedTaskPosition;
-const initialInvoiceFilters = { search: '', from: '', to: '' };
+const invoicePaymentStatuses = ['Pending', 'Processing', 'Completed', 'Overdue'] as const;
+type InvoicePaymentFilter = typeof invoicePaymentStatuses[number];
+const initialInvoiceFilters: { search: string; from: string; to: string; status: InvoicePaymentFilter | '' } =
+  { search: '', from: '', to: '', status: '' };
 export type ReconciliationCase = { id: number; name: string };
 
 function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, onPositionChange }: {
@@ -400,7 +403,8 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       caseId: invoiceCaseFilter?.id,
       page: invoicePage, pageSize: invoicePageSize,
       search: invoiceFilters.search || undefined, from: invoiceFilters.from || undefined,
-      to: invoiceFilters.to || undefined, sortBy: 'date', sortDir: 'desc' }, { signal: controller.signal })
+      to: invoiceFilters.to || undefined, status: invoiceFilters.status || undefined,
+      sortBy: 'date', sortDir: 'desc' }, { signal: controller.signal })
       .then(page => {
         if (controller.signal.aborted) return;
         const lastPage = Math.max(1, Math.ceil(page.total / invoicePageSize));
@@ -413,6 +417,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
           return;
         }
         const items = page.items.filter(item => isActiveIncomeInvoice(item)
+          && (!invoiceFilters.status || item.status === invoiceFilters.status)
           && (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null));
         setInvoices({ items, total: page.total });
       })
@@ -428,6 +433,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       if (controller.signal.aborted) return;
       if (item.id !== invoiceId || !isActiveIncomeInvoice(item) || (item.clientId ?? null) !== (clientId ?? null)
           || (item.legalEntityId ?? null) !== (legalEntityId ?? null)
+          || (invoiceFilters.status && item.status !== invoiceFilters.status)
           || (invoiceCaseFilter && item.clientCaseId !== invoiceCaseFilter.id
             && !item.clientCaseIds?.includes(invoiceCaseFilter.id)
             && !item.clientCases?.some(link => link.id === invoiceCaseFilter.id))) {
@@ -437,7 +443,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       setInvoice(item);
     }).catch(error => { if (!controller.signal.aborted) setDetailError(extractDisplayErrorMessage(error, 'Не удалось загрузить состав счёта.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, invoiceId, invoiceCaseFilter, reload, invoiceDetailRetry]);
+  }, [clientId, legalEntityId, invoiceId, invoiceCaseFilter, invoiceFilters.status, reload, invoiceDetailRetry]);
 
   const selectTasks = (items: TaskJournalItem[]) => setSelection(previous => {
     const next = new Map(previous);
@@ -673,7 +679,8 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
               event.preventDefault();
               if (busy || invalidInvoicePeriod) return;
               const filters = { ...invoiceFilterInput, search: invoiceFilterInput.search.trim() };
-              if (filters.search === invoiceFilters.search && filters.from === invoiceFilters.from && filters.to === invoiceFilters.to) {
+              if (filters.search === invoiceFilters.search && filters.from === invoiceFilters.from
+                && filters.to === invoiceFilters.to && filters.status === invoiceFilters.status) {
                 if (invoicePage !== 1) changeInvoicePage(1);
                 return;
               }
@@ -702,6 +709,16 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                       const to = event.target.value;
                       setInvoiceFilterInput(previous => ({ ...previous, to }));
                     }} />
+                </label>
+                <label className="grid gap-1 text-sm">Статус оплаты счёта
+                  <SystemSelect aria-label="Статус оплаты счёта" className="form-input" value={invoiceFilterInput.status}
+                    disabled={busy} onChange={event => {
+                      const status = invoicePaymentStatuses.find(value => value === event.target.value) ?? '';
+                      setInvoiceFilterInput(previous => ({ ...previous, status }));
+                    }}>
+                    <option value="">Любой статус</option>
+                    {invoicePaymentStatuses.map(status => <option key={status} value={status}>{paymentStatusLabels[status]}</option>)}
+                  </SystemSelect>
                 </label>
                 {Object.values(invoiceFilterInput).some(Boolean) || Object.values(invoiceFilters).some(Boolean) ? (
                   <button type="button" className="text-sm underline" disabled={busy} onClick={() => {
