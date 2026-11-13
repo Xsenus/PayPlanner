@@ -456,6 +456,18 @@ public class PaymentContext : DbContext
         });
 
         // ------------------ Contract ------------------
+        modelBuilder.Entity<ContractAttachment>(entity =>
+        {
+            entity.Property(item => item.FileName).HasMaxLength(255);
+            entity.Property(item => item.Sha256).HasMaxLength(64);
+            entity.Property(item => item.UploadedBy).HasMaxLength(256);
+            entity.HasOne<Contract>().WithMany().HasForeignKey(item => item.ContractId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(item => new { item.ContractId, item.UploadKey }).IsUnique();
+            entity.HasIndex(item => new { item.ContractId, item.Id });
+            entity.ToTable(table => table.HasCheckConstraint("CK_ContractAttachments_Size",
+                "length(\"Bytes\") = \"SizeBytes\" AND \"SizeBytes\" BETWEEN 1 AND 26214400"));
+        });
+
         modelBuilder.Entity<ContractComment>(entity =>
         {
             entity.Property(item => item.AuthorName).HasMaxLength(256).IsRequired();
@@ -5425,6 +5437,7 @@ public class PaymentContext : DbContext
     /// Договоры с клиентами.
     /// </summary>
     public DbSet<Contract> Contracts { get; set; }
+    public DbSet<ContractAttachment> ContractAttachments { get; set; }
     public DbSet<ContractComment> ContractComments { get; set; }
 
     /// <summary>

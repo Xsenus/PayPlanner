@@ -25,6 +25,39 @@ namespace PayPlanner.Api.Tests;
 public class ContractsControllerTests
 {
     [Fact]
+    public async Task Attachments_EnforceContractScopeAndExportAndDoNotDuplicateRetriedUpload()
+    {
+        await using var db = await CreateContextAsync();
+        var (contractId, hiddenUser) = await CreateHiddenContractDocumentFixtureAsync(db, "attachments");
+        var editor = await CreateContractUserAsync(db, "attachment-editor", canCreate: false, canEdit: true, canDelete: false);
+        var reader = await CreateContractUserAsync(db, "attachment-reader", canCreate: false, canEdit: false, canDelete: false, canExport: false);
+        var controller = CreateControllerForUser(db, editor.Id);
+        var readerController = CreateControllerForUser(db, reader.Id);
+        var hiddenController = CreateControllerForUser(db, hiddenUser.Id);
+        var key = Guid.NewGuid();
+        await using var stream = new MemoryStream("signed document"u8.ToArray());
+        var file = new FormFile(stream, 0, stream.Length, "file", "signed.pdf");
+
+        Assert.IsType<NotFoundResult>((await hiddenController.GetAttachments(contractId)).Result);
+        Assert.IsType<ForbidResult>((await readerController.UploadAttachment(contractId, file, key, CancellationToken.None)).Result);
+        var saved = Assert.IsType<ObjectResult>((await controller.UploadAttachment(contractId, file, key, CancellationToken.None)).Result);
+        Assert.Equal(StatusCodes.Status201Created, saved.StatusCode);
+        var attachment = Assert.IsType<ContractAttachmentDto>(saved.Value);
+        stream.Position = 0;
+        var repeated = Assert.IsType<OkObjectResult>((await controller.UploadAttachment(contractId, file, key, CancellationToken.None)).Result);
+        Assert.Equal(attachment.Id, Assert.IsType<ContractAttachmentDto>(repeated.Value).Id);
+        await using var otherStream = new MemoryStream("different file"u8.ToArray());
+        var otherFile = new FormFile(otherStream, 0, otherStream.Length, "file", "signed.pdf");
+        Assert.IsType<ConflictObjectResult>((await controller.UploadAttachment(contractId, otherFile, key, CancellationToken.None)).Result);
+        Assert.Equal(1, await db.ContractAttachments.CountAsync());
+        Assert.IsType<ForbidResult>(await readerController.DownloadAttachment(contractId, attachment.Id, CancellationToken.None));
+        Assert.IsType<NotFoundResult>(await hiddenController.DownloadAttachment(contractId, attachment.Id, CancellationToken.None));
+        var download = Assert.IsType<FileContentResult>(await controller.DownloadAttachment(contractId, attachment.Id, CancellationToken.None));
+        Assert.Equal("signed.pdf", download.FileDownloadName);
+        Assert.Equal("signed document"u8.ToArray(), download.FileContents);
+    }
+
+    [Fact]
     public async Task DocumentCases_OnlyListsExplicitlyLinkedVisibleCases()
     {
         await using var db = await CreateContextAsync();

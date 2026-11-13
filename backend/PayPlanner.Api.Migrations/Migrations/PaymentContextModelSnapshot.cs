@@ -4611,6 +4611,59 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractActs", (string)null);
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractAttachment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<int>("ContractId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("SizeBytes")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("UploadKey")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UploadedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UploadedBy")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("UploadedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ContractId", "Id");
+
+                    b.HasIndex("ContractId", "UploadKey")
+                        .IsUnique();
+
+                    b.ToTable("ContractAttachments", t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractAttachments_Size", "length(\"Bytes\") = \"SizeBytes\" AND \"SizeBytes\" BETWEEN 1 AND 26214400");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractComment", b =>
                 {
                     b.Property<int>("Id")
@@ -14701,6 +14754,15 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Act");
 
                     b.Navigation("Contract");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractAttachment", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.Contract", null)
+                        .WithMany()
+                        .HasForeignKey("ContractId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractComment", b =>

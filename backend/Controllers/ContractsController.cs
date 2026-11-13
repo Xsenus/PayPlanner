@@ -374,6 +374,138 @@ public class ContractsController : ControllerBase
         return dto is null ? NotFound() : Ok(dto);
     }
 
+    [HttpGet("{id:int}/attachments")]
+    public async Task<ActionResult<PagedResponse<ContractAttachmentDto>>> GetAttachments(
+        int id, [FromQuery] int page = 1, CancellationToken ct = default)
+    {
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        var contract = BuildContractsListCountQuery(visibility).Where(item => item.Id == id);
+        if (!await contract.AnyAsync(ct)) return NotFound();
+
+        const int pageSize = 25;
+        var query = _db.ContractAttachments.AsNoTracking().Where(item => item.ContractId == id && contract.Any());
+        var total = await query.CountAsync(ct);
+        page = Math.Clamp(page, 1, Math.Max(1, (total - 1) / pageSize + 1));
+        var items = await query.OrderByDescending(item => item.Id).Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(item => new ContractAttachmentDto(item.Id, item.FileName, item.SizeBytes, item.UploadedBy, item.UploadedAt))
+            .ToListAsync(ct);
+        return Ok(new PagedResponse<ContractAttachmentDto>
+        {
+            Items = items.Select(item => item with { UploadedAt = DateTime.SpecifyKind(item.UploadedAt, DateTimeKind.Utc) }).ToArray(),
+            Total = total,
+            Page = page,
+            PageSize = pageSize,
+        });
+    }
+
+    [HttpGet("{id:int}/attachments/{attachmentId:int}")]
+    public async Task<IActionResult> DownloadAttachment(int id, int attachmentId, CancellationToken ct)
+    {
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanExport, ct) is { } forbidden)
+        {
+            return forbidden;
+        }
+
+        var contract = BuildContractsListCountQuery(visibility).Where(item => item.Id == id);
+        var attachment = await _db.ContractAttachments.AsNoTracking()
+            .Where(item => item.ContractId == id && item.Id == attachmentId && contract.Any())
+            .Select(item => new { item.Bytes, item.FileName }).SingleOrDefaultAsync(ct);
+        if (attachment is null) return NotFound();
+        Response.Headers.CacheControl = "no-store";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return File(attachment.Bytes, "application/octet-stream", attachment.FileName);
+    }
+
+    [HttpPost("{id:int}/attachments")]
+    [RequestSizeLimit(ContractAttachment.MaximumBytes + 64 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = ContractAttachment.MaximumBytes)]
+    public async Task<ActionResult<ContractAttachmentDto>> UploadAttachment(
+        int id, [FromForm] IFormFile? file, [FromForm] Guid uploadKey, CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        if (!userId.HasValue) return Unauthorized();
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+        {
+            return forbidden;
+        }
+        if (!await BuildContractsListCountQuery(visibility).AnyAsync(item => item.Id == id, ct)) return NotFound();
+        if (uploadKey == Guid.Empty) return BadRequest(new { message = "Некорректный идентификатор загрузки." });
+        var uploadError = UploadValidationHelper.ValidateRequiredFile(file, "Выберите файл.", ContractAttachment.MaximumBytes, "Файл не должен превышать 25 МБ.");
+        if (uploadError is not null) return BadRequest(new { message = uploadError.Message });
+        var upload = file!;
+        var fileName = Path.GetFileName(upload.FileName.Replace('\\', '/')).Trim();
+        if (fileName.Length is 0 or > 255 || fileName is "." or ".." || fileName.Any(char.IsControl))
+        {
+            return BadRequest(new { message = "Некорректное имя файла." });
+        }
+
+        using var buffer = new MemoryStream((int)upload.Length);
+        string checksum;
+        try
+        {
+            checksum = await UploadValidationHelper.CopyValidatedAndHashAsync(upload, buffer, ContractAttachment.MaximumBytes, ct);
+        }
+        catch (InvalidDataException error)
+        {
+            return BadRequest(new { message = error.Message });
+        }
+
+        visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } changedPermission)
+        {
+            return changedPermission;
+        }
+        if (!await BuildContractsListCountQuery(visibility).AnyAsync(item => item.Id == id, ct)) return NotFound();
+
+        var existingQuery = _db.ContractAttachments.AsNoTracking().Where(item => item.ContractId == id && item.UploadKey == uploadKey)
+            .Select(item => new { item.Id, item.FileName, item.SizeBytes, item.UploadedBy, item.UploadedAt, item.UploadedByUserId, item.Sha256 });
+        var existing = await existingQuery.SingleOrDefaultAsync(ct);
+        if (existing is null)
+        {
+            var author = await _db.Users.AsNoTracking().Where(item => item.Id == userId.Value && item.IsActive && item.IsApproved)
+                .Select(item => item.FullName).SingleOrDefaultAsync(ct);
+            if (author is null) return Forbid();
+            var attachment = new ContractAttachment
+            {
+                ContractId = id,
+                UploadKey = uploadKey,
+                FileName = fileName,
+                Sha256 = checksum,
+                UploadedBy = author,
+                UploadedByUserId = userId.Value,
+                UploadedAt = DateTime.UtcNow,
+                SizeBytes = (int)buffer.Length,
+                Bytes = buffer.GetBuffer(),
+            };
+            _db.ContractAttachments.Add(attachment);
+            try
+            {
+                await _db.SaveChangesAsync(ct);
+                return StatusCode(StatusCodes.Status201Created,
+                    new ContractAttachmentDto(attachment.Id, attachment.FileName, attachment.SizeBytes, attachment.UploadedBy, attachment.UploadedAt));
+            }
+            catch (DbUpdateException)
+            {
+                _db.Entry(attachment).State = EntityState.Detached;
+                existing = await existingQuery.SingleOrDefaultAsync(ct);
+                if (existing is null) throw;
+            }
+        }
+
+        if (existing.UploadedByUserId != userId.Value || existing.Sha256 != checksum || existing.FileName != fileName)
+        {
+            return Conflict(new { message = "Этот идентификатор уже использован для другой загрузки." });
+        }
+        return Ok(new ContractAttachmentDto(existing.Id, existing.FileName, existing.SizeBytes, existing.UploadedBy,
+            DateTime.SpecifyKind(existing.UploadedAt, DateTimeKind.Utc)));
+    }
+
     [HttpGet("{id:int}/document-cases")]
     public async Task<ActionResult<PagedResponse<ContractDocumentCaseDto>>> GetDocumentCases(
         int id, [FromQuery] int page = 1, CancellationToken ct = default)

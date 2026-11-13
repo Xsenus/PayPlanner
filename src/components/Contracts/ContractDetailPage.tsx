@@ -33,6 +33,7 @@ import { ContractTerminationDialog, type ContractTerminationInput } from './Cont
 import { ContractTasksPanel } from './ContractTasksPanel';
 import { ContractCommentsPanel } from './ContractCommentsPanel';
 import { ContractDocumentCases } from './ContractDocumentCases';
+import { ContractAttachments } from './ContractAttachments';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 interface Props {
@@ -2426,6 +2427,7 @@ export function ContractDetailPage({
               </div>
             </div>
           )}
+          <ContractAttachments key={printScope} contractId={contract.id} canEdit={canEditContract} canExport={canExport} />
           {rolePermissions.cases?.canView && onOpenCaseDocuments && (
             <ContractDocumentCases
               key={JSON.stringify([editOwner.scope, rolePermissions.cases.viewScope])}

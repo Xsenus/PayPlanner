@@ -4708,6 +4708,61 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("ContractActs", (string)null);
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractAttachment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<int>("ContractId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("SizeBytes")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("UploadKey")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("UploadedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("UploadedBy")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<int>("UploadedByUserId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ContractId", "Id");
+
+                    b.HasIndex("ContractId", "UploadKey")
+                        .IsUnique();
+
+                    b.ToTable("ContractAttachments", t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractAttachments_Size", "length(\"Bytes\") = \"SizeBytes\" AND \"SizeBytes\" BETWEEN 1 AND 26214400");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractComment", b =>
                 {
                     b.Property<int>("Id")
@@ -15015,6 +15070,15 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("Act");
 
                     b.Navigation("Contract");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractAttachment", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.Contract", null)
+                        .WithMany()
+                        .HasForeignKey("ContractId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractComment", b =>

@@ -2039,6 +2039,14 @@ export interface SpreadsheetImportBatchDetailDto extends SpreadsheetImportBatchS
   operationsPageSize?: number;
 }
 
+export interface ContractAttachmentDto {
+  id: number;
+  fileName: string;
+  sizeBytes: number;
+  uploadedBy: string;
+  uploadedAt: string;
+}
+
 export interface ContractDocumentCaseDto {
   id: number;
   title: string;
@@ -3805,6 +3813,29 @@ export class ApiService {
       pageSize: params?.pageSize ?? 20,
     });
     return this.request<PagedResult<Contract>>(`/contracts${q}`, { signal: options?.signal });
+  }
+
+  async getContractAttachments(id: number, page: number, options?: Pick<RequestInit, 'signal'>) {
+    return this.request<PagedResult<ContractAttachmentDto>>(`/contracts/${id}/attachments${buildQuery({ page })}`, options);
+  }
+
+  async uploadContractAttachment(id: number, file: File, uploadKey: string) {
+    const body = new FormData();
+    body.set('file', file);
+    body.set('uploadKey', uploadKey);
+    return this.request<ContractAttachmentDto>(`/contracts/${id}/attachments`, { method: 'POST', body });
+  }
+
+  async downloadContractAttachment(id: number, attachmentId: number) {
+    const session = captureAuthSessionIdentity();
+    const { response } = await this.fetchWithSessionRefresh(`${API_BASE_URL}/contracts/${id}/attachments/${attachmentId}`, { cache: 'no-store' });
+    assertAuthSessionIdentity(session);
+    if (!response.ok) {
+      throw new Error(await extractResponseErrorMessage(response) || `HTTP ${response.status}`);
+    }
+    const blob = await response.blob();
+    assertAuthSessionIdentity(session);
+    return blob;
   }
 
   async getContractDocumentCases(id: number, page: number, options?: Pick<RequestInit, 'signal'>) {
