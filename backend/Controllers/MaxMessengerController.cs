@@ -65,12 +65,20 @@ public sealed class MaxMessengerController(
     [Authorize(Roles = "admin")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> GetMessages([FromQuery] int take = 50, CancellationToken ct = default,
-        [FromQuery] int? recipientUserId = null, [FromQuery] int? taskId = null)
+        [FromQuery] int? recipientUserId = null, [FromQuery] int? taskId = null, [FromQuery] string? status = null)
     {
         if (recipientUserId is <= 0 || taskId is <= 0)
             return BadRequest(new { message = "Укажите положительный номер сотрудника или задачи." });
 
         var query = db.MaxOutboxMessages.AsNoTracking();
+        if (status is not null)
+        {
+            if (status is not (MaxOutboxStatuses.Queued or MaxOutboxStatuses.Processing or MaxOutboxStatuses.Sent
+                or MaxOutboxStatuses.Failed or MaxOutboxStatuses.Cancelled))
+                return BadRequest(new { message = "Неизвестный статус доставки MAX." });
+
+            query = query.Where(item => item.Status == status);
+        }
         if (recipientUserId.HasValue)
             query = query.Where(item => item.RecipientUserId == recipientUserId.Value);
         if (taskId.HasValue)

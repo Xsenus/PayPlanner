@@ -25,13 +25,17 @@ public sealed partial class MaxOutboxServiceTests
         await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:70:assigned" }, CancellationToken.None);
         var otherRecipient = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:completed" }, CancellationToken.None);
         otherRecipient.RecipientUserId = null;
+        var cancelled = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder" }, CancellationToken.None);
+        cancelled.Status = MaxOutboxStatuses.Cancelled;
         await fixture.Db.SaveChangesAsync();
 
         var controller = new MaxMessengerController(null!, fixture.Outbox, null!, fixture.Db);
-        var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(1, CancellationToken.None, fixture.UserId, 7));
+        var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(1, CancellationToken.None, fixture.UserId, 7,
+            MaxOutboxStatuses.Queued));
         var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
         Assert.Equal(match.PublicId, row.GetProperty("PublicId").GetGuid());
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(taskId: 0));
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(status: "unknown"));
     }
 
     [Fact]

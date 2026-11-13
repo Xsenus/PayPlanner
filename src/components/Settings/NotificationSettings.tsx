@@ -2366,7 +2366,8 @@ export function MaxDiagnosticsPanel({
   const [deliveriesFailed, setDeliveriesFailed] = useState(false);
   const [recipientSearch, setRecipientSearch] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
-  const [deliveryFilter, setDeliveryFilter] = useState<{ recipientUserId?: number; taskId?: number }>({});
+  const [deliveryStatusSearch, setDeliveryStatusSearch] = useState('');
+  const [deliveryFilter, setDeliveryFilter] = useState<{ recipientUserId?: number; taskId?: number; status?: string }>({});
   const [deliverySearchError, setDeliverySearchError] = useState('');
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -2379,6 +2380,7 @@ export function MaxDiagnosticsPanel({
         if (request.signal.aborted) return;
         if (items.some(item =>
           (deliveryFilter.recipientUserId !== undefined && item.recipientUserId !== deliveryFilter.recipientUserId)
+          || (deliveryFilter.status && item.status !== deliveryFilter.status)
           || (deliveryFilter.taskId !== undefined && (item.scenario !== 'notifications'
             || (item.taskId != null ? item.taskId !== deliveryFilter.taskId
               : !item.eventKey.startsWith(`task:${deliveryFilter.taskId}:`)))))) {
@@ -2404,7 +2406,7 @@ export function MaxDiagnosticsPanel({
     }
     setDeliverySearchError('');
     setDeliveries([]);
-    setDeliveryFilter({ recipientUserId, taskId });
+    setDeliveryFilter({ recipientUserId, taskId, ...(deliveryStatusSearch && { status: deliveryStatusSearch }) });
   };
   const retryDelivery = async (item: MaxOutboxMessageDto) => {
     setRetryingId(item.publicId);
@@ -2633,6 +2635,15 @@ export function MaxDiagnosticsPanel({
             <input type="number" min="1" max="2147483647" value={taskSearch} onChange={event => setTaskSearch(event.target.value)}
               className="w-36 rounded-md border border-gray-300 bg-white px-2 py-1.5" />
           </label>
+          <label className="grid gap-1 text-xs text-gray-600">Статус доставки
+            <SystemSelect aria-label="Статус доставки" value={deliveryStatusSearch} onChange={event => setDeliveryStatusSearch(event.target.value)}
+              className="rounded-md border border-gray-300 bg-white px-2 py-1.5">
+              <option value="">Все статусы</option>
+              {['queued', 'processing', 'sent', 'failed', 'cancelled'].map(status => (
+                <option key={status} value={status}>{deliveryStatusLabel(status)}</option>
+              ))}
+            </SystemSelect>
+          </label>
           <button type="submit" className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs font-semibold text-gray-700">Найти</button>
         </form>
         {deliverySearchError && <p role="alert" className="mt-2 text-xs text-rose-600">{deliverySearchError}</p>}
@@ -2644,8 +2655,12 @@ export function MaxDiagnosticsPanel({
             <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
               <span className="font-semibold text-gray-800">{item.scenario}</span>
               {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
-              <span>{formatDeliveryDate(item.createdAt)}</span>
+              <span>Создано {formatDeliveryDate(item.createdAt)}</span>
               <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
+              {item.status === 'sent' && item.sentAt && <span>Отправлено {formatDeliveryDate(item.sentAt)}</span>}
+              {item.nextAttemptAt && (item.status === 'queued' || (
+                item.status === 'failed' && item.attemptCount < item.maxAttempts && item.lastErrorCode !== 'delivery-outcome-unknown'
+              )) && <span>Следующая попытка {formatDeliveryDate(item.nextAttemptAt)}</span>}
               <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
               {item.status === 'failed' && item.lastErrorCode === 'delivery-outcome-unknown' ? (
                 <span className="text-amber-700">MAX не подтвердил доставку</span>
