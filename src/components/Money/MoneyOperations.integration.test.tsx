@@ -4696,6 +4696,8 @@ describe('MoneyOperations integration', () => {
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Найти' }));
     await user.tab();
     expect(document.activeElement).toBe(reconcileOnly);
+    await user.tab();
+    expect(document.activeElement).toBe(within(dialog).getByRole('checkbox', { name: 'Только проблемные строки без операции' }));
     const operationActions = [
       openOperation,
       within(dialog).getByRole('button', { name: 'Сверить перевод по строке 2' }),
@@ -4762,6 +4764,40 @@ describe('MoneyOperations integration', () => {
         invoiceNumber: String(item.invoiceId + (cursor ? 100 : search ? 700 : 0)) })),
       cursor: cursor ?? null, search: search ?? null, hasMore: !cursor && !search, nextCursor: !cursor && !search ? 'page-two' : null,
     });
+
+    it('filters problem rows before paging and keeps the filter while searching and clearing the search', async () => {
+      const user = userEvent.setup();
+      prepare();
+      const original = getBankStatementImportMock.getMockImplementation()!;
+      getBankStatementImportMock.mockImplementation(async (id: number, page = 1, search?: string, signal?: AbortSignal,
+        pendingOnly = false, attentionOnly = false) => {
+        const detail = await original(id, page, search, signal, pendingOnly);
+        if (!attentionOnly) return detail;
+        return { ...detail, rowsNeedingAttentionOnly: true, rowsMatched: search ? 0 : 51,
+          rows: search ? [] : [{ ...detail.rows[0], moneyOperationId: null, status: 'Pending',
+            message: 'Операция ещё не проведена банком.' }] };
+      });
+      const { dialog } = await openBatch(user);
+      const controls = within(dialog);
+      await user.click(controls.getByRole('checkbox', { name: 'Только операции к сверке' }));
+      await controls.findByText('К сверке: 51 из 130 строк.');
+      const attention = controls.getByRole('checkbox', { name: 'Только проблемные строки без операции' });
+      await user.click(attention);
+      await controls.findByText('Требуют внимания: 51 из 130 строк.');
+      expect(controls.getByRole('checkbox', { name: 'Только операции к сверке' })).toHaveProperty('checked', false);
+      expect(controls.getByText('Ожидает проведения банком')).toBeTruthy();
+      expect(controls.queryByRole('button', { name: /Сверить со счётом/ })).toBeNull();
+      await user.click(controls.getByRole('button', { name: 'Далее' }));
+      await controls.findByText(/Страница 2 из 2/);
+      expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 2, '', expect.any(AbortSignal), false, true);
+      fireEvent.change(controls.getByRole('searchbox'), { target: { value: 'договор' } });
+      await user.click(controls.getByRole('button', { name: 'Найти' }));
+      await controls.findByText('Проблемные строки без операции не найдены.');
+      expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 1, 'договор', expect.any(AbortSignal), false, true);
+      await user.click(controls.getByRole('button', { name: 'Сбросить поиск' }));
+      await controls.findByText('Требуют внимания: 51 из 130 строк.');
+      expect(attention).toHaveProperty('checked', true);
+    }, 15000);
 
     it.each([false, true])('opens the saved reconciliation result without requiring edit permission (protected %s)', async (isProtected) => {
       const user = userEvent.setup();

@@ -1873,15 +1873,17 @@ public partial class MoneyOperationsController : ControllerBase
     [HttpGet("bank-statement/imports/{batchId:int}")]
     public async Task<ActionResult<BankStatementImportBatchDetailDto>> GetBankStatementImport(int batchId, CancellationToken ct,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 50, [FromQuery] string? search = null,
-        [FromQuery] bool pendingReconciliationOnly = false)
+        [FromQuery] bool pendingReconciliationOnly = false, [FromQuery] bool needingAttentionOnly = false)
     {
         var access = await BankStatementImportAccess.ResolveAsync(_db, User, ct);
         if (access is null || !access.Permission.CanView) return Forbid();
         var term = search?.Trim() ?? string.Empty;
         if (term.Length > 200) return BadRequest(new { message = "Поисковая строка не должна превышать 200 символов." });
         if (term.Contains('\0')) return BadRequest(new { message = "Поисковая строка содержит недопустимый символ." });
+        if (pendingReconciliationOnly && needingAttentionOnly)
+            return BadRequest(new { message = "Выберите один отбор строк выписки." });
         var hasSearch = term.Length > 0;
-        var hasFilter = hasSearch || pendingReconciliationOnly;
+        var hasFilter = hasSearch || pendingReconciliationOnly || needingAttentionOnly;
         page = Math.Clamp(page, 1, 1_000_000);
         pageSize = Math.Clamp(pageSize, 1, 100);
         var readableBatches = BankStatementImportAccess.ScopeBatches(_db, _db.BankStatementImportBatches.AsNoTracking(), access)
@@ -1919,6 +1921,7 @@ public partial class MoneyOperationsController : ControllerBase
                 RowsPageSize = pageSize,
                 RowsSearch = hasSearch ? term : null,
                 RowsPendingReconciliationOnly = pendingReconciliationOnly,
+                RowsNeedingAttentionOnly = needingAttentionOnly,
                 HasReprocessableRows = item.Rows.Any(row => row.Status == BankStatementImportRowStatus.Skipped
                     || row.Status == BankStatementImportRowStatus.Error || row.Status == BankStatementImportRowStatus.RolledBack),
                 Rows = item.Rows.Where(row => !hasFilter)
@@ -1955,6 +1958,11 @@ public partial class MoneyOperationsController : ControllerBase
 
         var rows = _db.BankStatementImportRows.IgnoreQueryFilters().AsNoTracking()
             .Where(row => row.BatchId == batchId && readableBatches.Any(item => item.Id == row.BatchId));
+        if (needingAttentionOnly)
+            rows = rows.Where(row => row.MoneyOperationId == null
+                && (row.Status == BankStatementImportRowStatus.Error
+                    || row.Status == BankStatementImportRowStatus.ClarificationRequired
+                    || row.Status == BankStatementImportRowStatus.Pending));
         if (pendingReconciliationOnly)
         {
             if (batch.MoneyAccountId is not int accountId || batch.CompanyId is not int companyId

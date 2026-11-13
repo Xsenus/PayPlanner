@@ -73,6 +73,7 @@ public sealed class BankStatementImportBatchDetailDto : BankStatementImportBatch
     public int RowsPageSize { get; init; }
     public string? RowsSearch { get; init; }
     public bool RowsPendingReconciliationOnly { get; init; }
+    public bool RowsNeedingAttentionOnly { get; init; }
     public int? RowsMatched { get; set; }
     public bool HasReprocessableRows { get; init; }
     public IReadOnlyList<BankStatementImportRowDto> Rows { get; set; } = Array.Empty<BankStatementImportRowDto>();

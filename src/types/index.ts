@@ -3620,6 +3620,7 @@ export interface BankStatementImportBatchDetail extends BankStatementImportBatch
   rowsPageSize?: number;
   rowsSearch?: string | null;
   rowsPendingReconciliationOnly?: boolean;
+  rowsNeedingAttentionOnly?: boolean;
   rowsMatched?: number | null;
   hasReprocessableRows?: boolean;
   rows: BankStatementImportRow[];

@@ -116,7 +116,13 @@ public class BankImportRowSearchTests
             {
                 RowNumber = number,
                 ImportKey = "own-" + number,
-                Status = number == 130 ? BankStatementImportRowStatus.Error : BankStatementImportRowStatus.Created,
+                Status = number switch
+                {
+                    65 or 129 => BankStatementImportRowStatus.ClarificationRequired,
+                    128 => BankStatementImportRowStatus.Pending,
+                    130 => BankStatementImportRowStatus.Error,
+                    _ => BankStatementImportRowStatus.Created,
+                },
                 Currency = number == 2 ? "USD" : number == 3 ? null : "RUB",
                 Amount = number + 0.25m,
                 Date = new DateTime(2026, 10, 28, 0, 0, 0, DateTimeKind.Utc),
@@ -205,6 +211,20 @@ public class BankImportRowSearchTests
             Assert.Empty((await ReadPendingAsync(term, page: 2)).Rows);
         }
         Assert.Empty((await ReadPendingAsync("ошибка ёжик")).Rows);
+        async Task<BankStatementImportBatchDetailDto> ReadAttentionAsync(string? search, int page = 1)
+            => Assert.IsType<BankStatementImportBatchDetailDto>(Assert.IsType<OkObjectResult>(
+                (await controller.GetBankStatementImport(batch.Id, CancellationToken.None, page, pageSize: 1, search: search,
+                    needingAttentionOnly: true)).Result).Value);
+        var attention = await ReadAttentionAsync(null);
+        Assert.True(attention.RowsNeedingAttentionOnly);
+        Assert.False(attention.RowsPendingReconciliationOnly);
+        Assert.Equal(130, attention.RowsTotal);
+        Assert.Equal(3, attention.RowsMatched);
+        Assert.Equal(128, Assert.Single(attention.Rows).RowNumber);
+        Assert.Equal(129, Assert.Single((await ReadAttentionAsync("ЁЖИК")).Rows).RowNumber);
+        Assert.Equal(130, Assert.Single((await ReadAttentionAsync("ЁЖИК", page: 2)).Rows).RowNumber);
+        Assert.IsType<BadRequestObjectResult>((await controller.GetBankStatementImport(batch.Id, CancellationToken.None,
+            pendingReconciliationOnly: true, needingAttentionOnly: true)).Result);
         var last = await ReadAsync("ёжик", 2);
         Assert.Equal(Enumerable.Range(51, 15).Concat(new[] { 80, 100, 120, 129, 130 }), last.Rows.Select(row => row.RowNumber));
         Assert.Equal(70, last.RowsMatched);
@@ -252,6 +272,8 @@ public class BankImportRowSearchTests
         Assert.IsType<BadRequestObjectResult>((await controller.GetBankStatementImport(batch.Id, CancellationToken.None, search: new string('x', 201))).Result);
         Assert.IsType<BadRequestObjectResult>((await controller.GetBankStatementImport(batch.Id, CancellationToken.None, search: "ёжик\0")).Result);
         Assert.IsType<NotFoundResult>((await controller.GetBankStatementImport(foreignBatch.Id, CancellationToken.None, search: "ёжик")).Result);
+        Assert.IsType<NotFoundResult>((await controller.GetBankStatementImport(foreignBatch.Id, CancellationToken.None,
+            needingAttentionOnly: true)).Result);
         Assert.Equal(before, await SnapshotAsync(db));
         await db.UserCompanyAccesses.Where(item => item.UserId == user.Id).ExecuteDeleteAsync();
         Assert.IsType<NotFoundResult>((await controller.GetBankStatementImport(batch.Id, CancellationToken.None, search: "ёжик")).Result);

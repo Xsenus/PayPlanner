@@ -9930,14 +9930,16 @@ export class ApiService {
     return this.request<PagedResult<BankStatementImportBatch>>(`/money-operations/bank-statement/imports${q}`);
   }
 
-  async getBankStatementImport(id: number, page?: number, search?: string, signal?: AbortSignal, pendingReconciliationOnly = false) {
+  async getBankStatementImport(id: number, page?: number, search?: string, signal?: AbortSignal, pendingReconciliationOnly = false,
+    needingAttentionOnly = false) {
     const parameters = new URLSearchParams();
     if (page !== undefined) parameters.set('page', String(page));
     if (search?.trim()) parameters.set('search', search.trim());
     if (pendingReconciliationOnly) parameters.set('pendingReconciliationOnly', 'true');
+    if (needingAttentionOnly) parameters.set('needingAttentionOnly', 'true');
     const query = parameters.size ? `?${parameters}` : '';
     return this.request<BankStatementImportBatchDetail>(`/money-operations/bank-statement/imports/${id}${query}`,
-      pendingReconciliationOnly ? { signal, cache: 'no-store' } : signal ? { signal } : undefined);
+      pendingReconciliationOnly || needingAttentionOnly ? { signal, cache: 'no-store' } : signal ? { signal } : undefined);
   }
 
   async rollbackBankStatementImport(id: number) {
