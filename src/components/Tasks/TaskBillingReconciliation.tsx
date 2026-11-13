@@ -25,6 +25,18 @@ const paymentStatusLabels: Record<PaymentStatus, string> = {
   Cancelled: 'Аннулирован',
 };
 
+function formatReconciliationInvoiceOption(invoice: Invoice) {
+  const parts = [
+    `№${invoice.number} от ${toRuDate(invoice.date)}`,
+    amountFormatter.format(invoice.amount),
+    paymentStatusLabels[invoice.status],
+  ];
+  if (typeof invoice.outstandingAmount === 'number' && invoice.outstandingAmount > 0) {
+    parts.push(`Остаток ${amountFormatter.format(invoice.outstandingAmount)}`);
+  }
+  return parts.join(' · ');
+}
+
 export type BillingReconciliationOwner = {
   clientId?: number | null;
   legalEntityId?: number | null;
@@ -607,7 +619,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                 setInvoiceId(nextId);
               }}>
               <option value="">{invoiceError ? 'Список счетов недоступен' : !invoices ? 'Загружаем счета…' : invoices.items.length ? 'Выберите счёт' : 'На этой странице счетов нет'}</option>
-              {invoices?.items.map(item => <option key={item.id} value={item.id}>№{item.number} от {dateFormatter.format(new Date(item.date))} · {amountFormatter.format(item.amount)}</option>)}
+              {invoices?.items.map(item => <option key={item.id} value={item.id}>{formatReconciliationInvoiceOption(item)}</option>)}
             </SystemSelect>
             {invoices && (invoicePage > 1 || invoices.total > invoicePageSize) ? <div className="flex items-center gap-2 text-sm">
               <button type="button" className="rounded border px-2 py-1" disabled={busy || invoicePage === 1} onClick={() => changeInvoicePage(invoicePage - 1)}>Предыдущие счета</button>

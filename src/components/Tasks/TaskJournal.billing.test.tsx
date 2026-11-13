@@ -476,7 +476,9 @@ describe('TaskJournal', () => {
       type: 'Income', activeOnly: true, clientRole: 'counterparty', clientId: first.clientId,
     }), expect.anything());
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
-    fireEvent.click(await screen.findByRole('option', { name: /SYNTHETIC-987/ }));
+    fireEvent.click(await screen.findByRole('option', {
+      name: /SYNTHETIC-987.*Частично оплачен.*Остаток 750,00\s*₽/,
+    }));
     expect(await dialog.findByText(/Подготовка и подача заявления/)).toBeTruthy();
     expect(dialog.getByText('Состав счёта №SYNTHETIC-987 от 30.10.2026')).toBeTruthy();
     const invoiceLink = dialog.getByRole('link', { name: 'Открыть счёт в новой вкладке' });
@@ -571,7 +573,9 @@ describe('TaskJournal', () => {
     const picker = dialog.getByRole('combobox', { name: /^Счёт для сверки/ });
     await waitFor(() => expect(picker).toHaveProperty('disabled', false));
     fireEvent.click(picker);
-    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    const paidOption = await screen.findByRole('option', { name: /СВ-987.*Оплачен/ });
+    expect(paidOption.getAttribute('aria-label')).not.toContain('Остаток');
+    fireEvent.click(paidOption);
     const retry = await dialog.findByRole('button', { name: 'Повторить загрузку состава счёта' });
     const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
     expect(link).toHaveProperty('disabled', true);
