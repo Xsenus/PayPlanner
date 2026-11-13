@@ -7501,6 +7501,27 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("InvoiceItemNames");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.InvoiceCreateReceipt", b =>
+                {
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("PaymentId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("PayloadIdentity")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("ActorUserId", "RequestId");
+
+                    b.ToTable("InvoiceCreateReceipts");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.InvoiceLineItem", b =>
                 {
                     b.Property<int>("Id")

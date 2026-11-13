@@ -14,6 +14,7 @@ public class UpsertInvoiceRequest
     [MaxLength(120)]
     public string? Number { get; set; }
     public bool AssignNumberOnSave { get; set; }
+    public Guid? CreateRequestId { get; set; }
 
     [Required]
     public DateTime Date { get; set; }

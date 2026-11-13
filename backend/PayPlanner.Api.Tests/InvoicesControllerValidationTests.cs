@@ -117,6 +117,34 @@ public class InvoicesControllerValidationTests
     }
 
     [Fact]
+    public async Task Create_ReplaysSavedInvoiceWithSameRequestId()
+    {
+        await using var db = await CreateContextAsync();
+        var clientId = await CreateClientAsync(db, "Тестовый клиент");
+        var actorId = await CreateUserAsync(db, "Бухгалтер", roleName: "admin");
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var request = CreateRequest("", clientId, new DateTime(2027, 1, 1));
+        request.AssignNumberOnSave = true;
+        request.CreateRequestId = Guid.NewGuid();
+
+        var created = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        db.ChangeTracker.Clear();
+        var replay = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal(created.Id, replay.Id);
+        Assert.Equal("1", replay.Number);
+
+        request.Amount += 10;
+        Assert.IsType<ConflictObjectResult>((await controller.Create(request, default)).Result);
+        request.Amount -= 10;
+        Assert.Equal(1, await db.Invoices.CountAsync());
+        Assert.Equal(1, await db.InvoiceCreateReceipts.CountAsync());
+
+        Assert.IsType<NoContentResult>(await controller.Delete(created.Id, default));
+        Assert.IsType<NotFoundResult>((await controller.Create(request, default)).Result);
+        Assert.Equal(1, await db.InvoiceCreateReceipts.CountAsync());
+    }
+
+    [Fact]
     public async Task Create_AssignsNumberFromDocumentYearAtSave()
     {
         await using var db = await CreateContextAsync();

@@ -650,6 +650,12 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => new { e.Number, e.Date }).HasDatabaseName("IX_Invoices_Number_Date");
         });
 
+        modelBuilder.Entity<InvoiceCreateReceipt>(entity =>
+        {
+            entity.HasKey(item => new { item.ActorUserId, item.RequestId });
+            entity.Property(item => item.PayloadIdentity).HasMaxLength(64).IsRequired();
+        });
+
         modelBuilder.Entity<InvoiceLineItem>(entity =>
         {
             entity.HasKey(e => e.Id);
@@ -5489,6 +5495,7 @@ public class PaymentContext : DbContext
     /// Счета.
     /// </summary>
     public DbSet<Invoice> Invoices { get; set; }
+    public DbSet<InvoiceCreateReceipt> InvoiceCreateReceipts => Set<InvoiceCreateReceipt>();
 
     public DbSet<InvoiceLineItem> InvoiceLineItems { get; set; }
 

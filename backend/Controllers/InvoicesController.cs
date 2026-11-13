@@ -5,6 +5,7 @@ using System.Text;
 using System.Net;
 using System.IO;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -1632,6 +1633,17 @@ public class InvoicesController : ControllerBase
             return forbidden;
         }
 
+        var actorId = User.GetUserId();
+        var requestId = request.CreateRequestId;
+        if (requestId == Guid.Empty) return BadRequest("Некорректный идентификатор создания счёта.");
+        if (requestId.HasValue && actorId is not > 0) return Unauthorized();
+        var payloadIdentity = requestId.HasValue
+            ? Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)))
+            : null;
+        if (requestId is { } replayId && actorId is { } replayActor && payloadIdentity is not null
+            && await ReplayInvoiceCreateAsync(replayActor, replayId, payloadIdentity, ct) is { } replay)
+            return replay;
+
         var number = Normalize(request.Number);
         var assignNumber = request.AssignNumberOnSave && number is null && !request.AllowDuplicateNumberOnImport;
         if (request.AssignNumberOnSave && !assignNumber)
@@ -1713,6 +1725,13 @@ public class InvoicesController : ControllerBase
             .Distinct()
             .ToList();
         await using var createTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        if (requestId is { } lockedRequestId && actorId is { } lockedActorId && payloadIdentity is not null)
+        {
+            if (_db.Database.IsNpgsql())
+                await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831037, {lockedActorId})", ct);
+            if (await ReplayInvoiceCreateAsync(lockedActorId, lockedRequestId, payloadIdentity, ct) is { } committed)
+                return committed;
+        }
         await LockInvoiceJournalNumberYearAsync(invoiceDate.Year, ct);
         if (number is null)
         {
@@ -1869,6 +1888,16 @@ public class InvoicesController : ControllerBase
         {
             return installmentSyncError;
         }
+        if (requestId is { } createdRequestId && actorId is { } createdActorId && payloadIdentity is not null)
+        {
+            _db.InvoiceCreateReceipts.Add(new InvoiceCreateReceipt
+            {
+                ActorUserId = createdActorId,
+                RequestId = createdRequestId,
+                PaymentId = payment.Id,
+                PayloadIdentity = payloadIdentity,
+            });
+        }
         await _db.SaveChangesAsync(ct);
         await createTransaction.CommitAsync(ct);
 
@@ -1877,6 +1906,16 @@ public class InvoicesController : ControllerBase
         await NotifyInvoiceCreatedAsync(payment, ct);
 
         return Created($"/api/invoices/{dto.Id}", dto);
+    }
+
+    private async Task<ActionResult<InvoiceDto>?> ReplayInvoiceCreateAsync(int actorId, Guid requestId, string payloadIdentity, CancellationToken ct)
+    {
+        var receipt = await _db.InvoiceCreateReceipts.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.ActorUserId == actorId && item.RequestId == requestId, ct);
+        if (receipt is null) return null;
+        if (!string.Equals(receipt.PayloadIdentity, payloadIdentity, StringComparison.Ordinal))
+            return Conflict("Этот запрос уже создал счёт. Повторите сохранение с исходными данными или откройте сохранённый счёт в журнале.");
+        return await GetById(receipt.PaymentId, ct);
     }
 
     [HttpPut("{id:int}")]
@@ -1892,6 +1931,8 @@ public class InvoicesController : ControllerBase
             return forbidden;
         }
 
+        if (request.CreateRequestId.HasValue)
+            return BadRequest("Идентификатор создания нельзя использовать при изменении счёта.");
         if (request.AssignNumberOnSave)
             return BadRequest("Автоматическая нумерация доступна при создании счёта.");
 

@@ -49,6 +49,7 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { storeInvoiceEditorDraft } from '../../utils/invoiceEditorBridge';
+import { createClientRequestId } from '../../utils/clientRequestId';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -1577,6 +1578,7 @@ export function InvoiceModal({
   const hydratedEditor = useRef<{ scope: string; source: string; plan: string } | null>(null);
   const resumeDraftConsumed = useRef(false);
   const activeResumeDraft = useRef<InvoiceEditorDraftState | null>(null);
+  const createRequestId = useRef<string | undefined>(undefined);
   const sameDraftOwner = hydratedEditor.current?.scope === editorDraftOwner.scope;
   const metadataConflict = sameDraftOwner && mode === 'edit' && hydratedEditor.current!.source !== editorSourceKey
     && editorContentKey !== hydratedEditor.current!.source && editorContentKey !== editorSourceKey;
@@ -1992,6 +1994,7 @@ export function InvoiceModal({
     if (!open) {
       hydratedEditor.current = null;
       activeResumeDraft.current = null;
+      createRequestId.current = undefined;
       return;
     }
     const previous = hydratedEditor.current;
@@ -2010,6 +2013,7 @@ export function InvoiceModal({
       && (resumeDraft.invoiceId ?? null) === (invoice?.id ?? null) ? resumeDraft : null;
     resumeDraftConsumed.current = true;
     activeResumeDraft.current = restoredDraft;
+    createRequestId.current = mode === 'create' ? restoredDraft?.createRequestId : undefined;
     applyEditorContent(restoredDraft ? { ...restoredDraft,
       form: { ...restoredDraft.form, workflowStatus: restoredDraft.form.workflowStatus ?? 'Draft' },
     } : editorSource);
@@ -2960,6 +2964,7 @@ export function InvoiceModal({
 
   const buildInvoiceEditorDraft = useCallback((): InvoiceEditorDraftState => ({
     sellerSelection,
+    createRequestId: mode === 'create' ? createRequestId.current : undefined,
     invoiceId: invoice?.id ?? null,
     mode,
     presentation: isPageMode ? 'page' : 'modal',
@@ -3192,6 +3197,10 @@ export function InvoiceModal({
         }
 
         if (!stillCurrentDraft()) return;
+        if (mode === 'create') {
+          createRequestId.current ??= createClientRequestId();
+          payload.createRequestId = createRequestId.current;
+        }
         await onSubmit(payload);
       } catch (err) {
         if (!stillCurrentDraft() || err instanceof StaleUiOperationError) return;

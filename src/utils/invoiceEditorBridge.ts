@@ -68,6 +68,7 @@ export interface InvoiceEditorActDraft {
 }
 
 export interface InvoiceEditorDraftState {
+  createRequestId?: string;
   sellerSelection?: { companyId: number | null; branchId: number | null };
   invoiceId?: number | null;
   mode: 'create' | 'edit';
@@ -211,6 +212,9 @@ function normalizeInvoiceEditorDraft(raw: unknown): InvoiceEditorDraftState | nu
     invoiceId: typeof raw.invoiceId === 'number' && Number.isFinite(raw.invoiceId) ? raw.invoiceId : null,
     mode,
     presentation,
+    createRequestId: mode === 'create' && typeof raw.createRequestId === 'string'
+      && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(raw.createRequestId)
+      ? raw.createRequestId : undefined,
     pageViewMode: typeof raw.pageViewMode === 'boolean' ? raw.pageViewMode : true,
     form: {
       number: readString(form.number),

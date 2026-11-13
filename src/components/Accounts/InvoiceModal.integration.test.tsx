@@ -335,6 +335,11 @@ describe('InvoiceModal integration', () => {
     fireEvent.submit(document.getElementById('invoice-edit-form')!);
     await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ number })));
     expect(props.onSubmit.mock.lastCall?.[0].assignNumberOnSave).toBe(number ? undefined : true);
+    const requestId = props.onSubmit.mock.lastCall?.[0].createRequestId;
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/i);
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledTimes(2));
+    expect(props.onSubmit.mock.lastCall?.[0].createRequestId).toBe(requestId);
   });
   function seedReferenceServices() {
     serviceCategoriesMock.push({ id: 1, name: 'Текущая категория', description: '', colorHex: '', createdAt: '', isActive: true });
