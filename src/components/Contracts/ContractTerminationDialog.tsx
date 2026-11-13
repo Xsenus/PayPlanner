@@ -132,7 +132,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const invoices = check?.invoices ?? [];
   const standalonePayments = check?.standalonePayments ?? [];
   const canCalculate = Boolean(check?.settlementVersion) && invoices.length > 0 && invoices.length === check?.invoiceCount && check.hasStandalonePayments === false
-    && !check.hasStandaloneOutstanding
+    && !check.hasStandaloneOutstanding && !check.requiresSettlementReconciliation
     && invoices.every(invoice => invoice.direction === 'Income' && invoice.ownershipConfirmed && Number.isFinite(invoice.paid));
   const money = (value: number) => formatCurrencySmart(value).full;
   const paidCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.paid * 100), 0);
@@ -158,7 +158,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
   const settlementNeedsReview = difference !== null && lastSubmittedSettlementVersion !== null
     && check?.settlementVersion !== lastSubmittedSettlementVersion;
-  const requiresFinancialTerms = Boolean(check?.hasStandaloneOutstanding || (check?.hasUnpaidInvoices && difference === null));
+  const requiresFinancialTerms = Boolean(check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
+    || (check?.hasUnpaidInvoices && difference === null));
   return createPortal(
     <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
       <div ref={container} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={headingId}
@@ -362,6 +363,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             )}
             {check?.hasStandalonePayments && (
               <p className="text-sm text-amber-900">В договоре есть оплаты вне этих счетов. Для расчёта доплаты или возврата нужна сверка.</p>
+            )}
+            {check?.requiresSettlementReconciliation && (
+              <p className="text-sm text-amber-900">По счетам этого договора уже оформлялся возврат или перенос оплаты в аванс. Сверьте проведённые операции и укажите оставшиеся суммы в финансовых условиях.</p>
             )}
             {check?.hasStandaloneOutstanding && (
               <p className="text-sm text-amber-900">Есть неоплаченные платежи вне счетов. Укажите в финансовых условиях, какие суммы остаются к оплате. Само расторжение эти платежи не закрывает.</p>

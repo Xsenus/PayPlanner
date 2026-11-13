@@ -1454,6 +1454,21 @@ describe('ContractDetailPage integration', () => {
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct' });
   });
 
+  it('requires manual financial terms after an invoice refund or advance', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, invoiceCount: 1,
+      hasStandalonePayments: false, requiresSettlementReconciliation: true,
+      invoices: [{ id: 41, number: 'Д-41', direction: 'Income', amount: 1000, paid: 600, outstanding: 0, ownershipConfirmed: true }],
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    expect(await dialog.findByText(/уже оформлялся возврат или перенос оплаты в аванс/)).toBeTruthy();
+    expect(dialog.queryByLabelText('Согласованная итоговая сумма по договору')).toBeNull();
+    expect(dialog.getByLabelText('Финансовые условия')).toHaveProperty('required', true);
+  });
+
   it('closes only the agreed portion of a direct invoice remainder', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;

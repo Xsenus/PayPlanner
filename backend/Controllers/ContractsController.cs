@@ -1161,6 +1161,7 @@ public class ContractsController : ControllerBase
 
         var check = BuildTerminationCheck(contract);
         await RestrictTerminationFinancialDetailsAsync(contract, check, ct);
+        await CheckPriorTerminationCompensationAsync(contract, check, ct);
         if (CanCalculateTerminationSettlement(check))
             check.SettlementVersion = BuildTerminationSettlementVersion(contract, check);
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
@@ -1204,8 +1205,27 @@ public class ContractsController : ControllerBase
         }
     }
 
+    private async Task CheckPriorTerminationCompensationAsync(Contract contract, ContractTerminationCheckDto check, CancellationToken ct)
+    {
+        // Expose only the need for reconciliation, and only to readers who can see the entire invoice set.
+        if (check.Invoices.Count == 0 || check.Invoices.Count != check.InvoiceCount) return;
+        var invoices = GetContractInvoicePayments(contract);
+        var paymentIds = invoices.Select(invoice => invoice.Id).ToArray();
+        var invoiceIds = invoices.Where(invoice => invoice.InvoiceId.HasValue)
+            .Select(invoice => invoice.InvoiceId!.Value).Distinct().ToArray();
+        check.RequiresSettlementReconciliation = await _db.ClientBalanceTransactions.AsNoTracking().AnyAsync(
+            entry => entry.Type == ClientBalanceTransactionType.AdvanceFromCancelledInvoice
+                && (entry.PaymentId.HasValue && paymentIds.Contains(entry.PaymentId.Value)
+                    || entry.InvoiceId.HasValue && invoiceIds.Contains(entry.InvoiceId.Value)), ct)
+            || await _db.MoneyOperations.AsNoTracking().AnyAsync(operation => operation.LinkedInvoiceId.HasValue
+                && invoiceIds.Contains(operation.LinkedInvoiceId.Value)
+                && operation.Direction == MoneyOperationDirection.Expense
+                && operation.MatchComment == ClientBalanceService.CancelledInvoiceRefundComment, ct);
+    }
+
     private static bool CanCalculateTerminationSettlement(ContractTerminationCheckDto check)
         => check.Invoices.Count > 0 && check.Invoices.Count == check.InvoiceCount && !check.HasStandalonePayments && !check.HasStandaloneOutstanding
+            && !check.RequiresSettlementReconciliation
             && check.Invoices.All(invoice => invoice.Direction == nameof(PaymentType.Income) && invoice.OwnershipConfirmed);
 
     private static string BuildTerminationSettlementVersion(Contract contract, ContractTerminationCheckDto check)
@@ -1442,11 +1462,21 @@ public class ContractsController : ControllerBase
 
         var terminationCheck = BuildTerminationCheck(contract);
         var financialTerms = Normalize(request.FinancialTerms);
+        if (request.AgreedAmount.HasValue || financialTerms is null)
+        {
+            await RestrictTerminationFinancialDetailsAsync(contract, terminationCheck, ct);
+            await CheckPriorTerminationCompensationAsync(contract, terminationCheck, ct);
+        }
+        if (terminationCheck.RequiresSettlementReconciliation)
+        {
+            const string reconcileMessage = "По счетам уже оформлялся возврат или перенос оплаты в аванс. Сверьте проведённые операции и укажите финансовые условия вручную.";
+            if (request.AgreedAmount.HasValue) return Conflict(reconcileMessage);
+            if (financialTerms is null) return BadRequest(reconcileMessage);
+        }
         if (request.AgreedAmount is decimal agreedAmount)
         {
             if (agreedAmount < 0m || agreedAmount > 9_999_999_999_999m || decimal.Round(agreedAmount, 2) != agreedAmount)
                 return BadRequest("Укажите неотрицательную итоговую сумму с точностью до копеек.");
-            await RestrictTerminationFinancialDetailsAsync(contract, terminationCheck, ct);
             if (contract.Status == ContractStatus.Terminated || !CanCalculateTerminationSettlement(terminationCheck)
                 || !string.Equals(request.SettlementVersion, BuildTerminationSettlementVersion(contract, terminationCheck), StringComparison.Ordinal))
                 return Conflict("Данные для расчёта изменились. Проверьте счета и подтвердите расторжение повторно.");

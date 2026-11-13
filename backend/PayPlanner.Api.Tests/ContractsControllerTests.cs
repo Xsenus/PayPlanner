@@ -911,6 +911,73 @@ public class ContractsControllerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Terminate_RequiresReconciliationAfterInvoiceCompensation(bool refund)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoicePaymentAsync(db, "INV-COMPENSATED", new DateTime(2026, 5, 10), 1000m);
+        invoice.ClientId = client.Id;
+        invoice.PaidAmount = 600m;
+        invoice.Status = PaymentStatus.Cancelled;
+        var contract = new Contract { Number = "CT-COMPENSATED", Date = invoice.Date, Amount = 1000m };
+        invoice.Contract = contract;
+        db.Contracts.Add(contract);
+        db.MoneyOperations.Add(new MoneyOperation
+        {
+            LinkedInvoiceId = invoice.InvoiceId, Amount = 1m, Direction = MoneyOperationDirection.Expense,
+            AccountingType = MoneyOperationAccountingType.Fact, Source = MoneyOperationSource.Bank, Currency = "RUB",
+            MatchComment = "Обычный расход", Date = invoice.Date,
+        });
+        await db.SaveChangesAsync();
+        var controller = CreateAdminController(db);
+        async Task<ContractTerminationCheckDto> ReadCheckAsync() =>
+            Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
+                (await controller.GetTerminationCheck(contract.Id, default)).Result).Value);
+        var initial = await ReadCheckAsync();
+        Assert.NotNull(initial.SettlementVersion);
+        if (refund)
+        {
+            db.MoneyOperations.Add(new MoneyOperation
+            {
+                LinkedInvoiceId = invoice.InvoiceId, Amount = 600m, Direction = MoneyOperationDirection.Expense,
+                AccountingType = MoneyOperationAccountingType.Fact, Source = MoneyOperationSource.Bank, Currency = "RUB",
+                MatchComment = ClientBalanceService.CancelledInvoiceRefundComment, Date = invoice.Date,
+            });
+        }
+        else
+        {
+            db.ClientBalanceTransactions.Add(new ClientBalanceTransaction
+            {
+                ClientId = client.Id, PaymentId = invoice.Id, InvoiceId = invoice.InvoiceId, Amount = 600m,
+                Type = ClientBalanceTransactionType.AdvanceFromCancelledInvoice, Direction = ClientBalanceDirection.Credit,
+                ExternalKey = ClientBalanceService.BuildCancelledInvoiceAdvanceKey(invoice.Id),
+            });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var updated = await ReadCheckAsync();
+        Assert.True(updated.RequiresSettlementReconciliation);
+        Assert.Null(updated.SettlementVersion);
+        var request = new TerminateContractRequest
+        {
+            TerminationDate = invoice.Date, Terms = "По соглашению сторон", AgreedAmount = 0m,
+            SettlementVersion = initial.SettlementVersion,
+        };
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        request.AgreedAmount = null;
+        Assert.IsType<BadRequestObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        request.FinancialTerms = "Оплата сверена. Дополнительных расчётов нет.";
+        var completed = await controller.Terminate(contract.Id, request, default);
+        var result = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(completed.Result).Value);
+        Assert.Equal(request.FinancialTerms, result.TerminationFinancialTerms);
+        Assert.Equal(refund ? 2 : 1, await db.MoneyOperations.CountAsync());
+        Assert.Equal(refund ? 0 : 1, await db.ClientBalanceTransactions.CountAsync());
+    }
+
+    [Theory]
     [InlineData(null, "К возврату: 100,00 ₽.")]
     [InlineData(100, "К зачёту: 100,00 ₽.")]
     [InlineData(40, "К возврату: 60,00 ₽. К зачёту: 40,00 ₽.")]

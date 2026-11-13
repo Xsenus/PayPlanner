@@ -3944,6 +3944,7 @@ export interface ContractTerminationCheck {
   invoiceCount?: number;
   hasStandalonePayments?: boolean;
   hasStandaloneOutstanding?: boolean;
+  requiresSettlementReconciliation?: boolean;
   standalonePayments?: {
     id: number;
     reference: string | null;
