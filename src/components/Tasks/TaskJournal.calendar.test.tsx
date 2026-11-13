@@ -1,5 +1,5 @@
 import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState, todayAt, dateKey, dateAt, getSameWeekDateOutsideTodayForTest, createDataTransfer, createTask, renderJournal } from './TaskJournal.test-support';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fromTimeZoneDateTimeInput, getZonedParts, toTimeZoneDateKey } from '../../utils/timeZoneDate';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
@@ -431,6 +431,37 @@ describe('TaskJournal', () => {
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
     expect(apiMock.getCaseCalendarEvents.mock.lastCall?.[0]).toEqual(expect.objectContaining({ responsibleUserId: 9 }));
     expect(apiMock.getCaseCalendarEvents.mock.lastCall?.[0]).not.toHaveProperty('responsibleUserIds');
+  });
+
+  it('discards an ICS download after switching from a department to an employee', async () => {
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
+    ];
+    let finishExport!: (result: { blob: Blob; fileName: string }) => void;
+    apiMock.downloadCaseCalendarIcs.mockReturnValueOnce(new Promise(resolve => { finishExport = resolve; }));
+    await renderJournal([], { initialView: 'calendar', assignees, waitForTitle: null });
+    const filter = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await waitFor(() => expect(within(filter).getByText('Офис (отдел)')).toBeTruthy());
+    fireEvent.change(filter, { target: { value: 'department:1' } });
+    const panel = within(screen.getByRole('heading', { name: 'Календарь дел' }).closest('section')!);
+    const icsButton = () => panel.getByRole('button', { name: 'ICS' });
+    await waitFor(() => expect(icsButton()).toHaveProperty('disabled', false));
+    fireEvent.click(icsButton());
+    const [departmentParams, departmentRequest] = apiMock.downloadCaseCalendarIcs.mock.calls[0];
+    expect(departmentParams).toEqual(expect.objectContaining({ responsibleUserIds: [7, 8] }));
+
+    fireEvent.change(filter, { target: { value: '8' } });
+    expect(departmentRequest.signal.aborted).toBe(true);
+    await act(async () => { finishExport({ blob: new Blob(['old']), fileName: 'old.ics' }); });
+    expect(toastMock.success).not.toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел');
+
+    await waitFor(() => expect(icsButton()).toHaveProperty('disabled', false));
+    fireEvent.click(icsButton());
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел'));
+    const [employeeParams] = apiMock.downloadCaseCalendarIcs.mock.calls[1];
+    expect(employeeParams).toEqual(expect.objectContaining({ responsibleUserId: 8 }));
+    expect(employeeParams).not.toHaveProperty('responsibleUserIds');
   });
 
   it('links an administrator from task calendar to the exact shared visibility setting', async () => {

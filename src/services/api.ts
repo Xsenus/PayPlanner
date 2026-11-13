@@ -8086,7 +8086,7 @@ export class ApiService {
     responsibleUserIds?: number[];
     includeTasks?: boolean;
     reminderMinutes?: number[];
-  }) {
+  }, options?: Pick<RequestInit, 'signal'>) {
     const q = buildQuery({
       from: params?.from,
       to: params?.to,
@@ -8100,6 +8100,7 @@ export class ApiService {
     const response = await fetch(`${API_BASE_URL}/case-calendar/events.ics${q}`, {
       method: 'GET',
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      signal: options?.signal,
     });
 
     if (!response.ok) {

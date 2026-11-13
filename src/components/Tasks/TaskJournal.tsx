@@ -2577,6 +2577,7 @@ export function TaskJournal({
   const [caseCalendarSummary, setCaseCalendarSummary] = useState<CaseCalendarSummary | null>(null);
   const [caseCalendarLoading, setCaseCalendarLoading] = useState(false);
   const [caseCalendarExporting, setCaseCalendarExporting] = useState(false);
+  const caseCalendarExportRequest = useRef<AbortController | null>(null);
   const [taskSettings, setTaskSettings] = useState<TaskJournalSettingsDto>(DEFAULT_TASK_JOURNAL_SETTINGS);
   const [taskSettingsReady, setTaskSettingsReady] = useState(false);
   const [taskSettingsLoadError, setTaskSettingsLoadError] = useState(false);
@@ -4265,6 +4266,17 @@ export function TaskJournal({
       includeTasks: false,
     };
   }, [calendarAnchorDate, calendarResponsibleUserId, caseFilter, departmentResponsibleUserIds, periodMode, viewMode]);
+
+  useLayoutEffect(() => {
+    return () => {
+      caseCalendarExportRequest.current?.abort();
+      caseCalendarExportRequest.current = null;
+    };
+  }, [buildCaseCalendarParams, calendarDepartmentScope, caseReferenceScope, canViewCases, canExportCases]);
+
+  useEffect(() => {
+    setCaseCalendarExporting(false);
+  }, [buildCaseCalendarParams, calendarDepartmentScope, caseReferenceScope, canViewCases, canExportCases]);
 
   useEffect(() => {
     if (viewMode !== 'calendar' && viewMode !== 'timeline') {
@@ -6168,6 +6180,8 @@ export function TaskJournal({
   };
 
   const handleCaseCalendarExport = async () => {
+    if (caseCalendarExportRequest.current || caseCalendarLoading) return;
+
     if (!canExportCases) {
       toast.error('У роли нет права на выгрузку календаря дел.', 'Календарь дел');
       return;
@@ -6178,18 +6192,25 @@ export function TaskJournal({
       return;
     }
 
+    const controller = new AbortController();
+    caseCalendarExportRequest.current = controller;
     setCaseCalendarExporting(true);
     try {
       const response = await apiService.downloadCaseCalendarIcs({
         ...buildCaseCalendarParams(),
         reminderMinutes: icsReminderMinutes,
-      });
+      }, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       downloadBlob(response.fileName, response.blob);
       toast.success('Календарь дел выгружен в ICS.', 'Календарь дел');
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось выгрузить календарь дел.'), 'Календарь дел');
+      if (!controller.signal.aborted)
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось выгрузить календарь дел.'), 'Календарь дел');
     } finally {
-      setCaseCalendarExporting(false);
+      if (caseCalendarExportRequest.current === controller) {
+        caseCalendarExportRequest.current = null;
+        setCaseCalendarExporting(false);
+      }
     }
   };
 

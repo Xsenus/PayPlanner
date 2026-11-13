@@ -261,7 +261,7 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.downloadCaseCalendarIcs).toHaveBeenCalledWith(expect.objectContaining({
       includeTasks: false,
       reminderMinutes: [120, 30],
-    })));
+    }), { signal: expect.any(AbortSignal) }));
     expect(toastMock.success).toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел');
   });
 
