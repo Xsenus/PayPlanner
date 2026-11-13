@@ -4692,6 +4692,7 @@ export class ApiService {
     type?: 'Income' | 'Expense';
     installmentsOnly?: boolean;
     outstandingOnly?: boolean;
+    activeOnly?: boolean;
     sortBy?: InvoicesSortKey;
     sortDir?: SortDir;
     page?: number;

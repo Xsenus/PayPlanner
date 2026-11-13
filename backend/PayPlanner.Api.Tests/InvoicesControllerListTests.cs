@@ -221,6 +221,36 @@ public partial class InvoicesControllerListTests
     }
 
     [Fact]
+    public async Task Get_ActiveOnlyExcludesCancelledBeforePaginationAndKeepsPaidInvoices()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db, "Reconciliation client");
+        var day = new DateTime(2026, 4, 8);
+        var paid = await CreateInvoiceDocumentAsync(db, "RECON-PAID", day, 15_000m);
+        paid.ClientId = client.Id;
+        paid.Status = PaymentStatus.Completed;
+        paid.PaidAmount = paid.Amount;
+        var cancelled = await CreateInvoiceDocumentAsync(db, "RECON-CANCELLED", day.AddDays(1), 16_000m);
+        cancelled.ClientId = client.Id;
+        cancelled.Status = PaymentStatus.Cancelled;
+        var cancelledWorkflow = await CreateInvoiceDocumentAsync(db, "RECON-WORKFLOW", day.AddDays(2), 17_000m);
+        cancelledWorkflow.ClientId = client.Id;
+        cancelledWorkflow.InvoiceWorkflowStatus = InvoiceWorkflowStatus.Cancelled;
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db);
+        async Task<OkObjectResult> GetPage(bool activeOnly) => Assert.IsType<OkObjectResult>(await controller.Get(
+            from: null, to: null, status: null, clientId: client.Id, clientIds: null, contractId: null, caseId: null,
+            responsibleId: null, search: null, type: PaymentType.Income, sortBy: "date", sortDir: "desc",
+            clientRole: "counterparty", page: 1, pageSize: 1, activeOnly: activeOnly));
+
+        var filtered = await GetPage(true);
+        Assert.Equal(paid.Id, Assert.Single(ExtractInvoiceItems(filtered)).Id);
+        Assert.Equal(1, Assert.IsType<int>(filtered.Value!.GetType().GetProperty("total")!.GetValue(filtered.Value)));
+        Assert.Equal(cancelledWorkflow.Id, Assert.Single(ExtractInvoiceItems(await GetPage(false))).Id);
+    }
+
+    [Fact]
     public async Task Get_FiltersByActIdAndPaymentId()
     {
         await using var db = await CreateContextAsync();

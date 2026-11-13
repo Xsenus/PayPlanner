@@ -655,7 +655,7 @@ describe('apiService invoices', () => {
     const summaryController = new AbortController();
 
     await apiService.getInvoices(
-      { search: 'счёт', page: 2, pageSize: 20 },
+      { search: 'счёт', page: 2, pageSize: 20, activeOnly: true },
       { signal: listController.signal },
     );
     await apiService.getInvoicesSummary(
@@ -664,6 +664,7 @@ describe('apiService invoices', () => {
     );
 
     expect(String(fetchMock.mock.calls[0][0])).toContain('/invoices?');
+    expect(String(fetchMock.mock.calls[0][0])).toContain('activeOnly=true');
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(listController.signal);
     expect(String(fetchMock.mock.calls[1][0])).toContain('/invoices/summary?');
     expect(fetchMock.mock.calls[1][1]?.signal).toBe(summaryController.signal);

@@ -472,7 +472,9 @@ describe('TaskJournal', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     expect(await dialog.findByText('Подача заявления')).toBeTruthy();
     expect(dialog.queryByText(other.title)).toBeNull();
-    expect(apiMock.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ type: 'Income', clientRole: 'counterparty', clientId: first.clientId }), expect.anything());
+    expect(apiMock.getInvoices).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'Income', activeOnly: true, clientRole: 'counterparty', clientId: first.clientId,
+    }), expect.anything());
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(await screen.findByRole('option', { name: /SYNTHETIC-987/ }));
     expect(await dialog.findByText(/Подготовка и подача заявления/)).toBeTruthy();

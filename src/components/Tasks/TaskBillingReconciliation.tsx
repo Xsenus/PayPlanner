@@ -300,7 +300,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   useEffect(() => {
     const controller = new AbortController();
     setInvoiceError('');
-    void apiService.getInvoices({ type: 'Income', clientRole: 'counterparty', clientId: clientId ?? undefined,
+    void apiService.getInvoices({ type: 'Income', activeOnly: true, clientRole: 'counterparty', clientId: clientId ?? undefined,
       legalEntityId: legalEntityId ?? undefined, contractId: showAllOwnerInvoices ? undefined : contractFilter?.id,
       page: invoicePage, pageSize: invoicePageSize,
       search: invoiceSearch || undefined }, { signal: controller.signal })

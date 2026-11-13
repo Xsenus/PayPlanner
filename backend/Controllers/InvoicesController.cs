@@ -269,7 +269,8 @@ public class InvoicesController : ControllerBase
         [FromQuery] int? actId = null,
         [FromQuery] int? paymentId = null,
         [FromQuery] bool installmentsOnly = false,
-        [FromQuery] bool outstandingOnly = false)
+        [FromQuery] bool outstandingOnly = false,
+        [FromQuery] bool activeOnly = false)
     {
         page = page <= 0 ? 1 : page;
         pageSize = pageSize <= 0 ? 20 : Math.Min(pageSize, 200);
@@ -291,7 +292,7 @@ public class InvoicesController : ControllerBase
             return BadRequest("A contract is required when filtering invoices by outstanding balance.");
         }
 
-        if (status.HasValue || outstandingOnly)
+        if (status.HasValue || outstandingOnly || activeOnly)
         {
             var requiresMetadataBeforePagination = string.Equals(sortBy, "responsible", StringComparison.OrdinalIgnoreCase);
             var invoiceItems = await QueryInvoiceDtosAsync(
@@ -312,10 +313,12 @@ public class InvoicesController : ControllerBase
                 includeMetadata: requiresMetadataBeforePagination,
                 ct,
                 visibility,
-                installmentsOnly);
+                installmentsOnly,
+                activeOnly);
 
             var filteredItems = invoiceItems.Where(item =>
                 (!status.HasValue || item.Status == status.Value)
+                && (!activeOnly || IsActiveForContractSettlement(item))
                 && (!outstandingOnly || (item.OutstandingAmount > 0m && IsActiveForContractSettlement(item))));
             var orderedItems = ApplyInvoiceSort(filteredItems, sortBy, sortDir).ToList();
             var filteredTotal = orderedItems.Count;
@@ -4990,12 +4993,18 @@ public class InvoicesController : ControllerBase
         bool includeMetadata,
         CancellationToken ct,
         DataVisibilityAccess? visibility = null,
-        bool installmentsOnly = false)
+        bool installmentsOnly = false,
+        bool activeOnly = false)
     {
         var query = BuildInvoiceQuery(visibility);
         query = ApplyFilters(query, from, to, null, clientId, legalEntityId, contractId, caseId, responsibleId, search, type, clientRole, clientIds);
         query = ApplyRelatedDocumentFilters(query, actId, paymentId);
         query = ApplyInstallmentsFilter(query, installmentsOnly);
+        if (activeOnly)
+        {
+            query = query.Where(x => x.Payment.Status != PaymentStatus.Cancelled
+                && x.Payment.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled);
+        }
         if (!string.IsNullOrWhiteSpace(workflowStatus))
         {
             query = query.Where(x => x.Payment.InvoiceWorkflowStatus == workflowStatus);
