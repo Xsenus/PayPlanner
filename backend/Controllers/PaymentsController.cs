@@ -3631,23 +3631,8 @@ public class PaymentsController : ControllerBase
         => !string.IsNullOrWhiteSpace(sourceName) &&
            sourceName.Contains(token, StringComparison.OrdinalIgnoreCase);
 
-    private async Task<string> GenerateCashOrderNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
-    {
-        var prefix = type == CashOrderType.Incoming ? "ПКО" : "РКО";
-        var yearPrefix = $"{prefix}-{date:yyyy}-";
-        var sequence = await _db.CashOrders.CountAsync(order => order.Number.StartsWith(yearPrefix), ct) + 1;
-
-        while (true)
-        {
-            var number = $"{yearPrefix}{sequence:0000}";
-            if (!await _db.CashOrders.AnyAsync(order => order.Number == number, ct))
-            {
-                return number;
-            }
-
-            sequence++;
-        }
-    }
+    private Task<string> GenerateCashOrderNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
+        => CashOrderNumbering.FindNextAsync(_db, type, date, ct);
 
     private static string BuildPaymentOverpaymentRefundKey(int paymentId) => $"payment-overpayment-refund:{paymentId}";
 

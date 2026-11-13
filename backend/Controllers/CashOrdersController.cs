@@ -1823,25 +1823,8 @@ public class CashOrdersController : ControllerBase
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
-    private async Task<string> GenerateNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
-    {
-        var prefix = type == CashOrderType.Incoming ? "ПКО" : "РКО";
-        var yearPrefix = $"{prefix}-{date:yyyy}-";
-        // Soft-deleted documents retain their globally unique numbers.
-        var reservedOrders = _db.CashOrders.IgnoreQueryFilters().AsNoTracking();
-        var sequence = await reservedOrders.CountAsync(order => order.Number.StartsWith(yearPrefix), ct) + 1;
-
-        while (true)
-        {
-            var number = $"{yearPrefix}{sequence:0000}";
-            if (!await reservedOrders.AnyAsync(order => order.Number == number, ct))
-            {
-                return number;
-            }
-
-            sequence++;
-        }
-    }
+    private Task<string> GenerateNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
+        => CashOrderNumbering.FindNextAsync(_db, type, date, ct);
 
     private async Task<string> GenerateInventoryNumberAsync(DateTime date, CancellationToken ct)
     {

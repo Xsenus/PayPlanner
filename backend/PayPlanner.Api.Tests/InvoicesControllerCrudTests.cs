@@ -1904,13 +1904,22 @@ public class InvoicesControllerCrudTests
         var created = Assert.IsType<CreatedResult>(createAction.Result);
         var createdDto = Assert.IsType<InvoiceDto>(created.Value);
 
+        db.CashOrders.Add(new CashOrder
+        {
+            Number = "РКО-2027-0002",
+            Type = CashOrderType.Outgoing,
+            Status = CashOrderStatus.Posted,
+            Date = new DateTime(2027, 1, 1),
+            Amount = 100m,
+        });
+        await db.SaveChangesAsync();
         var cancelAction = await controller.Cancel(
             createdDto.Id,
             new CancelInvoiceRequest
             {
                 Reason = "Возврат клиенту",
                 ReceivedMoneyAction = InvoiceCancellationMoneyAction.Refund,
-                RefundDate = new DateTime(2026, 4, 25),
+                RefundDate = new DateTime(2027, 1, 2),
             },
             CancellationToken.None);
 
@@ -1930,19 +1939,19 @@ public class InvoicesControllerCrudTests
         Assert.Equal(MoneyOperationAccountingType.Fact, operation.AccountingType);
         Assert.Equal(MoneyOperationMatchStatus.Matched, operation.MatchStatus);
         Assert.Equal(12_000m, operation.Amount);
-        Assert.Equal(new DateTime(2026, 4, 25), operation.Date);
+        Assert.Equal(new DateTime(2027, 1, 2), operation.Date);
         Assert.Equal(storedPayment.InvoiceId, operation.LinkedInvoiceId);
         Assert.Equal("Возврат клиенту", operation.CategoryName);
         Assert.Contains("Возврат клиенту", operation.Purpose, StringComparison.Ordinal);
 
-        var cashOrder = await db.CashOrders.AsNoTracking().SingleAsync();
+        var cashOrder = await db.CashOrders.AsNoTracking().SingleAsync(order => order.MoneyOperationId == operation.Id);
         Assert.Equal(CashOrderType.Outgoing, cashOrder.Type);
         Assert.Equal(CashOrderStatus.Posted, cashOrder.Status);
         Assert.Equal(12_000m, cashOrder.Amount);
         Assert.Equal(operation.Id, cashOrder.MoneyOperationId);
         Assert.Equal(storedPayment.InvoiceId, cashOrder.InvoiceId);
         Assert.Equal(clientId, cashOrder.ClientId);
-        Assert.StartsWith("РКО-2026-", cashOrder.Number, StringComparison.Ordinal);
+        Assert.Equal("РКО-2027-0003", cashOrder.Number);
 
         var balance = await ClientBalanceService.GetBalanceAsync(db, clientId);
         Assert.Equal(0m, balance);

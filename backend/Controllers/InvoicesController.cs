@@ -5874,13 +5874,8 @@ public class InvoicesController : ControllerBase
     private static bool ContainsPaymentSourceToken(string? sourceName, string token)
         => sourceName?.Contains(token, StringComparison.OrdinalIgnoreCase) == true;
 
-    private async Task<string> GenerateCashOrderNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
-    {
-        var prefix = type == CashOrderType.Incoming ? "ПКО" : "РКО";
-        var yearPrefix = $"{prefix}-{date:yyyy}-";
-        var count = await _db.CashOrders.CountAsync(order => order.Number.StartsWith(yearPrefix), ct);
-        return $"{yearPrefix}{count + 1:0000}";
-    }
+    private Task<string> GenerateCashOrderNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
+        => CashOrderNumbering.FindNextAsync(_db, type, date, ct);
 
     private static bool HasSingleCounterpartyOwner(int? clientId, int? legalEntityId)
         => (clientId.HasValue && clientId.Value > 0 && !legalEntityId.HasValue)
