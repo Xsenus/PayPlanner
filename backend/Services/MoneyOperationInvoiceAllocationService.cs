@@ -15,6 +15,8 @@ namespace PayPlanner.Api.Services;
 public static class MoneyOperationInvoiceAllocationService
 {
     private const int MaximumRelatedPayments = 5000;
+    internal const int MaximumInvoicesPerDistribution = 20;
+    public sealed record InvoiceShare(int InvoiceId, decimal Amount, decimal ExpectedOutstanding);
     // Existing CRM invoices are denominated in rubles. A missing operation
     // currency is not evidence that the bank movement was in rubles.
     public static bool HasConfirmedRubleCurrency(MoneyOperation operation)
@@ -33,6 +35,45 @@ public static class MoneyOperationInvoiceAllocationService
         {
             return;
         }
+
+        await ValidateAllocationSourceAsync(db, operation, ct);
+        await ApplyInvoiceAsync(db, operation, invoiceId, Math.Round(operation.Amount, 2, MidpointRounding.AwayFromZero),
+            allowOverpayment: true, loadedPayments, expectedOutstanding, actorUserId, ct);
+    }
+
+    // The caller owns the operation lock and transaction and must roll back on failure.
+    public static async Task ApplyDistributionAsync(PaymentContext db, MoneyOperation operation,
+        IReadOnlyList<InvoiceShare> shares, int actorUserId, CancellationToken ct)
+    {
+        if (actorUserId <= 0 || operation.Direction is not (MoneyOperationDirection.Income or MoneyOperationDirection.Expense)
+            || operation.Amount <= 0m || shares.Count is < 2 or > MaximumInvoicesPerDistribution
+            || shares.Any(share => share.InvoiceId <= 0 || share.Amount <= 0m || share.Amount > operation.Amount
+                || share.Amount != Math.Round(share.Amount, 2) || share.ExpectedOutstanding < share.Amount
+                || share.ExpectedOutstanding != Math.Round(share.ExpectedOutstanding, 2))
+            || shares.Select(share => share.InvoiceId).Distinct().Count() != shares.Count
+            || shares.Sum(share => share.Amount) != operation.Amount)
+            throw new MoneyInvoiceAllocationException("Укажите разные счета и суммы в пределах их остатков. Сумма распределения должна совпадать с суммой операции.");
+
+        await ValidateAllocationSourceAsync(db, operation, ct);
+        var isAvailableBankOperation = await db.MoneyOperations.AsNoTracking().AnyAsync(row =>
+            row.Id == operation.Id && row.Source == MoneyOperationSource.Bank
+            && row.AccountingType == MoneyOperationAccountingType.Fact && row.Direction == operation.Direction
+            && row.Amount == operation.Amount && row.Currency == operation.Currency
+            && row.MoneyAccountId == operation.MoneyAccountId && row.Date == operation.Date
+            && row.InternalTransferId == null && row.LinkedInvoiceId == null
+            && (row.MatchStatus == MoneyOperationMatchStatus.None || row.MatchStatus == MoneyOperationMatchStatus.ClarificationRequired), ct);
+        if (!isAvailableBankOperation)
+            throw new MoneyInvoiceAllocationException("Для распределения нужна актуальная несверенная банковская операция.");
+
+        foreach (var share in shares.OrderBy(share => share.InvoiceId))
+        {
+            await ApplyInvoiceAsync(db, operation, share.InvoiceId, share.Amount, allowOverpayment: false,
+                loadedPayments: null, share.ExpectedOutstanding, actorUserId, ct);
+        }
+    }
+
+    private static async Task ValidateAllocationSourceAsync(PaymentContext db, MoneyOperation operation, CancellationToken ct)
+    {
         if (!HasConfirmedRubleCurrency(operation))
             throw new InvalidOperationException("Валюта денежной операции не подтверждена как рубли; сверка со счётом недоступна.");
 
@@ -45,6 +86,14 @@ public static class MoneyOperationInvoiceAllocationService
             throw new MoneyInvoiceAllocationException("Денежная операция ещё не сохранена для сверки.");
         if (await db.MoneyOperationInvoiceAllocations.AsNoTracking().AnyAsync(row => row.MoneyOperationId == operation.Id, ct))
             throw new MoneyInvoiceAllocationException("По операции уже есть распределение. Проверьте историю сверки.");
+        if (await db.ClientBalanceTransactions.AsNoTracking().AnyAsync(row => row.ExternalKey == $"money-operation-overpayment:{operation.Id}", ct))
+            throw new MoneyInvoiceAllocationException("По денежной операции уже есть история переплаты. Повторное распределение требует сверки истории.");
+    }
+
+    private static async Task ApplyInvoiceAsync(PaymentContext db, MoneyOperation operation, int invoiceId, decimal requestedAmount,
+        bool allowOverpayment, IReadOnlyCollection<Payment>? loadedPayments, decimal? expectedOutstanding,
+        int? actorUserId, CancellationToken ct)
+    {
         var graph = db.Payments.Where(payment => payment.InvoiceId == invoiceId);
         var ids = await graph.AsNoTracking().OrderBy(payment => payment.Id).Select(payment => payment.Id).Take(MaximumRelatedPayments + 1).ToArrayAsync(ct);
         if (ids.Length == 0 || ids.Length > MaximumRelatedPayments)
@@ -62,9 +111,6 @@ public static class MoneyOperationInvoiceAllocationService
         if (await PaymentCreditInvariantScope.CancellationProtectedPayments(db, allowDirectRemainder: true)
             .AnyAsync(payment => ids.Contains(payment.Id), ct))
             throw new MoneyInvoiceAllocationException(PaymentCreditInvariantScope.CancellationProtectedMessage);
-        var overpaymentKey = $"money-operation-overpayment:{operation.Id}";
-        if (await db.ClientBalanceTransactions.AsNoTracking().AnyAsync(row => row.ExternalKey == overpaymentKey, ct))
-            throw new MoneyInvoiceAllocationException("По денежной операции уже есть история переплаты. Повторное распределение требует сверки истории.");
         var targetType = operation.Direction == MoneyOperationDirection.Expense ? PaymentType.Expense : PaymentType.Income;
         var payments = await ReloadGraphAsync(db, graph, ct);
         var companyId = await db.MoneyAccounts.AsNoTracking().Where(account => account.Id == operation.MoneyAccountId).Select(account => account.CompanyId).SingleOrDefaultAsync(ct);
@@ -86,7 +132,7 @@ public static class MoneyOperationInvoiceAllocationService
                 - directClosure != expectedOutstanding.Value)
             throw new MoneyInvoiceOutstandingChangedException();
 
-        var remaining = Math.Round(operation.Amount, 2, MidpointRounding.AwayFromZero);
+        var remaining = requestedAmount;
         var applied = 0m;
         Payment? lastApplied = null;
         var sourceLabel = operation.Source switch
@@ -145,11 +191,12 @@ public static class MoneyOperationInvoiceAllocationService
 
         // Переплата возникает только после покрытия всех платежей счёта, а не первого взноса.
         var clientId = lastApplied?.ClientId ?? representative.ClientId;
-        if (applied > 0m && targetType == PaymentType.Income && remaining > 0.009m && clientId.HasValue && operation.Id > 0)
+        var creditOverpayment = allowOverpayment && targetType == PaymentType.Income && clientId.HasValue;
+        if (applied > 0m && remaining > 0.009m && creditOverpayment)
         {
-            var balance = new ClientBalanceTransaction { ExternalKey = overpaymentKey, CreatedAt = now };
+            var balance = new ClientBalanceTransaction { ExternalKey = $"money-operation-overpayment:{operation.Id}", CreatedAt = now };
             db.ClientBalanceTransactions.Add(balance);
-            balance.ClientId = clientId.Value;
+            balance.ClientId = clientId;
             balance.InvoiceId = invoiceId;
             balance.PaymentId = lastApplied!.Id;
             balance.Amount = remaining;
@@ -164,7 +211,7 @@ public static class MoneyOperationInvoiceAllocationService
             InvoicePaymentStateService.ApplySnapshot(representative,
                 InvoicePaymentStateService.CalculateRepresentativeState(representative, sources, now));
         }
-        if (applied <= 0m || remaining > 0.009m && (targetType != PaymentType.Income || !clientId.HasValue))
+        if (applied <= 0m || remaining > 0.009m && !creditOverpayment)
             throw new MoneyInvoiceAllocationException("Остаток оплаты счёта изменился; распределение не выполнено.");
         db.MoneyOperationInvoiceAllocations.AddRange(allocations);
         await db.SaveChangesAsync(ct);

@@ -135,6 +135,74 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         else { var user = await db.Users.SingleAsync(); user.FullName = "Unrelated pending user edit"; Assert.IsType<ConflictObjectResult>(await LinkAsync(db, f)); Assert.Equal(Microsoft.EntityFrameworkCore.EntityState.Modified, db.Entry(user).State); }
     }
     [Fact]
+    public async Task DistributionAllocatesExactSharesAndRollsBackWhenALaterInvoiceChanges()
+    {
+        await using var db = await SqliteTestContextFactory.CreateAsync();
+        await VerifyDistributionAsync(db);
+    }
+
+    internal static async Task VerifyDistributionAsync(PaymentContext db)
+    {
+        var fixture = await SeedAsync(db, amount: 100m);
+        var second = await InvoiceReconciliationBoundaryTests.AddGraphAsync(db, fixture.Payment);
+        foreach (var payment in await db.Payments.Where(row => row.InvoiceId == second.InvoiceId).ToArrayAsync())
+            payment.SellerCompanyId = fixture.CompanyId;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var baseline = await SnapshotAsync(db);
+
+        var shares = new MoneyOperationInvoiceAllocationService.InvoiceShare[]
+        {
+            new(second.InvoiceId, 60m, 75m),
+            new(fixture.Payment.InvoiceId, 40m, 100m),
+        };
+        var stale = shares.ToArray();
+        stale[0] = stale[0] with { ExpectedOutstanding = 80m };
+        async Task ApplyAsync(MoneyOperationInvoiceAllocationService.InvoiceShare[] requested)
+        {
+            var operation = await db.MoneyOperations.SingleAsync(row => row.Id == fixture.OperationId);
+            await MoneyOperationInvoiceAllocationService.ApplyDistributionAsync(db, operation, requested,
+                fixture.Payment.ActorId, default);
+        }
+
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<MoneyInvoiceAllocationException>(() => ApplyAsync(
+                [shares[0] with { Amount = 59.99m }, shares[1]]));
+            await Assert.ThrowsAsync<MoneyInvoiceAllocationException>(() => ApplyAsync(
+                [shares[0] with { InvoiceId = shares[1].InvoiceId }, shares[1]]));
+            Assert.Equal(baseline, await SnapshotAsync(db));
+            await Assert.ThrowsAsync<MoneyInvoiceOutstandingChangedException>(() => ApplyAsync(stale));
+            Assert.Single(await db.MoneyOperationInvoiceAllocations.AsNoTracking().ToArrayAsync());
+            await transaction.RollbackAsync();
+        }
+        db.ChangeTracker.Clear();
+        Assert.Equal(baseline, await SnapshotAsync(db));
+
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            await ApplyAsync(shares);
+            await transaction.CommitAsync();
+        }
+        var allocations = await db.MoneyOperationInvoiceAllocations.AsNoTracking().ToDictionaryAsync(row => row.PaymentId);
+        Assert.Equal(2, allocations.Count);
+        Assert.Equal(4000L, allocations[fixture.Payment.ChildId].AmountInKopecks);
+        Assert.Equal(6000L, allocations[second.ChildId].AmountInKopecks);
+        Assert.Equal(40m, (await db.Payments.AsNoTracking().SingleAsync(row => row.Id == fixture.Payment.ChildId)).PaidAmount);
+        Assert.Equal(85m, (await db.Payments.AsNoTracking().SingleAsync(row => row.Id == second.ChildId)).PaidAmount);
+        Assert.False(await db.ClientBalanceTransactions.AnyAsync(row => row.Type == ClientBalanceTransactionType.Overpayment));
+
+        db.ChangeTracker.Clear();
+        var committed = await SnapshotAsync(db);
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<MoneyInvoiceAllocationException>(() => ApplyAsync(shares));
+            await transaction.RollbackAsync();
+        }
+        Assert.Equal(committed, await SnapshotAsync(db));
+    }
+
+    [Fact]
     public async Task AllocationHistoryRequiresInvoiceVisibilityAndSeparatesOverpayment()
     {
         await using var db = await SqliteTestContextFactory.CreateAsync();
