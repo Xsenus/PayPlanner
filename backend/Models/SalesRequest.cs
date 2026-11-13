@@ -34,6 +34,7 @@ public static class SalesRequestEventKinds
     public const string Created = "Created";
     public const string StatusChanged = "StatusChanged";
     public const string FieldsChanged = "FieldsChanged";
+    public const string ClientContactRecorded = "ClientContactRecorded";
     public const string TaskCreated = "TaskCreated";
     public const string TasksForceClosed = "TasksForceClosed";
     public const string CaseCreated = "CaseCreated";

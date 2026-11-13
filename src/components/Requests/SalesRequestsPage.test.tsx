@@ -36,6 +36,7 @@ vi.mock('../../services/api', () => ({
     createSalesRequest: vi.fn(),
     transitionSalesRequest: vi.fn(),
     createSalesRequestTask: vi.fn(),
+    recordSalesRequestContact: vi.fn(),
     createTaskJournalItem: vi.fn(),
     getSalesRequestReport: vi.fn(),
     getSalesRequestJournal: vi.fn(),
@@ -310,6 +311,36 @@ describe('SalesRequestsPage', () => {
 
     expect(await screen.findByTestId('sales-request-detail')).toBeTruthy();
     expect(apiService.getSalesRequest).toHaveBeenCalledWith(7);
+  });
+
+  it('records a client contact, preserves the draft after rejection, and uses the returned version', async () => {
+    const recordContact = vi.mocked(apiService.recordSalesRequestContact);
+    recordContact.mockRejectedValueOnce(new Error('Временный сбой')).mockResolvedValueOnce({
+      version: 3,
+      event: { id: 19, kind: 'ClientContactRecorded', comment: 'Согласовали повторный звонок', toStatusId: 1,
+        userId: 1, createdAt: '2025-10-10T19:00:00Z' },
+    });
+    vi.mocked(apiService.getSalesRequest).mockResolvedValue(detail(request({ version: 2 })));
+    const props = { initialRequestId: 7, allowCreate: false, allowAnalytics: false };
+    const view = render(<SalesRequestsPage {...props} allowEdit />);
+    const card = within(await screen.findByTestId('sales-request-detail'));
+    const input = card.getByLabelText<HTMLTextAreaElement>('Итог контакта с клиентом');
+    await userEvent.type(input, 'Согласовали повторный звонок');
+    const save = card.getByRole('button', { name: 'Записать контакт' });
+    await userEvent.click(save);
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(input.value).toBe('Согласовали повторный звонок');
+    await userEvent.click(save);
+    expect(await card.findByText(/11\.10\.2025.*02:00.*Контакт с клиентом.*Согласовали повторный звонок/)).toBeTruthy();
+    expect(recordContact).toHaveBeenLastCalledWith(7, { version: 2, comment: 'Согласовали повторный звонок' });
+    expect(input.value).toBe('');
+
+    recordContact.mockRejectedValueOnce(new Error('Временный сбой'));
+    await userEvent.type(input, 'Перезвонили');
+    await userEvent.click(save);
+    expect(recordContact).toHaveBeenLastCalledWith(7, { version: 3, comment: 'Перезвонили' });
+    view.rerender(<SalesRequestsPage {...props} allowEdit={false} />);
+    expect(card.queryByRole('button', { name: 'Записать контакт' })).toBeNull();
   });
 
   it('shows the stage deadline and history in the profile time zone', async () => {

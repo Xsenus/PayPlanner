@@ -6801,6 +6801,12 @@ export class ApiService {
     return this.request<SalesRequestDetail['tasks'][number]>(`/requests/${id}/tasks`, { method: 'POST', body: JSON.stringify(payload) });
   }
 
+  async recordSalesRequestContact(id: number, payload: { version: number; comment: string }) {
+    return this.request<{ version: number; event: SalesRequestDetail['events'][number] }>(`/requests/${id}/contacts`, {
+      method: 'POST', body: JSON.stringify(payload),
+    });
+  }
+
   async saveSalesRequestStatus(id: number | null, payload: { title?: string; finalKind?: string; sortOrder?: number; isActive?: boolean; autoAdvanceToStatusId?: number; clearAutoAdvance?: boolean; slaMinutes?: number; clearSla?: boolean }) {
     return this.request<SalesRequestStatusItem>(id ? `/requests/statuses/${id}` : '/requests/statuses', {
       method: id ? 'PUT' : 'POST',

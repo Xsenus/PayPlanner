@@ -65,6 +65,7 @@ public interface ISalesRequestService
     Task<SalesRequestResult<SalesRequest>> SetServiceInvoiceAsync(int id, int expectedVersion, int? invoiceId, int userId, CancellationToken ct, decimal? allocationAmount = null);
     Task<SalesRequestResult<SalesRequest>> TransitionAsync(int id, SalesRequestTransitionInput input, int userId, CancellationToken ct);
     Task<SalesRequestResult<TaskJournalItem>> CreateManualTaskAsync(int id, int assigneeUserId, string? title, DateTime? dueAt, int userId, CancellationToken ct);
+    Task<SalesRequestResult<SalesRequestEvent>> RecordClientContactAsync(int id, int expectedVersion, string? comment, int userId, CancellationToken ct);
     Task<SalesRequestResult<SalesRequestStatus>> SaveStatusAsync(int? id, string? title, string? finalKind, int? sortOrder, bool? isActive, CancellationToken ct, int? autoAdvanceToStatusId = null, bool clearAutoAdvance = false);
     Task<SalesRequestResult<IReadOnlyList<SalesRequestStatusTaskRule>>> ReplaceRulesAsync(int statusId, IReadOnlyList<SalesRequestRuleInput> rules, CancellationToken ct);
     Task<int> AdvanceCompletedAsync(CancellationToken ct);
@@ -684,6 +685,25 @@ public sealed class SalesRequestService : ISalesRequestService
         await transaction.CommitAsync(ct);
         await DeliverPendingNotificationsAsync(ct);
         return new(task);
+    }
+
+    public async Task<SalesRequestResult<SalesRequestEvent>> RecordClientContactAsync(int id, int expectedVersion, string? comment, int userId, CancellationToken ct)
+    {
+        var text = comment?.Trim();
+        if (string.IsNullOrEmpty(text) || text.Length > 1000)
+            return SalesRequestResult<SalesRequestEvent>.Fail("Укажите итог контакта, до 1000 символов.");
+        if (!await CanEditRequestAsync(id, userId, ct))
+            return SalesRequestResult<SalesRequestEvent>.Fail("Нет доступа к изменению заявки.", 403);
+
+        var request = await _db.SalesRequests.FirstOrDefaultAsync(item => item.Id == id, ct);
+        if (request is null || request.Version != expectedVersion || request.FinalKind != SalesRequestFinalKinds.None)
+            return SalesRequestResult<SalesRequestEvent>.Fail("Заявку уже изменили или закрыли. Обновите карточку.", 409);
+
+        request.Version++;
+        request.UpdatedAt = DateTime.UtcNow;
+        var contact = AddEvent(id, SalesRequestEventKinds.ClientContactRecorded, null, request.StatusId, userId, text);
+        var saved = await SaveAsync(request, ct);
+        return saved.Ok ? new(contact) : SalesRequestResult<SalesRequestEvent>.Fail(saved.Error!, saved.Status);
     }
 
     public async Task<SalesRequestResult<SalesRequestStatus>> SaveStatusAsync(int? id, string? title, string? finalKind, int? sortOrder, bool? isActive, CancellationToken ct, int? autoAdvanceToStatusId = null, bool clearAutoAdvance = false)
@@ -1453,7 +1473,7 @@ public sealed class SalesRequestService : ISalesRequestService
         }
     }
 
-    private void AddEvent(int requestId, string kind, int? fromStatusId, int? toStatusId, int? userId, string? comment)
+    private SalesRequestEvent AddEvent(int requestId, string kind, int? fromStatusId, int? toStatusId, int? userId, string? comment)
         => _db.SalesRequestEvents.Add(new SalesRequestEvent
         {
             SalesRequestId = requestId,
@@ -1463,7 +1483,7 @@ public sealed class SalesRequestService : ISalesRequestService
             UserId = userId == 0 ? null : userId,
             Comment = comment,
             CreatedAt = DateTime.UtcNow,
-        });
+        }).Entity;
 
     private static string StatusTag(int statusId) => $"request-status:{statusId}";
 

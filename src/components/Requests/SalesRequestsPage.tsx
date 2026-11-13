@@ -47,6 +47,7 @@ const EVENT_LABELS: Record<string, string> = {
   Created: 'Заявка создана',
   StatusChanged: 'Смена статуса',
   FieldsChanged: 'Изменены данные',
+  ClientContactRecorded: 'Контакт с клиентом',
   TaskCreated: 'Создана задача',
   TasksForceClosed: 'Задачи закрыты принудительно',
   CaseCreated: 'Создано дело',
@@ -189,6 +190,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const [taskForm, setTaskForm] = useState({ assigneeUserId: '', title: '' });
+  const [contactComment, setContactComment] = useState('');
   const [analyticsPanel, setAnalyticsPanel] = useState<'report' | 'journal' | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<'list' | 'board'>('list');
@@ -280,6 +282,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     setEditing(null);
     setConflict(false);
     setTaskForm({ assigneeUserId: '', title: '' });
+    setContactComment('');
     return () => { sequence.current++; };
   }, [currentUserId]);
 
@@ -349,6 +352,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       setEditing(null);
       setConflict(false);
       setTaskForm({ assigneeUserId: '', title: '' });
+      setContactComment('');
     } catch (error) {
       if (sequence === detailSequence.current && actorId === caseNavigationContext.current.currentUserId) toast.error(extractDisplayErrorMessage(error, 'Не удалось открыть заявку.'), 'Заявки');
     }
@@ -372,7 +376,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
 
     caseNavigationPending.current = true;
     try {
-      if (editing || creating || taskForm.title.trim() || taskForm.assigneeUserId) {
+      if (editing || creating || taskForm.title.trim() || taskForm.assigneeUserId || contactComment.trim()) {
         const confirmed = await dialog.confirm({
           title: 'Перейти к задачам дела?',
           description: 'Открытые формы заявки и незавершённое поручение будут закрыты. Введённые данные не сохранятся.',
@@ -939,6 +943,27 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
             </div>
           ) : null}
 
+          {allowEdit && !finalClosed && !editing && <form className="mt-3 flex flex-wrap items-end gap-2 text-sm" onSubmit={event => {
+            event.preventDefault();
+            const comment = contactComment.trim();
+            if (busy || !comment) return;
+            void run(async () => {
+              const sequence = detailSequence.current;
+              const result = await apiService.recordSalesRequestContact(detail.request.id, { version: detail.request.version, comment });
+              if (sequence !== detailSequence.current) return;
+              setDetail(current => current && current.request.id === detail.request.id && current.request.version === detail.request.version
+                ? { ...current, request: { ...current.request, version: result.version }, events: [...current.events, result.event] }
+                : current);
+              setContactComment('');
+            }, 'Не удалось записать контакт.');
+          }}>
+            <label className="grid w-full max-w-md gap-1">Итог контакта с клиентом
+              <textarea rows={2} maxLength={1000} value={contactComment} disabled={busy}
+                onChange={event => setContactComment(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-1" />
+            </label>
+            <button type="submit" disabled={busy || !contactComment.trim()}
+              className="rounded-lg border border-slate-200 px-2 py-1 disabled:opacity-50">Записать контакт</button>
+          </form>}
           <h3 className="mt-3 text-sm font-semibold text-slate-700">История</h3>
           <ul className="mt-1 space-y-0.5 text-xs text-slate-600">
             {detail.events.map((event) => (

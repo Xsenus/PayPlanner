@@ -25,6 +25,8 @@ public sealed record SalesRequestRuleDto(int Id, string Title, int? AssigneeUser
 public sealed record SalesRequestTaskDto(int Id, string Title, string Status, int? AssigneeUserId, string AssigneeName, DateTime DueAt);
 
 public sealed record SalesRequestEventDto(int Id, string Kind, int? FromStatusId, int? ToStatusId, int? UserId, string? Comment, DateTime CreatedAt);
+public sealed record SalesRequestContactInput(int Version, string? Comment);
+public sealed record SalesRequestContactDto(int Version, SalesRequestEventDto Event);
 
 public sealed record SalesRequestDetailDto(SalesRequestDto Request, IReadOnlyList<SalesRequestTaskDto> Tasks, IReadOnlyList<SalesRequestEventDto> Events);
 
@@ -459,6 +461,18 @@ public class SalesRequestsController : ControllerBase
         return result.Ok
             ? Ok(new SalesRequestTaskDto(result.Value!.Id, result.Value.Title, result.Value.Status, result.Value.AssigneeUserId, result.Value.AssigneeName, result.Value.DueAt))
             : StatusCode(result.Status, new { message = result.Error });
+    }
+
+    [HttpPost("{id:int}/contacts")]
+    public async Task<ActionResult<SalesRequestContactDto>> RecordClientContact(int id, [FromBody] SalesRequestContactInput input, CancellationToken ct)
+    {
+        if (await GuardAsync(id, p => p.CanEdit, ct) is not { } access) return Denied();
+
+        var result = await _service.RecordClientContactAsync(id, input.Version, input.Comment, access.Visibility.UserId, ct);
+        if (result.Value is not { } item) return StatusCode(result.Status, new { message = result.Error });
+
+        return Ok(new SalesRequestContactDto(input.Version + 1,
+            new SalesRequestEventDto(item.Id, item.Kind, item.FromStatusId, item.ToStatusId, item.UserId, item.Comment, item.CreatedAt)));
     }
 
     [HttpGet("journal")]

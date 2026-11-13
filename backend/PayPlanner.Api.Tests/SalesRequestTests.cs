@@ -1118,6 +1118,34 @@ public class SalesRequestTests
         Assert.Equal(admin ? 2 : 1, report.Total);
     }
 
+    [Fact]
+    public async Task RecordClientContact_RecordsOneEventWithTheActorAndRejectsStaleOrInvisibleRequests()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        var mine = (await f.Service.CreateAsync(NewRequest(f.Client), f.Manager.Id, default)).Value!;
+        var foreign = (await f.Service.CreateAsync(NewRequest(f.Client), f.Admin.Id, default)).Value!;
+        var version = mine.Version;
+        var controller = ControllerFor(db, f.Manager);
+        var input = new SalesRequestContactInput(version, "  Перезвонить завтра  ");
+
+        Assert.IsType<ForbidResult>((await controller.RecordClientContact(foreign.Id, input, default)).Result);
+        var invalid = await controller.RecordClientContact(mine.Id, input with { Comment = new string('a', 1001) }, default);
+        Assert.Equal(400, Assert.IsType<ObjectResult>(invalid.Result).StatusCode);
+
+        var result = await controller.RecordClientContact(mine.Id, input, default);
+        var contact = Assert.IsType<SalesRequestContactDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(version + 1, contact.Version);
+        Assert.Equal(mine.StatusId, contact.Event.ToStatusId);
+        Assert.Equal(f.Manager.Id, contact.Event.UserId);
+        Assert.Equal("Перезвонить завтра", contact.Event.Comment);
+
+        var retry = await controller.RecordClientContact(mine.Id, input, default);
+        Assert.Equal(409, Assert.IsType<ObjectResult>(retry.Result).StatusCode);
+        var stored = Assert.Single(await db.SalesRequestEvents.Where(item => item.Kind == SalesRequestEventKinds.ClientContactRecorded).ToListAsync());
+        Assert.Equal(contact.Event.Id, stored.Id);
+    }
+
     private static SalesRequestsController ControllerFor(PaymentContext db, User user, bool admin = false)
         => new(db, new SalesRequestService(db))
         {
