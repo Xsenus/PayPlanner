@@ -503,6 +503,44 @@ describe('SalesRequestFunnelSettings', () => {
 });
 
 describe('SalesRequestFunnelSettings auto advance', () => {
+  it('creates a closing stage with the selected outcome and shows it on the closed board', async () => {
+    vi.clearAllMocks();
+    const added: SalesRequestStatusItem = {
+      id: 12, key: 'custom', title: 'Клиент отложил решение', sortOrder: 4, finalKind: 'Failure', rules: [],
+    };
+    vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValueOnce(statuses)
+      .mockImplementationOnce(() => new Promise(() => {}));
+    vi.mocked(apiService.getTaskJournalAssignees).mockResolvedValue([]);
+    vi.mocked(apiService.getSalesRequests).mockResolvedValue({ total: 0, page: 1, pageSize: 50, items: [] });
+    vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({ total: 0, stageCounts: [] });
+    vi.mocked(apiService.saveSalesRequestStatus).mockRejectedValueOnce(new Error('Ошибка сохранения')).mockResolvedValue(added);
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} allowConfigure />);
+    await userEvent.click(screen.getByRole('button', { name: 'Настройка воронки' }));
+    const settings = within(screen.getByTestId('sales-request-funnel-settings'));
+    const type = settings.getByRole('combobox', { name: 'Тип нового этапа' });
+    const title = settings.getByRole('textbox', { name: 'Название нового этапа' });
+    await userEvent.selectOptions(type, 'Success');
+    expect(settings.getByText(/потребуется подтверждённая оплата/)).toBeTruthy();
+    await userEvent.selectOptions(type, 'Failure');
+    await userEvent.type(title, ` ${added.title} `);
+    const save = settings.getByRole('button', { name: 'Добавить этап' });
+    await userEvent.click(save);
+    expect(title).toHaveProperty('value', ` ${added.title} `);
+    expect(type).toHaveProperty('value', 'Failure');
+    expect(settings.queryByRole('button', { name: new RegExp(added.title) })).toBeNull();
+    await userEvent.click(save);
+    expect(await settings.findByRole('button', { name: /Клиент отложил решение.*Закрытие без результата/ })).toBeTruthy();
+    expect(apiService.saveSalesRequestStatus).toHaveBeenLastCalledWith(null, { title: added.title, finalKind: 'Failure' });
+    expect(type).toHaveProperty('value', 'None');
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const board = within(screen.getByRole('region', { name: 'Доска заявок' }));
+    await board.findByRole('heading', { name: 'Новая' });
+    expect(board.queryByRole('heading', { name: added.title })).toBeNull();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Закрытые' }));
+    expect(await board.findByRole('heading', { name: added.title })).toBeTruthy();
+    expect(apiService.transitionSalesRequest).not.toHaveBeenCalled();
+  });
+
   it('keeps a disabled final stage visible in closed requests and lets an admin enable it again', async () => {
     vi.clearAllMocks();
     const final = { ...statuses[1], id: 9, title: 'Закрыто вручную', sortOrder: 9, isActive: true };

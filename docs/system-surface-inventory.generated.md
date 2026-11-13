@@ -10,7 +10,7 @@
 - HTTP endpoints: 997; с прямой тестовой связью: 713.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 541.
 - Критичных endpoints без прямой тестовой связи: 238.
-- Реальных HTML-форм: 33; с найденной тестовой связью: 24.
+- Реальных HTML-форм: 34; с найденной тестовой связью: 25.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
 - Исходящих HTTP-интеграций: 12; с найденной тестовой связью: 12.
 
@@ -99,8 +99,9 @@
 | MoneyOperations | src/components/Money/MoneyOperations.tsx | 7012 | да | docs/bank-integrations-api-verification-2026-10-09.md, docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/deployment-manual-2026-10-22.md, docs/development-bank-import-verification-2026-10-16.md, docs/development-client-detail-visual-2026-10-24.md, docs/development-performance-audit-2026-10-23.md, docs/development-performance-implementation-2026-10-23.md, docs/development-roadmap-release-integration-2026-10-28.md, docs/development-test-speed-drafts-2026-10-24.md, docs/financial-cash-access-acceptance-report-2026-06-16.md, docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md, docs/max-finance-provenance-review-2026-10-15.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/max-today-reply-drafts-2026-10-14.md, docs/payplanner-bank-import-guide-2026-10-24.md, docs/payplanner-bank-roadmap-2026-10-14.md |
 | MoneyTransferPairDialog | src/components/Money/MoneyTransferPairDialog.tsx | 83 | нет | нет |
 | ClientPortalPage | src/components/Public/ClientPortalPage.tsx | 223 | да | нет |
-| SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 87 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
-| SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 104 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
+| SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 95 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
+| SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 112 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
+| SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 238 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
 | RoleModal | src/components/Roles/RoleModal.tsx | 121 | нет | docs/full-project-audit-2026-06-10.md |
 | S3Storage | src/components/S3Storage/S3Storage.tsx | 773 | да | docs/date-time-inventory.md, docs/development-pause-plan-2026-09-30.md, docs/file-upload-limits-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/http-integration-error-coverage-2026-06-10.md, docs/s3-storage-acceptance-checklist.md, docs/storage-s3-backup-audit-2026-09-22.md, docs/unpushed-changes-map-2026-10-03.md |
 | TaskJournalSettings | src/components/Settings/TaskJournalSettings.tsx | 998 | да | docs/action-map-pay-20-task-cards-2026-10-12.md, docs/payplanner-task-billing-bulk-plan-2026-10-23.md, docs/payplanner-visual-comparison-2026-10-23.md, docs/task-template-current-state-2026-07-09.md |

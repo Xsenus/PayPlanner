@@ -519,11 +519,14 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         </div>
       </div>
       {settingsOpen && allowConfigure ? <SalesRequestFunnelSettings statuses={statuses} assignees={assignees} onChanged={loadStatuses}
-        onStageSaved={({ id, title, sortOrder, isActive }) => {
+        onStageSaved={saved => {
           statusesSequence.current++;
-          setStatuses(previous => previous
-            .map(status => status.id === id ? { ...status, title, sortOrder, isActive: isActive ?? status.isActive } : status)
-            .sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id));
+          setStatuses(previous => {
+            const existing = previous.find(status => status.id === saved.id);
+            const updated = existing ? { ...existing, title: saved.title, sortOrder: saved.sortOrder, isActive: saved.isActive ?? existing.isActive } : saved;
+            return [...previous.filter(status => status.id !== saved.id), updated]
+              .sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id);
+          });
         }} /> : null}
       {report ? <p className="rounded-lg bg-slate-50 p-2 text-sm text-slate-700" data-testid="sales-requests-report">{report}</p> : null}
 

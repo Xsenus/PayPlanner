@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import { useToast } from '../../hooks/useToast';
 import { apiService } from '../../services/api';
-import type { SalesRequestStatusItem } from '../../types';
+import type { SalesRequestFinalKind, SalesRequestStatusItem } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
 
@@ -10,10 +10,17 @@ interface SalesRequestFunnelSettingsProps {
   statuses: SalesRequestStatusItem[];
   assignees: TaskJournalAssignee[];
   onChanged: () => void;
-  onStageSaved: (status: Pick<SalesRequestStatusItem, 'id' | 'title' | 'sortOrder' | 'isActive'>) => void;
+  onStageSaved: (status: SalesRequestStatusItem) => void;
 }
 
-const FINAL_LABELS: Record<string, string> = { None: '', Success: ' · финал: успех', Failure: ' · финал: провал' };
+const STAGE_TYPES: Record<SalesRequestFinalKind, string> = {
+  None: 'Рабочий этап', Success: 'Закрытие с результатом', Failure: 'Закрытие без результата',
+};
+const STAGE_TYPE_HELP: Record<SalesRequestFinalKind, string> = {
+  None: 'Заявка остаётся в работе.',
+  Success: 'Для закрытия потребуется подтверждённая оплата. Если у заявки ещё нет дела, оно будет создано при закрытии.',
+  Failure: 'Заявка закроется без подтверждения оплаты. Незавершённые задачи обрабатываются по правилам закрытия заявки.',
+};
 
 type RuleDraft = { title: string; assigneeUserId: string; dueInMinutes: string; amount: string; source: string; requestType: string };
 
@@ -29,6 +36,7 @@ export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onS
   const [openId, setOpenId] = useState<number | null>(null);
   const [rules, setRules] = useState<RuleDraft[]>([]);
   const [newTitle, setNewTitle] = useState('');
+  const [newFinalKind, setNewFinalKind] = useState<SalesRequestFinalKind>('None');
   const [busy, setBusy] = useState(false);
 
   const run = async (action: () => Promise<void>, failure: string) => {
@@ -73,7 +81,7 @@ export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onS
               <button type="button" className="text-left font-medium text-slate-800 hover:underline" onClick={() => (openId === status.id ? setOpenId(null) : open(status))}>
                 {status.title}
                 {status.isActive === false && <span className="text-xs font-normal text-slate-500"> · отключён</span>}
-                <span className="text-xs font-normal text-slate-500">{FINAL_LABELS[status.finalKind]} · правил: {status.rules.length}</span>
+                <span className="text-xs font-normal text-slate-500">{status.finalKind !== 'None' ? ` · ${STAGE_TYPES[status.finalKind]}` : ''} · правил: {status.rules.length}</span>
               </button>
             </div>
             {openId === status.id ? (
@@ -227,22 +235,34 @@ export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onS
           </li>
         ))}
       </ul>
-      <div className="mt-3 flex gap-2 text-sm">
-        <input aria-label="Название нового статуса" placeholder="Новый статус воронки" value={newTitle} onChange={(event) => setNewTitle(event.target.value)} className="w-64 rounded-lg border border-slate-300 px-2 py-1" />
-        <button
-          type="button"
-          disabled={busy || newTitle.trim() === ''}
-          className="rounded-lg border border-slate-200 px-2 py-1 disabled:opacity-50"
-          onClick={() =>
-            void run(async () => {
-              await apiService.saveSalesRequestStatus(null, { title: newTitle.trim() });
-              setNewTitle('');
-            }, 'Не удалось добавить статус.')
-          }
-        >
-          Добавить статус
-        </button>
-      </div>
+      <form className="mt-3 space-y-1 text-sm" onSubmit={event => {
+        event.preventDefault();
+        const title = newTitle.trim();
+        if (busy || !title || title.length > 100) return;
+        void run(async () => {
+          onStageSaved(await apiService.saveSalesRequestStatus(null, { title, finalKind: newFinalKind }));
+          setNewTitle('');
+          setNewFinalKind('None');
+        }, 'Не удалось добавить этап.');
+      }}>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="grid min-w-0 gap-1">
+            Название нового этапа
+            <input required maxLength={100} value={newTitle} onChange={event => setNewTitle(event.target.value)}
+              disabled={busy} className="w-64 max-w-full rounded-lg border border-slate-300 px-2 py-1" />
+          </label>
+          <label className="grid gap-1">
+            Тип нового этапа
+            <select value={newFinalKind} onChange={event => setNewFinalKind(event.target.value as SalesRequestFinalKind)}
+              disabled={busy} className="rounded-lg border border-slate-300 px-2 py-1">
+              {Object.entries(STAGE_TYPES).map(([kind, title]) => <option key={kind} value={kind}>{title}</option>)}
+            </select>
+          </label>
+          <button type="submit" disabled={busy || !newTitle.trim()}
+            className="rounded-lg border border-slate-200 px-2 py-1 disabled:opacity-50">Добавить этап</button>
+        </div>
+        <p className="text-xs text-slate-500">{STAGE_TYPE_HELP[newFinalKind]} Тип задаётся при создании этапа.</p>
+      </form>
     </div>
   );
 }
