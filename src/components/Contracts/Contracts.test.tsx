@@ -234,6 +234,22 @@ describe('Contracts', () => {
     ));
   });
 
+  it('restores a journal position on the first request and resets the page when dates change', async () => {
+    vi.mocked(apiService.getContracts).mockResolvedValue({ items: [concludedContract], total: 50, page: 2, pageSize: 20 });
+    const open = vi.fn();
+    render(<Contracts initialPosition={{
+      from: '2026-06-01', to: '2026-06-30', search: 'DOG', clientFilter: 'all', sort: { key: 'number', direction: 'asc' },
+      page: 2, pageSize: 20,
+    }} onBackToAccountingOverview={() => undefined} onOpenContract={open} />);
+    fireEvent.click(await screen.findByText('DOG-17'));
+    expect(apiService.getContracts).toHaveBeenNthCalledWith(1, expect.objectContaining({ page: 2, search: 'DOG', sortBy: 'number' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(open).toHaveBeenCalledWith(17, expect.objectContaining({ page: 2, search: 'DOG' }));
+    fireEvent.change(screen.getByLabelText('С даты'), { target: { value: '2026-06-02' } });
+    expect(apiService.getContracts).toHaveBeenLastCalledWith(expect.objectContaining({ from: '2026-06-02', page: 1 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  });
+
   it('describes full invoicing in the journal separately from the contract status', async () => {
     vi.mocked(apiService.getContracts).mockResolvedValue({
       items: [{ ...concludedContract, invoiceAmountTotal: 31000, activeIncomeInvoiceAmountTotal: 21000 }],

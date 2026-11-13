@@ -9,6 +9,7 @@ import { apiService } from './services/api';
 import { USER_NOTIFICATIONS_EVENT } from './utils/userNotifications';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
 import type { ContractDocumentListPosition } from './components/Contracts/ContractDetailPage';
+import type { ContractJournalPosition } from './components/Contracts/Contracts';
 
 const caseNavigationTestState = vi.hoisted(() => ({
   current: null as { navigation: CaseDetailNavigation; apply: (navigation: CaseDetailNavigation) => void } | null,
@@ -381,10 +382,18 @@ vi.mock('./components/Acts/Acts', () => ({
 }));
 
 vi.mock('./components/Contracts/Contracts', () => ({
-  Contracts: ({ initialFilters, onOpenContract }: { initialFilters?: object; onOpenContract: (id: number) => void }) => (
+  Contracts: ({ initialFilters, initialPosition, onBackToAccountingOverview, onOpenContract }: {
+    initialFilters?: object; initialPosition?: ContractJournalPosition; onBackToAccountingOverview?: () => void;
+    onOpenContract: (id: number, position?: ContractJournalPosition) => void;
+  }) => (
     <section>
       <span data-testid="contract-journal-filters">{JSON.stringify(initialFilters)}</span>
-      <button type="button" onClick={() => onOpenContract(77)}>open contract from journal</button>
+      {initialPosition && <span data-testid="contract-journal-page">{initialPosition.page} {initialPosition.search}</span>}
+      <button type="button" onClick={() => onOpenContract(77, {
+        from: '2026-06-01', to: '2026-06-30', status: 'Concluded', clientFilter: 'all', search: 'Договор',
+        sort: { key: 'number', direction: 'asc' }, page: 2, pageSize: 20,
+      })}>open contract from journal</button>
+      {onBackToAccountingOverview && <button type="button" onClick={onBackToAccountingOverview}>back from contract journal</button>}
     </section>
   ),
 }));
@@ -944,6 +953,11 @@ describe('App calendar client navigation', () => {
     expect(await screen.findByTestId('contract-detail')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'back from contract' }));
     expect((await screen.findByTestId('contract-journal-filters')).textContent).toBe(filters);
+    expect(screen.getByTestId('contract-journal-page').textContent).toBe('2 Договор');
+    fireEvent.click(screen.getByRole('button', { name: 'back from contract journal' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'open filtered contracts' }));
+    await screen.findByTestId('contract-journal-filters');
+    expect(screen.queryByTestId('contract-journal-page')).toBeNull();
   });
 
   it('opens an invoice journal with the accounting period and returns to the overview', async () => {

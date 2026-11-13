@@ -11,7 +11,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { useDialog } from '../../hooks/useDialog';
@@ -38,11 +38,14 @@ import { TablePagination } from '../ui/TablePagination';
 import { StatusChangeModal, type StatusChangeOption } from '../ui/StatusChangeModal';
 
 type SortState = { key: ContractsSortKey; direction: 'asc' | 'desc' };
+export type ContractJournalPosition = ContractJournalFilters & { clientFilter: string; search: string; sort: SortState; page: number; pageSize: number };
 const CONTRACT_STATUS_ORDER: ContractStatus[] = ['Draft', 'NotSigned', 'RequiresClientSignature', 'OnApproval', 'Approved', 'ApprovalRejected', 'NeedsCorrection', 'OnSigning', 'Concluded', 'Terminated', 'Cancelled'];
 
 interface ContractsProps {
   initialFilters?: ContractJournalFilters;
-  onOpenContract?: (id: number) => void;
+  initialPosition?: ContractJournalPosition;
+  onOpenContract?: (id: number, position?: ContractJournalPosition) => void;
+  onBackToAccountingOverview?: () => void;
   onOpenClient?: (id: number) => void;
 }
 
@@ -83,7 +86,7 @@ function formatMoney(value?: number | null) {
   }).format(value);
 }
 
-export function Contracts({ initialFilters, onOpenContract, onOpenClient }: ContractsProps) {
+export function Contracts({ initialFilters, initialPosition, onOpenContract, onOpenClient, onBackToAccountingOverview }: ContractsProps) {
   const { user } = useAuth();
   const { setActiveTab } = useTabNavigation();
   const rolePermissions = useRolePermissions(user?.role?.id);
@@ -95,13 +98,15 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
   const timeZone = useUserTimeZone();
   const documentStatusSettings = useDocumentStatusSettings({ enabled: permissions.canView, ownerScope: JSON.stringify([user?.id, user?.role?.id, permissions]) });
 
-  const [from, setFrom] = useState(initialFilters?.from ?? '');
-  const [to, setTo] = useState(initialFilters?.to ?? '');
-  const [dateBasis, setDateBasis] = useState<ContractActivityDate | undefined>(initialFilters?.dateBasis);
-  const [clientFilter, setClientFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | ContractStatus>(initialFilters?.status ?? 'all');
-  const [search, setSearch] = useState('');
-  const [sortState, setSortState] = useState<SortState>(() => ({ key: initialFilters?.dateBasis ? 'activityDate' : 'date', direction: 'desc' }));
+  const start = initialPosition ?? initialFilters;
+  const [from, setFrom] = useState(start?.from ?? '');
+  const [to, setTo] = useState(start?.to ?? '');
+  const [dateBasis, setDateBasis] = useState<ContractActivityDate | undefined>(start?.dateBasis);
+  const [clientFilter, setClientFilter] = useState(initialPosition?.clientFilter ?? 'all');
+  const [statusFilter, setStatusFilter] = useState<'all' | ContractStatus>(start?.status ?? 'all');
+  const [search, setSearch] = useState(initialPosition?.search ?? '');
+  const [sortState, setSortState] = useState<SortState>(() => initialPosition?.sort
+    ?? { key: start?.dateBasis ? 'activityDate' : 'date', direction: 'desc' });
   const activityLabel = dateBasis === 'signed' ? 'Дата подписания' : 'Дата расторжения';
   const [page, setPage] = useState(1);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -147,6 +152,11 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
     minColumnWidth: 120,
   });
 
+  const pageFilters = JSON.stringify([from, to, dateBasis, clientIdFilter, statusFilter, debouncedSearch, sortState, pageSize]);
+  const previousPageFilters = useRef(pageFilters);
+  const [restoredPage, setRestoredPage] = useState(() => initialPosition?.page ?? 1);
+  const filtersChanged = previousPageFilters.current !== pageFilters;
+  const currentPage = filtersChanged ? 1 : restoredPage > 1 && initialPosition?.pageSize === pageSize ? restoredPage : page;
   const { contracts, loading, refreshing, error, pagination, refresh } = useContracts({
     from: from || undefined,
     to: to || undefined,
@@ -156,13 +166,20 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
     search: debouncedSearch || undefined,
     sortBy: sortState.key,
     sortDir: sortState.direction,
-    page,
+    page: currentPage,
     pageSize,
   });
 
   useEffect(() => {
-    setPage(1);
-  }, [from, to, dateBasis, clientFilter, statusFilter, debouncedSearch, sortState, pageSize]);
+    previousPageFilters.current = pageFilters;
+    setRestoredPage(1);
+    setPage(currentPage);
+  }, [currentPage, pageFilters]);
+
+  const openContract = (id: number) => onOpenContract?.(id, onBackToAccountingOverview ? {
+    from, to, dateBasis, status: statusFilter === 'all' ? undefined : statusFilter,
+    clientFilter, search: debouncedSearch, sort: sortState, page: currentPage, pageSize,
+  } : undefined);
 
   useEffect(() => {
     if (!canViewLinkedClients) {
@@ -362,7 +379,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
             className="font-medium text-emerald-700 transition-colors hover:text-emerald-800 hover:underline"
             onClick={(event) => {
               event.stopPropagation();
-              onOpenContract?.(contract.id);
+              openContract(contract.id);
             }}
           >
             {contract.number}
@@ -500,6 +517,8 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {onBackToAccountingOverview && <button type="button" className="text-sm font-medium text-indigo-700 hover:underline"
+              onClick={onBackToAccountingOverview}>Вернуться в обзор бухгалтерии</button>}
             <button
               type="button"
               onClick={() => setSettingsOpen((prev) => !prev)}
@@ -775,7 +794,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
                     <tr
                       key={contract.id}
                       className="cursor-pointer transition-colors hover:bg-slate-50"
-                      onClick={() => onOpenContract?.(contract.id)}
+                      onClick={() => openContract(contract.id)}
                     >
                       {dateBasis && <td className="whitespace-nowrap px-4 py-4 align-top text-sm tabular-nums text-slate-700">
                         {dateBasis === 'signed'
@@ -798,7 +817,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
                               type="button"
                               onClick={(event) => {
                                 event.stopPropagation();
-                                onOpenContract?.(contract.id);
+                                openContract(contract.id);
                               }}
                               className="rounded-lg p-2 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
                               title={t('edit') ?? 'Редактировать'}

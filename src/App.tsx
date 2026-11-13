@@ -21,6 +21,7 @@ import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
+import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { AccountingActPeriod, AccountingInvoicePeriod, AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
@@ -394,7 +395,7 @@ function AppContent() {
   const [caseInvoiceCreateDraft, setCaseInvoiceCreateDraft] = useState<CaseInvoiceCreateDraft | null>(null);
   const [casePaymentCreateDraft, setCasePaymentCreateDraft] = useState<CasePaymentCreateDraft | null>(null);
   const [contractReturnTab, setContractReturnTab] = useState<Tab | null>(getInitialContractReturnTab);
-  const [contractJournalFilters, setContractJournalFilters] = useState<ContractJournalFilters>();
+  const [contractJournal, setContractJournal] = useState<{ scope: string; filters: ContractJournalFilters; position?: ContractJournalPosition }>();
   const [clientReturnTab, setClientReturnTab] = useState<{
     tab: Tab;
     contractId?: number | null;
@@ -950,7 +951,7 @@ function AppContent() {
       if (tab !== 'contractDetail') {
         setContractReturnTab(null);
       }
-      setContractJournalFilters(undefined);
+      setContractJournal(undefined);
 
       if (tab !== 'actDetail') {
         setSelectedActId(null);
@@ -1009,7 +1010,7 @@ function AppContent() {
       setClientReturnTab(null);
       setTaskReturnTab(null);
       setContractReturnTab(null);
-      setContractJournalFilters(undefined);
+      setContractJournal(undefined);
     }
     setActiveTab(switchingOwner ? getStoredLastTab(user.id) : getInitialTab(user.id));
     hasEstablishedRouteOwner.current = true;
@@ -1330,6 +1331,7 @@ function AppContent() {
     const overviewScope = JSON.stringify([user.id, user.role?.id, isAdminRole, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts]);
     const invoiceJournal = overviewInvoiceJournal?.scope === overviewScope ? overviewInvoiceJournal : null;
     const actJournal = overviewActJournal?.scope === overviewScope ? overviewActJournal : null;
+    const currentContractJournal = contractJournal?.scope === overviewScope ? contractJournal : undefined;
     switch (activeTab) {
       case 'workspace':
         return <WorkspaceSection />;
@@ -2066,7 +2068,7 @@ function AppContent() {
               onOpenContracts={filters => {
                 if (!permissions.contracts.canView) return;
                 handleTabChange('contracts');
-                setContractJournalFilters(filters);
+                setContractJournal({ scope: overviewScope, filters });
               }}
             />
           : renderNoAccess('Обзор бухгалтерии недоступен для вашей роли.');
@@ -2076,8 +2078,12 @@ function AppContent() {
         return permissions.contracts.canView
           ? (
               <Contracts
-                initialFilters={contractJournalFilters}
-                onOpenContract={(id) => {
+                key={currentContractJournal ? `overview:${overviewScope}` : 'contracts'}
+                initialFilters={currentContractJournal?.filters}
+                initialPosition={currentContractJournal?.position}
+                onBackToAccountingOverview={currentContractJournal ? () => handleTabChange('accountingOverview') : undefined}
+                onOpenContract={(id, position) => {
+                  if (currentContractJournal && position) setContractJournal({ ...currentContractJournal, position });
                   openContractDetail(id);
                 }}
                 onOpenClient={(id) => handleOpenClient(id, undefined, { returnTo: { tab: 'contracts' } })}
