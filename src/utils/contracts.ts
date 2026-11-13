@@ -84,7 +84,7 @@ export function getContractInvoicingMetrics(contract: Pick<Contract, 'billingMod
 }
 
 export function getContractReconciliationWarnings(
-  contract: Pick<Contract, 'billingMode' | 'amount' | 'invoiceAmountTotal' | 'actAmountTotal'>,
+  contract: Pick<Contract, 'billingMode' | 'amount' | 'activeIncomeInvoiceAmountTotal' | 'actAmountTotal'>,
   thresholdPercent = 5,
 ): ContractReconciliationWarning[] {
   if (contract.billingMode !== 'Fixed' || !contract.amount || contract.amount <= 0) {
@@ -92,8 +92,11 @@ export function getContractReconciliationWarnings(
   }
 
   const target = contract.amount;
+  const activeIncomeTotal = contract.activeIncomeInvoiceAmountTotal;
   return [
-    buildReconciliationWarning('invoices', 'счетов', contract.invoiceAmountTotal ?? 0, target, thresholdPercent),
+    activeIncomeTotal == null
+      ? null
+      : buildReconciliationWarning('invoices', 'действующих доходных счетов', activeIncomeTotal, target, thresholdPercent),
     buildReconciliationWarning('acts', 'актов', contract.actAmountTotal ?? 0, target, thresholdPercent),
   ].filter((warning): warning is ContractReconciliationWarning => warning !== null);
 }

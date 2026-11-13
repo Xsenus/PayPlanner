@@ -1713,8 +1713,9 @@ export function ContractDetailPage({
             <div className="mt-1 text-xs text-slate-500">{getContractBillingModeLabel(contract.billingMode)}</div>
           </div>
           <div className="rounded border bg-white p-4">
-            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма счетов в договоре</div>
+            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма всех связанных счетов</div>
             <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.invoiceAmountTotal)}</div>
+            <div className="mt-1 text-xs text-slate-500">Доходные и расходные, включая аннулированные</div>
             {!editMode && canViewInvoices && (
               <button type="button" onClick={() => openFinancialList('invoices')}
                 className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть счета договора</button>

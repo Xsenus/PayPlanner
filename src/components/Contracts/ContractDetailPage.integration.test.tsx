@@ -725,11 +725,14 @@ describe('ContractDetailPage integration', () => {
   });
 
   it('shows full invoicing without implying payment or contractual completion', async () => {
+    vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, invoiceAmountTotal: 80_000 });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const overview = within(await screen.findByRole('region', { name: 'Обзор договора' }));
     expect(overview.getByText('Выставлена вся сумма')).toBeTruthy();
     expect(overview.getByRole('progressbar', { name: 'Выставлено по договору' })).toHaveProperty('value', 100);
     expect(overview.queryByText(/Осталось выставить|Исполнен/)).toBeNull();
+    expect(overview.getByText('Сумма всех связанных счетов').nextElementSibling?.textContent).toBe((80_000).toLocaleString('ru-RU'));
+    expect(overview.queryByText(/Сумма .*счетов .* суммы договора на/)).toBeNull();
   });
 
   it.each([
@@ -833,6 +836,7 @@ describe('ContractDetailPage integration', () => {
     expect(screen.getByRole('button', { name: 'Обзор' }).getAttribute('aria-current')).toBe('true');
     expect(within(overview).getByText('Возврат по соглашению сторон')).toBeTruthy();
     expect(within(overview).getByText(/80% · Осталось выставить/)).toBeTruthy();
+    expect(within(overview).getByText(/Сумма действующих доходных счетов ниже суммы договора на 20%/)).toBeTruthy();
     const balances = within(await within(overview).findByRole('region', { name: 'Оплаты и остатки по счетам' }));
     expect((await balances.findByText('Получено')).nextElementSibling?.textContent).toBe('250 ₽');
     expect(balances.getByText('Осталось получить').nextElementSibling?.textContent).toBe('0 ₽');
