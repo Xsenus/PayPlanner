@@ -256,6 +256,11 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     .filter((id): id is number => typeof id === 'number' && id > 0));
   const linkBlockReason = (task: TaskJournalItem) => {
     if (!canEditTask(task)) return 'Нет права менять учёт этой задачи.';
+    if (task.billingInvoiceId != null) return 'Задача уже привязана к счёту.';
+    if (task.status === 'cancelled' || task.billingMode === 'Fixed'
+      || (task.clientBillingClassification != null && task.clientBillingClassification !== 'billable')) {
+      return 'К счёту можно привязать действующую или завершённую платную задачу по факту.';
+    }
     if (!task.clientCaseId) return 'У задачи не указано дело.';
     if (invoiceCases.size > 0 && !invoiceCases.has(task.clientCaseId)) return 'Дело задачи не входит в выбранный счёт.';
     return null;
@@ -472,8 +477,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setResult('');
     try {
       const accepted = await confirm({
-        title: `Привязать выбранные задачи к счёту №${invoice.number}?`,
-        description: `Подтвердите, что все выбранные работы (${selected.length}) уже учтены в этом счёте.`,
+        title: `Привязать выбранные задачи к счёту №${invoice.number} от ${toRuDate(invoice.date)}?`,
+        description: `Выбранный счёт: ${formatReconciliationInvoiceOption(invoice, true)}. Подтвердите, что все выбранные работы (${selected.length}) уже учтены в этом счёте.`,
         confirmLabel: 'Привязать к счёту',
       });
       if (!accepted || !active.current) return;
@@ -681,9 +686,10 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         )}
         {selected.length > 0 && !hasCases ? <p className="text-sm text-amber-800">Для работы со счётом у каждой выбранной задачи должно быть указано дело.</p> : null}
         {canLink && invoiceReady && selected.length > 0 && !selectionToRefresh && (
-          <p className="text-sm text-slate-700">
-            Для счёта №{invoice.number} по делу и правам подходят {selected.length - linkBlocks.size} из {selected.length} выбранных задач.
-          </p>
+          <div className="text-sm text-slate-700">
+            <p>Для счёта №{invoice.number} по делу и правам подходят {selected.length - linkBlocks.size} из {selected.length} выбранных задач.</p>
+            {invoiceCases.size === 0 && <p>В счёте не указано дело. Перед привязкой сверьте работы с описанием и позициями счёта.</p>}
+          </div>
         )}
         {canLink && invoiceReady && linkBlocks.size > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">

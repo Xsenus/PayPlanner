@@ -722,7 +722,7 @@ describe('TaskJournal', () => {
       ...first, id: 701 + i, title: `Работа по договору ${i + 1}`,
     })), last];
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
-      clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
+      clientId: first.clientId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
       description: 'Состав счёта' };
     const otherInvoice = { ...invoice, id: 988, clientCaseId: 901, clientCaseTitle: 'Другое дело', description: 'Состав другого счёта' };
     apiMock.getInvoices.mockImplementation(async params => params?.contractId === 101
@@ -776,6 +776,7 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(await screen.findByRole('option', { name: /СВ-987.*ID 987/ }));
     await dialog.findByText(invoice.description);
+    expect(dialog.getByText(/В счёте не указано дело/)).toBeTruthy();
     expect(dialog.queryByText('Не подходят к счёту: 100')).toBeNull();
     expect(dialog.getByText('Для счёта №СВ-987 по делу и правам подходят 101 из 101 выбранных задач.')).toBeTruthy();
     const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
@@ -788,6 +789,10 @@ describe('TaskJournal', () => {
     expect(link).toHaveProperty('disabled', false);
     fireEvent.click(link);
     const refresh = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
+    expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Привязать выбранные задачи к счёту №СВ-987 от 30.10.2026?',
+      description: expect.stringMatching(/1\s000,00\s*₽.*ID 987.*работы \(2\)/),
+    }));
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(987, invoice.billingReconciliationUpdatedAt, {
       [first.id]: first.updatedAt, [last.id]: last.updatedAt,
     });
