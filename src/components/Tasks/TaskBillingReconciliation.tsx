@@ -54,6 +54,7 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
   invoiceId: number; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
 }) {
   const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{ page: number; items: TaskJournalItem[]; total: number } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -62,14 +63,23 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
     void apiService.getTaskJournalItems({ billingInvoiceId: invoiceId, status: 'all', page, pageSize: invoicePageSize }, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
+        const lastPage = Math.max(1, Math.ceil(data.total / invoicePageSize));
+        if (page > lastPage) {
+          setPage(lastPage);
+          return;
+        }
         if (data.items.some(task => task.billingInvoiceId !== invoiceId)) throw new Error('Не удалось подтвердить связь задач со счётом.');
         setResult({ page, items: data.items, total: data.total });
       })
       .catch(reason => { if (!controller.signal.aborted) setError(extractDisplayErrorMessage(reason, 'Не удалось загрузить связанные задачи.')); });
     return () => controller.abort();
-  }, [expanded, invoiceId, page]);
+  }, [expanded, invoiceId, page, retry]);
 
   const current = result?.page === page ? result : null;
+  const changePage = (nextPage: number) => {
+    setResult(null);
+    setPage(nextPage);
+  };
   return <details open={expanded} onToggle={event => {
     const open = event.currentTarget.open;
     if (open === expanded) return;
@@ -79,7 +89,13 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
   }}>
     <summary className="cursor-pointer font-medium">Задачи, уже привязанные к счёту</summary>
     {expanded && <div className="mt-1 space-y-1">
-      {error ? <p role="alert" className="text-rose-700">{error}</p> : !current ? <p role="status">Загружаем связанные задачи…</p>
+      {error ? <div role="alert" className="space-y-1 text-rose-700">
+        <p>{error}</p>
+        <button type="button" className="font-medium underline" onClick={() => {
+          setError('');
+          setRetry(value => value + 1);
+        }}>Повторить загрузку связанных задач</button>
+      </div> : !current ? <p role="status">Загружаем связанные задачи…</p>
         : current.total === 0 ? <p>Нет доступных задач, привязанных к счёту.</p> : <>
           <p>Доступно связанных задач: {current.total}</p>
           <ul className="list-disc pl-5">
@@ -91,8 +107,8 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
           </ul>
         </>}
       {!error && current && (page > 1 || current.total > invoicePageSize) && <div className="flex gap-2">
-        <button type="button" className="underline disabled:opacity-50" disabled={page === 1} onClick={() => setPage(page - 1)}>Предыдущие связанные задачи</button>
-        <button type="button" className="underline disabled:opacity-50" disabled={page * invoicePageSize >= current.total} onClick={() => setPage(page + 1)}>Следующие связанные задачи</button>
+        <button type="button" className="underline disabled:opacity-50" disabled={page === 1} onClick={() => changePage(page - 1)}>Предыдущие связанные задачи</button>
+        <button type="button" className="underline disabled:opacity-50" disabled={page * invoicePageSize >= current.total} onClick={() => changePage(page + 1)}>Следующие связанные задачи</button>
       </div>}
     </div>}
   </details>;

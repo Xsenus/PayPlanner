@@ -483,10 +483,17 @@ describe('TaskJournal', () => {
     expect(invoiceLink.getAttribute('href')).toBe('/invoices/987');
     expect(invoiceLink.getAttribute('target')).toBe('_blank');
     expect(apiMock.getTaskJournalItems.mock.calls.some(([params]) => params?.billingInvoiceId === 987)).toBe(false);
+    const invoiceReads = apiMock.getInvoice.mock.calls.length;
+    apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('Связанные задачи временно недоступны'));
     const linkedDetails = dialog.getByText('Задачи, уже привязанные к счёту').closest('details')!;
     linkedDetails.open = true;
     fireEvent(linkedDetails, new Event('toggle'));
+    const retryLinkedTasks = await dialog.findByRole('button', { name: 'Повторить загрузку связанных задач' });
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    fireEvent.click(retryLinkedTasks);
     const linkedTaskLink = await dialog.findByRole('link', { name: /Ранее привязанная работа/ });
+    expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceReads);
+    expect(apiMock.getTaskJournalItems.mock.calls.filter(([params]) => params?.billingInvoiceId === 987)).toHaveLength(2);
     expect(linkedTaskLink.getAttribute('href')).toBe('/tasks/346');
     expect(dialog.getByText('Доступно связанных задач: 1')).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: 'Добавить подходящие задачи на странице (1)' }));
