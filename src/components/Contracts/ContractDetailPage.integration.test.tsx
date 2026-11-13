@@ -349,6 +349,30 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
+  it('shows the actual invoice payment and outstanding balance in the contract', async () => {
+    vi.mocked(apiService.getInvoices).mockResolvedValue({
+      items: [{
+        id: 87, number: 'Д-87', date: '2026-11-12', createdAt: '2026-11-12', amount: 1000,
+        paidAmount: 250, outstandingAmount: 0, status: 'Processing', isPaid: false,
+        type: 'Income', legalEntityName: 'ООО Контрагент',
+      }], total: 1, page: 1, pageSize: 10,
+    });
+    const openInvoice = vi.fn();
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Бух. документы' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Счета' }));
+    const invoice = await screen.findByRole('button', { name: 'Д-87' });
+    const row = within(invoice.closest('tr')!);
+    expect(screen.getByRole('columnheader', { name: /^Оплачено/ })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: /^Остаток к оплате/ })).toBeTruthy();
+    expect(row.getByText('250')).toBeTruthy();
+    expect(row.getByText('0')).toBeTruthy();
+    expect(row.getByText('Частично оплачен')).toBeTruthy();
+    expect(row.getByText('ООО Контрагент')).toBeTruthy();
+    fireEvent.click(invoice);
+    expect(openInvoice).toHaveBeenCalledExactlyOnceWith(87);
+  });
+
   it('switches the acts tab between contract documents and all client acts', async () => {
     render(
       <ContractDetailPage

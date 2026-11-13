@@ -52,7 +52,7 @@ interface Props {
 type Tab = 'overview' | 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'comments' | 'history';
 
 type ClientTableColumnKey = 'name' | 'company' | 'comment';
-type InvoiceTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'status';
+type InvoiceTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'paid' | 'outstanding' | 'status';
 type ActTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'status';
 type PaymentTableColumnKey = 'id' | 'date' | 'client' | 'description' | 'amount';
 type RelatedDocumentsScope = 'contract' | 'clients';
@@ -86,8 +86,18 @@ const INVOICE_TABLE_COLUMNS: DetailTableColumn<InvoiceTableColumnKey>[] = [
   { key: 'client', label: 'Клиент', defaultWidth: 220 },
   { key: 'date', label: 'Дата', defaultWidth: 140 },
   { key: 'amount', label: 'Сумма', defaultWidth: 160, align: 'right' },
-  { key: 'status', label: 'Статус', defaultWidth: 180 },
+  { key: 'paid', label: 'Оплачено', defaultWidth: 140, align: 'right' },
+  { key: 'outstanding', label: 'Остаток к оплате', defaultWidth: 160, align: 'right' },
+  { key: 'status', label: 'Статус оплаты', defaultWidth: 180 },
 ];
+
+const invoicePaymentStatus: Record<Invoice['status'], string> = {
+  Pending: 'Ожидает оплаты',
+  Processing: 'Частично оплачен',
+  Completed: 'Оплачен',
+  Overdue: 'Просрочен',
+  Cancelled: 'Аннулирован',
+};
 
 const ACT_TABLE_COLUMNS: DetailTableColumn<ActTableColumnKey>[] = [
   { key: 'number', label: 'Номер акта', defaultWidth: 180 },
@@ -1900,13 +1910,19 @@ export function ContractDetailPage({
                               {item.number}
                             </button>
                           ) : column.key === 'client' ? (
-                            item.clientName || '—'
+                            item.type === 'Expense'
+                              ? item.counterpartyName || item.expenseLegalEntityName || item.expenseClientName || item.legalEntityName || item.clientName || '—'
+                              : item.clientName || item.legalEntityName || item.counterpartyName || '—'
                           ) : column.key === 'date' ? (
                             formatDate(item.date)
                           ) : column.key === 'amount' ? (
                             formatAmount(item.amount)
+                          ) : column.key === 'paid' ? (
+                            formatAmount(item.paidAmount)
+                          ) : column.key === 'outstanding' ? (
+                            formatAmount(item.outstandingAmount)
                           ) : (
-                            item.status
+                            invoicePaymentStatus[item.status] ?? '—'
                           )}
                         </td>
                       ))}
