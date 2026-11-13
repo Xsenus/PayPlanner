@@ -470,6 +470,9 @@ public class InvoicesControllerCoverageTests
         Assert.Equal("6", GetAnonymousProperty<string>(nextOk.Value, "nextNumber"));
         Assert.Equal(5, GetAnonymousProperty<int>(nextOk.Value, "startNumber"));
         Assert.Equal("first-free", GetAnonymousProperty<string>(nextOk.Value, "allocationStrategy"));
+
+        var january = Assert.IsType<OkObjectResult>((await controller.GetNextNumber(new DateTime(2027, 1, 1), default)).Result);
+        Assert.Equal("5", GetAnonymousProperty<string>(january.Value, "nextNumber"));
     }
 
     [Fact]

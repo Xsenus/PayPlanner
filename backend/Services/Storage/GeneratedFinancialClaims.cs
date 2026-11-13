@@ -28,7 +28,9 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
         DateTime date, string? requestedNumber, CancellationToken ct)
     {
         await LockNumberScopeAsync(kind, ct);
-        var name = KindName(kind); var dateKey = DateKey(date);
+        if (kind == GeneratedFinancialDocumentKind.Act && UsesAnnualActNumbers(date) && string.IsNullOrWhiteSpace(requestedNumber))
+            return await NextAnnualActNumberAsync(date, ct);
+
         var prefix = kind switch
         {
             GeneratedFinancialDocumentKind.Invoice => "WO",
@@ -43,7 +45,7 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
             var candidates = Enumerable.Range(0, (int)Math.Min(128, int.MaxValue - first + 1))
                 .Select(offset => Candidate(basis, first + offset)).ToArray();
             var ledger = await LedgerNumbersAsync(kind, date, candidates, ct);
-            var pending = await LiveNumberClaims().Where(c => c.Kind == name && c.DateKey == dateKey && candidates.Contains(c.Number))
+            var pending = await NumberClaims(kind, date).Where(c => candidates.Contains(c.Number))
                 .Select(c => c.Number).ToArrayAsync(ct);
             var occupied = ledger.Concat(pending).ToHashSet(StringComparer.Ordinal);
             var available = candidates.FirstOrDefault(n => !occupied.Contains(n));
@@ -52,13 +54,35 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
         throw new InvalidOperationException("Financial document number suffixes are exhausted.");
     }
 
+    internal static bool UsesAnnualActNumbers(DateTime date) => date.Year >= 2027;
+
+    internal async Task<string> NextAnnualActNumberAsync(DateTime date, CancellationToken ct)
+    {
+        RequireTransaction();
+        var numbers = await AnnualActs(date).Select(act => act.Number)
+            .Concat(NumberClaims(GeneratedFinancialDocumentKind.Act, date).Select(claim => claim.Number)).ToListAsync(ct);
+        var used = numbers.Select(number => int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : 0)
+            .ToHashSet();
+        var max = used.DefaultIfEmpty().Max();
+        var next = max < int.MaxValue ? max + 1 : 1;
+        while (used.Contains(next)) next++;
+        return next.ToString(CultureInfo.InvariantCulture);
+    }
+
+    internal async Task<bool> IsAnnualActNumberTakenAsync(DateTime date, string number, int? excludeId, CancellationToken ct)
+    {
+        RequireTransaction();
+        return await AnnualActs(date).AnyAsync(act => act.Id != excludeId && act.Number == number, ct)
+            || await NumberClaims(GeneratedFinancialDocumentKind.Act, date).AnyAsync(claim => claim.Number == number, ct);
+    }
+
     public async Task<bool> ClaimAsync(GeneratedFinancialDocumentAttempt attempt, GeneratedFinancialDomainSnapshot domain, CancellationToken ct)
     {
         RequireTransaction();
         if (domain.Number.Length is < 1 or > 120) return false;
         var dateKey = DateKey(domain.Date); var kind = KindName(domain.Kind);
         if ((await LedgerNumbersAsync(domain.Kind, domain.Date, [domain.Number], ct)).Length != 0
-            || await LiveNumberClaims().AnyAsync(c => c.Kind == kind && c.DateKey == dateKey && c.Number == domain.Number, ct)) return false;
+            || await NumberClaims(domain.Kind, domain.Date).AnyAsync(c => c.Number == domain.Number, ct)) return false;
         var sourceKeys = domain.Lines.Select(l => SourceKey(domain.WorkOrderId, l.WorkOrderItemId)).ToArray();
         if (domain.Kind == GeneratedFinancialDocumentKind.Act && (await UsedActSourceKeysAsync(sourceKeys, ct)).Length != 0) return false;
         // A completed or explicitly retired attempt keeps its frozen evidence.
@@ -115,11 +139,34 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
     private IQueryable<GeneratedFinancialNumberClaim> LiveNumberClaims() => db.GeneratedFinancialNumberClaims.AsNoTracking()
         .Where(c => c.Attempt.PublishedDocumentId == null && !db.CaseDocumentUploadRetirements.Any(r => r.CaseId == c.Attempt.ClientCaseId
             && r.ActorId == c.Attempt.ActorId && r.UploadKey == c.Attempt.UploadKey));
+
+    private IQueryable<GeneratedFinancialNumberClaim> NumberClaims(GeneratedFinancialDocumentKind kind, DateTime date)
+    {
+        var name = KindName(kind);
+        var claims = LiveNumberClaims().Where(claim => claim.Kind == name);
+        var day = DateKey(date);
+        if (kind != GeneratedFinancialDocumentKind.Act || !UsesAnnualActNumbers(date))
+            return claims.Where(claim => claim.DateKey == day);
+        var yearPrefix = date.ToString("yyyy-", CultureInfo.InvariantCulture);
+        return claims.Where(claim => claim.DateKey.StartsWith(yearPrefix));
+    }
+
+    private IQueryable<Act> AnnualActs(DateTime date)
+    {
+        var start = new DateTime(date.Year, 1, 1);
+        var acts = db.Acts.IgnoreQueryFilters().AsNoTracking().Where(act => act.Date >= start);
+        if (date.Year == DateTime.MaxValue.Year) return acts;
+        var end = start.AddYears(1);
+        return acts.Where(act => act.Date < end);
+    }
+
     private Task<string[]> LedgerNumbersAsync(GeneratedFinancialDocumentKind kind, DateTime date, string[] candidates, CancellationToken ct)
         => kind switch
         {
             GeneratedFinancialDocumentKind.Invoice => db.Invoices.AsNoTracking().Where(i => i.Date.Date == date.Date && candidates.Contains(i.Number)).Select(i => i.Number).ToArrayAsync(ct),
-            GeneratedFinancialDocumentKind.Act => db.Acts.AsNoTracking().Where(i => i.Date.Date == date.Date && candidates.Contains(i.Number)).Select(i => i.Number).ToArrayAsync(ct),
+            GeneratedFinancialDocumentKind.Act => (UsesAnnualActNumbers(date) ? AnnualActs(date)
+                : db.Acts.AsNoTracking().Where(act => act.Date.Date == date.Date))
+                .Where(act => candidates.Contains(act.Number)).Select(act => act.Number).ToArrayAsync(ct),
             GeneratedFinancialDocumentKind.Contract => db.Contracts.AsNoTracking().Where(i => i.Date.Date == date.Date && candidates.Contains(i.Number)).Select(i => i.Number).ToArrayAsync(ct),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };

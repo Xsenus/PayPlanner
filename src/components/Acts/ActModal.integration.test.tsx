@@ -684,6 +684,24 @@ describe('ActModal integration', () => {
     ]);
   });
 
+  it('saves a new act dated in 2027 without copying the invoice number', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    getInvoiceMock.mockResolvedValue({
+      id: 881, number: 'INV-881', date: '2026-12-31', amount: 200, type: 'Income', clientId: 7,
+      lineItems: [{ id: 8811, sourceKey: 'db:8811', name: 'Услуга', quantity: 1, price: 200, unit: 'шт', sortOrder: 0 }],
+      acts: [],
+    } as unknown as Invoice);
+    render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={onSubmit} submitting={false}
+      clients={[createClient(7, 'Иван Иванов')]} responsibles={[]} lookupsLoading={false}
+      initialValues={{ invoiceId: 881, date: '2027-01-01' }} presentation="page" />);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(881));
+    fireEvent.click(await screen.findByRole('button', { name: 'По счету' }));
+    expect(screen.getByLabelText('Номер акта')).toHaveProperty('value', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Создать' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ number: '', invoiceNumber: 'INV-881' });
+  });
+
   it.each(['invoice', 'manual'])('submits exact cents for two rated lines in %s mode', async (mode) => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     getInvoiceMock.mockResolvedValue({

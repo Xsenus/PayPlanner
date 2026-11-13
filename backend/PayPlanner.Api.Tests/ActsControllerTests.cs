@@ -22,12 +22,46 @@ using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Acts;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Storage;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
 public class ActsControllerTests
 {
+    [Fact]
+    public async Task Create_AllocatesAnnualNumberAndRejectsDuplicatesWithinTheYear()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        db.Acts.Add(new Act { Number = "58", Date = new DateTime(2026, 12, 31), ClientId = client.Id });
+        await db.SaveChangesAsync();
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var request = new UpsertActRequest
+        {
+            Date = new DateTime(2027, 1, 1),
+            ClientId = client.Id,
+            LineItems = [new ActLineItemRequest { SourceKey = "manual:year", Name = "Услуги", Quantity = 1m, Price = 100m }],
+        };
+
+        var january = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal("1", january.Number);
+        request.Date = new DateTime(2027, 2, 1);
+        request.Number = "1";
+        Assert.IsType<ConflictObjectResult>((await controller.Create(request, default)).Result);
+        request.Number = string.Empty;
+        var february = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal("2", february.Number);
+        request.Date = new DateTime(2028, 1, 1);
+        var nextYear = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal("1", nextYear.Number);
+
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var generated = await new GeneratedFinancialClaims(db).NextNumberAsync(GeneratedFinancialDocumentKind.Act,
+            caseId: 1, workOrderId: 1, new DateTime(2027, 3, 1), requestedNumber: null, default);
+        Assert.Equal("3", generated);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

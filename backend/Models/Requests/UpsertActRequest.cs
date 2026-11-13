@@ -10,7 +10,6 @@ public class UpsertActRequest
     [Range(1, int.MaxValue)]
     public int? SellerBranchId { get; set; }
 
-    [Required]
     [MaxLength(100)]
     public string Number { get; set; } = string.Empty;
 

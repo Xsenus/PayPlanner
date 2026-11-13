@@ -23,6 +23,7 @@ using PayPlanner.Api.Services.Acts;
 using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -1074,13 +1075,20 @@ public class ActsController : ControllerBase
             return forbidden;
         }
 
+        var actDate = ActDomainService.NormalizeLocalDate(request.Date);
+        var annualNumbering = GeneratedFinancialClaims.UsesAnnualActNumbers(actDate);
+        var requestedNumber = Normalize(request.Number);
         var missingCreate = await _formRequirements.GetMissingFieldsAsync("acts", request, ct);
+        if (annualNumbering && requestedNumber is null)
+            missingCreate.RemoveAll(field => field.Equals(nameof(request.Number), StringComparison.OrdinalIgnoreCase));
         if (missingCreate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingCreate });
 
         if (!ModelState.IsValid)
         {
             return ValidationProblem(ModelState);
         }
+        if (request.Date == default) return ValidationError(nameof(request.Date), "Укажите дату акта.");
+        if (!annualNumbering && requestedNumber is null) return ValidationError(nameof(request.Number), "Укажите номер акта.");
 
         var workflowStatus = ResolveActWorkflowStatus(request);
         if (workflowStatus is null)
@@ -1120,13 +1128,24 @@ public class ActsController : ControllerBase
                 return resolvedLineItems.Error;
             }
 
+            var number = requestedNumber;
+            if (annualNumbering)
+            {
+                var claims = new GeneratedFinancialClaims(_db);
+                await claims.LockNumberScopeAsync(GeneratedFinancialDocumentKind.Act, ct);
+                if (number is null)
+                    number = await claims.NextAnnualActNumberAsync(actDate, ct);
+                else if (await claims.IsAnnualActNumberTakenAsync(actDate, number, null, ct))
+                    return Conflict(new { message = "Этот номер акта уже используется в выбранном году." });
+            }
+
             var act = new Act
             {
                 SellerCompanyId = request.SellerCompanyId,
                 SellerBranchId = request.SellerBranchId,
-                Number = request.Number.Trim(),
+                Number = number!,
                 Title = Normalize(request.Title),
-                Date = ActDomainService.NormalizeLocalDate(request.Date),
+                Date = actDate,
                 Amount = resolvedLineItems.Amount,
                 CreationMode = resolvedLineItems.CreationMode,
                 InvoiceNumber = Normalize(request.InvoiceNumber) ?? invoice?.Account,
@@ -1176,6 +1195,10 @@ public class ActsController : ControllerBase
         {
             return ValidationProblem(ModelState);
         }
+        var number = Normalize(request.Number);
+        if (number is null) return ValidationError(nameof(request.Number), "Укажите номер акта.");
+        var actDate = ActDomainService.NormalizeLocalDate(request.Date);
+        if (request.Date == default) return ValidationError(nameof(request.Date), "Укажите дату акта.");
 
         var workflowStatus = ResolveActWorkflowStatus(request);
         if (workflowStatus is null)
@@ -1237,11 +1260,19 @@ public class ActsController : ControllerBase
                 return resolvedLineItems.Error;
             }
 
+            if (GeneratedFinancialClaims.UsesAnnualActNumbers(actDate) && (act.Date.Year != actDate.Year || act.Number != number))
+            {
+                var claims = new GeneratedFinancialClaims(_db);
+                await claims.LockNumberScopeAsync(GeneratedFinancialDocumentKind.Act, ct);
+                if (await claims.IsAnnualActNumberTakenAsync(actDate, number, id, ct))
+                    return Conflict(new { message = "Этот номер акта уже используется в выбранном году." });
+            }
+
             var preserveContractLinks = act.InvoiceId == request.InvoiceId
                 && act.ClientId == owner.ClientId && act.LegalEntityId == owner.LegalEntityId;
-            act.Number = request.Number.Trim();
+            act.Number = number;
             act.Title = Normalize(request.Title);
-            act.Date = ActDomainService.NormalizeLocalDate(request.Date);
+            act.Date = actDate;
             act.Amount = resolvedLineItems.Amount;
             act.CreationMode = resolvedLineItems.CreationMode;
             act.InvoiceNumber = Normalize(request.InvoiceNumber) ?? invoice?.Account;

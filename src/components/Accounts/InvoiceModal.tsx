@@ -2678,7 +2678,7 @@ export function InvoiceModal({
       return;
     }
 
-    if (!draftAct.number.trim()) {
+    if (draftAct.date < '2027-01-01' && !draftAct.number.trim()) {
       setCreateActError(t('actNumber') ?? 'Номер акта обязателен');
       return;
     }
@@ -3043,7 +3043,7 @@ export function InvoiceModal({
     }
     onCreateActPage(
       {
-        number: draftAct.number.trim() || form.number.trim(),
+        number: draftAct.number.trim() || ((draftAct.date || form.date || defaultDate) < '2027-01-01' ? form.number.trim() : ''),
         title: draftAct.title.trim() || form.description.trim(),
         date: draftAct.date || form.date || defaultDate,
         amount: parseMoneyInput(draftAct.amount || form.amount),
@@ -6180,7 +6180,8 @@ export function InvoiceModal({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="text-sm">
                 <span className="mb-1 block font-medium text-slate-700">{t('actNumber') ?? 'Номер акта'}</span>
-                <input value={draftAct.number} onChange={(e) => setDraftAct((prev) => ({ ...prev, number: e.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <input value={draftAct.number} placeholder={draftAct.date >= '2027-01-01' ? 'Будет присвоен при сохранении' : undefined}
+                  onChange={(e) => setDraftAct((prev) => ({ ...prev, number: e.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
               </label>
               <label className="text-sm">
                 <span className="mb-1 block font-medium text-slate-700">{t('actDate') ?? 'Дата'}</span>

@@ -781,6 +781,12 @@ public class CashOrdersControllerTests
         Assert.Equal("ПКО-2026-0004", number);
         Assert.Equal(CashOrderType.Incoming, type);
         Assert.Equal(new DateTime(2026, 4, 20), date);
+
+        var january = new DateTime(2027, 1, 1);
+        var incoming = Assert.IsType<OkObjectResult>(await controller.GetNextNumber(CashOrderType.Incoming, january, default)).Value;
+        var outgoing = Assert.IsType<OkObjectResult>(await controller.GetNextNumber(CashOrderType.Outgoing, january, default)).Value;
+        Assert.Equal("ПКО-2027-0001", incoming?.GetType().GetProperty("number")?.GetValue(incoming));
+        Assert.Equal("РКО-2027-0001", outgoing?.GetType().GetProperty("number")?.GetValue(outgoing));
     }
 
     [Fact]

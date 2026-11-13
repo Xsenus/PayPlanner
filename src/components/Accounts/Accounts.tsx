@@ -2333,7 +2333,7 @@ export function Accounts({
       creationMode: 'Full',
       invoiceId: row.invoice?.id ?? null,
       invoiceNumber: row.accountNumber,
-      number: row.invoice?.actNumber ?? row.accountNumber,
+      number: normalizedDate < '2027-01-01' ? row.invoice?.actNumber ?? row.accountNumber : '',
       amount: row.totalAmount,
       title: row.invoice?.description ?? row.invoice?.actTitle ?? '',
       date: normalizedDate,

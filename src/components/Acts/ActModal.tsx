@@ -563,6 +563,7 @@ export function ActModal({
   const [counterpartyPickerOpen, setCounterpartyPickerOpen] = useState(false);
 
   const isEdit = mode === 'edit';
+  const automaticallyNumbered = !isEdit && form.date >= '2027-01-01';
   const isPageMode = presentation === 'page';
   const actUnavailable = actReadState.scope === editorScope && actReadState.kind === 'unavailable';
   const actReadBlocked = isEdit && (actReadState.scope !== editorScope || actReadState.kind !== 'ready');
@@ -884,7 +885,7 @@ export function ActModal({
         changed = true;
       }
 
-      if (!previous.number.trim() && effectiveInvoiceDetails.number?.trim()) {
+      if (previous.date < '2027-01-01' && !previous.number.trim() && effectiveInvoiceDetails.number?.trim()) {
         next = { ...next, number: effectiveInvoiceDetails.number };
         changed = true;
       }
@@ -1419,7 +1420,7 @@ export function ActModal({
     const revision = actReadRevisionRef.current;
     setLocalError(null);
 
-    if (!form.number.trim()) {
+    if (!automaticallyNumbered && !form.number.trim()) {
       setLocalError('Номер акта обязателен');
       return;
     }
@@ -1649,18 +1650,19 @@ export function ActModal({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                 <label className="flex flex-col gap-1 text-sm">
                   <span className="font-medium text-slate-700">
-                    {t('actNumber') ?? 'Номер акта'} {isRequired('Number') ? '*' : ''}
+                    {t('actNumber') ?? 'Номер акта'} {!automaticallyNumbered && isRequired('Number') ? '*' : ''}
                   </span>
                   <input
                     type="text"
                     value={form.number}
                     onChange={handleChange('number')}
                     className={`rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 ${
-                      isRequired('Number')
+                      !automaticallyNumbered && isRequired('Number')
                         ? 'border-red-400 focus:border-red-500 focus:ring-red-200'
                         : 'border-slate-300 focus:border-indigo-500 focus:ring-indigo-200'
                     }`}
-                    required
+                    required={!automaticallyNumbered}
+                    placeholder={automaticallyNumbered ? 'Будет присвоен при сохранении' : undefined}
                   />
                 </label>
 
