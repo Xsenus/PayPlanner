@@ -11,7 +11,7 @@ import { StrictMode, useState } from 'react';
 function detailViewStateKey(caseId: number) {
   return `pp.case-detail.${caseId}.view.v2.${encodeURIComponent(captureAuthSessionIdentity().actor!)}`;
 }
-import { apiService, type ContactDirectoryItemDto } from '../../services/api';
+import { ApiHttpFailure, apiService, type ContactDirectoryItemDto } from '../../services/api';
 import type { ClientCase, ClientCaseRelatedParty, ClientCaseCourtEvent, ClientCaseDocument, ClientCaseWorkOrder, ClientCaseCourtComplaint } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { CaseDetailPage, CourtSourceProvenance, type CaseDetailNavigation } from './CaseDetailPage';
@@ -71,6 +71,9 @@ const dialogMock = vi.hoisted(() => ({
 }));
 
 vi.mock('../../services/api', () => ({
+  ApiHttpFailure: class extends Error {
+    constructor(public readonly status: number, message: string) { super(message); }
+  },
   getAuthToken: () => 'owned-form-session',
   apiService: {
     getCaseV2: vi.fn(),
@@ -120,6 +123,7 @@ vi.mock('../../services/api', () => ({
     addCaseHistoryEntry: vi.fn(),
     getCaseConversation: vi.fn(),
     getCaseTaskConversation: vi.fn(),
+    getCaseConversationFeed: vi.fn(),
     addCaseConversationEntry: vi.fn(),
     runCaseCourtSync: vi.fn(),
     searchCaseCourtSyncCases: vi.fn(),
@@ -1413,6 +1417,7 @@ describe('CaseDetailPage', () => {
     });
     vi.mocked(apiService.getCaseConversation).mockReset();
     vi.mocked(apiService.getCaseTaskConversation).mockReset();
+    vi.mocked(apiService.getCaseConversationFeed).mockReset();
     vi.mocked(apiService.getCaseConversation).mockResolvedValue([
       {
         id: 1,
@@ -4245,6 +4250,33 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseTaskConversation).toHaveBeenLastCalledWith(15, expect.objectContaining({
       beforeId: undefined, taskId: undefined, search: 'Акт_100%',
     }));
+  });
+
+  it('shows a single chronological feed without merging messages that share a numeric ID', async () => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ по задаче', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const caseMessage = { id: 17, clientCaseId: 15, text: 'Решение по делу', occurredAt: '2026-05-18T10:00:00Z', kind: 'message' };
+    vi.mocked(apiService.getCaseConversationFeed)
+      .mockResolvedValueOnce({ items: [{ id: 17, taskMessage }, { id: 17, caseMessage }], nextBefore: 'older' })
+      .mockResolvedValueOnce({ items: [{ id: 2, caseMessage: { ...caseMessage, id: 2, text: 'Раннее сообщение' } }], nextBefore: 'oldest' })
+      .mockRejectedValueOnce(new ApiHttpFailure(409, 'Переписка изменилась'))
+      .mockResolvedValueOnce({ items: [{ id: 17, caseMessage }] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText(taskMessage.text);
+    const feed = screen.getByRole('region', { name: 'Вся переписка' });
+    expect(Array.from(feed.querySelectorAll('article p')).map((row) => row.textContent)).toEqual([taskMessage.text, caseMessage.text]);
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Раннее сообщение');
+    expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'older' }));
+    expect(screen.getByText(caseMessage.text)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Переписка изменилась. Загрузите её с начала.');
+    expect(screen.queryByText(taskMessage.text)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
+    await screen.findByText(caseMessage.text);
+    expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
   });
 
   it('discards a pending task conversation after the case tab closes', async () => {

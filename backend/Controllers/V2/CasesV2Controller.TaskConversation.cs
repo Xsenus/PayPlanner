@@ -21,11 +21,25 @@ public partial class CasesV2Controller
 
         var taskVisibility = await ResolveTaskVisibilityAsync(ct);
         if (taskVisibility is null) return Forbid();
+        var query = BuildTaskConversationQuery(id, visibleCase, taskVisibility);
+        if (beforeId.HasValue) query = query.Where(message => message.Id < beforeId.Value);
+        if (taskId.HasValue) query = query.Where(message => message.Thread.TaskJournalItemId == taskId.Value);
+
+        var term = search?.Trim();
+        if (term is { Length: > 120 }) return BadRequest("Введите не более 120 символов для поиска.");
+        var rows = await ReadTaskConversationRowsAsync(query, term, CaseConversationPageSize + 1, chronological: false, ct);
+        return Ok(new CaseTaskConversationPage(rows.Take(CaseConversationPageSize).ToArray(),
+            rows.Count > CaseConversationPageSize ? rows[CaseConversationPageSize - 1].Id : null));
+    }
+
+    private IQueryable<InternalChatMessage> BuildTaskConversationQuery(int caseId,
+        IQueryable<ClientCase> visibleCase, DataVisibilityAccess taskVisibility)
+    {
         var visibleTasks = _db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(taskVisibility, _db);
         var memberships = InternalChatAccess.ActiveAuthorizedMembers(_db)
-            .Where(member => member.UserId == visibility.UserId && member.User.IsActive && member.User.IsApproved);
-        var query = _db.InternalChatMessages.AsNoTracking()
-            .Where(message => message.CaseIdAtPublication == id
+            .Where(member => member.UserId == taskVisibility.UserId && member.User.IsActive && member.User.IsApproved);
+        return _db.InternalChatMessages.AsNoTracking()
+            .Where(message => message.CaseIdAtPublication == caseId
                 && message.Thread.Kind == InternalChatThreadKinds.Task
                 && message.Thread.TaskJournalItemId.HasValue
                 && message.DeletedAt == null
@@ -34,11 +48,11 @@ public partial class CasesV2Controller
                 && visibleTasks.Any(task => task.Id == message.Thread.TaskJournalItemId)
                 && memberships.Any(member => member.ThreadId == message.ThreadId
                     && message.Id > (member.HistoryHiddenThroughMessageId ?? 0)));
-        if (beforeId.HasValue) query = query.Where(message => message.Id < beforeId.Value);
-        if (taskId.HasValue) query = query.Where(message => message.Thread.TaskJournalItemId == taskId.Value);
+    }
 
-        var term = search?.Trim();
-        if (term is { Length: > 120 }) return BadRequest("Введите не более 120 символов для поиска.");
+    private async Task<List<CaseTaskConversationMessage>> ReadTaskConversationRowsAsync(
+        IQueryable<InternalChatMessage> query, string? term, int limit, bool chronological, CancellationToken ct)
+    {
         var isPostgres = _db.Database.IsNpgsql();
         if (!string.IsNullOrEmpty(term) && isPostgres)
         {
@@ -49,12 +63,22 @@ public partial class CasesV2Controller
                 || message.Attachments.Any(file => EF.Functions.ILike(file.FileName, pattern, "\\")));
         }
 
-        const int pageSize = 50;
         var rows = !string.IsNullOrEmpty(term) && !isPostgres
-            ? await FindTaskConversationMatchesAsync(query, term, pageSize + 1, ct)
-            : await ProjectTaskConversation(query.OrderByDescending(message => message.Id).Take(pageSize + 1)).ToListAsync(ct);
-        return Ok(new CaseTaskConversationPage(rows.Take(pageSize).ToArray(), rows.Count > pageSize ? rows[pageSize - 1].Id : null));
+            ? await FindTaskConversationMatchesAsync(query, term, limit, chronological, ct)
+            : await ProjectTaskConversation(OrderTaskConversation(query, chronological).Take(limit)).ToListAsync(ct);
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            rows[index] = row with { CreatedAt = DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc) };
+        }
+        return rows;
     }
+
+    private static IOrderedQueryable<InternalChatMessage> OrderTaskConversation(
+        IQueryable<InternalChatMessage> query, bool chronological)
+        => chronological
+            ? query.OrderByDescending(message => message.CreatedAt).ThenByDescending(message => message.Id)
+            : query.OrderByDescending(message => message.Id);
 
     private static IQueryable<CaseTaskConversationMessage> ProjectTaskConversation(IQueryable<InternalChatMessage> query)
         => query.Select(message => new CaseTaskConversationMessage(
@@ -69,14 +93,14 @@ public partial class CasesV2Controller
 
     // SQLite's case folding covers ASCII only. Scan authorized rows in bounded batches.
     private static async Task<List<CaseTaskConversationMessage>> FindTaskConversationMatchesAsync(
-        IQueryable<InternalChatMessage> query, string term, int limit, CancellationToken ct)
+        IQueryable<InternalChatMessage> query, string term, int limit, bool chronological, CancellationToken ct)
     {
         const int batchSize = 100;
         var matches = new List<CaseTaskConversationMessage>(limit);
         var batchQuery = query;
         while (matches.Count < limit)
         {
-            var batch = await ProjectTaskConversation(batchQuery.OrderByDescending(message => message.Id).Take(batchSize))
+            var batch = await ProjectTaskConversation(OrderTaskConversation(batchQuery, chronological).Take(batchSize))
                 .ToListAsync(ct);
             matches.AddRange(batch.Where(message =>
                 message.Text.Contains(term, StringComparison.OrdinalIgnoreCase)
@@ -84,8 +108,11 @@ public partial class CasesV2Controller
                 || message.Attachments.Any(file => file.FileName.Contains(term, StringComparison.OrdinalIgnoreCase)))
                 .Take(limit - matches.Count));
             if (batch.Count < batchSize) break;
-            var lastId = batch[^1].Id;
-            batchQuery = query.Where(message => message.Id < lastId);
+            var last = batch[^1];
+            batchQuery = chronological
+                ? query.Where(message => message.CreatedAt < last.CreatedAt
+                    || (message.CreatedAt == last.CreatedAt && message.Id < last.Id))
+                : query.Where(message => message.Id < last.Id);
         }
         return matches;
     }

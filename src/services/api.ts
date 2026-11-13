@@ -7341,6 +7341,17 @@ export class ApiService {
     );
   }
 
+  async getCaseConversationFeed(caseId: number, options: { before?: string; search?: string; signal?: AbortSignal }) {
+    options.signal?.throwIfAborted();
+    const params = new URLSearchParams();
+    if (options.before) params.set('before', options.before);
+    if (options.search) params.set('search', options.search);
+    return this.request<import('../types').CaseConversationFeedPage>(
+      `/v2/cases/${caseId}/conversation/feed${params.size ? `?${params}` : ''}`,
+      { signal: options.signal, cache: 'no-store' },
+    );
+  }
+
   async addCaseConversationEntry(caseId: number, payload: { text: string; files?: File[] }) {
     if (payload.files?.length) {
       const form = new FormData();

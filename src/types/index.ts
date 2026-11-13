@@ -1417,6 +1417,16 @@ export interface CaseTaskConversationPage {
   nextBeforeId?: number | null;
 }
 
+export interface CaseConversationFeedPage {
+  items: {
+    id: number;
+    occurredAt?: string | null;
+    caseMessage?: ClientCaseConversationEntry | null;
+    taskMessage?: CaseTaskConversationMessage | null;
+  }[];
+  nextBefore?: string | null;
+}
+
 export interface CaseTaskConversationMessage {
   id: number;
   taskId: number;

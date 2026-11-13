@@ -14378,6 +14378,93 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Fact]
+    public async Task ConversationFeed_MergesSourcesAtTheCursorAndRespectsMembershipAndCaseSnapshot()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "feed-owner@example.test", "Владелец", DataVisibilityScope.All);
+        var outsider = await CreateUserAsync(db, "feed-outsider@example.test", "Коллега", DataVisibilityScope.All);
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Tasks);
+        await GrantSectionPermissionAsync(db, outsider, RolePermissionCatalog.Tasks);
+        var clientCase = new ClientCase
+        {
+            Client = new Client { Name = "Клиент" },
+            Title = "Переписка",
+            EventHistory = "18.05.2026 10:00: Внутреннее сообщение: Акт по делу. Автор: Владелец.",
+        };
+        var task = new TaskJournalItem { Title = "Подготовить акт", ClientCase = clientCase, AuthorUserId = owner.Id };
+        var thread = new InternalChatThread { Kind = InternalChatThreadKinds.Task, TaskJournalItem = task };
+        db.Add(thread);
+        await db.SaveChangesAsync();
+        db.InternalChatMembers.Add(new InternalChatMember { ThreadId = thread.Id, UserId = owner.Id });
+        var controller = CreateController(db, owner);
+        var caseConversation = Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.ClientCaseConversationEntryDto>>(
+            Assert.IsType<OkObjectResult>((await controller.GetConversation(clientCase.Id, default)).Result).Value);
+        var timestamp = Assert.Single(caseConversation).OccurredAt!.Value;
+        db.InternalChatMessages.AddRange(Enumerable.Range(1, 51).Select(index => new InternalChatMessage
+        {
+            ThreadId = thread.Id,
+            CaseIdAtPublication = clientCase.Id,
+            Text = $"Акт по задаче {index}",
+            CreatedAt = timestamp,
+        }));
+        db.InternalChatMessages.Add(new InternalChatMessage
+        {
+            ThreadId = thread.Id,
+            CaseIdAtPublication = clientCase.Id,
+            Text = "Более ранний акт",
+            CreatedAt = timestamp.AddMinutes(-1),
+        });
+        await db.SaveChangesAsync();
+
+        async Task<CasesV2Controller.CaseConversationFeedPage> Read(User actor, string? before = null)
+        {
+            var result = await CreateController(db, actor).GetConversationFeed(clientCase.Id, before, "АКТ", default);
+            return Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+
+        var first = await Read(owner);
+        Assert.Equal(50, first.Items.Count);
+        Assert.All(first.Items, item => Assert.Equal(DateTimeKind.Utc, Assert.IsType<CasesV2Controller.CaseTaskConversationMessage>(item.TaskMessage).CreatedAt.Kind));
+        Assert.NotNull(first.NextBefore);
+        var second = await Read(owner, first.NextBefore);
+        Assert.Collection(second.Items,
+            item => Assert.Equal("Акт по задаче 1", item.TaskMessage?.Text),
+            item => Assert.Equal("Акт по делу", item.CaseMessage?.Text),
+            item => Assert.Equal("Более ранний акт", item.TaskMessage?.Text));
+        Assert.Null(second.NextBefore);
+        Assert.NotNull(Assert.Single((await Read(outsider)).Items).CaseMessage);
+
+        clientCase.EventHistory = "19.05.2026 10:00: Внутреннее сообщение: Исправлен акт. Автор: Владелец.";
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>((await controller.GetConversationFeed(clientCase.Id, first.NextBefore, "АКТ", default)).Result);
+    }
+
+    [Fact]
+    public async Task ConversationFeed_DoesNotReadAttachmentMetadataFromAnotherCase()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "feed-file@example.test", "Владелец", DataVisibilityScope.All);
+        var client = new Client { Name = "Клиент" };
+        var current = new ClientCase { Title = "Открытое дело", Client = client };
+        var foreign = new ClientCaseDocument
+        {
+            ClientCase = new ClientCase { Title = "Другое дело", Client = client },
+            OriginalFileName = "Конфиденциальный документ.pdf",
+        };
+        db.AddRange(current, foreign);
+        await db.SaveChangesAsync();
+        current.EventHistory = $"18.05.2026 10:00: Внутреннее сообщение: Материалы. Вложения: {foreign.Id}. Автор: Владелец.";
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, owner);
+
+        var result = await controller.GetConversationFeed(current.Id, null, null, default);
+        var page = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Empty(Assert.Single(Assert.Single(page.Items).CaseMessage!.Attachments).FileName);
+        var search = await controller.GetConversationFeed(current.Id, null, "Конфиденциальный", default);
+        Assert.Empty(Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(search.Result).Value).Items);
+    }
+
+    [Fact]
     public async Task Conversation_AddsInternalMessageAndReturnsOnlyConversationEntries()
     {
         await using var db = await CreateContextAsync();

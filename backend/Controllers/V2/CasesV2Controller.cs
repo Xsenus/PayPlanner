@@ -4470,7 +4470,7 @@ public partial class CasesV2Controller : ControllerBase
 
         var timeZone = CalendarTimeZoneHelper.ResolveTimeZone(history.TimeZoneId);
         var conversation = MapCaseConversation(history.Id, history.EventHistory, timeZone);
-        await PopulateConversationAttachmentsAsync(conversation, ct);
+        await PopulateConversationAttachmentsAsync(id, conversation, ct);
         return Ok(conversation);
     }
 
@@ -5716,7 +5716,7 @@ public partial class CasesV2Controller : ControllerBase
 
         var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
         var conversation = MapCaseConversation(clientCase.Id, clientCase.EventHistory, timeZone);
-        await PopulateConversationAttachmentsAsync(conversation, ct);
+        await PopulateConversationAttachmentsAsync(clientCase.Id, conversation, ct);
         return Ok(conversation);
     }
 
@@ -14704,6 +14704,7 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     private async Task PopulateConversationAttachmentsAsync(
+        int caseId,
         IReadOnlyList<ClientCaseConversationEntryDto> entries,
         CancellationToken ct)
     {
@@ -14719,7 +14720,7 @@ public partial class CasesV2Controller : ControllerBase
 
         var documents = await _db.ClientCaseDocuments
             .AsNoTracking()
-            .Where(item => documentIds.Contains(item.Id))
+            .Where(item => item.ClientCaseId == caseId && documentIds.Contains(item.Id))
             .ToDictionaryAsync(item => item.Id, ct);
         foreach (var entry in entries)
         {
