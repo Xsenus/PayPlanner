@@ -3983,6 +3983,7 @@ public class PaymentContext : DbContext
             entity.HasIndex(item => item.IdempotencyKey).IsUnique();
             entity.HasIndex(item => new { item.Status, item.NextAttemptAt });
             entity.HasIndex(item => new { item.RecipientLinkId, item.CreatedAt });
+            entity.HasIndex(item => new { item.TaskId, item.CreatedAt, item.Id });
         });
 
         modelBuilder.Entity<PaymentOverdueNotificationOutbox>(entity =>

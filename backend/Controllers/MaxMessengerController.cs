@@ -76,7 +76,8 @@ public sealed class MaxMessengerController(
         if (taskId.HasValue)
         {
             var taskPrefix = FormattableString.Invariant($"task:{taskId.Value}:");
-            query = query.Where(item => item.Scenario == MaxMessengerScenarios.Notifications && item.EventKey.StartsWith(taskPrefix));
+            query = query.Where(item => item.Scenario == MaxMessengerScenarios.Notifications
+                && (item.TaskId == taskId || (item.TaskId == null && item.EventKey.StartsWith(taskPrefix))));
         }
         var items = await query
             .OrderByDescending(item => item.CreatedAt)
@@ -86,6 +87,7 @@ public sealed class MaxMessengerController(
             {
                 item.PublicId,
                 item.EventKey,
+                item.TaskId,
                 item.Scenario,
                 item.RecipientUserId,
                 item.BodyPreview,

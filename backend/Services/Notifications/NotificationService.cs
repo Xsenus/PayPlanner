@@ -5125,7 +5125,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 string.Empty,
                 taskLink is null ? "Открыть CRM" : "Открыть задачу",
                 (taskLink ?? baseUri).AbsoluteUri,
-                notification.Type), cancellationToken);
+                notification.Type,
+                TaskId: taskLink is null ? null : notification.ObjectId), cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

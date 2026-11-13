@@ -8244,6 +8244,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
 
                     b.HasIndex("Status", "NextAttemptAt");
 
+                    b.Property<int?>("TaskId")
+                        .HasColumnType("integer");
+
+                    b.HasIndex("TaskId", "CreatedAt", "Id");
+
                     b.ToTable("MaxOutboxMessages");
                 });
 

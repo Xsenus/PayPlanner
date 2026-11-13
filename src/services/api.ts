@@ -1426,6 +1426,7 @@ export interface UpdateMaxNotificationSettingsRequest {
 export interface MaxOutboxMessageDto {
   publicId: string;
   eventKey: string;
+  taskId?: number | null;
   scenario: string;
   recipientUserId?: number | null;
   bodyPreview: string;

@@ -8073,6 +8073,11 @@ namespace PayPlanner.Api.Migrations
 
                     b.HasIndex("Status", "NextAttemptAt");
 
+                    b.Property<int?>("TaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasIndex("TaskId", "CreatedAt", "Id");
+
                     b.ToTable("MaxOutboxMessages");
                 });
 

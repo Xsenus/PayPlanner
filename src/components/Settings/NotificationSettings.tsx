@@ -2380,7 +2380,8 @@ export function MaxDiagnosticsPanel({
         if (items.some(item =>
           (deliveryFilter.recipientUserId !== undefined && item.recipientUserId !== deliveryFilter.recipientUserId)
           || (deliveryFilter.taskId !== undefined && (item.scenario !== 'notifications'
-            || !item.eventKey.startsWith(`task:${deliveryFilter.taskId}:`))))) {
+            || (item.taskId != null ? item.taskId !== deliveryFilter.taskId
+              : !item.eventKey.startsWith(`task:${deliveryFilter.taskId}:`)))))) {
           throw new Error('Сервер не применил фильтр журнала MAX.');
         }
         setDeliveries(items);
@@ -2636,7 +2637,7 @@ export function MaxDiagnosticsPanel({
         </form>
         {deliverySearchError && <p role="alert" className="mt-2 text-xs text-rose-600">{deliverySearchError}</p>}
         {deliveryFilter.taskId !== undefined && (
-          <p className="mt-2 text-xs text-gray-600">По номеру задачи доступны уведомления, у которых номер сохранился в ключе события.</p>
+          <p className="mt-2 text-xs text-gray-600">В старых записях журнала поиск по задаче доступен, если её номер сохранился в ключе события.</p>
         )}
         <div className="mt-2 space-y-1.5">
           {deliveries.map((item) => (

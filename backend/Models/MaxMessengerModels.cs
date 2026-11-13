@@ -90,6 +90,7 @@ public sealed class MaxOutboxMessage
     public int Id { get; set; }
     public Guid PublicId { get; set; } = Guid.NewGuid();
     [MaxLength(64)] public string EventKey { get; set; } = string.Empty;
+    public int? TaskId { get; set; }
     [MaxLength(32)] public string Scenario { get; set; } = string.Empty;
     public int RecipientLinkId { get; set; }
     public MaxRecipientLink RecipientLink { get; set; } = null!;

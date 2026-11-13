@@ -35,6 +35,28 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Fact]
+    public async Task AdminDeliveryJournalFindsTaskWithHashedEventKey()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var delivery = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
+        {
+            TaskId = task.Id,
+            EventKey = $"task:{task.Id}:{new string('x', 100)}",
+        }, CancellationToken.None);
+        Assert.StartsWith("sha256:", delivery.EventKey);
+        Assert.Equal(task.Id, delivery.TaskId);
+
+        var controller = new MaxMessengerController(null!, fixture.Outbox, null!, fixture.Db);
+        var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(taskId: task.Id));
+        var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
+        Assert.Equal(delivery.PublicId, row.GetProperty("PublicId").GetGuid());
+        Assert.Equal(task.Id, row.GetProperty("TaskId").GetInt32());
+        response = Assert.IsType<OkObjectResult>(await controller.GetMessages(taskId: task.Id + 1));
+        Assert.Equal(0, JsonSerializer.SerializeToElement(response.Value).GetArrayLength());
+    }
+
+    [Fact]
     public async Task QueueRequiresVerifiedRecipientAndEnabledScenario()
     {
         await using var fixture = await Fixture.CreateAsync(linked: false);

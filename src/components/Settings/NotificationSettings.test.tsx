@@ -134,7 +134,7 @@ describe('журнал доставки', () => {
       expect(screen.queryByText('Текст сообщения')).toBeNull();
 
       getMessages.mockResolvedValueOnce([{
-        publicId: 'matching', eventKey: 'task:71:assigned', scenario: 'notifications', bodyPreview: 'Текст сообщения',
+        publicId: 'matching', eventKey: 'sha256:fixture', taskId: 71, scenario: 'notifications', bodyPreview: 'Текст сообщения',
         recipientUserId: 4, status: 'sent', attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
       }]);
       fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер сотрудника' }), { target: { value: '4' } });

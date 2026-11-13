@@ -19,7 +19,8 @@ public sealed record MaxQueueRequest(
     string? ActionText = null,
     string? ActionUrl = null,
     string? NotificationType = null,
-    int? RecipientPortalAccountId = null);
+    int? RecipientPortalAccountId = null,
+    int? TaskId = null);
 
 public interface IMaxOutboxService
 {
@@ -222,6 +223,8 @@ public sealed class MaxOutboxService(
         var message = new MaxOutboxMessage
         {
             EventKey = normalizedEventKey,
+            TaskId = notificationType is not null && UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task
+                && request.TaskId is > 0 ? request.TaskId : null,
             Scenario = scenario,
             RecipientLinkId = link.Id,
             RecipientUserId = request.RecipientUserId,

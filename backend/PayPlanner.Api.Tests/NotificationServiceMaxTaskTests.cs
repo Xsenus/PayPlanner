@@ -98,6 +98,7 @@ public partial class NotificationServiceTests
         Assert.Empty(queued.Text);
         Assert.Equal(hasConsistentTaskId ? $"https://crm.example.test/tasks/{id}" : "https://crm.example.test/", queued.ActionUrl);
         Assert.Equal(hasConsistentTaskId ? "Открыть задачу" : "Открыть CRM", queued.ActionText);
+        Assert.Equal(hasConsistentTaskId ? id : (int?)null, queued.TaskId);
         Assert.Single(await db.UserNotifications.ToListAsync());
     }
 }
