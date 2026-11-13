@@ -71,6 +71,14 @@ public sealed class MoneyInvoiceAllocationPostgresTests(PostgreSqlModelTemplate 
     }
 
     [Fact]
+    public async Task DistributionReversalRestoresPaymentsAndCanBeRetriedAfterRedistribution()
+    {
+        await using var database = await template.CreateDatabaseAsync();
+        await using var db = Open(database.ConnectionString);
+        await MoneyInvoiceAllocationBoundaryTests.VerifyDistributionReversalAsync(db);
+    }
+
+    [Fact]
     public async Task DistributionRollsBackAcrossBothInvoicesWhenRemainderChanges()
     {
         await using var database = await template.CreateDatabaseAsync();

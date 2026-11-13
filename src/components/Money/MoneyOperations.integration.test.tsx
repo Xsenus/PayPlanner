@@ -38,6 +38,8 @@ const {
   getMoneyOperationInvoiceCandidatesMock,
   getMoneyOperationInvoiceCandidatePageMock,
   getMoneyOperationInvoiceAllocationsMock,
+  getMoneyOperationInvoiceReversalsMock,
+  reverseMoneyOperationInvoiceDistributionMock,
   getMoneyOperationMock,
   getMoneyOperationsPagedMock,
   getMoneyOperationsPrintHtmlMock,
@@ -100,6 +102,8 @@ const {
     getMoneyOperationInvoiceCandidatesMock: vi.fn(),
     getMoneyOperationInvoiceCandidatePageMock: vi.fn(),
     getMoneyOperationInvoiceAllocationsMock: vi.fn(),
+    getMoneyOperationInvoiceReversalsMock: vi.fn(),
+    reverseMoneyOperationInvoiceDistributionMock: vi.fn(),
     getMoneyOperationMock: vi.fn(),
     getMoneyOperationsPagedMock: vi.fn(),
     getMoneyOperationsPrintHtmlMock: vi.fn(),
@@ -252,6 +256,8 @@ vi.mock('../../services/api', () => ({
     getMoneyOperationInvoiceCandidates: getMoneyOperationInvoiceCandidatesMock,
     getMoneyOperationInvoiceCandidatePage: getMoneyOperationInvoiceCandidatePageMock,
     getMoneyOperationInvoiceAllocations: getMoneyOperationInvoiceAllocationsMock,
+    getMoneyOperationInvoiceReversals: getMoneyOperationInvoiceReversalsMock,
+    reverseMoneyOperationInvoiceDistribution: reverseMoneyOperationInvoiceDistributionMock,
     getMoneyOperation: getMoneyOperationMock,
     getMoneyOperationsPaged: getMoneyOperationsPagedMock,
     getMoneyOperationsPrintHtml: getMoneyOperationsPrintHtmlMock,
@@ -451,6 +457,8 @@ describe('MoneyOperations integration', () => {
     getMoneyOperationInvoiceCandidatesMock.mockReset();
     getMoneyOperationInvoiceCandidatePageMock.mockReset();
     getMoneyOperationInvoiceAllocationsMock.mockReset();
+    getMoneyOperationInvoiceReversalsMock.mockReset().mockResolvedValue({ items: [] });
+    reverseMoneyOperationInvoiceDistributionMock.mockReset();
     getMoneyOperationInvoiceAllocationsMock.mockImplementation(async (id: number) => ({
       invoiceId: operations.find(item => item.id === id)?.linkedInvoiceId,
       items: [],
@@ -2784,6 +2792,52 @@ describe('MoneyOperations integration', () => {
     expect(history.getByText(/переплата 50,00 ₽/)).toBeTruthy();
     expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledExactlyOnceWith(8, expect.any(AbortSignal));
     expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+  }, 15000);
+
+  it('retries a reversal with the same request key and shows the archived shares on reopening', async () => {
+    const user = userEvent.setup();
+    const updatedAt = '2026-04-20T08:00:00.1234567Z';
+    const opened = createOperation({ id: 8, moneyAccountId: 101, direction: 'Income',
+      linkedInvoiceId: 33, matchStatus: 'Matched', isAdvancePayment: false, updatedAt });
+    operations = [opened];
+    getMoneyOperationInvoiceAllocationsMock.mockResolvedValue({
+      invoiceId: 33, canReverse: true,
+      items: [
+        { invoiceId: 33, paymentId: 101, amount: 600, currency: 'RUB', plannedDate: '2026-04-20', createdAtUtc: updatedAt },
+        { invoiceId: 34, paymentId: 102, amount: 400, currency: 'RUB', plannedDate: '2026-04-20', createdAtUtc: updatedAt },
+      ],
+    });
+    const reversedAtUtc = '2026-04-21T08:00:00Z';
+    reverseMoneyOperationInvoiceDistributionMock.mockRejectedValueOnce(new Error('Связь прервалась'))
+      .mockImplementationOnce(async (_id, { requestId, reason }) => {
+        operations = [{ ...opened, linkedInvoiceId: null, matchStatus: 'ClarificationRequired', updatedAt: reversedAtUtc }];
+        getMoneyOperationInvoiceReversalsMock.mockResolvedValue({ items: [{
+          requestId, reason, reversedAtUtc, actorUserId: 14,
+          shares: [{ invoiceId: 34, invoiceNumber: 'А-34', amount: 400 }],
+        }] });
+        return { operationId: 8, requestId, reversedAtUtc };
+      });
+    render(<MoneyOperations source="Bank" />);
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    await user.click(await screen.findByRole('button', { name: 'Отменить распределение' }));
+    const confirm = () => screen.getByRole('button', { name: 'Подтвердить отмену' });
+    expect(confirm()).toHaveProperty('disabled', true);
+    await user.type(screen.getByLabelText('Причина отмены распределения'), 'Выбран другой счёт');
+    await user.click(confirm());
+    expect((await screen.findByRole('alert')).textContent).toBe('Связь прервалась');
+    await user.click(confirm());
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Распределение отменено. Операцию можно сверить заново.', 'Деньги'));
+    expect(reverseMoneyOperationInvoiceDistributionMock).toHaveBeenCalledTimes(2);
+    expect(reverseMoneyOperationInvoiceDistributionMock.mock.calls[0]).toEqual(
+      [8, { requestId: expect.any(String), expectedUpdatedAt: updatedAt, reason: 'Выбран другой счёт' }],
+    );
+    expect(reverseMoneyOperationInvoiceDistributionMock.mock.calls[1]).toEqual(reverseMoneyOperationInvoiceDistributionMock.mock.calls[0]);
+    expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    const history = within(await screen.findByRole('region', { name: 'Отменённые распределения' }));
+    expect(history.getByText('Выбран другой счёт')).toBeTruthy();
+    expect(history.getByText(/Счёт А-34.*400,00 ₽/)).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Распределить по нескольким счетам' })).toBeTruthy();
   }, 15000);
 
   it('discards a late allocation history after closing the operation card', async () => {

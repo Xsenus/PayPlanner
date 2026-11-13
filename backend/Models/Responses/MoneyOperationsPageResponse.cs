@@ -141,7 +141,10 @@ public sealed class MoneyBalanceReconciliationRunResultDto
 }
 
 public sealed record MoneyOperationInvoiceAllocationHistoryDto(
-    int InvoiceId, IReadOnlyList<MoneyOperationInvoiceAllocationItemDto> Items, decimal? Overpayment);
+    int InvoiceId, IReadOnlyList<MoneyOperationInvoiceAllocationItemDto> Items, decimal? Overpayment)
+{
+    public bool CanReverse { get; init; }
+}
 
 public sealed record MoneyOperationInvoiceAllocationItemDto(
     int PaymentId, DateOnly PlannedDate, decimal Amount, string Currency, DateTime CreatedAtUtc, int InvoiceId, string? InvoiceNumber);

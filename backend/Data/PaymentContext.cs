@@ -272,6 +272,7 @@ public class PaymentContext : DbContext
     public DbSet<BalanceApplicationReceipt> BalanceApplicationReceipts => Set<BalanceApplicationReceipt>();
     public DbSet<MoneyOperation> MoneyOperations => Set<MoneyOperation>();
     public DbSet<MoneyOperationInvoiceAllocation> MoneyOperationInvoiceAllocations => Set<MoneyOperationInvoiceAllocation>();
+    public DbSet<MoneyOperationInvoiceReversal> MoneyOperationInvoiceReversals => Set<MoneyOperationInvoiceReversal>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
     public DbSet<CashOrder> CashOrders => Set<CashOrder>();
     public DbSet<CashInventory> CashInventories => Set<CashInventory>();
@@ -1335,6 +1336,15 @@ public class PaymentContext : DbContext
             entity.HasKey(row => new { row.MoneyOperationId, row.PaymentId });
             entity.HasIndex(row => new { row.InvoiceId, row.CreatedAtUtc });
             entity.Property(row => row.Currency).HasMaxLength(3).IsRequired();
+        });
+
+        modelBuilder.Entity<MoneyOperationInvoiceReversal>(entity =>
+        {
+            entity.ToTable("MoneyOperationInvoiceReversals");
+            entity.HasKey(row => new { row.MoneyOperationId, row.RequestId });
+            entity.HasIndex(row => new { row.MoneyOperationId, row.ReversedAtUtc });
+            entity.Property(row => row.Reason).HasMaxLength(500).IsRequired();
+            entity.Property(row => row.AllocationsJson).IsRequired();
         });
 
         // ------------------ MoneyOperation ------------------

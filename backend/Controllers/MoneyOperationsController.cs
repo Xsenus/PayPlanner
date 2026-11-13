@@ -1994,6 +1994,9 @@ public partial class MoneyOperationsController : ControllerBase
             .ToListAsync(ct);
         if (operations.Any(operation => operation.IsInternalTransfer))
             return Conflict("В выписке есть операция подтверждённого внутреннего перевода. Сначала снимите подтверждение перевода.");
+        var operationsWithReversals = (await _db.MoneyOperationInvoiceReversals.AsNoTracking()
+            .Where(receipt => operationIds.Contains(receipt.MoneyOperationId))
+            .Select(receipt => receipt.MoneyOperationId).Distinct().ToArrayAsync(ct)).ToHashSet();
 
         var messages = new List<string>();
         var deleted = 0;
@@ -2026,6 +2029,16 @@ public partial class MoneyOperationsController : ControllerBase
                 row.Message = "Операция уже сверена со счётом, автоматический откат пропущен.";
                 row.RolledBackAt = DateTime.UtcNow;
                 messages.Add($"Строка {row.RowNumber}: операция сверена со счётом.");
+                skipped++;
+                continue;
+            }
+
+            if (operationsWithReversals.Contains(operation.Id))
+            {
+                row.Status = BankStatementImportRowStatus.RollbackSkipped;
+                row.Message = "По операции сохранена история отмены распределения, автоматический откат пропущен.";
+                row.RolledBackAt = DateTime.UtcNow;
+                messages.Add($"Строка {row.RowNumber}: сохранена история отмены распределения.");
                 skipped++;
                 continue;
             }
@@ -2231,6 +2244,8 @@ public partial class MoneyOperationsController : ControllerBase
                 return BadRequest("Финансовые данные связанной со счётом операции защищены от изменения через редактирование.");
             if (imported && changesMoney)
                 return BadRequest("Финансовые данные импортированной операции защищены от изменения. Можно изменить её описание или категорию.");
+            if (changesMoney && await _db.MoneyOperationInvoiceReversals.AnyAsync(receipt => receipt.MoneyOperationId == id, ct))
+                return BadRequest("Финансовые данные операции с историей отмены распределения защищены от изменения.");
             if (changesMoney && !await CompanyMoneyAccounts(moneyAccess!, forNewOperations: true).AnyAsync(account => account.Id == model.MoneyAccountId, ct))
                 return BadRequest("Денежный счёт недоступен для изменения финансовых данных операции.");
             if (!changesMoney) model.Date = entity.Date;
@@ -2350,6 +2365,8 @@ public partial class MoneyOperationsController : ControllerBase
             return BadRequest("Происхождение денежной операции требует уточнения.");
         if (IsAppliedToInvoice(entity) || await IsImportedMoneyOperationAsync(entity, ct))
             return BadRequest("Связанную или импортированную операцию нельзя удалить отдельно.");
+        if (await _db.MoneyOperationInvoiceReversals.AnyAsync(receipt => receipt.MoneyOperationId == id, ct))
+            return BadRequest("Операцию с историей отмены распределения нельзя удалить.");
         var linkedOrders = await _db.CashOrders
             .Where(order => order.MoneyOperationId == entity.Id && order.Status != CashOrderStatus.Cancelled).ToListAsync(ct);
         foreach (var order in linkedOrders)

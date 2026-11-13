@@ -10,7 +10,8 @@ public static partial class MoneyOperationInvoiceAllocationService
 {
     // The caller must hold the operation lock, record the reversal in the same
     // transaction, and roll back the entire transaction if any step fails.
-    public static async Task RestoreDistributedPaymentsAsync(PaymentContext db, MoneyOperation operation, CancellationToken ct)
+    public static async Task<IReadOnlyList<MoneyOperationInvoiceAllocation>> RestoreDistributedPaymentsAsync(
+        PaymentContext db, MoneyOperation operation, CancellationToken ct)
     {
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Invoice allocation reversal requires the caller's transaction.");
@@ -19,11 +20,11 @@ public static partial class MoneyOperationInvoiceAllocationService
         if (operation.Source != MoneyOperationSource.Bank || operation.AccountingType != MoneyOperationAccountingType.Fact
             || operation.Direction is not (MoneyOperationDirection.Income or MoneyOperationDirection.Expense)
             || operation.MatchStatus != MoneyOperationMatchStatus.Matched || operation.LinkedInvoiceId is null
-            || operation.InternalTransferId.HasValue || !HasConfirmedRubleCurrency(operation))
+            || operation.IsAdvancePayment || operation.InternalTransferId.HasValue || !HasConfirmedRubleCurrency(operation))
             throw new MoneyInvoiceAllocationException("Сторно доступно для сверенной банковской операции.");
 
         var rows = await db.MoneyOperationInvoiceAllocations.AsNoTracking()
-            .Where(row => row.MoneyOperationId == operation.Id).OrderBy(row => row.InvoiceId).ToListAsync(ct);
+            .Where(row => row.MoneyOperationId == operation.Id).OrderBy(row => row.InvoiceId).ThenBy(row => row.PaymentId).ToListAsync(ct);
         var groups = rows.GroupBy(row => row.InvoiceId).ToArray();
         var companyId = await db.MoneyAccounts.AsNoTracking().Where(account => account.Id == operation.MoneyAccountId)
             .Select(account => account.CompanyId).SingleOrDefaultAsync(ct);
@@ -64,6 +65,7 @@ public static partial class MoneyOperationInvoiceAllocationService
         await db.SaveChangesAsync(ct);
         if (!await credit.KeepsAppliedCreditAsync(ct))
             throw new MoneyInvoiceAllocationException(PaymentCreditInvariantScope.RejectionMessage);
+        return rows;
     }
 
     private static InvoiceAllocationReversalSnapshot ReadReversalSnapshot(IEnumerable<MoneyOperationInvoiceAllocation> rows)

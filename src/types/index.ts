@@ -2311,6 +2311,23 @@ export interface MoneyOperationInvoiceAllocationHistory {
     createdAtUtc: string;
   }[];
   overpayment?: number | null;
+  canReverse?: boolean;
+}
+
+export interface MoneyOperationInvoiceReversalRequest {
+  requestId: string;
+  expectedUpdatedAt: string;
+  reason: string;
+}
+
+export interface MoneyOperationInvoiceReversalHistory {
+  items: {
+    requestId: string;
+    reversedAtUtc: string;
+    actorUserId: number;
+    reason: string;
+    shares: { invoiceId: number; invoiceNumber: string | null; amount: number }[];
+  }[];
 }
 
 export interface MoneyOperationInvoiceCandidate {

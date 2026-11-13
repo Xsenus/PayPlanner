@@ -42,6 +42,8 @@ import { useToast } from '../../hooks/useToast';
 import { apiService } from '../../services/api';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMD } from '../../utils/dateUtils';
+import { createClientRequestId } from '../../utils/clientRequestId';
+import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { MoneyTransferPairDialog } from './MoneyTransferPairDialog';
 import { ObjectAuditModal } from '../ui/ObjectAuditModal';
@@ -64,6 +66,8 @@ import type {
   MoneyOperationDirection,
   MoneyOperationInvoiceCandidate,
   MoneyOperationInvoiceAllocationHistory,
+  MoneyOperationInvoiceReversalHistory,
+  MoneyOperationInvoiceReversalRequest,
   MoneyOperationJournalStatus,
   MoneyOperationSource,
   ActResponsible,
@@ -1728,16 +1732,27 @@ function CashOrdersPanel({
 type InvoiceCandidatePagePosition = { operation: MoneyOperation | null; cursor: string | null; previousCursors: (string | null)[] };
 type InvoiceDistributionShare = { invoiceId: number; amount: number; expectedOutstanding: number };
 type InvoiceDistributionRow = { candidate: MoneyOperationInvoiceCandidate; amount: string; needsReview?: boolean };
-type MoneyOperationDraft = MoneyOperation & { expectedInvoiceOutstanding?: number; invoiceDistribution?: InvoiceDistributionShare[] };
+type MoneyOperationDraft = MoneyOperation & {
+  expectedInvoiceOutstanding?: number;
+  invoiceDistribution?: InvoiceDistributionShare[];
+  invoiceReversal?: MoneyOperationInvoiceReversalRequest;
+};
 const MAX_INVOICES_PER_DISTRIBUTION = 20;
 
-function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId }: {
+function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, reverseAllowed, reversalDisabled, onReverse }: {
   operationId: number;
   invoiceId: number;
   timeZoneId?: string | null;
+  reverseAllowed: boolean;
+  reversalDisabled: boolean;
+  onReverse: (reason: string, requestId: string) => Promise<void>;
 }) {
   const [history, setHistory] = useState<MoneyOperationInvoiceAllocationHistory | null>(null);
   const [failed, setFailed] = useState(false);
+  const [reason, setReason] = useState<string | null>(null);
+  const [reversalError, setReversalError] = useState<string | null>(null);
+  const attempt = useRef<{ reason: string; requestId: string } | null>(null);
+  const pending = useRef(false);
 
   useEffect(() => {
     const request = new AbortController();
@@ -1755,6 +1770,22 @@ function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId }: {
       });
     return () => request.abort();
   }, [invoiceId, operationId]);
+
+  const submitReversal = async () => {
+    const submittedReason = reason?.trim();
+    if (!submittedReason || reversalDisabled || pending.current) return;
+    pending.current = true;
+    setReversalError(null);
+    try {
+      if (attempt.current?.reason !== submittedReason)
+        attempt.current = { reason: submittedReason, requestId: createClientRequestId() };
+      await onReverse(submittedReason, attempt.current.requestId);
+    } catch (err) {
+      setReversalError(extractDisplayErrorMessage(err, 'Не удалось отменить распределение.'));
+    } finally {
+      pending.current = false;
+    }
+  };
 
   return (
     <section aria-label="История распределения" className="mt-3 rounded-lg border border-blue-100 bg-white p-3 text-sm text-slate-700">
@@ -1778,6 +1809,68 @@ function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId }: {
           )}
         </>
       )}
+      {history?.canReverse && reverseAllowed && (reason === null ? (
+        <button type="button" disabled={reversalDisabled} onClick={() => setReason('')}
+          className="mt-3 rounded-lg border border-red-200 px-3 py-2 font-medium text-red-700 disabled:opacity-60">
+          Отменить распределение
+        </button>
+      ) : (
+        <div className="mt-3 space-y-2 rounded-lg border border-red-200 bg-red-50 p-3">
+          <p>Суммы оплаты по этим счетам вернутся к состоянию до распределения. Банковскую операцию можно будет сверить заново.</p>
+          <label className="block">
+            Причина отмены распределения
+            <textarea value={reason} maxLength={500} disabled={reversalDisabled} onChange={event => setReason(event.target.value)}
+              className="mt-1 block w-full rounded-lg border border-slate-200 bg-white p-2" rows={2} />
+          </label>
+          {reversalError && <p role="alert" className="text-red-700">{reversalError}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={reversalDisabled || !reason.trim()} onClick={submitReversal}
+              className="rounded-lg bg-red-700 px-3 py-2 font-medium text-white disabled:opacity-60">
+              Подтвердить отмену
+            </button>
+            <button type="button" disabled={reversalDisabled} onClick={() => { setReason(null); setReversalError(null); }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2">Назад</button>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function InvoiceReversalHistory({ operationId, timeZoneId }: { operationId: number; timeZoneId?: string | null }) {
+  const [history, setHistory] = useState<MoneyOperationInvoiceReversalHistory | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const request = new AbortController();
+    apiService.getMoneyOperationInvoiceReversals(operationId, request.signal)
+      .then(result => {
+        if (request.signal.aborted) return;
+        if (Array.isArray(result?.items)) setHistory(result);
+        else setFailed(true);
+      })
+      .catch(err => {
+        if (!request.signal.aborted && !isHttpErrorStatus(err, 404)) setFailed(true);
+      });
+    return () => request.abort();
+  }, [operationId]);
+
+  if (failed) return <p role="status" className="mt-3 text-sm text-slate-600">Не удалось загрузить отменённые распределения.</p>;
+  if (!history?.items.length) return null;
+  return (
+    <section aria-label="Отменённые распределения" className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
+      <h3 className="font-semibold text-slate-900">Отменённые распределения</h3>
+      <ul className="mt-2 max-h-56 divide-y divide-slate-100 overflow-auto">
+        {history.items.map(item => (
+          <li key={item.requestId} className="space-y-1 py-2">
+            <p>{formatDateTimeInTimeZone(item.reversedAtUtc, timeZoneId)} · сотрудник №{item.actorUserId}</p>
+            <p className="whitespace-pre-wrap break-words">{item.reason}</p>
+            <ul>
+              {item.shares.map(share => <li key={share.invoiceId}>Счёт {share.invoiceNumber || `№${share.invoiceId}`} · {formatMoney(share.amount)} ₽</li>)}
+            </ul>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -1824,8 +1917,9 @@ function MoneyOperationModal({
   const [invoiceCandidatePageShown, setInvoiceCandidatePageShown] = useState<(InvoiceCandidatePagePosition & { hasMore: boolean; nextCursor: string | null }) | null>(null);
   const operationDialogRef = useRef<HTMLDivElement>(null);
   const operationCloseRef = useRef<HTMLButtonElement>(null);
-  const distributionSaving = isSaving && distribution !== null;
-  const closeOperation = () => { if (!distributionSaving) onClose(); };
+  const [reversalSaving, setReversalSaving] = useState(false);
+  const reconciliationSaving = reversalSaving || (isSaving && distribution !== null);
+  const closeOperation = () => { if (!reconciliationSaving) onClose(); };
   const handleOperationKeyDown = useModalFocusTrap(operationDialogRef, open, closeOperation, operationCloseRef);
   const editorSession = useRef<{ source: MoneyOperationSource; initialData?: MoneyOperation | null } | null>(null);
   const activeMoneyAccounts = useMemo(
@@ -2182,7 +2276,7 @@ function MoneyOperationModal({
           <button
             type="button"
             onClick={closeOperation}
-            disabled={distributionSaving}
+            disabled={reconciliationSaving}
             ref={operationCloseRef}
             className="text-slate-400 hover:text-slate-600"
             aria-label="Закрыть форму денежной операции">
@@ -2191,7 +2285,7 @@ function MoneyOperationModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-        <fieldset disabled={historicalReadOnly || distributionSaving} className="m-0 min-w-0 space-y-3 border-0 p-3">
+        <fieldset disabled={historicalReadOnly || reconciliationSaving} className="m-0 min-w-0 space-y-3 border-0 p-3">
           {preserveBankFact && <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
             Сумма, дата, направление и денежный счёт взяты из выписки. Здесь можно уточнить описание, категорию или выбрать счёт для сверки.
           </p>}
@@ -2572,7 +2666,21 @@ function MoneyOperationModal({
                 )}
                 {initialData && !initialData.isInvoiceLinkProtected && isAppliedToInvoice(initialData) && initialData.linkedInvoiceId && (
                   <InvoiceAllocationHistory key={`${initialData.id}:${initialData.linkedInvoiceId}`} operationId={initialData.id}
-                    invoiceId={initialData.linkedInvoiceId} timeZoneId={timeZoneId} />
+                    invoiceId={initialData.linkedInvoiceId} timeZoneId={timeZoneId}
+                    reverseAllowed={Boolean(initialData.updatedAt)}
+                    reversalDisabled={isSaving || historicalReadOnly || hasDraftEdits}
+                    onReverse={async (reason, requestId) => {
+                      if (!initialData.updatedAt) return;
+                      setReversalSaving(true);
+                      try {
+                        await onSave({ ...form, invoiceReversal: { reason, requestId, expectedUpdatedAt: initialData.updatedAt } });
+                      } finally {
+                        setReversalSaving(false);
+                      }
+                    }} />
+                )}
+                {initialData && initialData.source === 'Bank' && initialData.id > 0 && (
+                  <InvoiceReversalHistory key={initialData.id} operationId={initialData.id} timeZoneId={timeZoneId} />
                 )}
                 {!invoiceCurrencyConfirmed && <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                   Для новой сверки с рублёвым счётом нужна подтверждённая валюта RUB. Текущая валюта операции: {operationCurrency ?? 'не указана'}.
@@ -2725,7 +2833,7 @@ function MoneyOperationModal({
           <button
             type="button"
             onClick={closeOperation}
-            disabled={distributionSaving}
+            disabled={reconciliationSaving}
             className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:border-slate-300">
             Отменить
           </button>
@@ -4647,7 +4755,17 @@ export function MoneyOperations({
 
     setSaving(true);
     try {
-      if (editingOperation && prepared.invoiceDistribution) {
+      if (editingOperation && prepared.invoiceReversal) {
+        const result = await apiService.reverseMoneyOperationInvoiceDistribution(editingOperation.id, prepared.invoiceReversal);
+        if (result?.operationId !== editingOperation.id || result.requestId !== prepared.invoiceReversal.requestId
+          || !result.reversedAtUtc) {
+          throw new Error('Не удалось подтвердить отмену. Повторите запрос с той же причиной.');
+        }
+        if (!isCurrentImportEditor()) return;
+        await reload();
+        if (!isCurrentImportEditor()) return;
+        toast.success('Распределение отменено. Операцию можно сверить заново.', 'Деньги');
+      } else if (editingOperation && prepared.invoiceDistribution) {
         const result = await apiService.distributeMoneyOperationInvoices(editingOperation.id, {
           expectedUpdatedAt: editingOperation.updatedAt ?? null,
           shares: prepared.invoiceDistribution,
@@ -4710,7 +4828,8 @@ export function MoneyOperations({
       setEditingOperation(null);
     } catch (error) {
       if (!isCurrentImportEditor()) return;
-      const message = extractDisplayErrorMessage(error, 'Не удалось сохранить операцию.');
+      const message = extractDisplayErrorMessage(error, prepared.invoiceReversal
+        ? 'Не удалось отменить распределение.' : 'Не удалось сохранить операцию.');
       toast.error(message, 'Деньги');
       if (editingOperation && isHttpErrorStatus(error, 409)) {
         await reload();
@@ -4746,7 +4865,7 @@ export function MoneyOperations({
   };
 
   const handleSave = async (payload: MoneyOperationDraft) => {
-    if (payload.invoiceDistribution) {
+    if (payload.invoiceDistribution || payload.invoiceReversal) {
       await savePreparedMoneyOperation(payload);
       return;
     }

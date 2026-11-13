@@ -8591,6 +8591,41 @@ namespace PayPlanner.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.MoneyOperationInvoiceReversal", b =>
+                {
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AllocationsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("ExpectedUpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("MoneyOperationId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ReversedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("MoneyOperationId", "RequestId");
+
+                    b.HasIndex("MoneyOperationId", "ReversedAtUtc");
+
+                    b.ToTable("MoneyOperationInvoiceReversals");
+                });
 
             modelBuilder.Entity("PayPlanner.Api.Models.MoneyOperation", b =>
                 {

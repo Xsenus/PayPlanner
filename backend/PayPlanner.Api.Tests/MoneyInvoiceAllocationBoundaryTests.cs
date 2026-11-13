@@ -259,6 +259,100 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         await VerifyDistributionRouteAsync(db);
     }
 
+    [Fact]
+    public async Task DistributionReversalRestoresPaymentsAndCanBeRetriedAfterRedistribution()
+    {
+        await using var db = await SqliteTestContextFactory.CreateAsync();
+        await VerifyDistributionReversalAsync(db);
+    }
+
+    internal static async Task VerifyDistributionReversalAsync(PaymentContext db)
+    {
+        var fixture = await SeedAsync(db, amount: 100m);
+        var second = await InvoiceReconciliationBoundaryTests.AddGraphAsync(db, fixture.Payment);
+        foreach (var payment in await db.Payments.Where(row => row.InvoiceId == second.InvoiceId).ToArrayAsync())
+            payment.SellerCompanyId = fixture.CompanyId;
+        (await db.RolePermissions.SingleAsync(row => row.Section == "payments")).CanDelete = true;
+        await db.SaveChangesAsync();
+
+        Task<MoneyOperation> Operation() => db.MoneyOperations.AsNoTracking().SingleAsync(row => row.Id == fixture.OperationId);
+        MoneyOperationsController CurrentController() => Controller(db, fixture.Payment.ActorId);
+        Task<IActionResult> Reverse(MoneyOperationsController.InvoiceReversalRequest input)
+            => CurrentController().ReverseInvoiceDistribution(fixture.OperationId, input, default);
+        var distribution = new MoneyOperationsController.InvoiceDistributionRequest(null,
+            [new(fixture.Payment.InvoiceId, 40m, 100m), new(second.InvoiceId, 60m, 75m)]);
+
+        var original = await Operation();
+        Assert.IsType<OkObjectResult>(await CurrentController().DistributeInvoices(fixture.OperationId, distribution, default));
+        var distributed = await Operation();
+        var request = new MoneyOperationsController.InvoiceReversalRequest(Guid.NewGuid(), distributed.UpdatedAt, "Ошибка в выборе счетов");
+        Assert.IsType<ConflictObjectResult>(await Reverse(request with { ExpectedUpdatedAt = distributed.UpdatedAt!.Value.AddMinutes(-1) }));
+
+        var accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
+        accounts.ViewScope = "own";
+        foreach (var payment in await db.Payments.Where(row => row.InvoiceId == fixture.Payment.InvoiceId).ToArrayAsync())
+            payment.Responsibles.Add(new PaymentResponsible { UserId = fixture.Payment.ActorId });
+        await db.SaveChangesAsync();
+        Assert.IsType<ForbidResult>(await Reverse(request));
+        Assert.Empty(await db.MoneyOperationInvoiceReversals.AsNoTracking().ToArrayAsync());
+        Assert.Equal(2, await db.MoneyOperationInvoiceAllocations.CountAsync());
+
+        accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
+        accounts.ViewScope = "all";
+        await db.SaveChangesAsync();
+        var result = Assert.IsType<MoneyOperationsController.InvoiceReversalResult>(Assert.IsType<OkObjectResult>(await Reverse(request)).Value);
+        Assert.Equal(request.RequestId, result.RequestId);
+        var reversed = await Operation();
+        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, reversed.MatchStatus);
+        Assert.Null(reversed.LinkedInvoiceId);
+        Assert.Null(reversed.MatchedAt);
+        Assert.Equal(original.Amount, reversed.Amount);
+        Assert.Equal(original.Date, reversed.Date);
+        Assert.Equal(original.Currency, reversed.Currency);
+        Assert.Equal(original.MoneyAccountId, reversed.MoneyAccountId);
+        Assert.IsType<BadRequestObjectResult>(await CurrentController().Delete(fixture.OperationId, default));
+        var restoredPayments = await db.Payments.AsNoTracking().Where(row => row.Id == fixture.Payment.ChildId || row.Id == second.ChildId)
+            .OrderBy(row => row.Id).Select(row => row.PaidAmount).ToArrayAsync();
+        Assert.Equal(new[] { 0m, 25m }, restoredPayments);
+        Assert.Empty(await db.MoneyOperationInvoiceAllocations.AsNoTracking().ToArrayAsync());
+        Assert.IsType<NotFoundResult>(await CurrentController().GetInvoiceAllocations(fixture.OperationId, default));
+        var journal = await CurrentController().GetPaged(null, null, null, null, null, linkedInvoiceId: second.InvoiceId);
+        Assert.Empty(Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(journal.Result).Value).Items);
+        var receipt = await db.MoneyOperationInvoiceReversals.AsNoTracking().SingleAsync();
+        Assert.Equal(fixture.Payment.ActorId, receipt.ActorUserId);
+        Assert.Equal(request.Reason, receipt.Reason);
+        var archived = JsonSerializer.Deserialize<MoneyOperationInvoiceAllocation[]>(receipt.AllocationsJson);
+        Assert.Equal(new long[] { 4000, 6000 }, archived!.Select(row => row.AmountInKopecks));
+        var history = Assert.IsType<MoneyOperationsController.InvoiceReversalHistory>(Assert.IsType<OkObjectResult>(
+            await CurrentController().GetInvoiceReversals(fixture.OperationId, default)).Value);
+        var historyEntry = Assert.Single(history.Items);
+        Assert.Equal(request.RequestId, historyEntry.RequestId);
+        Assert.Equal(request.Reason, historyEntry.Reason);
+        Assert.Equal(new[] { 40m, 60m }, historyEntry.Shares.Select(share => share.Amount));
+
+        accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
+        accounts.ViewScope = "own";
+        await db.SaveChangesAsync();
+        Assert.IsType<ForbidResult>(await Reverse(request));
+        history = Assert.IsType<MoneyOperationsController.InvoiceReversalHistory>(Assert.IsType<OkObjectResult>(
+            await CurrentController().GetInvoiceReversals(fixture.OperationId, default)).Value);
+        Assert.Empty(history.Items);
+        accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
+        accounts.ViewScope = "all";
+        await db.SaveChangesAsync();
+
+        Assert.Equal(result, Assert.IsType<OkObjectResult>(await Reverse(request)).Value);
+        Assert.IsType<ConflictObjectResult>(await Reverse(request with { Reason = "Другая причина" }));
+        Assert.IsType<ConflictObjectResult>(await Reverse(request with { RequestId = Guid.NewGuid() }));
+
+        Assert.IsType<OkObjectResult>(await CurrentController().DistributeInvoices(fixture.OperationId,
+            distribution with { ExpectedUpdatedAt = reversed.UpdatedAt }, default));
+        var latest = await SnapshotAsync(db);
+        Assert.Equal(result, Assert.IsType<OkObjectResult>(await Reverse(request)).Value);
+        Assert.Equal(latest, await SnapshotAsync(db));
+        Assert.Equal(1, await db.MoneyOperationInvoiceReversals.CountAsync());
+    }
+
     internal static async Task VerifyDistributionRouteAsync(PaymentContext db)
     {
         var f = await SeedAsync(db, amount: 100m);

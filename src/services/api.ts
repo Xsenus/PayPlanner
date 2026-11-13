@@ -9731,6 +9731,18 @@ export class ApiService {
     });
   }
 
+  async getMoneyOperationInvoiceReversals(id: number, signal: AbortSignal) {
+    return this.request<MoneyOperationInvoiceReversalHistory>(`/money-operations/${id}/invoice-reversals`, {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async reverseMoneyOperationInvoiceDistribution(id: number, payload: MoneyOperationInvoiceReversalRequest) {
+    return this.request<{ operationId: number; requestId: string; reversedAtUtc: string }>(
+      `/money-operations/${id}/reverse-invoice-distribution`, { method: 'POST', body: JSON.stringify(payload) },
+    );
+  }
+
   async getMoneyOperationInvoiceCandidates(id: number, search?: string, signal?: AbortSignal) {
     const term = search?.trim();
     const suffix = term ? `/search?${new URLSearchParams({ search: term })}` : '';
@@ -10314,6 +10326,8 @@ import type {
   MoneyOperationDailyBalance,
   MoneyOperationInvoiceCandidate,
   MoneyOperationInvoiceAllocationHistory,
+  MoneyOperationInvoiceReversalHistory,
+  MoneyOperationInvoiceReversalRequest,
   MoneyOperationInvoiceCandidatePage,
   MoneyOperationsSummary,
   PaymentsListSummary,

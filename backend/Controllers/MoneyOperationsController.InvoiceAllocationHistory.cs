@@ -30,7 +30,8 @@ public partial class MoneyOperationsController
         var allocations = await _db.MoneyOperationInvoiceAllocations.AsNoTracking()
             .Where(row => row.MoneyOperationId == id && row.CompanyId == companyId)
             .OrderBy(row => row.InvoiceId).ThenBy(row => row.CreatedAtUtc).ThenBy(row => row.PaymentId)
-            .Select(row => new { row.InvoiceId, row.PaymentId, row.AmountInKopecks, row.Currency, row.CreatedAtUtc })
+            .Select(row => new { row.InvoiceId, row.PaymentId, row.AmountInKopecks, row.Currency, row.CreatedAtUtc,
+                HasSnapshot = row.ReversalSnapshotJson != null })
             .ToListAsync(ct);
 
         var overpaymentKey = $"money-operation-overpayment:{id}";
@@ -40,7 +41,8 @@ public partial class MoneyOperationsController
             .Select(row => (decimal?)row.Amount).SingleOrDefaultAsync(ct);
 
         var current = await _db.MoneyOperations.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, ct);
-        if (current is null || current.LinkedInvoiceId != invoiceId || current.MoneyAccountId != operation.MoneyAccountId
+        if (current is null || current.UpdatedAt != operation.UpdatedAt
+            || current.LinkedInvoiceId != invoiceId || current.MoneyAccountId != operation.MoneyAccountId
             || current.Direction != operation.Direction || !IsAppliedToInvoice(current))
             return NotFound();
         var freshInvoiceAccess = await ResolveMoneyInvoiceAccessAsync(current, forWrite: false, ct);
@@ -74,6 +76,14 @@ public partial class MoneyOperationsController
                 DateTime.SpecifyKind(row.CreatedAtUtc, DateTimeKind.Utc),
                 row.InvoiceId,
                 payments[row.PaymentId].Invoice?.Number)).ToArray(),
-            overpayment));
+            overpayment)
+        {
+            CanReverse = moneyAccess!.Permission.CanEdit && freshInvoiceAccess.Section.Permission?.CanEdit == true
+                && current.Source == MoneyOperationSource.Bank && current.AccountingType == MoneyOperationAccountingType.Fact
+                && current.UpdatedAt.HasValue && !current.IsAdvancePayment && !current.InternalTransferId.HasValue
+                && MoneyOperationInvoiceAllocationService.HasConfirmedRubleCurrency(current)
+                && allocations.Select(row => row.InvoiceId).Distinct().Count() >= 2
+                && allocations.GroupBy(row => row.InvoiceId).All(group => group.Count(row => row.HasSnapshot) == 1),
+        });
     }
 }

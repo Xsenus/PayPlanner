@@ -8772,6 +8772,41 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.MoneyOperationInvoiceReversal", b =>
+                {
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("AllocationsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("ExpectedUpdatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("MoneyOperationId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime>("ReversedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.HasKey("MoneyOperationId", "RequestId");
+
+                    b.HasIndex("MoneyOperationId", "ReversedAtUtc");
+
+                    b.ToTable("MoneyOperationInvoiceReversals");
+                });
 
             modelBuilder.Entity("PayPlanner.Api.Models.MoneyOperation", b =>
                 {
