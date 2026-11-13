@@ -7196,27 +7196,35 @@ public partial class CasesV2Controller : ControllerBase
 
         var dto = MapWorkOrder(workOrder);
         if (NormalizeWorkOrderStatus(workOrder.Status) == "invoice_created")
-            dto.Invoice = await ReadWorkOrderInvoiceAsync(id, workOrder.Id, ct);
+            dto.Invoice = await ReadWorkOrderInvoiceAsync(workOrder, ct);
         return Ok(dto);
     }
 
-    private async Task<ClientCaseWorkOrderInvoiceLinkDto?> ReadWorkOrderInvoiceAsync(int caseId, int workOrderId, CancellationToken ct)
+    private async Task<ClientCaseWorkOrderInvoiceLinkDto?> ReadWorkOrderInvoiceAsync(ClientCaseWorkOrder workOrder, CancellationToken ct)
     {
         if (await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, static permission => permission.CanView, ct) is not null)
             return null;
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null) return null;
 
-        var sources = await _db.GeneratedFinancialDocumentAttempts.AsNoTracking()
-            .Where(attempt => attempt.ClientCaseId == caseId && attempt.WorkOrderId == workOrderId
-                && attempt.Kind == "invoice" && attempt.PublishedDocumentId != null)
-            .Select(attempt => new { attempt.EntityId, attempt.InvoiceEntityId })
-            .Distinct().Take(2).ToListAsync(ct);
-        if (sources.Count != 1 || sources[0].InvoiceEntityId is not > 0) return null;
-        var source = sources[0];
+        var caseId = workOrder.ClientCaseId;
+        var invoiceId = workOrder.CreatedInvoiceId;
+        int? paymentId = null;
+        if (invoiceId is null)
+        {
+            var sources = await _db.GeneratedFinancialDocumentAttempts.AsNoTracking()
+                .Where(attempt => attempt.ClientCaseId == caseId && attempt.WorkOrderId == workOrder.Id
+                    && attempt.Kind == "invoice" && attempt.PublishedDocumentId != null)
+                .Select(attempt => new { attempt.EntityId, attempt.InvoiceEntityId })
+                .Distinct().Take(2).ToListAsync(ct);
+            if (sources.Count != 1) return null;
+            invoiceId = sources[0].InvoiceEntityId;
+            paymentId = sources[0].EntityId;
+        }
+        if (invoiceId is not > 0) return null;
         return await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility)
             .ApplyUnambiguousInvoiceLinks().ApplyInvoiceRepresentativeFilter(_db.Payments)
-            .Where(payment => payment.Id == source.EntityId && payment.InvoiceId == source.InvoiceEntityId
+            .Where(payment => payment.InvoiceId == invoiceId && (paymentId == null || payment.Id == paymentId)
                 && payment.DocumentKind == DocumentKind.Invoice && payment.Type == PaymentType.Income
                 && (payment.ClientCaseId == caseId || payment.InvoiceClientCases.Any(link => link.ClientCaseId == caseId)))
             .Select(payment => new ClientCaseWorkOrderInvoiceLinkDto(payment.Id, payment.Invoice!.Number))
@@ -7916,6 +7924,8 @@ public partial class CasesV2Controller : ControllerBase
         AppendCaseEvent(clientCase, $"По предварительному расчету «{workOrder.Title}» создан счет №{number} на сумму {workOrder.TotalAmount:0.##} {workOrder.Currency}. Создал: {User.GetDisplayName()}.");
 
         _db.Payments.Add(payment);
+        await _db.SaveChangesAsync(ct);
+        workOrder.CreatedInvoiceId = invoice.Id;
         await _db.SaveChangesAsync(ct);
         if (await GuardLegacyFinancialSourceAsync(id, workOrder.Id, GeneratedFinancialDocumentKind.Invoice, ct) is { } lateBlocked) return lateBlocked;
         await legacyFinancialTransaction.CommitAsync(ct);

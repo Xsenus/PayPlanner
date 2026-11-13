@@ -9,6 +9,7 @@ public class ClientCaseWorkOrder
 
     public int ClientCaseId { get; set; }
     public ClientCase ClientCase { get; set; } = null!;
+    public int? CreatedInvoiceId { get; set; }
 
     [MaxLength(200)]
     public string Title { get; set; } = string.Empty;

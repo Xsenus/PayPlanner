@@ -13548,7 +13548,19 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var reloadedWorkOrder = await db.ClientCaseWorkOrders.AsNoTracking().SingleAsync(item => item.Id == workOrder.Id);
         var reloadedCase = await db.ClientCases.AsNoTracking().SingleAsync(item => item.Id == clientCase.Id);
         Assert.Equal("invoice_created", reloadedWorkOrder.Status);
+        Assert.Equal(dto.InvoiceEntityId, reloadedWorkOrder.CreatedInvoiceId);
         Assert.Contains("создан счет", reloadedCase.EventHistory, StringComparison.OrdinalIgnoreCase);
+
+        var reopened = Assert.IsType<CasesV2Controller.ClientCaseWorkOrderDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetWorkOrder(clientCase.Id, default)).Result).Value);
+        Assert.Equal(new CasesV2Controller.ClientCaseWorkOrderInvoiceLinkDto(dto.PaymentId, dto.Number), reopened.Invoice);
+
+        // A historical work order with no recorded source must not adopt another invoice in the same case.
+        await db.ClientCaseWorkOrders.Where(item => item.Id == workOrder.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CreatedInvoiceId, (int?)null));
+        var historical = Assert.IsType<CasesV2Controller.ClientCaseWorkOrderDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetWorkOrder(clientCase.Id, default)).Result).Value);
+        Assert.Null(historical.Invoice);
     }
 
     [Fact]
