@@ -1937,6 +1937,9 @@ function MoneyOperationModal({
   const [invoiceCandidates, setInvoiceCandidates] = useState<MoneyOperationInvoiceCandidate[]>([]);
   const [selectedInvoiceCandidate, setSelectedInvoiceCandidate] = useState<MoneyOperationInvoiceCandidate | null>(null);
   const [distribution, setDistribution] = useState<InvoiceDistributionRow[] | null>(null);
+  const distributionRefreshes = useRef(new Map<number, AbortController>());
+  const [distributionRefreshing, setDistributionRefreshing] = useState<ReadonlySet<number>>(new Set());
+  const [distributionRefreshErrors, setDistributionRefreshErrors] = useState<Record<number, string>>({});
   const openedForm = useRef<MoneyOperation | null>(null);
   const [invoiceSelectionNeedsConfirmation, setInvoiceSelectionNeedsConfirmation] = useState(false);
   const [invoiceCandidatesLoading, setInvoiceCandidatesLoading] = useState(false);
@@ -1984,6 +1987,15 @@ function MoneyOperationModal({
     && (initialData.direction === 'Income' || initialData.direction === 'Expense') && !invoiceMatchingLocked);
   const hasDraftEdits = openedForm.current !== null && JSON.stringify(form) !== JSON.stringify(openedForm.current);
   const distributionActive = distribution !== null;
+  useEffect(() => {
+    setDistributionRefreshing(new Set());
+    setDistributionRefreshErrors({});
+    const requests = distributionRefreshes.current;
+    return () => {
+      for (const request of requests.values()) request.abort();
+      requests.clear();
+    };
+  }, [open, initialData, distributionActive, source]);
   const distributionPreview = distribution?.map(row => {
     const text = row.amount.trim();
     const amount = Number(text.replace(',', '.'));
@@ -2107,6 +2119,42 @@ function MoneyOperationModal({
     setInvoiceCandidateSearchVersion(version => version + 1);
   };
 
+  const refreshDistributionInvoice = async (row: InvoiceDistributionRow) => {
+    if (!initialData || !row.needsReview) return;
+    const { invoiceId } = row.candidate;
+    const requests = distributionRefreshes.current;
+    if (requests.has(invoiceId)) return;
+    const request = new AbortController();
+    requests.set(invoiceId, request);
+    setDistributionRefreshing(new Set(requests.keys()));
+    setDistributionRefreshErrors(previous => ({ ...previous, [invoiceId]: '' }));
+    try {
+      const search = `id:${invoiceId}`;
+      const page = await apiService.getMoneyOperationInvoiceCandidatePage(initialData.id, search, undefined, request.signal);
+      if (request.signal.aborted) return;
+      if (page?.search !== search || page.cursor != null || page.hasMore !== false || !Array.isArray(page.items)
+        || page.items.length > 1 || (page.items.length === 1 && page.items[0].invoiceId !== invoiceId)) {
+        throw new Error('Unsupported invoice candidate page response');
+      }
+      const candidate = page.items[0];
+      if (!candidate || !Number.isFinite(candidate.outstandingAmount) || candidate.outstandingAmount <= 0
+        || exactMoneyCents(candidate.outstandingAmount) === null) {
+        setDistributionRefreshErrors(previous => ({ ...previous, [invoiceId]: 'Счёт больше недоступен для сверки. Уберите его и выберите другой.' }));
+        return;
+      }
+      setDistribution(rows => rows?.map(item => item.needsReview && item.candidate === row.candidate
+        ? { ...item, candidate, needsReview: false } : item) ?? null);
+    } catch {
+      if (!request.signal.aborted)
+        setDistributionRefreshErrors(previous => ({ ...previous, [invoiceId]: 'Не удалось обновить остаток. Повторите попытку.' }));
+    } finally {
+      if (requests.get(invoiceId) === request) {
+        requests.delete(invoiceId);
+        setDistributionRefreshing(new Set(requests.keys()));
+      }
+    }
+  };
+
   const setField = <K extends keyof MoneyOperation>(key: K, value: MoneyOperation[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
@@ -2216,8 +2264,8 @@ function MoneyOperationModal({
         })) });
       } catch (err) {
         if (isHttpErrorStatus(err, 412)) {
+          setDistributionRefreshErrors({});
           setDistribution(rows => rows?.map(row => ({ ...row, needsReview: true })) ?? null);
-          searchInvoiceCandidates(appliedInvoiceCandidateSearch);
         }
         setError(extractDisplayErrorMessage(err, 'Не удалось распределить операцию.'));
       }
@@ -2272,6 +2320,11 @@ function MoneyOperationModal({
 
   const handleSelectInvoiceCandidate = (candidate: MoneyOperationInvoiceCandidate) => {
     if (distribution !== null) {
+      const stale = distribution.find(row => row.candidate.invoiceId === candidate.invoiceId && row.needsReview);
+      if (stale) {
+        void refreshDistributionInvoice(stale);
+        return;
+      }
       setDistribution(rows => {
         if (!rows) return rows;
         const existing = rows.find(row => row.candidate.invoiceId === candidate.invoiceId);
@@ -2656,11 +2709,20 @@ function MoneyOperationModal({
                     <p>Выберите от 2 до {MAX_INVOICES_PER_DISTRIBUTION} счетов и укажите сумму для каждого.</p>
                     {distribution.map((row, index) => {
                       const preview = distributionPreview[index];
+                      const invoiceId = row.candidate.invoiceId;
                       const aboveOutstanding = preview.remainder !== null && preview.remainder < 0n;
-                      const descriptionId = `${dateHelpId}-distribution-${row.candidate.invoiceId}`;
+                      const descriptionId = `${dateHelpId}-distribution-${invoiceId}`;
                       let feedback = null;
                       if (row.needsReview) {
-                        feedback = <p className="text-amber-800">Найдите и выберите счёт ещё раз.</p>;
+                        feedback = <div className="space-y-1">
+                          <button type="button" onClick={() => void refreshDistributionInvoice(row)}
+                            aria-label={`Обновить остаток счёта ${row.candidate.invoiceNumber}`}
+                            disabled={distributionRefreshing.has(invoiceId)}
+                            className="rounded-lg border border-blue-200 px-2 py-1 text-blue-800 disabled:opacity-60">
+                            {distributionRefreshing.has(invoiceId) ? 'Обновляем…' : 'Обновить остаток'}
+                          </button>
+                          {distributionRefreshErrors[invoiceId] && <p role="status" className="text-amber-800">{distributionRefreshErrors[invoiceId]}</p>}
+                        </div>;
                       } else if (preview.invalid) {
                         feedback = <p className="text-red-700">Введите сумму больше нуля с точностью до копейки.</p>;
                       } else if (aboveOutstanding) {
@@ -2683,12 +2745,13 @@ function MoneyOperationModal({
                               className="w-36 rounded-lg border border-slate-200 px-3 py-2" />
                           </label>
                           <div id={descriptionId} className="space-y-1 text-slate-600">
-                            <p>Остаток по счёту {formatMoney(row.candidate.outstandingAmount)} ₽</p>
+                            <p>{row.needsReview ? 'Прежний остаток' : 'Остаток по счёту'} {formatMoney(row.candidate.outstandingAmount)} ₽</p>
                             {feedback}
                           </div>
                           <button type="button" aria-label={`Убрать счёт ${row.candidate.invoiceNumber}`}
+                            disabled={distributionRefreshing.has(invoiceId)}
                             onClick={() => setDistribution(rows => rows?.filter(item => item.candidate.invoiceId !== row.candidate.invoiceId) ?? null)}
-                            className="rounded-lg border border-slate-200 px-3 py-2">Убрать</button>
+                            className="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-60">Убрать</button>
                         </div>
                       );
                     })}

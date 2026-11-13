@@ -2986,8 +2986,16 @@ describe('MoneyOperations integration', () => {
       { invoiceId: 33, paymentId: 330, invoiceNumber: 'А-33', amount: 50, paidAmount: 0, outstandingAmount: 50, score: 100 },
       { invoiceId: 34, paymentId: 340, invoiceNumber: 'А-34', amount: 75, paidAmount: 0, outstandingAmount: 75, score: 100 },
     ];
-    getMoneyOperationInvoiceCandidatesMock.mockResolvedValueOnce(candidates)
-      .mockResolvedValueOnce([candidates[0], { ...candidates[1], paidAmount: 5, outstandingAmount: 70 }]);
+    let unavailable = true;
+    getMoneyOperationInvoiceCandidatePageMock.mockImplementation(async (_id, search) => {
+      if (search === 'id:34' && unavailable) {
+        unavailable = false;
+        throw new Error('Connection interrupted');
+      }
+      const items = search === 'id:34' ? [{ ...candidates[1], paidAmount: 5, outstandingAmount: 70 }]
+        : search === 'id:33' ? [candidates[0]] : candidates;
+      return { items, search: search ?? null, cursor: null, hasMore: false };
+    });
     distributeMoneyOperationInvoicesMock
       .mockRejectedValueOnce(new Error('HTTP 412 Precondition Failed - Остаток по счёту изменился.'))
       .mockResolvedValueOnce({ operationId: 8, shares: [{ invoiceId: 33, amount: 40.05 }, { invoiceId: 34, amount: 60.1 }] });
@@ -3019,11 +3027,17 @@ describe('MoneyOperations integration', () => {
     expect(second).toHaveProperty('value', '60,10');
     expect(screen.queryByText('Останется к оплате 14,90 ₽')).toBeNull();
     expect(submit()).toHaveProperty('disabled', true);
-    await user.click(await screen.findByRole('button', { name: /Счёт А-34.*Остаток 70,00/ }));
-    expect(screen.getByText('Останется к оплате 9,90 ₽')).toBeTruthy();
+    const refreshSecond = () => screen.getByRole('button', { name: 'Обновить остаток счёта А-34' });
+    await user.click(refreshSecond());
+    await screen.findByText('Не удалось обновить остаток. Повторите попытку.');
+    await user.click(refreshSecond());
+    expect(await screen.findByText('Останется к оплате 9,90 ₽')).toBeTruthy();
+    expect(second).toHaveProperty('value', '60,10');
     expect(submit()).toHaveProperty('disabled', true);
-    await user.click(screen.getByRole('button', { name: /Счёт А-33/ }));
+    await user.click(screen.getByRole('button', { name: 'Обновить остаток счёта А-33' }));
+    await waitFor(() => expect(submit()).toHaveProperty('disabled', false));
     await user.click(submit());
+    expect(getMoneyOperationInvoiceCandidatePageMock).toHaveBeenCalledWith(8, 'id:34', undefined, expect.any(AbortSignal));
 
     await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Операция распределена по счетам.', 'Деньги'));
     expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(2);
