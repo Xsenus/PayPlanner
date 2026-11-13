@@ -74,6 +74,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [items, setItems] = useState<SalesRequestItem[]>([]);
   const [total, setTotal] = useState(0);
   const [filters, setFilters] = useState({ statusId: '', source: '', responsibleUserId: '', q: '', closed: false, page: 1 });
+  const [listStatus, setListStatus] = useState<{ filters: typeof filters; actorId: number | null; error?: string } | null>(null);
   const [assignees, setAssignees] = useState<TaskJournalAssignee[]>([]);
   const [detail, setDetail] = useState<SalesRequestDetail | null>(null);
   const [creating, setCreating] = useState(false);
@@ -88,6 +89,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [taskForm, setTaskForm] = useState({ assigneeUserId: '', title: '' });
   const [report, setReport] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [view, setView] = useState<'list' | 'board'>('list');
 
   const listSequence = useRef(0);
   const detailSequence = useRef(0);
@@ -98,6 +100,25 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   caseNavigationContext.current = { currentUserId, onOpenCaseTasks, busy };
 
   const statusById = useMemo(() => new Map(statuses.map((item) => [item.id, item])), [statuses]);
+  const currentListStatus = listStatus?.filters === filters && listStatus.actorId === currentUserId ? listStatus : null;
+  const boardColumns = useMemo(() => {
+    if (view !== 'board' || !currentListStatus || currentListStatus.error) return [];
+    const columns = new Map<number, { id: number; title: string; items: SalesRequestItem[] }>();
+    for (const status of [...statuses].sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id)) {
+      if ((!filters.statusId || status.id === Number(filters.statusId))
+        && (filters.closed ? status.finalKind !== 'None' : status.finalKind === 'None')) {
+        columns.set(status.id, { id: status.id, title: status.title, items: [] });
+      }
+    }
+    for (const item of items) {
+      const column = columns.get(item.statusId);
+      if (column) column.items.push(item);
+      else columns.set(item.statusId, {
+        id: item.statusId, title: statusById.get(item.statusId)?.title ?? `Этап №${item.statusId}`, items: [item],
+      });
+    }
+    return [...columns.values()];
+  }, [view, currentListStatus, statuses, statusById, items, filters.statusId, filters.closed]);
   const userName = useCallback((id?: number | null) => assignees.find((item) => item.id === id)?.name ?? (id ? `№${id}` : ''), [assignees]);
 
   const loadList = useCallback(async () => {
@@ -115,10 +136,15 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       if (sequence !== listSequence.current) return;
       setItems(page.items);
       setTotal(page.total);
+      setListStatus({ filters, actorId: currentUserId });
     } catch (error) {
-      if (sequence === listSequence.current) toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить заявки.'), 'Заявки');
+      if (sequence === listSequence.current) {
+        const message = extractDisplayErrorMessage(error, 'Не удалось загрузить заявки.');
+        setListStatus({ filters, actorId: currentUserId, error: message });
+        toast.error(message, 'Заявки');
+      }
     }
-  }, [filters, toast]);
+  }, [currentUserId, filters, toast]);
 
   useEffect(() => {
     const sequence = detailSequence;
@@ -420,9 +446,48 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           <input type="checkbox" checked={filters.closed} onChange={(event) => setFilters((prev) => ({ ...prev, closed: event.target.checked, page: 1 }))} />
           Закрытые
         </label>
-        <span className="text-slate-500">Всего: {total}</span>
+        {currentListStatus && !currentListStatus.error && <span className="text-slate-500">Всего: {total}</span>}
+        <div role="group" aria-label="Вид заявок" className="flex gap-1">
+          <button type="button" aria-pressed={view === 'list'} onClick={() => setView('list')}
+            className="rounded border px-2 py-1 aria-pressed:bg-slate-100">Список</button>
+          <button type="button" aria-pressed={view === 'board'} onClick={() => setView('board')}
+            className="rounded border px-2 py-1 aria-pressed:bg-slate-100">Доска</button>
+        </div>
       </div>
 
+      {!currentListStatus ? <p role="status" className="text-sm text-slate-500">Загрузка заявок…</p>
+        : currentListStatus.error ? <div className="flex flex-wrap items-center gap-2 text-sm">
+          <p role="alert" className="text-rose-700">{currentListStatus.error}</p>
+          <button type="button" className="underline" onClick={() => { setListStatus(null); void loadList(); }}>Повторить загрузку заявок</button>
+        </div> : view === 'board' ? (
+        <section aria-label="Доска заявок">
+          {total > 50 && <p className="mb-2 text-sm text-slate-500">На доске показаны заявки с текущей страницы.</p>}
+          <div className="flex gap-2 overflow-x-auto pb-2">
+            {boardColumns.map(column => (
+              <section key={column.id} aria-label={column.title} className="w-64 shrink-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <h2 className="break-words text-sm font-semibold">{column.title}</h2>
+                {column.items.length ? <ul className="space-y-2">
+                  {column.items.map(item => (
+                    <li key={item.id}>
+                      <button type="button" onClick={() => void openDetail(item.id)}
+                        className="block w-full space-y-1 rounded border border-slate-200 bg-white p-2 text-left text-sm hover:border-blue-400">
+                        <span className="block break-words font-medium">№{item.id} · {item.clientName}</span>
+                        {item.summary && <span className="line-clamp-2 break-words text-slate-700">{item.summary}</span>}
+                        <span className="block break-words text-xs text-slate-600">
+                          {SOURCE_LABELS[item.source] ?? item.source}{item.responsibleUserId ? ` · ${userName(item.responsibleUserId)}` : ''}
+                        </span>
+                        {item.slaDueAt && new Date(item.slaDueAt).getTime() < Date.now()
+                          ? <span className="block text-xs text-rose-700">Этап просрочен</span> : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul> : <p className="text-xs text-slate-600">{total > 50 ? 'На этой странице заявок нет.' : 'Заявок нет.'}</p>}
+              </section>
+            ))}
+          </div>
+          {!boardColumns.length && <p className="py-3 text-sm text-slate-500">Заявок нет.</p>}
+        </section>
+      ) : (
       <div className="overflow-x-auto">
         <table className="min-w-full divide-y divide-slate-200 text-sm">
           <thead className="bg-slate-50 text-left text-slate-600">
@@ -455,8 +520,9 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         </table>
         {items.length === 0 ? <p className="py-3 text-sm text-slate-500">Заявок нет.</p> : null}
       </div>
+      )}
 
-      {total > 50 ? (
+      {currentListStatus && !currentListStatus.error && total > 50 ? (
         <div className="flex items-center gap-3 text-sm">
           <button type="button" disabled={filters.page === 1} onClick={() => setFilters((prev) => ({ ...prev, page: prev.page - 1 }))}>Предыдущие заявки</button>
           <span>Страница {filters.page} из {Math.ceil(total / 50)}</span>

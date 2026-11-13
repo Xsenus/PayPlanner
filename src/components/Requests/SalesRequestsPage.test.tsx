@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -82,6 +82,31 @@ describe('SalesRequestsPage', () => {
     expect(await screen.findByText('Иванов Иван')).toBeTruthy();
     expect((await screen.findAllByText('Аня')).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Отчёт за месяц' })).toBeNull();
+  });
+
+  it('uses the configured stage order and opens the same request detail from the board', async () => {
+    const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация', sortOrder: 0 };
+    vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValue([...statuses, consultation]);
+    vi.mocked(apiService.getSalesRequests).mockImplementation(async filters => ({
+      total: 1, page: 1, pageSize: 50,
+      items: filters.closed ? [request({ statusId: 2, finalKind: 'Success' })] : [request({ statusId: 9 })],
+    }));
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics={false} />);
+    await screen.findByText('Иванов Иван');
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const board = within(screen.getByRole('region', { name: 'Доска заявок' }));
+    expect(board.getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Консультация', 'Новая']);
+    expect(within(board.getByRole('region', { name: 'Новая' })).getByText('Заявок нет.')).toBeTruthy();
+    await userEvent.click(within(board.getByRole('region', { name: 'Консультация' })).getByRole('button', { name: /№7 · Иванов Иван/ }));
+    expect(await screen.findByTestId('sales-request-detail')).toBeTruthy();
+    expect(apiService.getSalesRequest).toHaveBeenCalledExactlyOnceWith(7);
+    expect(apiService.transitionSalesRequest).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Закрытые' }));
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Доска заявок' }))
+      .getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Оплачено', 'Брошен']));
+    await userEvent.click(screen.getByRole('button', { name: 'Список' }));
+    expect(screen.queryByRole('region', { name: 'Доска заявок' })).toBeNull();
+    expect(within(screen.getByRole('table')).getByText('Оплачено')).toBeTruthy();
   });
 
   it('opens the next page and resets pagination when filtering', async () => {
