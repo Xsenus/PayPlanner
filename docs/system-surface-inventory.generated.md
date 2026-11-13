@@ -10,7 +10,7 @@
 - HTTP endpoints: 997; с прямой тестовой связью: 712.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 541.
 - Критичных endpoints без прямой тестовой связи: 238.
-- Реальных HTML-форм: 31; с найденной тестовой связью: 22.
+- Реальных HTML-форм: 32; с найденной тестовой связью: 23.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
 - Исходящих HTTP-интеграций: 12; с найденной тестовой связью: 12.
 
@@ -99,6 +99,7 @@
 | MoneyOperations | src/components/Money/MoneyOperations.tsx | 7012 | да | docs/bank-integrations-api-verification-2026-10-09.md, docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/deployment-manual-2026-10-22.md, docs/development-bank-import-verification-2026-10-16.md, docs/development-client-detail-visual-2026-10-24.md, docs/development-performance-audit-2026-10-23.md, docs/development-performance-implementation-2026-10-23.md, docs/development-roadmap-release-integration-2026-10-28.md, docs/development-test-speed-drafts-2026-10-24.md, docs/financial-cash-access-acceptance-report-2026-06-16.md, docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md, docs/max-finance-provenance-review-2026-10-15.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/max-today-reply-drafts-2026-10-14.md, docs/payplanner-bank-import-guide-2026-10-24.md, docs/payplanner-bank-roadmap-2026-10-14.md |
 | MoneyTransferPairDialog | src/components/Money/MoneyTransferPairDialog.tsx | 83 | нет | нет |
 | ClientPortalPage | src/components/Public/ClientPortalPage.tsx | 223 | да | нет |
+| SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 80 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
 | RoleModal | src/components/Roles/RoleModal.tsx | 121 | нет | docs/full-project-audit-2026-06-10.md |
 | S3Storage | src/components/S3Storage/S3Storage.tsx | 773 | да | docs/date-time-inventory.md, docs/development-pause-plan-2026-09-30.md, docs/file-upload-limits-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/http-integration-error-coverage-2026-06-10.md, docs/s3-storage-acceptance-checklist.md, docs/storage-s3-backup-audit-2026-09-22.md, docs/unpushed-changes-map-2026-10-03.md |
 | TaskJournalSettings | src/components/Settings/TaskJournalSettings.tsx | 998 | да | docs/action-map-pay-20-task-cards-2026-10-12.md, docs/payplanner-task-billing-bulk-plan-2026-10-23.md, docs/payplanner-visual-comparison-2026-10-23.md, docs/task-template-current-state-2026-07-09.md |
@@ -515,12 +516,12 @@
 | GET | api/portal/cases/{casePublicId:guid} | ClientPortalController.GetCase | публичный доступ | backend/Controllers/ClientPortalController.cs:91 |
 | GET | api/portal/home | ClientPortalController.Home | публичный доступ | backend/Controllers/ClientPortalController.cs:69 |
 | GET | api/profile | ProfileController.GetProfile | чувствительные данные или операция | backend/Controllers/ProfileController.cs:46 |
-| PUT | api/requests/{id:int} | SalesRequestsController.Update | изменение данных | backend/Controllers/SalesRequestsController.cs:401 |
-| POST | api/requests/{id:int}/tasks | SalesRequestsController.CreateTask | изменение данных | backend/Controllers/SalesRequestsController.cs:433 |
-| POST | api/requests/{id:int}/transition | SalesRequestsController.Transition | изменение данных | backend/Controllers/SalesRequestsController.cs:421 |
-| POST | api/requests/statuses | SalesRequestsController.CreateStatus | изменение данных | backend/Controllers/SalesRequestsController.cs:158 |
-| PUT | api/requests/statuses/{id:int} | SalesRequestsController.UpdateStatus | изменение данных | backend/Controllers/SalesRequestsController.cs:162 |
-| PUT | api/requests/statuses/{id:int}/rules | SalesRequestsController.ReplaceRules | изменение данных | backend/Controllers/SalesRequestsController.cs:166 |
+| PUT | api/requests/{id:int} | SalesRequestsController.Update | изменение данных | backend/Controllers/SalesRequestsController.cs:402 |
+| POST | api/requests/{id:int}/tasks | SalesRequestsController.CreateTask | изменение данных | backend/Controllers/SalesRequestsController.cs:434 |
+| POST | api/requests/{id:int}/transition | SalesRequestsController.Transition | изменение данных | backend/Controllers/SalesRequestsController.cs:422 |
+| POST | api/requests/statuses | SalesRequestsController.CreateStatus | изменение данных | backend/Controllers/SalesRequestsController.cs:159 |
+| PUT | api/requests/statuses/{id:int} | SalesRequestsController.UpdateStatus | изменение данных | backend/Controllers/SalesRequestsController.cs:163 |
+| PUT | api/requests/statuses/{id:int}/rules | SalesRequestsController.ReplaceRules | изменение данных | backend/Controllers/SalesRequestsController.cs:167 |
 | GET | api/role-permissions/calendar-users | RolePermissionsController.GetCalendarUsers | чувствительные данные или операция | backend/Controllers/RolePermissionsController.cs:158 |
 | GET | api/roles/{id:int} | RolesController.GetRole | чувствительные данные или операция | backend/Controllers/RolesController.cs:78 |
 | GET | api/roles/paged | RolesController.GetRolesPaged | чувствительные данные или операция | backend/Controllers/RolesController.cs:44 |
@@ -1208,22 +1209,22 @@
 | GET | api/s3-storages/{id}/text | S3StorageController | GetTextFile | backend/Controllers/S3StorageController.cs:247 | [Authorize] | нет | нет |
 | PUT | api/s3-storages/{id}/text | S3StorageController | SaveTextFile | backend/Controllers/S3StorageController.cs:259 | [Authorize] | нет | нет |
 | GET | api/requests/statuses | SalesRequestsController | Statuses | backend/Controllers/SalesRequestsController.cs:143 | [Authorize] | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
-| POST | api/requests/statuses | SalesRequestsController | CreateStatus | backend/Controllers/SalesRequestsController.cs:158 | [Authorize] | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
-| PUT | api/requests/statuses/{id:int} | SalesRequestsController | UpdateStatus | backend/Controllers/SalesRequestsController.cs:162 | [Authorize] | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
-| PUT | api/requests/statuses/{id:int}/rules | SalesRequestsController | ReplaceRules | backend/Controllers/SalesRequestsController.cs:166 | [Authorize] | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
-| GET | api/requests | SalesRequestsController | List | backend/Controllers/SalesRequestsController.cs:206 | [Authorize] | да | docs/pay-33-36-implementation-log-2026-10-09.md |
-| GET | api/requests/{id:int} | SalesRequestsController | Get | backend/Controllers/SalesRequestsController.cs:246 | [Authorize] | да | нет |
-| GET | api/requests/{id:int}/invoice-candidates | SalesRequestsController | InvoiceCandidates | backend/Controllers/SalesRequestsController.cs:267 | [Authorize] | да | нет |
-| GET | api/requests/{id:int}/service-invoice | SalesRequestsController | GetServiceInvoice | backend/Controllers/SalesRequestsController.cs:305 | [Authorize] | да | нет |
-| GET | api/requests/clients/search | SalesRequestsController | SearchClients | backend/Controllers/SalesRequestsController.cs:334 | [Authorize] | да | нет |
-| GET | api/requests/clients/{clientId:int}/cases | SalesRequestsController | ClientCases | backend/Controllers/SalesRequestsController.cs:358 | [Authorize] | да | docs/pay-33-36-implementation-log-2026-10-09.md |
-| POST | api/requests | SalesRequestsController | Create | backend/Controllers/SalesRequestsController.cs:387 | [Authorize] | да | docs/pay-33-36-implementation-log-2026-10-09.md |
-| PUT | api/requests/{id:int} | SalesRequestsController | Update | backend/Controllers/SalesRequestsController.cs:401 | [Authorize] | нет | нет |
-| PUT | api/requests/{id:int}/service-invoice | SalesRequestsController | SetServiceInvoice | backend/Controllers/SalesRequestsController.cs:413 | [Authorize] | да | нет |
-| POST | api/requests/{id:int}/transition | SalesRequestsController | Transition | backend/Controllers/SalesRequestsController.cs:421 | [Authorize] | нет | нет |
-| POST | api/requests/{id:int}/tasks | SalesRequestsController | CreateTask | backend/Controllers/SalesRequestsController.cs:433 | [Authorize] | нет | нет |
-| GET | api/requests/journal | SalesRequestsController | Journal | backend/Controllers/SalesRequestsController.cs:447 | [Authorize] | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
-| GET | api/requests/report | SalesRequestsController | Report | backend/Controllers/SalesRequestsController.cs:474 | [Authorize] | да | нет |
+| POST | api/requests/statuses | SalesRequestsController | CreateStatus | backend/Controllers/SalesRequestsController.cs:159 | [Authorize] | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
+| PUT | api/requests/statuses/{id:int} | SalesRequestsController | UpdateStatus | backend/Controllers/SalesRequestsController.cs:163 | [Authorize] | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
+| PUT | api/requests/statuses/{id:int}/rules | SalesRequestsController | ReplaceRules | backend/Controllers/SalesRequestsController.cs:167 | [Authorize] | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
+| GET | api/requests | SalesRequestsController | List | backend/Controllers/SalesRequestsController.cs:207 | [Authorize] | да | docs/pay-33-36-implementation-log-2026-10-09.md |
+| GET | api/requests/{id:int} | SalesRequestsController | Get | backend/Controllers/SalesRequestsController.cs:247 | [Authorize] | да | нет |
+| GET | api/requests/{id:int}/invoice-candidates | SalesRequestsController | InvoiceCandidates | backend/Controllers/SalesRequestsController.cs:268 | [Authorize] | да | нет |
+| GET | api/requests/{id:int}/service-invoice | SalesRequestsController | GetServiceInvoice | backend/Controllers/SalesRequestsController.cs:306 | [Authorize] | да | нет |
+| GET | api/requests/clients/search | SalesRequestsController | SearchClients | backend/Controllers/SalesRequestsController.cs:335 | [Authorize] | да | нет |
+| GET | api/requests/clients/{clientId:int}/cases | SalesRequestsController | ClientCases | backend/Controllers/SalesRequestsController.cs:359 | [Authorize] | да | docs/pay-33-36-implementation-log-2026-10-09.md |
+| POST | api/requests | SalesRequestsController | Create | backend/Controllers/SalesRequestsController.cs:388 | [Authorize] | да | docs/pay-33-36-implementation-log-2026-10-09.md |
+| PUT | api/requests/{id:int} | SalesRequestsController | Update | backend/Controllers/SalesRequestsController.cs:402 | [Authorize] | нет | нет |
+| PUT | api/requests/{id:int}/service-invoice | SalesRequestsController | SetServiceInvoice | backend/Controllers/SalesRequestsController.cs:414 | [Authorize] | да | нет |
+| POST | api/requests/{id:int}/transition | SalesRequestsController | Transition | backend/Controllers/SalesRequestsController.cs:422 | [Authorize] | нет | нет |
+| POST | api/requests/{id:int}/tasks | SalesRequestsController | CreateTask | backend/Controllers/SalesRequestsController.cs:434 | [Authorize] | нет | нет |
+| GET | api/requests/journal | SalesRequestsController | Journal | backend/Controllers/SalesRequestsController.cs:448 | [Authorize] | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
+| GET | api/requests/report | SalesRequestsController | Report | backend/Controllers/SalesRequestsController.cs:475 | [Authorize] | да | нет |
 | GET | api/[controller]/month | StatsController | Month | backend/Controllers/StatsController.cs:21 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Payments)] | да | нет |
 | GET | api/sticky-notes/boards | StickyNotesController | GetBoards | backend/Controllers/StickyNotesController.cs:63 | [Authorize] | да | нет |
 | POST | api/sticky-notes/boards | StickyNotesController | CreateBoard | backend/Controllers/StickyNotesController.cs:100 | [Authorize] | нет | нет |

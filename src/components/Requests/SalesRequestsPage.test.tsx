@@ -503,6 +503,38 @@ describe('SalesRequestFunnelSettings', () => {
 });
 
 describe('SalesRequestFunnelSettings auto advance', () => {
+  it('updates the board order only after the stage order is saved', async () => {
+    vi.clearAllMocks();
+    const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация', sortOrder: 9 };
+    const saved = { ...consultation, sortOrder: 0 };
+    vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValueOnce([...statuses, consultation])
+      .mockResolvedValue([saved, ...statuses]);
+    vi.mocked(apiService.getTaskJournalAssignees).mockResolvedValue([]);
+    vi.mocked(apiService.getSalesRequests).mockResolvedValue({ total: 0, page: 1, pageSize: 50, items: [] });
+    vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({ total: 0, stageCounts: [] });
+    vi.mocked(apiService.saveSalesRequestStatus).mockRejectedValueOnce(new Error('Ошибка сохранения')).mockResolvedValue(saved);
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} allowConfigure />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const board = within(await screen.findByRole('region', { name: 'Доска заявок' }));
+    const headings = () => board.getAllByRole('heading').map(heading => heading.textContent);
+    await waitFor(() => expect(headings()).toEqual(['Новая', 'Консультация']));
+    await userEvent.click(screen.getByRole('button', { name: 'Настройка воронки' }));
+    const settings = within(screen.getByTestId('sales-request-funnel-settings'));
+    await userEvent.click(settings.getByRole('button', { name: /^Консультация/ }));
+    const input = settings.getByRole('spinbutton', { name: 'Порядок этапа' });
+    await userEvent.clear(input);
+    await userEvent.type(input, '0');
+    const save = settings.getByRole('button', { name: 'Сохранить порядок' });
+    await userEvent.click(save);
+    expect(headings()).toEqual(['Новая', 'Консультация']);
+    expect(input).toHaveProperty('value', '0');
+    await userEvent.click(save);
+    await waitFor(() => expect(headings()).toEqual(['Консультация', 'Новая']));
+    expect(apiService.saveSalesRequestStatus).toHaveBeenLastCalledWith(9, { sortOrder: 0 });
+    expect(apiService.getSalesRequestStageCounts).toHaveBeenCalledTimes(1);
+  });
+
   it('saves the auto advance target of a working status', async () => {
     vi.clearAllMocks();
     vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValue([

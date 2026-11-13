@@ -149,7 +149,8 @@ public class SalesRequestsController : ControllerBase
         }
 
         await _service.EnsureDefaultsAsync(ct);
-        var statuses = await _db.SalesRequestStatuses.AsNoTracking().Where(item => item.IsActive).OrderBy(item => item.SortOrder).ToListAsync(ct);
+        var statuses = await _db.SalesRequestStatuses.AsNoTracking().Where(item => item.IsActive)
+            .OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToListAsync(ct);
         var rules = await _db.SalesRequestStatusTaskRules.AsNoTracking().Where(item => item.IsActive).ToListAsync(ct);
         return Ok(statuses.Select(item => new SalesRequestStatusDto(item.Id, item.Key, item.Title, item.SortOrder, item.FinalKind, item.AutoAdvanceToStatusId, item.SlaMinutes,
             rules.Where(rule => rule.StatusId == item.Id).Select(rule => new SalesRequestRuleDto(rule.Id, rule.Title, rule.AssigneeUserId, rule.DueInMinutes, rule.ConditionAmountGreaterThan, rule.ConditionSource, rule.ConditionType)).ToList())).ToList());

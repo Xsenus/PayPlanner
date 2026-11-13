@@ -162,6 +162,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [boardRetry, setBoardRetry] = useState(0);
 
   const listSequence = useRef(0);
+  const statusesSequence = useRef(0);
   const detailSequence = useRef(0);
   const loadedDetailSequence = useRef(0);
   const loadedDetailActorId = useRef<number | null>(null);
@@ -243,8 +244,13 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   }, [initialRequestId, currentUserId]);
 
   const loadStatuses = useCallback(() => {
-    void apiService.getSalesRequestStatuses().then(setStatuses).catch(() => setStatuses([]));
-  }, []);
+    const sequence = ++statusesSequence.current;
+    void apiService.getSalesRequestStatuses().then(items => {
+      if (sequence === statusesSequence.current) setStatuses(items);
+    }).catch(() => {
+      if (sequence === statusesSequence.current) toast.error('Не удалось загрузить этапы воронки.', 'Заявки');
+    });
+  }, [toast]);
 
   useEffect(() => {
     loadStatuses();
@@ -512,7 +518,13 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           ) : null}
         </div>
       </div>
-      {settingsOpen && allowConfigure ? <SalesRequestFunnelSettings statuses={statuses} assignees={assignees} onChanged={loadStatuses} /> : null}
+      {settingsOpen && allowConfigure ? <SalesRequestFunnelSettings statuses={statuses} assignees={assignees} onChanged={loadStatuses}
+        onOrderSaved={(statusId, sortOrder) => {
+          statusesSequence.current++;
+          setStatuses(previous => previous
+            .map(status => status.id === statusId ? { ...status, sortOrder } : status)
+            .sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id));
+        }} /> : null}
       {report ? <p className="rounded-lg bg-slate-50 p-2 text-sm text-slate-700" data-testid="sales-requests-report">{report}</p> : null}
 
       <div className="flex flex-wrap items-end gap-2 text-sm">

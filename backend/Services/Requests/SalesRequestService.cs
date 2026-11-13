@@ -707,7 +707,13 @@ public sealed class SalesRequestService : ISalesRequestService
                 return SalesRequestResult<SalesRequestStatus>.Fail("Неизвестный тип финала.");
             }
 
-            status = new SalesRequestStatus { Key = $"custom-{Guid.NewGuid():N}"[..20], FinalKind = kind, SortOrder = (await _db.SalesRequestStatuses.MaxAsync(item => (int?)item.SortOrder, ct) ?? 0) + 1 };
+            var lastOrder = await _db.SalesRequestStatuses.MaxAsync(item => (int?)item.SortOrder, ct) ?? 0;
+            status = new SalesRequestStatus
+            {
+                Key = $"custom-{Guid.NewGuid():N}"[..20],
+                FinalKind = kind,
+                SortOrder = lastOrder < int.MaxValue ? lastOrder + 1 : lastOrder,
+            };
             _db.SalesRequestStatuses.Add(status);
         }
 

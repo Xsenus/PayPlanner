@@ -1172,6 +1172,23 @@ public class SalesRequestTests
     }
 
     [Fact]
+    public async Task SaveStatus_AppendsNewStageWhenLastOrderIsAtTheIntegerLimit()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        await f.Service.EnsureDefaultsAsync(default);
+        var previousLast = await db.SalesRequestStatuses.OrderByDescending(item => item.SortOrder).FirstAsync();
+        var moved = await f.Service.SaveStatusAsync(previousLast.Id, null, null, int.MaxValue, null, default);
+        var created = await f.Service.SaveStatusAsync(null, "Новый рабочий этап", null, null, null, default);
+
+        Assert.True(moved.Ok);
+        Assert.True(created.Ok);
+        var lastStages = await db.SalesRequestStatuses.Where(item => item.SortOrder == int.MaxValue)
+            .OrderBy(item => item.Id).Select(item => item.Id).ToArrayAsync();
+        Assert.Equal(new[] { previousLast.Id, created.Value!.Id }, lastStages);
+    }
+
+    [Fact]
     public async Task AdvanceCompleted_MovesRequestOnlyWhenAllStageTasksAreDone()
     {
         var f = await CreateAsync();

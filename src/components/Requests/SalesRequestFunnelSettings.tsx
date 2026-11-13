@@ -10,6 +10,7 @@ interface SalesRequestFunnelSettingsProps {
   statuses: SalesRequestStatusItem[];
   assignees: TaskJournalAssignee[];
   onChanged: () => void;
+  onOrderSaved: (statusId: number, sortOrder: number) => void;
 }
 
 const FINAL_LABELS: Record<string, string> = { None: '', Success: ' · финал: успех', Failure: ' · финал: провал' };
@@ -23,7 +24,7 @@ const TYPES: Array<[string, string]> = [['New', 'Новый'], ['Fixed', 'Фик
  * Настройка воронки заявок (только администратор): названия статусов, новые статусы и правила
  * «при входе в статус создать задачу». Изменения действуют на будущие переходы, созданные задачи не меняются.
  */
-export function SalesRequestFunnelSettings({ statuses, assignees, onChanged }: SalesRequestFunnelSettingsProps) {
+export function SalesRequestFunnelSettings({ statuses, assignees, onChanged, onOrderSaved }: SalesRequestFunnelSettingsProps) {
   const toast = useToast();
   const [openId, setOpenId] = useState<number | null>(null);
   const [rules, setRules] = useState<RuleDraft[]>([]);
@@ -76,6 +77,29 @@ export function SalesRequestFunnelSettings({ statuses, assignees, onChanged }: S
             </div>
             {openId === status.id ? (
               <div className="mt-2 space-y-2">
+                <form key={status.sortOrder} className="flex flex-wrap items-end gap-2" onSubmit={event => {
+                  event.preventDefault();
+                  if (busy) return;
+                  const rawOrder = new FormData(event.currentTarget).get('stageOrder');
+                  if (typeof rawOrder !== 'string' || rawOrder.trim() === '') return;
+                  const sortOrder = Number(rawOrder);
+                  if (!Number.isInteger(sortOrder) || sortOrder < -2147483648 || sortOrder > 2147483647
+                    || sortOrder === status.sortOrder) return;
+                  void run(async () => {
+                    const saved = await apiService.saveSalesRequestStatus(status.id, { sortOrder });
+                    onOrderSaved(saved.id, saved.sortOrder);
+                  }, 'Не удалось сохранить порядок этапа.');
+                }}>
+                  <label className="grid gap-1">
+                    Порядок этапа
+                    <input name="stageOrder" type="number" step={1} min={-2147483648} max={2147483647}
+                      required defaultValue={status.sortOrder} disabled={busy}
+                      className="w-28 rounded-lg border border-slate-300 px-2 py-1" />
+                  </label>
+                  <button type="submit" disabled={busy}
+                    className="rounded-lg border border-slate-200 px-2 py-1 disabled:opacity-50">Сохранить порядок</button>
+                </form>
+                <p className="text-xs text-slate-500">Меньшее число ставит этап раньше. Новые заявки начинают с первого рабочего этапа.</p>
                 {rules.map((rule, index) => (
                   <div key={index} className="flex flex-wrap items-center gap-2">
                     <input aria-label="Текст задачи правила" value={rule.title} onChange={(event) => updateRule(index, { title: event.target.value })} className="w-64 rounded-lg border border-slate-300 px-2 py-1" />
