@@ -55,12 +55,16 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
 }) {
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
   const [result, setResult] = useState<{ page: number; items: TaskJournalItem[]; total: number } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     if (!expanded) return;
     const controller = new AbortController();
-    void apiService.getTaskJournalItems({ billingInvoiceId: invoiceId, status: 'all', page, pageSize: invoicePageSize }, { signal: controller.signal })
+    void apiService.getTaskJournalItems({
+      billingInvoiceId: invoiceId, status: 'all', search: search || undefined, page, pageSize: invoicePageSize,
+    }, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
         const lastPage = Math.max(1, Math.ceil(data.total / invoicePageSize));
@@ -73,12 +77,18 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
       })
       .catch(reason => { if (!controller.signal.aborted) setError(extractDisplayErrorMessage(reason, 'Не удалось загрузить связанные задачи.')); });
     return () => controller.abort();
-  }, [expanded, invoiceId, page, retry]);
+  }, [expanded, invoiceId, page, retry, search]);
 
   const current = result?.page === page ? result : null;
   const changePage = (nextPage: number) => {
     setResult(null);
     setPage(nextPage);
+  };
+  const changeSearch = (value: string) => {
+    if (value === search) return;
+    setError('');
+    changePage(1);
+    setSearch(value);
   };
   return <details open={expanded} onToggle={event => {
     const open = event.currentTarget.open;
@@ -89,6 +99,18 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
   }}>
     <summary className="cursor-pointer font-medium">Задачи, уже привязанные к счёту</summary>
     {expanded && <div className="mt-1 space-y-1">
+      <form className="flex flex-wrap gap-2" onSubmit={event => {
+        event.preventDefault();
+        changeSearch(searchInput.trim());
+      }}>
+        <input type="search" aria-label="Поиск задач в счёте" placeholder="Название задачи или дела"
+          className="form-input min-w-0 flex-1" value={searchInput} onChange={event => setSearchInput(event.target.value)} />
+        <button type="submit" className="rounded border px-2">Найти в счёте</button>
+        {search && <button type="button" className="underline" onClick={() => {
+          setSearchInput('');
+          changeSearch('');
+        }}>Сбросить поиск задач в счёте</button>}
+      </form>
       {error ? <div role="alert" className="space-y-1 text-rose-700">
         <p>{error}</p>
         <button type="button" className="font-medium underline" onClick={() => {
@@ -96,8 +118,8 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
           setRetry(value => value + 1);
         }}>Повторить загрузку связанных задач</button>
       </div> : !current ? <p role="status">Загружаем связанные задачи…</p>
-        : current.total === 0 ? <p>Нет доступных задач, привязанных к счёту.</p> : <>
-          <p>Доступно связанных задач: {current.total}</p>
+        : current.total === 0 ? <p>{search ? 'По этому запросу в счёте ничего не найдено.' : 'Нет доступных задач, привязанных к счёту.'}</p> : <>
+          <p>{search ? 'Найдено связанных задач' : 'Доступно связанных задач'}: {current.total}</p>
           <ul className="list-disc pl-5">
             {current.items.map(task => <li key={task.id}>
               <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer" className="text-indigo-700 underline">

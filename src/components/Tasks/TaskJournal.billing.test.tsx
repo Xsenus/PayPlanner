@@ -496,6 +496,21 @@ describe('TaskJournal', () => {
     expect(apiMock.getTaskJournalItems.mock.calls.filter(([params]) => params?.billingInvoiceId === 987)).toHaveLength(2);
     expect(linkedTaskLink.getAttribute('href')).toBe('/tasks/346');
     expect(dialog.getByText('Доступно связанных задач: 1')).toBeTruthy();
+    const linkedSearch = dialog.getByRole('searchbox', { name: 'Поиск задач в счёте' });
+    fireEvent.change(linkedSearch, { target: { value: 'Подача заявления' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Найти в счёте' }));
+    expect(await dialog.findByText('По этому запросу в счёте ничего не найдено.')).toBeTruthy();
+    expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(expect.objectContaining({
+      billingInvoiceId: 987, status: 'all', search: 'Подача заявления', page: 1,
+    }), expect.anything());
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    fireEvent.change(linkedSearch, { target: { value: '  Ранее привязанная  ' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Найти в счёте' }));
+    expect(await dialog.findByText('Найдено связанных задач: 1')).toBeTruthy();
+    expect(dialog.getByRole('link', { name: /Ранее привязанная работа/ })).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Сбросить поиск задач в счёте' }));
+    expect(await dialog.findByText('Доступно связанных задач: 1')).toBeTruthy();
+    expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceReads);
     fireEvent.click(dialog.getByRole('button', { name: 'Добавить подходящие задачи на странице (1)' }));
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
     expect(dialog.queryByRole('button', { name: /Добавить подходящие задачи на странице/ })).toBeNull();
