@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
+import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { apiService } from '../../services/api';
 import type { ContractStatus, DocumentWorkflowStatusCount, Invoice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
@@ -27,7 +29,7 @@ type OverviewProps = {
   onNavigate: (tab: Tab) => void;
   onOpenContracts: (filters: ContractJournalFilters) => void;
   onOpenInvoice: (id: number, type: Invoice['type']) => void;
-  onOpenPayable?: (id: number) => void;
+  onOpenPayment?: (id: number, type: Invoice['type']) => void;
   view?: AccountingOverviewView;
   onViewChange?: (view: AccountingOverviewView) => void;
 };
@@ -311,7 +313,62 @@ function BalancesBySource({ rows, onNavigate }: {
   );
 }
 
-function RecentOperations({ rows }: { rows: MoneyOperation[] }) {
+const loadRecentOperation = async (id: number, signal: AbortSignal) => {
+  const operation = await apiService.getMoneyOperation(id, signal);
+  if (operation?.id !== id) throw new Error('Сервер вернул другую денежную операцию.');
+  return operation;
+};
+
+function RecentOperationDetail({ id, onClose, onOpenInvoice }: {
+  id: number;
+  onClose: () => void;
+  onOpenInvoice?: OverviewProps['onOpenInvoice'];
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const handleKeyDown = useModalFocusTrap(dialogRef, true, onClose, closeRef);
+  const result = useOverviewData(true, id, loadRecentOperation);
+  const operation = result && 'data' in result ? result.data : null;
+  const invoiceId = operation?.isInvoiceLinkProtected ? null : operation?.linkedInvoiceId;
+  const invoiceType = operation?.direction;
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Денежная операция"
+        onKeyDown={handleKeyDown} className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl bg-white p-4 shadow-xl">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold">Денежная операция №{id}</h2>
+          <button ref={closeRef} type="button" onClick={onClose}
+            className="rounded-lg border border-slate-200 px-3 py-2 text-sm">К обзору</button>
+        </div>
+        {!result ? <p role="status" className="mt-3 text-sm text-slate-600">Загружаем операцию…</p>
+          : 'error' in result ? <p role="alert" className="mt-3 text-sm text-red-700">{result.error}</p>
+            : <div className="mt-3">
+                <Metrics rows={[
+                  ['Операция', result.data.isInternalTransfer || result.data.direction === 'Transfer' ? 'Внутренний перевод'
+                    : result.data.direction === 'Income' ? 'Поступление' : 'Списание'],
+                  ['Сумма', money(result.data.amount, result.data.currency?.trim().toUpperCase())],
+                  ['Дата операции', toRuDate(result.data.date)],
+                  ['Денежный счёт', result.data.moneyAccount?.name || result.data.accountName || '—'],
+                  ['Контрагент', result.data.counterpartyName || '—'],
+                  ['Назначение', result.data.purpose || '—'],
+                ]} />
+                {onOpenInvoice && invoiceId && invoiceId > 0 && (invoiceType === 'Income' || invoiceType === 'Expense') && (
+                  <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline"
+                    onClick={() => { onClose(); onOpenInvoice(invoiceId, invoiceType); }}>
+                    Открыть связанный счёт
+                  </button>
+                )}
+              </div>}
+      </div>
+    </div>, document.body,
+  );
+}
+
+function RecentOperations({ rows, onOpenOperation, onOpenPayment }: {
+  rows: MoneyOperation[];
+  onOpenOperation: (id: number) => void;
+  onOpenPayment?: OverviewProps['onOpenPayment'];
+}) {
   if (!rows.length) return <p className="text-sm text-slate-600">За выбранный период операций нет.</p>;
 
   return (
@@ -320,12 +377,16 @@ function RecentOperations({ rows }: { rows: MoneyOperation[] }) {
         const currency = row.currency?.trim().toUpperCase();
         const incoming = row.direction === 'Income';
         const amount = money(row.amount, currency);
+        const title = row.purpose?.trim() || row.categoryName?.trim() || (incoming ? 'Поступление' : 'Расход');
+        const paymentId = row.relatedPaymentId;
+        const open = row.id > 0 && !row.isReadonly ? () => onOpenOperation(row.id)
+          : onOpenPayment && paymentId && paymentId > 0 && row.direction !== 'Transfer'
+            ? () => onOpenPayment(paymentId, incoming ? 'Income' : 'Expense') : undefined;
         return (
           <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
             <div className="min-w-0">
-              <p className="break-words font-medium text-slate-900">
-                {row.purpose?.trim() || row.categoryName?.trim() || (incoming ? 'Поступление' : 'Расход')}
-              </p>
+              {open ? <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline" onClick={open}>{title}</button>
+                : <p className="break-words font-medium text-slate-900">{title}</p>}
               <p className="break-words text-xs text-slate-600">
                 <time dateTime={row.date.slice(0, 10)}>{toRuDate(row.date)}</time>
                 {row.counterpartyName && ` · ${row.counterpartyName}`}
@@ -495,13 +556,14 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
 }
 
 export default function AccountingOverview({
-  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenContracts, onOpenInvoice, onOpenPayable,
+  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenContracts, onOpenInvoice, onOpenPayment,
   view, onViewChange,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
   const today = todayYMDInTimeZone(timeZone);
   const monthStart = `${today.slice(0, 7)}-01`;
   const [localView, setLocalView] = useState(defaultView);
+  const [selectedOperationId, setSelectedOperationId] = useState<number | null>(null);
   const currentView = view ?? localView;
   const { selection, annualMovements, expandedInvoices } = currentView;
   const setView = (patch: Partial<AccountingOverviewView>) => {
@@ -598,7 +660,7 @@ export default function AccountingOverview({
           <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows} />}</Panel>
           <Panel title="Последние операции" result={moneyResult}>{({ items }) => (
             <>
-              <RecentOperations rows={items} />
+              <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
               {open('moneyTotal', 'Открыть журнал операций')}
             </>
           )}</Panel>
@@ -661,11 +723,11 @@ export default function AccountingOverview({
                           </div>
                           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                             <span className="whitespace-nowrap font-medium tabular-nums">{money(payment.outstandingAmount, 'RUB')}</span>
-                            {onOpenPayable && Number.isSafeInteger(payment.id) && payment.id > 0 && (
+                            {onOpenPayment && Number.isSafeInteger(payment.id) && payment.id > 0 && (
                               <button type="button"
                                 aria-label={`Открыть платёж №${payment.id} · ${payment.supplierName}`}
                                 className="text-sm font-medium text-blue-700 hover:underline"
-                                onClick={() => onOpenPayable(payment.id)}>
+                                onClick={() => onOpenPayment(payment.id, 'Expense')}>
                                 Открыть платёж
                               </button>
                             )}
@@ -780,6 +842,10 @@ export default function AccountingOverview({
           )}</Panel>
         )}
       </div>
+      {canViewMoney && selectedOperationId !== null && (
+        <RecentOperationDetail key={selectedOperationId} id={selectedOperationId}
+          onClose={() => setSelectedOperationId(null)} onOpenInvoice={canViewAccounts ? onOpenInvoice : undefined} />
+      )}
     </div>
   );
 }

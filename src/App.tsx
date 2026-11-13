@@ -2037,8 +2037,8 @@ function AppContent() {
               canViewTaxRegister={isAdminRole}
               onNavigate={handleTabChange}
               onOpenInvoice={(id, type) => openInvoicePage(id, { type, returnTo: { tab: 'accountingOverview' } })}
-              onOpenPayable={permissions.payments.canView ? id => {
-                void openPaymentPage(id, 'Expense', { returnTo: { tab: 'accountingOverview' } });
+              onOpenPayment={permissions.payments.canView ? (id, type) => {
+                void openPaymentPage(id, type, { returnTo: { tab: 'accountingOverview' } });
               } : undefined}
               onOpenContracts={filters => {
                 if (!permissions.contracts.canView) return;

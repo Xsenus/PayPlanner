@@ -10,6 +10,7 @@ vi.mock('../../hooks/useDocumentStatusSettings', () => ({ useDocumentStatusSetti
 vi.mock('../../services/api', () => ({
   apiService: {
     getMoneyOperationsPaged: vi.fn(),
+    getMoneyOperation: vi.fn(),
     getMoneyOperationDailyBalances: vi.fn(),
     getMoneyExpenseCategories: vi.fn(),
     getMoneyOperationAccountSummaries: vi.fn(),
@@ -217,6 +218,45 @@ describe('AccountingOverview', () => {
     expect(props.onNavigate).toHaveBeenCalledWith('moneyTotal');
   });
 
+  it.each([false, true])('opens the current operation and source payment with invoice protection %s', async (protectedInvoice) => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    const base = { source: 'Bank', direction: 'Expense', accountingType: 'Fact', amount: 900,
+      currency: 'RUB', date: '2026-11-12', isAdvancePayment: false, createdAt: '2026-11-12' } as const;
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [{ ...base, id: 15, purpose: 'Исходное назначение' },
+        { ...base, id: -77, relatedPaymentId: 77, isReadonly: true, purpose: 'Платёж из журнала' }],
+      total: 2, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currencyStatus: 'empty', incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    vi.mocked(apiService.getMoneyOperation).mockResolvedValue({
+      ...base, id: 15, purpose: 'Уточнённое назначение', linkedInvoiceId: 19, isInvoiceLinkProtected: protectedInvoice,
+    });
+    const onOpenPayment = vi.fn();
+    render(<AccountingOverview {...props} canViewMoney canViewAccounts onOpenPayment={onOpenPayment} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Исходное назначение' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Денежная операция' }));
+    expect(await dialog.findByText('Уточнённое назначение')).toBeTruthy();
+    expect(apiService.getMoneyOperation).toHaveBeenCalledExactlyOnceWith(15, expect.any(AbortSignal));
+    if (protectedInvoice) expect(dialog.queryByRole('button', { name: 'Открыть связанный счёт' })).toBeNull();
+    else {
+      fireEvent.click(dialog.getByRole('button', { name: 'Открыть связанный счёт' }));
+      expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(19, 'Expense');
+      fireEvent.click(screen.getByRole('button', { name: 'Исходное назначение' }));
+      await within(screen.getByRole('dialog', { name: 'Денежная операция' })).findByText('Уточнённое назначение');
+    }
+    fireEvent.keyDown(screen.getByRole('button', { name: 'К обзору' }), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(vi.mocked(apiService.getMoneyOperation).mock.calls[0][1]?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Платёж из журнала' }));
+    expect(onOpenPayment).toHaveBeenCalledExactlyOnceWith(77, 'Expense');
+    expect(apiService.getMoneyOperation).toHaveBeenCalledTimes(protectedInvoice ? 1 : 2);
+  });
+
   it('calculates expense shares within the selected currency and includes uncategorized expenses', async () => {
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
       items: [], total: 0, page: 1, pageSize: 5,
@@ -265,8 +305,8 @@ describe('AccountingOverview', () => {
         { id: 77, supplierName: 'Поставщик услуг', accountNumber: 'А-52', dueDate: '2026-11-18', outstandingAmount: 1250 },
       ],
     });
-    const onOpenPayable = vi.fn();
-    render(<AccountingOverview {...props} canViewAccounts onOpenPayable={canOpenPayment ? onOpenPayable : undefined} />);
+    const onOpenPayment = vi.fn();
+    render(<AccountingOverview {...props} canViewAccounts onOpenPayment={canOpenPayment ? onOpenPayment : undefined} />);
 
     const row = within((await screen.findByText('Поставщик услуг')).closest('li')!);
     expect(row.getByText('18.11.2026')).toBeTruthy();
@@ -276,7 +316,7 @@ describe('AccountingOverview', () => {
     const action = row.queryByRole('button', { name: 'Открыть платёж №77 · Поставщик услуг' });
     if (canOpenPayment) {
       fireEvent.click(action!);
-      expect(onOpenPayable).toHaveBeenCalledExactlyOnceWith(77);
+      expect(onOpenPayment).toHaveBeenCalledExactlyOnceWith(77, 'Expense');
       expect(props.onOpenInvoice).not.toHaveBeenCalled();
     } else {
       expect(action).toBeNull();
