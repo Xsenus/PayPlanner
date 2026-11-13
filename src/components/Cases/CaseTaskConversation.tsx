@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import { internalChatApi } from '../../services/internalChatApi';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
@@ -38,6 +38,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   const [readError, setReadError] = useState<{ message: string; retryPage: boolean } | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [refreshAvailable, setRefreshAvailable] = useState(false);
+  const queuedRefresh = useRef(false);
   const { capture, begin, busy } = useDocumentDeliveryOwner(`case-task-conversation:${caseId}`);
   const allSources = includeCaseMessages && !request.task;
   const before = allSources && request.publication !== publication ? undefined : request.before;
@@ -91,18 +92,23 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     let pending: number | undefined;
     const refresh = () => {
       if (document.visibilityState !== 'visible' || !navigator.onLine || !capture()) return;
+      queuedRefresh.current = false;
       if (before) {
-        setRefreshAvailable(true);
+        if (!readError || readError.retryPage) setRefreshAvailable(true);
         return;
       }
       setRequest({ ...request, before: undefined });
     };
-    const schedule = () => {
+    const flushRefresh = () => {
       if (loading || pending !== undefined) return;
       pending = window.setTimeout(() => {
         pending = undefined;
         refresh();
       }, 300);
+    };
+    const schedule = () => {
+      queuedRefresh.current = true;
+      flushRefresh();
     };
     const onNotification = (event: Event) => {
       const detail = (event as CustomEvent<UserNotificationsChangedDetail>).detail;
@@ -118,6 +124,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     window.addEventListener(USER_NOTIFICATIONS_EVENT, onNotification);
     window.addEventListener('online', schedule);
     document.addEventListener('visibilitychange', schedule);
+    if (queuedRefresh.current) flushRefresh();
     return () => {
       window.clearInterval(interval);
       window.clearTimeout(pending);
@@ -125,9 +132,10 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       window.removeEventListener('online', schedule);
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [before, capture, loading, request]);
+  }, [before, capture, loading, readError, request]);
 
   const loadFirstPage = (filters: TaskConversationRequest) => {
+    queuedRefresh.current = false;
     setMessages([]);
     setNextBefore(null);
     setLoading(true);

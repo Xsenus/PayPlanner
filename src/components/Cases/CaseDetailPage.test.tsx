@@ -4400,26 +4400,34 @@ describe('CaseDetailPage', () => {
 
   it('refreshes the case feed on a task chat notification while preserving an open older page', async () => {
     const message = { id: 19, clientCaseId: 15, text: 'Новое сообщение', kind: 'message' };
+    let finishFirstPage!: (page: Awaited<ReturnType<typeof apiService.getCaseConversationFeed>>) => void;
+    let finishOlderPage!: (page: Awaited<ReturnType<typeof apiService.getCaseConversationFeed>>) => void;
     vi.mocked(apiService.getCaseConversationFeed)
-      .mockResolvedValueOnce({ items: [] })
+      .mockImplementationOnce(() => new Promise(resolve => { finishFirstPage = resolve; }))
       .mockResolvedValueOnce({ items: [{ id: 19, caseMessage: message }], nextBefore: 'older' })
-      .mockResolvedValueOnce({ items: [{ id: 4, caseMessage: { ...message, id: 4, text: 'Прежнее сообщение' } }] })
+      .mockImplementationOnce(() => new Promise(resolve => { finishOlderPage = resolve; }))
       .mockResolvedValueOnce({ items: [{ id: 20, caseMessage: { ...message, id: 20, text: 'Следующее сообщение' } }] });
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
     fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
-    await screen.findByText('Пока нет доступных сообщений.');
+    await waitFor(() => expect(finishFirstPage).toBeDefined());
     const notify = () => window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, {
       detail: { source: 'realtime', reason: 'created', notificationType: 'chatMessage', taskJournalItemId: 42 },
     }));
     act(() => { notify(); notify(); });
+    expect(apiService.getCaseConversationFeed).toHaveBeenCalledTimes(1);
+    await act(async () => finishFirstPage({ items: [] }));
     await screen.findByText(message.text);
     expect(apiService.getCaseConversationFeed).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
-    await screen.findByText('Прежнее сообщение');
-    act(() => { notify(); });
+    await waitFor(() => expect(finishOlderPage).toBeDefined());
+    act(() => { notify(); notify(); });
+    expect(screen.queryByRole('button', { name: 'Проверить новые сообщения' })).toBeNull();
+    await act(async () => finishOlderPage({
+      items: [{ id: 4, caseMessage: { ...message, id: 4, text: 'Прежнее сообщение' } }],
+    }));
     const refresh = await screen.findByRole('button', { name: 'Проверить новые сообщения' });
     expect(screen.getByText('Прежнее сообщение')).toBeTruthy();
     expect(apiService.getCaseConversationFeed).toHaveBeenCalledTimes(3);
