@@ -4203,11 +4203,6 @@ export function TaskJournal({
   const calendarDepartmentScope = JSON.stringify([currentUserId, user?.role?.id, taskCalendarViewScope, isAdminUser, calendarVisibleUserIds]);
   const selectedCalendarDepartment = calendarLayout && canViewEmployeeTaskCalendars && calendarDepartment?.scope === calendarDepartmentScope
     ? calendarDepartments.get(calendarDepartment.value) : undefined;
-  const departmentResponsibleUserIds = useMemo(
-    () => selectedCalendarDepartment ? Array.from(selectedCalendarDepartment.ids) : undefined,
-    [selectedCalendarDepartment],
-  );
-
   const selectedAssigneeTimeZoneId = useMemo(() => {
     if (!canViewEmployeeTaskCalendars || assigneeFilter === 'all' || !/^\d+$/.test(assigneeFilter)) {
       return null;
@@ -4231,12 +4226,15 @@ export function TaskJournal({
         : assigneeId;
     }
 
-    if (visibleTaskCalendarUserIds && currentUserId) {
-      return currentUserId;
-    }
-
     return null;
   }, [assigneeFilter, canViewEmployeeTaskCalendars, currentUserId, visibleTaskCalendarUserIds]);
+
+  const caseCalendarResponsibleIds = useMemo(() => {
+    if (calendarResponsibleUserId != null) return [calendarResponsibleUserId];
+    const allowedIds = selectedCalendarDepartment?.ids ?? visibleTaskCalendarUserIds;
+    return allowedIds ? Array.from(allowedIds).sort((left, right) => left - right) : null;
+  }, [calendarResponsibleUserId, selectedCalendarDepartment, visibleTaskCalendarUserIds]);
+  const canLoadCaseCalendar = canViewCases && caseCalendarResponsibleIds?.length !== 0;
 
   useEffect(() => {
     setActiveTaskJournalTimeZoneId(effectiveTaskJournalTimeZoneId);
@@ -4261,11 +4259,12 @@ export function TaskJournal({
       from: toLocalDateKey(range.from),
       to: toLocalDateKey(range.to),
       clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
-      responsibleUserId: departmentResponsibleUserIds ? undefined : calendarResponsibleUserId ?? undefined,
-      ...(departmentResponsibleUserIds && { responsibleUserIds: departmentResponsibleUserIds }),
+      responsibleUserId: caseCalendarResponsibleIds?.length === 1 ? caseCalendarResponsibleIds[0] : undefined,
+      ...(caseCalendarResponsibleIds && caseCalendarResponsibleIds.length > 1
+        && { responsibleUserIds: caseCalendarResponsibleIds }),
       includeTasks: false,
     };
-  }, [calendarAnchorDate, calendarResponsibleUserId, caseFilter, departmentResponsibleUserIds, periodMode, viewMode]);
+  }, [calendarAnchorDate, caseCalendarResponsibleIds, caseFilter, periodMode, viewMode]);
 
   useLayoutEffect(() => {
     return () => {
@@ -4283,7 +4282,7 @@ export function TaskJournal({
       return;
     }
 
-    if (!canViewCases) {
+    if (!canLoadCaseCalendar) {
       setCaseCalendarEvents([]);
       setCaseCalendarSummary(null);
       setCaseCalendarLoading(false);
@@ -4308,7 +4307,7 @@ export function TaskJournal({
       if (!controller.signal.aborted) setCaseCalendarLoading(false);
     });
     return () => controller.abort();
-  }, [buildCaseCalendarParams, calendarDepartmentScope, canViewCases, toast, viewMode]);
+  }, [buildCaseCalendarParams, calendarDepartmentScope, caseReferenceScope, canLoadCaseCalendar, toast, viewMode]);
 
   const createAutomationTask = useCallback(async (candidate: TaskJournalCaseAutomationCandidate) => {
     if (!canCreateTasks) {
@@ -6205,7 +6204,7 @@ export function TaskJournal({
       return;
     }
 
-    if (!canViewCases) {
+    if (!canLoadCaseCalendar) {
       toast.error('У роли нет доступа к календарю дел.', 'Календарь дел');
       return;
     }
@@ -7335,7 +7334,7 @@ export function TaskJournal({
               summary={caseCalendarSummary}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
-              canExport={canExportCases}
+              canExport={canExportCases && canLoadCaseCalendar}
               exporting={caseCalendarExporting}
               reminderPreset={icsReminderPreset}
               onReminderPresetChange={setIcsReminderPreset}
@@ -7380,7 +7379,7 @@ export function TaskJournal({
               summary={caseCalendarSummary}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
-              canExport={canExportCases}
+              canExport={canExportCases && canLoadCaseCalendar}
               exporting={caseCalendarExporting}
               reminderPreset={icsReminderPreset}
               onReminderPresetChange={setIcsReminderPreset}

@@ -383,6 +383,8 @@ describe('TaskJournal', () => {
         title: 'Задача другого отдела',
         assigneeUserId: 9,
         assigneeName: 'Другой отдел',
+        authorUserId: 9,
+        authorName: 'Другой отдел',
         participants: [
           { userId: 9, role: 'assignee', displayName: 'Другой отдел', approvalStatus: 'pending' },
         ],
@@ -402,6 +404,19 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({
       responsibleUserId: 8,
     }), { signal: expect.any(AbortSignal) }));
+
+    fireEvent.change(screen.getByLabelText('Календарь сотрудника или отдела'), { target: { value: 'all' } });
+    const departmentParams = expect.objectContaining({ responsibleUserId: undefined, responsibleUserIds: [7, 8] });
+    const requestOptions = { signal: expect.any(AbortSignal) };
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(departmentParams, requestOptions));
+    expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(departmentParams, requestOptions);
+    expect(screen.queryByTestId('task-calendar-task-102')).toBeNull();
+
+    const caseCalendar = within(screen.getByRole('heading', { name: 'Календарь дел' }).closest('section')!);
+    const exportButton = caseCalendar.getByRole('button', { name: 'ICS' });
+    await waitFor(() => expect(exportButton).toHaveProperty('disabled', false));
+    fireEvent.click(exportButton);
+    await waitFor(() => expect(apiMock.downloadCaseCalendarIcs).toHaveBeenCalledWith(departmentParams, requestOptions));
   });
 
   it('lets an administrator select a department or an individual calendar', async () => {
