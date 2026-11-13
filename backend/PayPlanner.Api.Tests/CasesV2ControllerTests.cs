@@ -14313,6 +14313,54 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Fact]
+    public async Task TaskConversation_RequiresMembershipAndKeepsOnlyVisibleMessagesInTheOriginalCase()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "case-chat-owner@example.test", "Владелец", DataVisibilityScope.All);
+        var outsider = await CreateUserAsync(db, "case-chat-outsider@example.test", "Коллега", DataVisibilityScope.All);
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Tasks);
+        await GrantSectionPermissionAsync(db, outsider, RolePermissionCatalog.Tasks);
+        var original = new ClientCase { Title = "Исходное дело", Client = new Client { Name = "Клиент" } };
+        var target = new ClientCase { Title = "Новое дело", Client = original.Client };
+        var task = new TaskJournalItem { Title = "Перенесённая задача", ClientCase = target, AuthorUserId = owner.Id };
+        var thread = new InternalChatThread { Kind = InternalChatThreadKinds.Task, TaskJournalItem = task };
+        db.AddRange(original, thread);
+        await db.SaveChangesAsync();
+        var hidden = new InternalChatMessage { ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = "Скрытая история" };
+        db.InternalChatMessages.Add(hidden);
+        await db.SaveChangesAsync();
+        var member = new InternalChatMember { ThreadId = thread.Id, UserId = owner.Id, HistoryHiddenThroughMessageId = hidden.Id };
+        db.InternalChatMembers.Add(member);
+        db.InternalChatMessages.AddRange(
+            new InternalChatMessage { ThreadId = thread.Id, Text = "Сообщение без известного дела" },
+            new InternalChatMessage { ThreadId = thread.Id, CaseIdAtPublication = target.Id, Text = "Сообщение нового дела" },
+            new InternalChatMessage { ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = "Удалено", DeletedAt = DateTime.UtcNow });
+        db.InternalChatMessages.AddRange(Enumerable.Range(1, 51).Select(index => new InternalChatMessage
+        {
+            ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = $"Сообщение {index}",
+        }));
+        await db.SaveChangesAsync();
+
+        async Task<CasesV2Controller.CaseTaskConversationPage> Read(User actor, int? beforeId = null, int? taskId = null)
+        {
+            var result = await CreateController(db, actor).GetTaskConversation(original.Id, beforeId, taskId, default);
+            return Assert.IsType<CasesV2Controller.CaseTaskConversationPage>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+
+        var firstPage = await Read(owner, taskId: task.Id);
+        Assert.Equal(50, firstPage.Items.Count);
+        Assert.All(firstPage.Items, item => Assert.Equal(task.Id, item.TaskId));
+        Assert.NotNull(firstPage.NextBeforeId);
+        var older = await Read(owner, beforeId: firstPage.NextBeforeId);
+        Assert.Equal("Сообщение 1", Assert.Single(older.Items).Text);
+        Assert.Null(older.NextBeforeId);
+        Assert.Empty((await Read(outsider)).Items);
+        member.IsActive = false;
+        await db.SaveChangesAsync();
+        Assert.Empty((await Read(owner)).Items);
+    }
+
+    [Fact]
     public async Task Conversation_AddsInternalMessageAndReturnsOnlyConversationEntries()
     {
         await using var db = await CreateContextAsync();

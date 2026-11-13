@@ -6,8 +6,8 @@
 ## Сводка
 
 - Разделов frontend: 56.
-- Backend-контроллеров: 108.
-- HTTP endpoints: 987; с прямой тестовой связью: 702.
+- Backend-контроллеров: 109.
+- HTTP endpoints: 988; с прямой тестовой связью: 703.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 534.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 27; с найденной тестовой связью: 21.
@@ -278,6 +278,7 @@
 | CasesV2Controller | backend/Controllers/V2/CasesV2Controller.NextHearingConfirmation.cs | 2 | не задано | да |
 | CasesV2Controller | backend/Controllers/V2/CasesV2Controller.PositionReview.cs | 2 | не задано | да |
 | CasesV2Controller | backend/Controllers/V2/CasesV2Controller.PositionTemplates.cs | 4 | не задано | да |
+| CasesV2Controller | backend/Controllers/V2/CasesV2Controller.TaskConversation.cs | 1 | не задано | да |
 | ClientsV2Controller | backend/Controllers/V2/ClientsV2Controller.cs | 5 | [Authorize] | да |
 | PaymentsV2Controller | backend/Controllers/V2/PaymentsV2Controller.cs | 7 | [Authorize] | да |
 | StatsV2Controller | backend/Controllers/V2/StatsV2Controller.cs | 2 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Payments)] | да |
@@ -1476,6 +1477,7 @@
 | POST | position-templates | CasesV2Controller | CreatePositionTemplate | backend/Controllers/V2/CasesV2Controller.PositionTemplates.cs:53 | не задано | да | docs/company-reference-ownership-checkpoint-2026-11-01.md |
 | PUT | position-templates/{templateId:int} | CasesV2Controller | UpdatePositionTemplate | backend/Controllers/V2/CasesV2Controller.PositionTemplates.cs:96 | не задано | да | нет |
 | DELETE | position-templates/{templateId:int} | CasesV2Controller | ArchivePositionTemplate | backend/Controllers/V2/CasesV2Controller.PositionTemplates.cs:129 | не задано | да | нет |
+| GET | {id:int}/conversation/tasks | CasesV2Controller | GetTaskConversation | backend/Controllers/V2/CasesV2Controller.TaskConversation.cs:11 | не задано | да | нет |
 | GET | api/v2/clients | ClientsV2Controller | Get | backend/Controllers/V2/ClientsV2Controller.cs:93 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/development-roadmap-merge-2026-10-27.md, docs/full-project-audit-2026-06-10.md, docs/payplanner-access-security-roadmap-2026-10-14.md |
 | GET | api/v2/clients/{id:int} | ClientsV2Controller | GetById | backend/Controllers/V2/ClientsV2Controller.cs:569 | [Authorize] | да | docs/development-roadmap-merge-2026-10-27.md, docs/payplanner-access-security-roadmap-2026-10-14.md |
 | POST | api/v2/clients | ClientsV2Controller | Create | backend/Controllers/V2/ClientsV2Controller.cs:602 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md, docs/payplanner-access-security-roadmap-2026-10-14.md |

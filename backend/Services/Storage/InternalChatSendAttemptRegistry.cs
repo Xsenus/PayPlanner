@@ -226,11 +226,7 @@ public sealed class InternalChatSendAttemptRegistry(PaymentContext db, TimeProvi
             && member.User.IsActive && member.User.IsApproved, ct);
 
     private IQueryable<InternalChatMember> AuthorizedMembers()
-        => db.InternalChatMembers.AsNoTracking().Where(member => member.IsActive
-            && (member.Thread.Kind != InternalChatThreadKinds.Task || member.Role == "guest"
-                || member.Thread.TaskJournalItem!.AuthorUserId == member.UserId
-                || member.Thread.TaskJournalItem.AssigneeUserId == member.UserId
-                || member.Thread.TaskJournalItem.Participants.Any(participant => participant.UserId == member.UserId)));
+        => InternalChatAccess.ActiveAuthorizedMembers(db);
 
     internal async Task<bool> HasPayloadScopeAsync(InternalChatSendSnapshot snapshot, CancellationToken ct)
     {

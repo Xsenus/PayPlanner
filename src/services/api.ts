@@ -7327,6 +7327,14 @@ export class ApiService {
     return this.request<ClientCaseConversationEntry[]>(`/v2/cases/${caseId}/conversation`, { signal: options?.signal, cache: 'no-store' });
   }
 
+  async getCaseTaskConversation(caseId: number, options: { beforeId?: number; signal?: AbortSignal } = {}) {
+    options.signal?.throwIfAborted();
+    const query = options.beforeId ? `?beforeId=${options.beforeId}` : '';
+    return this.request<import('../types').CaseTaskConversationPage>(
+      `/v2/cases/${caseId}/conversation/tasks${query}`, { signal: options.signal, cache: 'no-store' },
+    );
+  }
+
   async addCaseConversationEntry(caseId: number, payload: { text: string; files?: File[] }) {
     if (payload.files?.length) {
       const form = new FormData();

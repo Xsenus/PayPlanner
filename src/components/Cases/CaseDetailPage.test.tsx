@@ -119,6 +119,7 @@ vi.mock('../../services/api', () => ({
     deleteCaseDocument: vi.fn(),
     addCaseHistoryEntry: vi.fn(),
     getCaseConversation: vi.fn(),
+    getCaseTaskConversation: vi.fn(),
     addCaseConversationEntry: vi.fn(),
     runCaseCourtSync: vi.fn(),
     searchCaseCourtSyncCases: vi.fn(),
@@ -1411,6 +1412,7 @@ describe('CaseDetailPage', () => {
       eventHistory: 'Комментарий по делу: Проверить срок. Автор: Кожеваткин Андрей Владимирович.',
     });
     vi.mocked(apiService.getCaseConversation).mockReset();
+    vi.mocked(apiService.getCaseTaskConversation).mockReset();
     vi.mocked(apiService.getCaseConversation).mockResolvedValue([
       {
         id: 1,
@@ -4186,6 +4188,45 @@ describe('CaseDetailPage', () => {
 
     expect(await screen.findByText('Просроченная задача')).toBeTruthy();
     expect(screen.queryByText('Будущая задача')).toBeNull();
+  });
+
+  it('opens task conversation on demand, opens the source task and loads an older page', async () => {
+    const message = { id: 53, taskId: 17, taskTitle: 'Подготовить заявление', createdAt: '2026-05-18T11:00:00Z', text: 'Последнее сообщение задачи', attachments: [] };
+    vi.mocked(apiService.getCaseTaskConversation)
+      .mockResolvedValueOnce({ items: [message], nextBeforeId: 53 })
+      .mockResolvedValueOnce({ items: [{ ...message, id: 15, text: 'Более раннее сообщение задачи' }] });
+    const onOpenTask = vi.fn();
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} onOpenTask={onOpenTask} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    await screen.findByText('Проверить документы перед заседанием.');
+    expect(apiService.getCaseTaskConversation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
+    expect(await screen.findByText(message.text)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: message.taskTitle }));
+    expect(onOpenTask).toHaveBeenCalledWith(17);
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    expect(await screen.findByText('Более раннее сообщение задачи')).toBeTruthy();
+    expect(screen.getByText(message.text)).toBeTruthy();
+    expect(apiService.getCaseTaskConversation).toHaveBeenLastCalledWith(15, expect.objectContaining({ beforeId: 53 }));
+    fireEvent.click(screen.getByRole('button', { name: 'По делу' }));
+    expect(screen.queryByText(message.text)).toBeNull();
+    expect(await screen.findByText('Проверить документы перед заседанием.')).toBeTruthy();
+  });
+
+  it('discards a pending task conversation after the case tab closes', async () => {
+    let resolvePage!: (page: Awaited<ReturnType<typeof apiService.getCaseTaskConversation>>) => void;
+    vi.mocked(apiService.getCaseTaskConversation).mockReturnValueOnce(new Promise((resolve) => { resolvePage = resolve; }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
+    await waitFor(() => expect(apiService.getCaseTaskConversation).toHaveBeenCalledOnce());
+    const signal = vi.mocked(apiService.getCaseTaskConversation).mock.calls[0][1]?.signal;
+    fireEvent.click(screen.getByRole('button', { name: 'По делу' }));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => resolvePage({ items: [{ id: 55, taskId: 17, taskTitle: 'Старая задача', createdAt: '2026-05-18T11:00:00Z', text: 'Запоздалое сообщение', attachments: [] }] }));
+    expect(screen.queryByText('Запоздалое сообщение')).toBeNull();
   });
 
   it('shows and adds internal case conversation messages', async () => {

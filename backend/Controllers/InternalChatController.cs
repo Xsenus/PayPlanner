@@ -1045,11 +1045,7 @@ public sealed partial class InternalChatController : ControllerBase
     private int? CurrentUserId() => User.GetUserId();
 
     private IQueryable<InternalChatMember> ActiveAuthorizedMembers()
-        => _db.InternalChatMembers.AsNoTracking().Where(member => member.IsActive
-            && (member.Thread.Kind != InternalChatThreadKinds.Task || member.Role == "guest"
-                || member.Thread.TaskJournalItem!.AuthorUserId == member.UserId
-                || member.Thread.TaskJournalItem.AssigneeUserId == member.UserId
-                || member.Thread.TaskJournalItem.Participants.Any(participant => participant.UserId == member.UserId)));
+        => InternalChatAccess.ActiveAuthorizedMembers(_db);
 
     private Task<bool> IsMemberAsync(int threadId, int userId, CancellationToken ct)
         => ActiveAuthorizedMembers().AnyAsync(member => member.ThreadId == threadId && member.UserId == userId, ct);

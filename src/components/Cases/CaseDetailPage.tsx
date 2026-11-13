@@ -100,6 +100,7 @@ import type {
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
+import { CaseTaskConversation } from './CaseTaskConversation';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } from '../../utils/courtAmounts';
 import { buildCaseTaskPayload, getCaseStageTaskTemplates, isPretrialCaseStage, type CaseStageTaskTemplate } from '../../utils/caseTaskPayload';
@@ -1643,6 +1644,7 @@ function CaseDetailScreen({
   const [lastCourtSyncResult, setLastCourtSyncResult] = useState<ClientCaseCourtSyncRun | null>(null);
   const [timeline, setTimeline] = useState<ClientCaseTimelineEntry[]>([]);
   const [conversation, setConversation] = useState<ClientCaseConversationEntry[]>([]);
+  const [showTaskConversation, setShowTaskConversation] = useState(false);
   const [financeDetail, setFinanceDetail] = useState<ClientCaseFinanceDetail | null>(null);
   const [workOrder, setWorkOrder] = useState<ClientCaseWorkOrder | null>(null);
   const workOrderReadSequence = useRef(0);
@@ -2709,7 +2711,7 @@ function CaseDetailScreen({
   }, [captureScreen, activeTab, caseId, caseItem?.eventHistory, reloadToken, headerReloadToken]);
 
   useEffect(() => {
-    if (activeTab !== 'conversation') return;
+    if (activeTab !== 'conversation' || (canViewTasks && showTaskConversation)) return;
 
     const owner = captureScreen();
     if (!owner) return;
@@ -2735,7 +2737,7 @@ function CaseDetailScreen({
     return () => {
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, conversationReadAttempt]);
+  }, [captureScreen, activeTab, canViewTasks, caseId, reloadToken, headerReloadToken, conversationReadAttempt, showTaskConversation]);
 
   useEffect(() => {
     if (!caseItem) return;
@@ -5414,6 +5416,19 @@ function CaseDetailScreen({
 
           {activeTab === 'conversation' ? (
             <div className="space-y-4">
+              {canViewTasks ? (
+                <div role="group" aria-label="Источник переписки" className="flex flex-wrap gap-2">
+                  <button type="button" aria-pressed={!showTaskConversation} onClick={() => setShowTaskConversation(false)}
+                    className="rounded-lg border border-slate-200 px-3 py-2 text-sm aria-pressed:border-blue-200 aria-pressed:bg-blue-50">
+                    По делу
+                  </button>
+                  <button type="button" aria-pressed={showTaskConversation} onClick={() => setShowTaskConversation(true)}
+                    className="rounded-lg border border-slate-200 px-3 py-2 text-sm aria-pressed:border-blue-200 aria-pressed:bg-blue-50">
+                    По задачам
+                  </button>
+                </div>
+              ) : null}
+              {canViewTasks && showTaskConversation ? <CaseTaskConversation caseId={caseId} onOpenTask={onOpenTask} /> : <>
               {canEdit ? (
                 <section className="rounded-xl border border-slate-200 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -5499,6 +5514,7 @@ function CaseDetailScreen({
               ) : (
                 <ConversationTimeline entries={conversation} downloadingDocumentId={downloadingDocumentId} onDownload={(attachment) => void downloadConversationAttachment(attachment)} />
               )}
+              </>}
             </div>
           ) : null}
 
