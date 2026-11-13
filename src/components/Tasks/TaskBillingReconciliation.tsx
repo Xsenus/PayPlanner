@@ -499,6 +499,12 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     if (selection.size) setSelectionToRefresh([...selection.keys()]);
     setContractFilter(contract);
   };
+  const searchTasks = (query: string) => {
+    if (taskActionsDisabled || saving.current || bulk.busy || query === taskSearch) return;
+    changeTaskPage(1);
+    if (selection.size) setSelectionToRefresh([...selection.keys()]);
+    setTaskSearch(query);
+  };
   const refresh = () => {
     if (selectionToRefresh || saving.current || bulk.busy) return;
     const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
@@ -566,18 +572,18 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             <h3 className="font-semibold">Платные задачи без счёта{tasks ? ` (${tasks.total})` : ''}</h3>
             <form className="flex gap-2" onSubmit={event => {
               event.preventDefault();
-              const query = taskSearchInput.trim();
-              if (query === taskSearch) return;
-              changeTaskPage(1);
-              initialSelection.current = [];
-              setSelectionToRefresh(null);
-              setSelection(new Map());
-              setTaskSearch(query);
+              searchTasks(taskSearchInput.trim());
             }}>
               <input type="search" aria-label="Поиск задач клиента" className="form-input min-w-0 flex-1"
                 placeholder="Название задачи или дела" value={taskSearchInput} disabled={busy}
                 onChange={event => setTaskSearchInput(event.target.value)} />
-              <button type="submit" className="rounded border px-2 text-sm" disabled={busy}>Найти задачи</button>
+              <button type="submit" className="rounded border px-2 text-sm"
+                disabled={taskActionsDisabled || bulk.busy}>Найти задачи</button>
+              {taskSearch && <button type="button" className="text-sm underline"
+                disabled={taskActionsDisabled || bulk.busy} onClick={() => {
+                  setTaskSearchInput('');
+                  searchTasks('');
+                }}>Сбросить поиск задач</button>}
             </form>
             {contractFilter && (
               <div className="flex flex-wrap items-center gap-2 text-sm">
