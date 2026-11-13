@@ -29,6 +29,7 @@ export type AccountingOverviewView = {
   operationPage?: Period & { page: number };
   expandedDebtDocuments?: Partial<Record<Invoice['type'], string[]>>;
   expenseCurrency?: string;
+  movementCurrency?: string;
   expandedExpenseCategories?: boolean;
   upcomingPaymentPage?: number;
   supplierPage?: number;
@@ -740,8 +741,14 @@ function ExpenseCategories({ rows, selectedCurrency, expanded, onCurrencyChange,
   );
 }
 
-function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance[]; period: Period; monthly: boolean }) {
-  const [selectedCurrency, setSelectedCurrency] = useState('');
+function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, onOpen }: {
+  rows: MoneyOperationDailyBalance[];
+  period: Period;
+  monthly: boolean;
+  selectedCurrency?: string;
+  onCurrencyChange: (currency: string) => void;
+  onOpen?: (period: Period) => void;
+}) {
   const byCurrency = useMemo(() => {
     const grouped = new Map<string, Map<string, { day: string; income: number; expense: number }>>();
     for (const row of rows) {
@@ -760,7 +767,7 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
     return grouped;
   }, [monthly, rows]);
   const currencies = Array.from(byCurrency.keys()).sort();
-  const currency = byCurrency.has(selectedCurrency) ? selectedCurrency : currencies[0];
+  const currency = selectedCurrency && byCurrency.has(selectedCurrency) ? selectedCurrency : currencies[0];
   const totals = byCurrency.get(currency);
   const dates = totals && monthly
     ? Array.from({ length: 12 }, (_, index) => monthOffset(period.from, index))
@@ -771,13 +778,23 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
   });
   const hasUnclassified = rows.some(row => !row.currency || !/^[A-Z]{3}$/.test(row.currency));
   const formatDate = (date: string) => monthly ? toRuDate(date).slice(3) : toRuDate(date);
+  const openDate = (day: string) => {
+    if (!monthly) {
+      onOpen?.({ from: day, to: day });
+      return;
+    }
+    const nextMonth = new Date(`${monthOffset(day, 1)}T00:00:00Z`);
+    nextMonth.setUTCDate(0);
+    const lastDay = nextMonth.toISOString().slice(0, 10);
+    onOpen?.({ from: day < period.from ? period.from : day, to: lastDay > period.to ? period.to : lastDay });
+  };
 
   return (
     <>
       {currencies.length > 1 && (
         <label className="mb-3 flex items-center gap-2 text-sm">
           Валюта
-          <select className="rounded border border-slate-300 px-2 py-1" value={currency} onChange={event => setSelectedCurrency(event.target.value)}>
+          <select className="rounded border border-slate-300 px-2 py-1" value={currency} onChange={event => onCurrencyChange(event.target.value)}>
             {currencies.map(value => <option key={value}>{value}</option>)}
           </select>
         </label>
@@ -802,11 +819,15 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
           <details className="mt-2 text-sm">
             <summary className="cursor-pointer font-medium text-slate-700">{monthly ? 'Суммы по месяцам' : 'Суммы по дням'}</summary>
             <p className="mt-2 text-slate-600">С {toRuDate(period.from)} по {toRuDate(period.to)}</p>
+            {onOpen && <p className="mt-1 text-slate-600">По нажатию на дату открывается журнал операций за день или месяц со всеми валютами, включая внутренние переводы.</p>}
             <table className="mt-2 w-full text-right tabular-nums">
               <thead><tr><th className="text-left" scope="col">{monthly ? 'Месяц' : 'Дата'}</th><th scope="col">Поступления</th><th scope="col">Расходы</th><th scope="col">Чистый поток</th></tr></thead>
               <tbody>{chart.map(day => (
                 <tr key={day.day} className="border-t border-slate-100">
-                  <th className="text-left font-normal" scope="row">{formatDate(day.day)}</th>
+                  <th className="text-left font-normal" scope="row">
+                    {onOpen ? <button type="button" className="font-medium text-indigo-700 hover:underline"
+                      onClick={() => openDate(day.day)}>{formatDate(day.day)}</button> : formatDate(day.day)}
+                  </th>
                   <td>{money(day.income, currency)}</td><td>{money(day.expense, currency)}</td><td>{money(day.net, currency)}</td>
                 </tr>
               ))}</tbody>
@@ -1003,7 +1024,10 @@ export default function AccountingOverview({
               </select>
             </label>
           )}>
-            {rows => <Movements rows={rows} period={movementPeriod} monthly={annualMovements} />}
+            {rows => <Movements rows={rows} period={movementPeriod} monthly={annualMovements}
+              selectedCurrency={currentView.movementCurrency}
+              onCurrencyChange={movementCurrency => setView({ movementCurrency })}
+              onOpen={onOpenMoneyJournal && (range => onOpenMoneyJournal('moneyTotal', range))} />}
           </Panel>
           <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows}
             selectedCurrency={currentView.expenseCurrency} expanded={currentView.expandedExpenseCategories ?? false}
