@@ -4723,6 +4723,15 @@ export class ApiService {
     return this.request<InvoiceSummary>(`/invoices/summary${q}`, { signal: options?.signal });
   }
 
+  async getInvoiceReceivables(options?: Pick<RequestInit, 'signal'>) {
+    return this.request<{
+      totalOutstanding: number;
+      invoiceCount: number;
+      counterpartyCount: number;
+      debtors: Array<{ name: string; outstanding: number; invoiceCount: number }>;
+    }>('/invoices/receivables', { signal: options?.signal, cache: 'no-store' });
+  }
+
   async getInvoiceNumberingSettings() {
     return this.request<InvoiceNumberingSettingsDto>('/invoices/numbering-settings');
   }

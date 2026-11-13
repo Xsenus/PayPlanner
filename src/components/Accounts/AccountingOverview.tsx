@@ -67,6 +67,7 @@ const loadIncomeInvoices = (period: Period, signal: AbortSignal) =>
 const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
   apiService.getInvoicesSummary({ ...period, type: 'Expense' }, { signal });
 const loadPayables = (_period: Period, signal: AbortSignal) => apiService.getPayablesDashboard(undefined, { signal });
+const loadReceivables = (_period: Period, signal: AbortSignal) => apiService.getInvoiceReceivables({ signal });
 const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSummary(period, { signal });
 const loadContracts = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getContractStatusSummary({ from, to }, { signal });
@@ -347,6 +348,7 @@ export default function AccountingOverview({
   const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
   const payables = useOverviewData(canViewAccounts, currentSnapshot, loadPayables);
+  const receivables = useOverviewData(canViewAccounts, currentSnapshot, loadReceivables);
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
   const statusSettings = useDocumentStatusSettings({ enabled: canViewContracts && validPeriod });
@@ -476,6 +478,31 @@ export default function AccountingOverview({
               ]} />
               <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} /></div>
               {open('accountsExpense', 'Перейти к расходным счетам')}
+            </>
+          )}</Panel>
+        )}
+        {canViewAccounts && (
+          <Panel title="Нам должны" result={receivables}>{summary => (
+            <>
+              <p className="mb-3 text-sm text-slate-600">Текущий остаток по доступным доходным счетам с датой до сегодня включительно.</p>
+              <Metrics rows={[
+                ['Всего к получению', money(summary.totalOutstanding, 'RUB')],
+                ['Счетов с остатком', summary.invoiceCount],
+              ]} />
+              {summary.debtors.length === 0 ? <p className="mt-3 text-sm text-slate-600">Открытых долгов по счетам нет.</p> : (
+                <ul className="mt-3 divide-y divide-slate-100 text-sm">
+                  {summary.debtors.map((debtor, index) => (
+                    <li key={index} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+                      <span className="min-w-0 break-words font-medium text-slate-900">{debtor.name}</span>
+                      <span className="whitespace-nowrap font-medium tabular-nums">{money(debtor.outstanding, 'RUB')}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {summary.counterpartyCount > summary.debtors.length && (
+                <p className="mt-2 text-xs text-slate-600">Показано {summary.debtors.length} из {summary.counterpartyCount} позиций.</p>
+              )}
+              {open('accountsIncome', 'Перейти к доходным счетам')}
             </>
           )}</Panel>
         )}

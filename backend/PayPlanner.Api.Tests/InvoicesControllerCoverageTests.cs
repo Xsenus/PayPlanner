@@ -19,6 +19,62 @@ public class InvoicesControllerCoverageTests
     private const string InvoiceMaxActsSettingKey = "invoices.rules.maxActsPerInvoice";
 
     [Fact]
+    public async Task GetReceivables_GroupsEffectiveIncomeDebtAndExcludesUnissuedDatesAndClosedInvoices()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db, "Общий клиент");
+        var other = await CreateClientAsync(db, "Общий клиент");
+        var date = DateTime.UtcNow.Date.AddDays(-3);
+        await CreateInvoicePaymentAsync(db, "DEBT-1", client, date, 1000m, PaymentStatus.Processing, PaymentType.Income, paidAmount: 400m);
+        var installmentId = await CreateInvoicePaymentAsync(db, "DEBT-2", client, date, 700m, PaymentStatus.Processing, PaymentType.Income);
+        var parent = await db.Payments.SingleAsync(payment => payment.Id == installmentId);
+        db.Payments.AddRange(
+            new Payment
+            {
+                InvoiceId = parent.InvoiceId, ClientId = client, Date = date, Type = PaymentType.Income, DocumentKind = DocumentKind.Payment,
+                Amount = 400m, PaidAmount = 100m, Status = PaymentStatus.Processing, SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+            },
+            new Payment
+            {
+                InvoiceId = parent.InvoiceId, ClientId = client, Date = date.AddMonths(1), Type = PaymentType.Income, DocumentKind = DocumentKind.Payment,
+                Amount = 300m, Status = PaymentStatus.Cancelled, SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+            });
+        await db.SaveChangesAsync();
+        await CreateInvoicePaymentAsync(db, "DEBT-3", other, date, 200m, PaymentStatus.Pending, PaymentType.Income);
+        await CreateInvoicePaymentAsync(db, "DEBT-4", other, date, 800m, PaymentStatus.Completed, PaymentType.Income);
+        await CreateInvoicePaymentAsync(db, "DEBT-5", other, date, 900m, PaymentStatus.Cancelled, PaymentType.Income);
+        await CreateInvoicePaymentAsync(db, "DEBT-6", other, date, 2000m, PaymentStatus.Pending, PaymentType.Expense);
+        await CreateInvoicePaymentAsync(db, "DEBT-7", other, date.AddMonths(1), 4000m, PaymentStatus.Pending, PaymentType.Income);
+        db.ChangeTracker.Clear();
+
+        var result = await CreateController(db, isAdmin: true, userId: null).GetReceivables(default);
+        var debt = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(1100m, debt.TotalOutstanding);
+        Assert.Equal(3, debt.InvoiceCount);
+        Assert.Equal(2, debt.CounterpartyCount);
+        Assert.Equal(new[] { 900m, 200m }, debt.Debtors.Select(debtor => debtor.Outstanding));
+    }
+
+    [Fact]
+    public async Task GetReceivables_OnlyIncludesInvoicesVisibleToCurrentUser()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "Ответственный за счёт");
+        var other = await CreateUserAsync(db, "Другой ответственный");
+        var client = await CreateClientAsync(db, "Клиент");
+        var date = DateTime.UtcNow.Date.AddDays(-3);
+        var visible = await CreateInvoicePaymentAsync(db, "OWN-DEBT", client, date, 300m, PaymentStatus.Pending, PaymentType.Income);
+        var hidden = await CreateInvoicePaymentAsync(db, "HIDDEN-DEBT", client, date, 700m, PaymentStatus.Pending, PaymentType.Income);
+        await AttachResponsibleAsync(db, visible, owner);
+        await AttachResponsibleAsync(db, hidden, other);
+
+        var result = await CreateController(db, isAdmin: false, userId: owner).GetReceivables(default);
+        var debt = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(300m, debt.TotalOutstanding);
+        Assert.Equal(1, debt.InvoiceCount);
+    }
+
+    [Fact]
     public async Task GetSummary_GroupsBuckets_AndCalculatesOverdueAging()
     {
         await using var db = await CreateContextAsync();

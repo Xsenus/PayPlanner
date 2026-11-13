@@ -12,6 +12,7 @@ vi.mock('../../services/api', () => ({
     getMoneyOperationDailyBalances: vi.fn(),
     getMoneyOperationAccountSummaries: vi.fn(),
     getInvoicesSummary: vi.fn(),
+    getInvoiceReceivables: vi.fn(),
     getPayablesDashboard: vi.fn(),
     getActsSummary: vi.fn(),
     getContractStatusSummary: vi.fn(),
@@ -34,6 +35,9 @@ describe('AccountingOverview', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(apiService.getMoneyOperationAccountSummaries).mockResolvedValue([]);
+    vi.mocked(apiService.getInvoiceReceivables).mockResolvedValue({
+      totalOutstanding: 0, invoiceCount: 0, counterpartyCount: 0, debtors: [],
+    });
   });
 
   it('loads only authorized sections and opens the matching journal', async () => {
@@ -50,6 +54,7 @@ describe('AccountingOverview', () => {
     expect(apiService.getMoneyOperationDailyBalances).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationAccountSummaries).not.toHaveBeenCalled();
     expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
+    expect(apiService.getInvoiceReceivables).not.toHaveBeenCalled();
     expect(apiService.getPayablesDashboard).not.toHaveBeenCalled();
     expect(apiService.getActsSummary).not.toHaveBeenCalled();
     expect(apiService.getOwnCompanyOptions).not.toHaveBeenCalled();
@@ -196,6 +201,27 @@ describe('AccountingOverview', () => {
     expect(apiService.getPayablesDashboard).toHaveBeenCalledWith(undefined, { signal: expect.any(AbortSignal) });
     fireEvent.click(panel.getByRole('button', { name: 'Перейти к расходным счетам' }));
     expect(props.onNavigate).toHaveBeenCalledWith('accountsExpense');
+  });
+
+  it('shows current debtors separately from period invoice totals and links to income invoices', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    vi.mocked(apiService.getInvoiceReceivables).mockResolvedValue({
+      totalOutstanding: 5200, invoiceCount: 4, counterpartyCount: 3,
+      debtors: [{ name: 'Клиент по договору', outstanding: 1400, invoiceCount: 2 }],
+    });
+    render(<AccountingOverview {...props} canViewAccounts />);
+    const panel = within((await screen.findByRole('heading', { name: 'Нам должны' })).closest('section')!);
+    expect(await panel.findByText(/^5 200 ₽$/)).toBeTruthy();
+    expect(panel.getByText('Клиент по договору')).toBeTruthy();
+    expect(panel.getByText(/^1 400 ₽$/)).toBeTruthy();
+    expect(panel.getByText('Показано 1 из 3 позиций.')).toBeTruthy();
+    expect(apiService.getInvoiceReceivables).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
+    fireEvent.click(panel.getByRole('button', { name: 'Перейти к доходным счетам' }));
+    expect(props.onNavigate).toHaveBeenCalledWith('accountsIncome');
   });
 
   it('loads annual totals for the chosen company and ignores a superseded response', async () => {

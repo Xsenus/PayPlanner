@@ -516,6 +516,41 @@ public class InvoicesController : ControllerBase
         return Ok(summary);
     }
 
+    [HttpGet("receivables")]
+    public async Task<ActionResult<InvoiceReceivablesDto>> GetReceivables(CancellationToken ct)
+    {
+        var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
+        if (visibility is null) return MissingAccountsVisibilityResult();
+
+        var today = await ResolveInvoiceTodayAsync(ct);
+        var invoices = await QueryInvoiceDtosAsync(
+            from: null, to: today, clientId: null, legalEntityId: null, clientIds: null,
+            contractId: null, actId: null, paymentId: null, caseId: null,
+            responsibleId: null, search: null,
+            type: PaymentType.Income, workflowStatus: null, clientRole: null, includeMetadata: false, ct, visibility);
+        var debts = invoices.Where(invoice => invoice.OutstandingAmount > 0m
+                && (invoice.Status is PaymentStatus.Pending or PaymentStatus.Processing or PaymentStatus.Overdue)
+                && InvoiceWorkflowStatus.Normalize(invoice.WorkflowStatus) != InvoiceWorkflowStatus.Cancelled)
+            .Select(invoice => new
+            {
+                Invoice = invoice,
+                Name = Normalize(invoice.LegalEntityName) ?? Normalize(invoice.ClientName) ?? Normalize(invoice.CounterpartyName),
+            })
+            .GroupBy(row => (row.Invoice.LegalEntityId,
+                ClientId: row.Invoice.LegalEntityId.HasValue ? null : row.Invoice.ClientId,
+                Label: row.Invoice.LegalEntityId.HasValue || row.Invoice.ClientId.HasValue ? null : row.Name?.ToUpperInvariant()))
+            .Select(group => new InvoiceDebtorDto(
+                group.Min(row => row.Name) ?? "Контрагент не указан",
+                group.Sum(row => row.Invoice.OutstandingAmount),
+                group.Count()))
+            .ToList();
+
+        if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
+        return Ok(new InvoiceReceivablesDto(debts.Sum(debtor => debtor.Outstanding), debts.Sum(debtor => debtor.InvoiceCount),
+            debts.Count, debts.OrderByDescending(debtor => debtor.Outstanding).ThenBy(debtor => debtor.Name, StringComparer.Ordinal)
+                .Take(5).ToList()));
+    }
+
     [HttpGet("{id:int}")]
     public async Task<ActionResult<InvoiceDto>> GetById(int id, CancellationToken ct)
     {
