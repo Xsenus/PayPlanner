@@ -55,6 +55,70 @@ public sealed class YandexDiskServiceTests
     }
 
     [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public async Task BoundUploadConfirmsIdenticalContentAfterConflictOrLostResponse(bool lostResponse, bool identical, bool replaceFolder)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var uploads = 0;
+        var downloads = 0;
+        using var client = new HttpClient(new AsyncFakeYandexDiskHandler(async request =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            if (url.Contains("/resources/upload?", StringComparison.Ordinal))
+            {
+                Assert.EndsWith("&overwrite=false", url, StringComparison.Ordinal);
+                return lostResponse ? JsonResponse("""{"href":"https://upload.local/case-file"}""")
+                    : new HttpResponseMessage(HttpStatusCode.Conflict);
+            }
+            if (url == "https://upload.local/case-file")
+            {
+                uploads++;
+                Assert.Equal(new byte[] { 1, 2, 3 }, await request.Content!.ReadAsByteArrayAsync());
+                throw new HttpRequestException("Response lost after PUT.");
+            }
+            if (url.Contains("/resources/download?", StringComparison.Ordinal))
+                return JsonResponse("""{"href":"https://download.local/case-file"}""");
+            if (url == "https://download.local/case-file")
+            {
+                downloads++;
+                var bytes = new byte[] { 1, 2, identical ? (byte)3 : (byte)4 };
+                var body = new ByteArrayContent(bytes);
+                body.Headers.ContentLength = bytes.Length;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = body };
+            }
+            var folderId = replaceFolder && downloads > 0 ? "replacement-folder" : "original-folder";
+            return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path = "disk:/Clients/Case 42", resource_id = folderId }));
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var connection = await service.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
+        { Name = "Clients", OAuthToken = "owned-test-token", RootPath = "/Clients", IsEnabled = true });
+        var ct = CancellationToken.None;
+        var folder = await service.GetExistingFolderIdentityAsync(connection.Id, "Case 42", ct);
+        using var content = new MemoryStream([99, 1, 2, 3]);
+        content.Position = 1;
+
+        var copy = () => service.UploadToExistingFolderAsync(connection.Id, folder, "file.pdf", content, "application/pdf", ct);
+        if (identical && !replaceFolder)
+        {
+            Assert.True((await copy()).Success);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<YandexDiskOperationException>(copy);
+            Assert.Equal(lostResponse ? 502 : 409, error.StatusCode);
+            Assert.Equal(lostResponse, error.OutcomeUnknown);
+        }
+
+        Assert.Equal(lostResponse ? 1 : 0, uploads);
+        Assert.Equal(1, downloads);
+        Assert.True(content.CanRead);
+    }
+
+    [Theory]
     [InlineData(1000L, 200L, 800L)]
     [InlineData(1000L, 1000L, 0L)]
     [InlineData(1000L, 1200L, 0L)]

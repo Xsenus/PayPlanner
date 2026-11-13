@@ -882,8 +882,54 @@ public sealed class YandexDiskService : IYandexDiskService
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         var target = await ResolveBoundPathAsync(settings, folder, fileName, ct);
-        return await UploadAsync(settings, target, content, contentType,
-            overwrite: false, ct, createParents: false);
+        var start = content.CanSeek ? content.Position : (long?)null;
+        try
+        {
+            return await UploadAsync(settings, target, content, contentType,
+                overwrite: false, ct, createParents: false);
+        }
+        catch (YandexDiskOperationException ex) when (start.HasValue && (ex.StatusCode == 409 || ex.OutcomeUnknown))
+        {
+            content.Position = start.Value;
+            if (await HasIdenticalBoundFileAsync(settings, folder, fileName, content, ct))
+                return BuildResult(target);
+            throw;
+        }
+    }
+
+    private async Task<bool> HasIdenticalBoundFileAsync(YandexDiskSettingsState settings, YandexDiskFolderIdentity folder,
+        string fileName, Stream content, CancellationToken ct)
+    {
+        using var comparison = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        comparison.CancelAfter(_httpClient.Timeout);
+        var token = comparison.Token;
+        try
+        {
+            var target = await ResolveBoundPathAsync(settings, folder, fileName, token);
+            await using var existing = await OpenReadAsync(settings, target, token);
+            var remaining = content.Length - content.Position;
+            if (existing.SizeBytes != remaining) return false;
+
+            var expected = new byte[64 * 1024];
+            var actual = new byte[expected.Length];
+            while (remaining > 0)
+            {
+                var count = (int)Math.Min(remaining, expected.Length);
+                await content.ReadExactlyAsync(expected.AsMemory(0, count), token);
+                await existing.Content.ReadExactlyAsync(actual.AsMemory(0, count), token);
+                if (!expected.AsSpan(0, count).SequenceEqual(actual.AsSpan(0, count))) return false;
+                remaining -= count;
+            }
+
+            return await existing.Content.ReadAsync(actual.AsMemory(0, 1), token) == 0
+                && await ResolveBoundPathAsync(settings, folder, fileName, token) == target;
+        }
+        catch (Exception ex) when (ex is YandexDiskOperationException or IOException or HttpRequestException
+            || ex is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
     }
 
     private async Task<string> ResolveBoundPathAsync(YandexDiskSettingsState settings, YandexDiskFolderIdentity folder,
