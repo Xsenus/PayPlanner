@@ -1692,8 +1692,8 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationCheck)
       .mockResolvedValueOnce(check)
       .mockResolvedValueOnce({
-        ...check, unpaidInvoiceAmount: 400, settlementVersion: 'updated-contract',
-        invoices: [{ ...check.invoices[0], outstanding: 300, closableDirectOutstanding: 300 }, check.invoices[1]],
+        ...check, unpaidInvoiceAmount: 440, settlementVersion: 'updated-contract',
+        invoices: [{ ...check.invoices[0], outstanding: 340, closableDirectOutstanding: 340 }, check.invoices[1]],
       });
     vi.mocked(apiService.cancelInvoice).mockReset().mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
@@ -1710,12 +1710,17 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.cancelInvoice).not.toHaveBeenCalled();
 
     fireEvent.change(dialog.getByLabelText('Причина закрытия остатка'), { target: { value: 'По соглашению' } });
+    const cancellationAmount = dialog.getByLabelText('Сумма к закрытию по счёту Д-41');
+    fireEvent.change(cancellationAmount, { target: { value: '100,01' } });
+    expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' })).toHaveProperty('disabled', true);
+    fireEvent.change(cancellationAmount, { target: { value: '60,00' } });
+    expect(dialog.getByText(/будет закрыто 60 ₽ из 400 ₽ задолженности/)).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
-    expect(await dialog.findByText('По счёту Д-41 закрыто 100 ₽ задолженности.')).toBeTruthy();
+    expect(await dialog.findByText('По счёту Д-41 закрыто 60 ₽ задолженности.')).toBeTruthy();
     expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'DirectInvoiceRemainder',
-      { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct', installmentAmountToClose: 100 });
+      { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct', installmentAmountToClose: 60 });
     fireEvent.click(await dialog.findByRole('button', { name: 'Закрыть остаток счёта' }));
-    expect(dialog.getByRole('alert').textContent).toMatch(/отменить не больше 0\s₽.*закрывает 300\s₽/);
+    expect(dialog.getByLabelText('Сумма к закрытию по счёту Д-41')).toHaveProperty('value', '40');
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
