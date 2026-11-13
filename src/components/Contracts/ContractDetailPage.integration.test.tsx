@@ -20,6 +20,7 @@ const { dialogConfirmMock, dialogPromptMock, rolePermissionsResult, authState, d
     acts: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     payments: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     tasks: { canView: false, viewScope: 'own' },
+    audit: { canView: false },
     contracts: { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: true, viewScope: 'all' },
   },
 }));
@@ -100,10 +101,6 @@ vi.mock('../ui/TableColumnSettings', () => ({
   TableColumnSettings: () => <div data-testid="table-column-settings" />,
 }));
 
-vi.mock('../ui/ObjectAuditModal', () => ({
-  ObjectAuditLauncher: () => null,
-}));
-
 vi.mock('../../services/api', () => ({
   apiService: {
     getOwnCompanyOptions: vi.fn().mockResolvedValue([]),
@@ -124,6 +121,7 @@ vi.mock('../../services/api', () => ({
     getActs: vi.fn(),
     getPaymentsV2: vi.fn(),
     getTaskJournalItems: vi.fn(),
+    getObjectAuditHistory: vi.fn(),
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
     cancelInvoice: vi.fn(),
@@ -186,12 +184,14 @@ describe('ContractDetailPage integration', () => {
     Object.assign(rolePermissionsResult.acts, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.payments, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.tasks, { canView: false, viewScope: 'own' });
+    rolePermissionsResult.audit.canView = false;
     vi.mocked(apiService.getContract).mockReset();
     vi.mocked(apiService.getContractRulesSettings).mockReset();
     vi.mocked(apiService.getInvoices).mockReset();
     vi.mocked(apiService.getActs).mockReset();
     vi.mocked(apiService.getPaymentsV2).mockReset();
     vi.mocked(apiService.getTaskJournalItems).mockReset();
+    vi.mocked(apiService.getObjectAuditHistory).mockReset().mockResolvedValue([]);
     vi.mocked(apiService.getClientsV2).mockReset();
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
     vi.mocked(apiService.terminateContract).mockReset();
@@ -495,6 +495,27 @@ describe('ContractDetailPage integration', () => {
     view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenTask={onOpenTask} />);
     expect(screen.queryByRole('heading', { name: 'Задачи по договору' })).toBeNull();
     expect(screen.queryByText('Проверить документы')).toBeNull();
+  });
+
+  it('loads the current contract history on demand and hides it when audit access is revoked', async () => {
+    rolePermissionsResult.audit.canView = true;
+    vi.mocked(apiService.getObjectAuditHistory).mockResolvedValue([{
+      id: 1, objectType: 'contract', objectId: 77, action: 'created',
+      description: 'Первоначальная редакция договора', createdAt: '2026-11-12T10:00:00Z',
+    }]);
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const history = await screen.findByRole('button', { name: 'История' });
+    expect(apiService.getObjectAuditHistory).not.toHaveBeenCalled();
+    fireEvent.click(history);
+    expect(await screen.findByText('Первоначальная редакция договора')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'История договора' })).toBeTruthy();
+    expect(apiService.getObjectAuditHistory).toHaveBeenCalledWith('contract', 77);
+
+    rolePermissionsResult.audit.canView = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'История' })).toBeNull();
+    expect(screen.queryByText('Первоначальная редакция договора')).toBeNull();
+    expect(apiService.getObjectAuditHistory).toHaveBeenCalledOnce();
   });
 
   it('keeps contract clients as plain text when clients section is hidden', async () => {

@@ -21,6 +21,7 @@ interface ObjectAuditHistoryCardProps {
   objectType?: string | null;
   objectId?: number | null;
   compact?: boolean;
+  title?: string;
 }
 
 function formatDateTime(value?: string | null, timeZoneId?: string | null): string {
@@ -158,6 +159,7 @@ export function ObjectAuditHistoryCard({
   objectType,
   objectId,
   compact = false,
+  title = 'История объекта',
 }: ObjectAuditHistoryCardProps) {
   const timeZoneId = useUserTimeZone();
   const [items, setItems] = useState<ObjectAuditEventDto[]>([]);
@@ -236,7 +238,7 @@ export function ObjectAuditHistoryCard({
               <Clock3 className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <p className="text-base font-semibold text-slate-900">История объекта</p>
+              <h2 className="text-base font-semibold text-slate-900">{title}</h2>
               <p className="mt-1 text-sm leading-6 text-slate-500">
                 Кто и когда создавал, менял, удалял или восстанавливал запись.
               </p>
@@ -272,10 +274,12 @@ export function ObjectAuditHistoryCard({
             description="Когда объект будет создан, все изменения начнут фиксироваться в audit-ленте."
           />
         ) : error ? (
-          <div className="mt-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-4 text-sm leading-6 text-rose-700">
+          <div role="alert" className="mt-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-4 text-sm leading-6 text-rose-700">
             {error}
           </div>
-        ) : visibleItems.length === 0 && !loading ? (
+        ) : loading && visibleItems.length === 0 ? (
+          <p role="status" className="mt-5 text-sm text-slate-600">Загрузка истории…</p>
+        ) : visibleItems.length === 0 ? (
           <EmptyState
             title="Для этого объекта еще нет записей истории"
             description="Как только по записи будет зафиксировано действие, оно появится здесь."

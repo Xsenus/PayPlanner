@@ -23,7 +23,8 @@ import { useToast } from '../../hooks/useToast';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
 import { TablePagination } from '../ui/TablePagination';
 import { TableContextMenu, type TableContextMenuPosition } from '../ui/TableContextMenu';
-import { ObjectAuditLauncher } from '../ui/ObjectAuditModal';
+import { AuditInfoCard } from '../ui/AuditInfoCard';
+import { ObjectAuditHistoryCard } from '../ui/ObjectAuditHistoryCard';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
 import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDeliveryModal';
 import { ElectronicSignatureModal } from '../Documents/ElectronicSignatureModal';
@@ -42,7 +43,7 @@ interface Props {
   onOpenTask?: (taskId: number) => void;
 }
 
-type Tab = 'clients' | 'invoices' | 'acts' | 'money' | 'tasks';
+type Tab = 'clients' | 'invoices' | 'acts' | 'money' | 'tasks' | 'history';
 
 type ClientTableColumnKey = 'name' | 'company' | 'comment';
 type InvoiceTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'status';
@@ -115,6 +116,7 @@ const tabLabels: Record<Tab, string> = {
   acts: 'Акты',
   money: 'Деньги',
   tasks: 'Задачи',
+  history: 'История',
 };
 
 function createTabListState<T>(): TabListState<T> {
@@ -193,6 +195,7 @@ export function ContractDetailPage({
   const canViewActs = rolePermissions.acts.canView;
   const canViewPayments = rolePermissions.payments.canView;
   const canViewTasks = rolePermissions.tasks.canView;
+  const canViewAudit = isAdmin || rolePermissions.audit?.canView === true;
   const allowedCounterpartyScopes = useMemo<CounterpartyKind[]>(() => {
     const scopes: CounterpartyKind[] = [];
     if (canViewClients) scopes.push('client');
@@ -264,9 +267,10 @@ export function ContractDetailPage({
         if (tab === 'acts') return canViewActs;
         if (tab === 'money') return canViewPayments;
         if (tab === 'tasks') return canViewTasks;
+        if (tab === 'history') return canViewAudit;
         return true;
       }),
-    [canViewActs, canViewInvoices, canViewPayments, canViewTasks],
+    [canViewActs, canViewAudit, canViewInvoices, canViewPayments, canViewTasks],
   );
 
   const {
@@ -1278,23 +1282,6 @@ export function ContractDetailPage({
             </button>}
           </div>}
         </div>
-      </div>
-
-      <div className="mb-4">
-        <ObjectAuditLauncher
-          objectType="contract"
-          objectId={contract.id}
-          createdAt={contract.createdAt}
-          createdByUserName={contract.auditCreatedByUserName}
-          updatedAt={contract.auditUpdatedAt}
-          updatedByUserName={contract.auditUpdatedByUserName}
-          isDeleted={contract.auditIsDeleted}
-          deletedAt={contract.auditDeletedAt}
-          deletedByUserName={contract.auditDeletedByUserName}
-          triggerTitle="Аудит договора"
-          triggerDescription="Паспорт договора и история изменений открываются в отдельном окне."
-          title="История договора"
-        />
       </div>
 
       <section aria-labelledby="contract-heading" className="mb-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
@@ -2413,6 +2400,22 @@ export function ContractDetailPage({
           contractId={contract.id}
           onOpenTask={onOpenTask}
         />
+      )}
+
+      {activeTab === 'history' && canViewAudit && (
+        <div className="grid items-start gap-3 xl:grid-cols-[minmax(240px,300px)_minmax(0,1fr)]">
+          <AuditInfoCard
+            createdAt={contract.createdAt}
+            createdByUserName={contract.auditCreatedByUserName}
+            updatedAt={contract.auditUpdatedAt}
+            updatedByUserName={contract.auditUpdatedByUserName}
+            isDeleted={contract.auditIsDeleted}
+            deletedAt={contract.auditDeletedAt}
+            deletedByUserName={contract.auditDeletedByUserName}
+            layout="stack"
+          />
+          <ObjectAuditHistoryCard key={editOwner.scope} objectType="contract" objectId={contract.id} title="История договора" />
+        </div>
       )}
 
       <CounterpartyPickerModal
