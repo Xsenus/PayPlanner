@@ -4736,6 +4736,7 @@ export class ApiService {
       invoiceCount: number;
       counterpartyCount: number;
       debtors: Array<{
+        groupKey?: string | null;
         name: string;
         outstanding: number;
         invoiceCount: number;

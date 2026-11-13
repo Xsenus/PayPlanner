@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
@@ -21,6 +21,7 @@ export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
   annualMovements: boolean;
   expandedInvoices: Partial<Record<Invoice['type'], boolean>>;
+  expandedDebtDocuments?: Partial<Record<Invoice['type'], string[]>>;
 };
 const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
 type OverviewProps = {
@@ -415,34 +416,46 @@ function RecentOperations({ rows, onOpenOperation, onOpenPayment }: {
   );
 }
 
-function DebtDocuments({ label, rows, total, onOpen }: {
+function DebtDocuments({ label, rows, total, onOpen, expanded, onToggle }: {
   label: string;
   rows: Array<{ id: number; title: string; date: string; outstandingAmount: number }>;
   total: number;
   onOpen: (id: number) => void;
+  expanded: boolean;
+  onToggle: () => void;
 }) {
+  const listId = useId();
   if (!rows.length) return null;
   return (
-    <details className="w-full">
-      <summary className="cursor-pointer text-sm font-medium text-indigo-700">{label}</summary>
-      <ul className="mt-1 divide-y divide-slate-100 pl-3">
-        {rows.map(row => (
-          <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-1.5">
-            <button type="button" className="text-left font-medium text-indigo-700 hover:underline" onClick={() => onOpen(row.id)}>
-              {row.title}
-            </button>
-            <span className="text-slate-600">{toRuDate(row.date)} · {money(row.outstandingAmount, 'RUB')}</span>
-          </li>
-        ))}
-      </ul>
-      {total > rows.length && <p className="mt-1 text-xs text-slate-600">Показано {rows.length} из {total}.</p>}
-    </details>
+    <div className="w-full">
+      <button type="button" aria-expanded={expanded} aria-controls={listId}
+        className="text-left text-sm font-medium text-indigo-700 hover:underline" onClick={onToggle}>
+        {label}
+      </button>
+      <div id={listId} hidden={!expanded}>
+        {expanded && <>
+          <ul className="mt-1 divide-y divide-slate-100 pl-3">
+            {rows.map(row => (
+              <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-1.5">
+                <button type="button" className="text-left font-medium text-indigo-700 hover:underline" onClick={() => onOpen(row.id)}>
+                  {row.title}
+                </button>
+                <span className="text-slate-600">{toRuDate(row.date)} · {money(row.outstandingAmount, 'RUB')}</span>
+              </li>
+            ))}
+          </ul>
+          {total > rows.length && <p className="mt-1 text-xs text-slate-600">Показано {rows.length} из {total}.</p>}
+        </>}
+      </div>
+    </div>
   );
 }
 
-function SupplierDebts({ suppliers, onOpenPayment }: {
+function SupplierDebts({ suppliers, onOpenPayment, expandedGroups, onToggle }: {
   suppliers: PayablesSupplierGroup[];
   onOpenPayment?: OverviewProps['onOpenPayment'];
+  expandedGroups: string[];
+  onToggle: (groupKey: string) => void;
 }) {
   if (!suppliers.length) return <p className="text-sm text-slate-600">Открытых долгов перед поставщиками нет.</p>;
 
@@ -450,24 +463,28 @@ function SupplierDebts({ suppliers, onOpenPayment }: {
   return (
     <>
       <ul className="divide-y divide-slate-100 text-sm">
-        {rows.map(supplier => (
-          <li key={JSON.stringify([supplier.supplierId ?? null, supplier.supplierName])}
-            className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
-            <div className="min-w-0">
-              <p className="break-words font-medium text-slate-900">{supplier.supplierName}</p>
-              {supplier.overdueOutstanding > 0 && (
-                <p className="text-xs text-rose-700">Просрочено {money(supplier.overdueOutstanding, 'RUB')}</p>
-              )}
-            </div>
-            <span className="whitespace-nowrap font-medium tabular-nums">{money(supplier.totalOutstanding, 'RUB')}</span>
-            {onOpenPayment && <DebtDocuments label="Платежи поставщику" total={supplier.paymentCount}
-              rows={(supplier.outstandingPayments ?? []).map(payment => ({
-                ...payment, date: payment.dueDate,
-                title: payment.accountNumber ? `Платёж по счёту № ${payment.accountNumber}` : `Платёж № ${payment.id}`,
-              }))}
-              onOpen={id => onOpenPayment(id, 'Expense')} />}
-          </li>
-        ))}
+        {rows.map(supplier => {
+          const groupKey = JSON.stringify([supplier.supplierId ?? null, supplier.supplierName]);
+          return (
+              <li key={groupKey}
+                className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+                <div className="min-w-0">
+                  <p className="break-words font-medium text-slate-900">{supplier.supplierName}</p>
+                  {supplier.overdueOutstanding > 0 && (
+                    <p className="text-xs text-rose-700">Просрочено {money(supplier.overdueOutstanding, 'RUB')}</p>
+                  )}
+                </div>
+                <span className="whitespace-nowrap font-medium tabular-nums">{money(supplier.totalOutstanding, 'RUB')}</span>
+                {onOpenPayment && <DebtDocuments label="Платежи поставщику" total={supplier.paymentCount}
+                  expanded={expandedGroups.includes(groupKey)} onToggle={() => onToggle(groupKey)}
+                  rows={(supplier.outstandingPayments ?? []).map(payment => ({
+                    ...payment, date: payment.dueDate,
+                    title: payment.accountNumber ? `Платёж по счёту № ${payment.accountNumber}` : `Платёж № ${payment.id}`,
+                  }))}
+                  onOpen={id => onOpenPayment(id, 'Expense')} />}
+              </li>
+          );
+        })}
       </ul>
       {suppliers.length > rows.length && <p className="mt-2 text-xs text-slate-600">Показано {rows.length} из {suppliers.length} позиций.</p>}
     </>
@@ -610,11 +627,18 @@ export default function AccountingOverview({
   const [localView, setLocalView] = useState(defaultView);
   const [selectedOperationId, setSelectedOperationId] = useState<number | null>(null);
   const currentView = view ?? localView;
-  const { selection, annualMovements, expandedInvoices } = currentView;
+  const { selection, annualMovements, expandedInvoices, expandedDebtDocuments } = currentView;
   const setView = (patch: Partial<AccountingOverviewView>) => {
     const next = { ...currentView, ...patch };
     if (onViewChange) onViewChange(next);
     else setLocalView(next);
+  };
+  const toggleDebtDocuments = (type: Invoice['type'], groupKey: string) => {
+    const groups = expandedDebtDocuments?.[type] ?? [];
+    setView({ expandedDebtDocuments: {
+      ...expandedDebtDocuments,
+      [type]: groups.includes(groupKey) ? groups.filter(group => group !== groupKey) : [...groups, groupKey].slice(-5),
+    } });
   };
   const [refreshCount, setRefreshCount] = useState(0);
   const [taxCompaniesRetry, setTaxCompaniesRetry] = useState(0);
@@ -827,7 +851,8 @@ export default function AccountingOverview({
                 ['Всего к оплате', money(summary.totalOutstanding, 'RUB')],
                 ['Просрочено', money(summary.overdueOutstanding, 'RUB')],
               ]} />
-              <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} onOpenPayment={onOpenPayment} /></div>
+              <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} onOpenPayment={onOpenPayment}
+                expandedGroups={expandedDebtDocuments?.Expense ?? []} onToggle={ids => toggleDebtDocuments('Expense', ids)} /></div>
               {open('accountsExpense', 'Перейти к расходным счетам')}
             </>
           )}</Panel>
@@ -842,15 +867,20 @@ export default function AccountingOverview({
               ]} />
               {summary.debtors.length === 0 ? <p className="mt-3 text-sm text-slate-600">Открытых долгов по счетам нет.</p> : (
                 <ul className="mt-3 divide-y divide-slate-100 text-sm">
-                  {summary.debtors.map((debtor, index) => (
-                    <li key={index} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
-                      <span className="min-w-0 break-words font-medium text-slate-900">{debtor.name}</span>
-                      <span className="whitespace-nowrap font-medium tabular-nums">{money(debtor.outstanding, 'RUB')}</span>
-                      <DebtDocuments label="Счета с остатком" total={debtor.invoiceCount}
-                        rows={(debtor.invoices ?? []).map(invoice => ({ ...invoice, title: `Счёт № ${invoice.number || invoice.id}` }))}
-                        onOpen={id => onOpenInvoice(id, 'Income')} />
-                    </li>
-                  ))}
+                  {summary.debtors.map((debtor, index) => {
+                    const groupKey = debtor.groupKey ?? `invoice:${debtor.invoices?.[0]?.id ?? index}`;
+                    return (
+                        <li key={groupKey} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+                          <span className="min-w-0 break-words font-medium text-slate-900">{debtor.name}</span>
+                          <span className="whitespace-nowrap font-medium tabular-nums">{money(debtor.outstanding, 'RUB')}</span>
+                          <DebtDocuments label="Счета с остатком" total={debtor.invoiceCount}
+                            expanded={expandedDebtDocuments?.Income?.includes(groupKey) ?? false}
+                            onToggle={() => toggleDebtDocuments('Income', groupKey)}
+                            rows={(debtor.invoices ?? []).map(invoice => ({ ...invoice, title: `Счёт № ${invoice.number || invoice.id}` }))}
+                            onOpen={id => onOpenInvoice(id, 'Income')} />
+                        </li>
+                    );
+                  })}
                 </ul>
               )}
               {summary.counterpartyCount > summary.debtors.length && (

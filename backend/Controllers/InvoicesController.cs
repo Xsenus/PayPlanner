@@ -562,7 +562,11 @@ public class InvoicesController : ControllerBase
             .Select(group => new
             {
                 Summary = new InvoiceDebtorDto(group.Min(row => row.Name) ?? "Контрагент не указан",
-                    group.Sum(row => row.Invoice.OutstandingAmount), group.Count()),
+                    group.Sum(row => row.Invoice.OutstandingAmount), group.Count())
+                {
+                    GroupKey = group.Key.LegalEntityId is int entityId ? $"entity:{entityId}"
+                        : group.Key.ClientId is int clientId ? $"client:{clientId}" : $"name:{group.Key.Label}",
+                },
                 Invoices = group.Select(row => row.Invoice),
             })
             .ToList();

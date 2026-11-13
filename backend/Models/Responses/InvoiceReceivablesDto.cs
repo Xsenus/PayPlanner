@@ -5,6 +5,7 @@ public sealed record InvoiceReceivablesDto(
 
 public sealed record InvoiceDebtorDto(string Name, decimal Outstanding, int InvoiceCount)
 {
+    public string? GroupKey { get; init; }
     public IReadOnlyList<ReceivableInvoiceDto> Invoices { get; init; } = [];
 }
 

@@ -53,6 +53,7 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(3, debt.InvoiceCount);
         Assert.Equal(2, debt.CounterpartyCount);
         Assert.Equal(new[] { 900m, 200m }, debt.Debtors.Select(debtor => debtor.Outstanding));
+        Assert.Equal(new[] { $"client:{client}", $"client:{other}" }, debt.Debtors.Select(debtor => debtor.GroupKey));
     }
 
     [Fact]

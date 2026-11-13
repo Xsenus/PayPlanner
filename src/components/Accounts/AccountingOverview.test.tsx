@@ -453,6 +453,39 @@ describe('AccountingOverview', () => {
     await panel.findByText('Поставщик');
   });
 
+  it('reopens the same debtor after return when its invoices and ranking have changed', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0,
+      supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    const debtor = (groupKey: string, id: number) => ({
+      groupKey, name: 'Клиент', outstanding: 100, invoiceCount: 1,
+      invoices: [{ id, number: `Д-${id}`, date: '2026-11-01', outstandingAmount: 100 }],
+    });
+    const snapshot = { totalOutstanding: 200, invoiceCount: 2, counterpartyCount: 2 };
+    vi.mocked(apiService.getInvoiceReceivables)
+      .mockResolvedValueOnce({ ...snapshot, debtors: [debtor('client:10', 71), debtor('client:11', 81)] })
+      .mockResolvedValueOnce({ ...snapshot, debtors: [debtor('client:11', 81), debtor('client:10', 72)] });
+
+    function OverviewRoute() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [opened, setOpened] = useState(false);
+      return opened ? <button type="button" onClick={() => setOpened(false)}>Вернуться в обзор</button>
+        : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView} onOpenInvoice={() => setOpened(true)} />;
+    }
+    render(<OverviewRoute />);
+    const toggles = await screen.findAllByRole('button', { name: 'Счета с остатком' });
+    fireEvent.click(toggles[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Счёт № Д-71' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    expect(await screen.findByRole('button', { name: 'Счёт № Д-72' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Счёт № Д-81' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Счета с остатком' }).map(button => button.getAttribute('aria-expanded')))
+      .toEqual(['false', 'true']);
+  });
+
   it('shows invoice and act workflow counts with labels used in the document cards', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
