@@ -6162,7 +6162,7 @@ public class ReportsController : ControllerBase
         };
     }
 
-    private IQueryable<MoneyOperation> BuildFactQuery(
+    private IQueryable<MoneyReportOperation> BuildFactQuery(
         DateTime? from,
         DateTime? to,
         MoneyOperationSource? source,
@@ -6220,34 +6220,13 @@ public class ReportsController : ControllerBase
                     ((!string.IsNullOrEmpty(client.Name) && item.CounterpartyName.Contains(client.Name)) ||
                         (!string.IsNullOrEmpty(client.Company) && item.CounterpartyName.Contains(client.Company)))));
         }
-        if (caseId.HasValue && caseId.Value > 0)
-        {
-            var targetCaseId = caseId.Value;
-            query = query.Where(item =>
-                item.LinkedInvoiceId.HasValue &&
-                _db.Payments.Any(payment =>
-                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
-                    (payment.ClientCaseId == targetCaseId ||
-                        payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId))));
-        }
-        if (contractId.HasValue && contractId.Value > 0)
-        {
-            var targetContractId = contractId.Value;
-            query = query.Where(item =>
-                item.LinkedInvoiceId.HasValue &&
-                _db.Payments.Any(payment =>
-                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
-                    (payment.ContractId == targetContractId ||
-                        _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                        _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id))));
-        }
         if (incomeTypeId.HasValue && incomeTypeId.Value > 0)
         {
             var targetIncomeTypeId = incomeTypeId.Value;
             query = query.Where(item => item.IncomeTypeId == targetIncomeTypeId);
         }
 
-        return ApplyMoneyOperationVisibility(query, paymentsVisibility);
+        return ProjectMoneyReportOperations(query, caseId, contractId, paymentsVisibility);
     }
 
     private async Task<CashFlowForecastReportDto> BuildCashFlowForecastReportAsync(
@@ -6402,6 +6381,97 @@ public class ReportsController : ControllerBase
             && visibleInvoiceIds.Contains(operation.LinkedInvoiceId.Value));
     }
 
+    private IQueryable<MoneyReportOperation> ProjectMoneyReportOperations(IQueryable<MoneyOperation> operations,
+        int? caseId, int? contractId, DataVisibilityAccess paymentsVisibility)
+    {
+        var hasDocumentFilter = caseId is > 0 || contractId is > 0;
+        var visiblePayments = _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentsVisibility);
+        var matchingCase = visiblePayments.Where(payment => payment.ClientCaseId == caseId
+            || payment.InvoiceClientCases.Any(link => link.ClientCaseId == caseId));
+        var matchingContract = visiblePayments.Where(payment => payment.ContractId == contractId
+            || _db.ContractPayments.Any(link => link.ContractId == contractId && link.PaymentId == payment.Id)
+            || _db.ContractInvoices.Any(link => link.ContractId == contractId && link.InvoiceId == payment.Id));
+        var allocations = _db.MoneyOperationInvoiceAllocations.AsNoTracking();
+        var scoped = BankStatementImportAccess.ScopeMoneyOperations(_db, operations, moneyReportAccess);
+        var visibleOperations = ApplyMoneyOperationVisibility(operations, paymentsVisibility);
+        var report =
+            from operation in (hasDocumentFilter ? scoped : visibleOperations)
+            let split = hasDocumentFilter && operation.MatchStatus == MoneyOperationMatchStatus.Matched
+                && allocations.Any(row => row.MoneyOperationId == operation.Id
+                && row.InvoiceId != operation.LinkedInvoiceId && row.CompanyId == operation.MoneyAccount!.CompanyId)
+            let shares = allocations.Where(row => row.MoneyOperationId == operation.Id
+                && row.CompanyId == operation.MoneyAccount!.CompanyId
+                && visiblePayments.Any(payment => payment.Id == row.PaymentId && payment.InvoiceId == row.InvoiceId
+                    && payment.SellerCompanyId == row.CompanyId)
+                && (!(caseId > 0) || matchingCase.Any(payment => payment.InvoiceId == row.InvoiceId
+                    && payment.SellerCompanyId == row.CompanyId))
+                && (!(contractId > 0) || matchingContract.Any(payment => payment.InvoiceId == row.InvoiceId
+                    && payment.SellerCompanyId == row.CompanyId)))
+            let kopecks = split ? shares.Sum(row => (long?)row.AmountInKopecks) : null
+            where !hasDocumentFilter || (split ? kopecks > 0
+                : operation.LinkedInvoiceId.HasValue
+                    && (!(caseId > 0) || matchingCase.Any(payment => payment.InvoiceId == operation.LinkedInvoiceId))
+                    && (!(contractId > 0) || matchingContract.Any(payment => payment.InvoiceId == operation.LinkedInvoiceId)))
+            select new MoneyReportOperation
+            {
+                Id = operation.Id,
+                Source = operation.Source,
+                AccountingType = operation.AccountingType,
+                Direction = operation.Direction,
+                Date = operation.Date,
+                RecognitionDate = operation.RecognitionDate,
+                AccountName = operation.AccountName,
+                CategoryName = operation.CategoryName,
+                IncomeTypeName = operation.IncomeType != null ? operation.IncomeType.Name : null,
+                CounterpartyName = operation.CounterpartyName,
+                Amount = split ? (decimal)kopecks!.Value / 100m : operation.Amount,
+                PaidAmount = split ? (decimal)kopecks!.Value / 100m : operation.PaidAmount,
+                VatAmount = split ? null : operation.VatAmount,
+                VatRate = split ? null : operation.VatRate,
+                IsAdvancePayment = operation.IsAdvancePayment,
+                Currency = operation.Currency,
+                ProjectName = operation.ProjectName,
+                DirectionName = operation.DirectionName,
+                SalesPointName = operation.SalesPointName,
+                PaymentPriority = operation.PaymentPriority,
+                PaidAccountName = operation.PaidAccountName,
+                PaidInvoiceNumber = operation.PaidInvoiceNumber,
+                PaymentOrderNumber = operation.PaymentOrderNumber,
+                Purpose = operation.Purpose,
+                MatchStatus = operation.MatchStatus,
+            };
+        return report;
+    }
+
+    private sealed class MoneyReportOperation
+    {
+        public int Id { get; init; }
+        public MoneyOperationSource Source { get; init; }
+        public MoneyOperationAccountingType AccountingType { get; init; }
+        public MoneyOperationDirection Direction { get; init; }
+        public DateTime Date { get; init; }
+        public DateTime? RecognitionDate { get; init; }
+        public string? AccountName { get; init; }
+        public string? CategoryName { get; init; }
+        public string? IncomeTypeName { get; init; }
+        public string? CounterpartyName { get; init; }
+        public decimal Amount { get; init; }
+        public decimal? PaidAmount { get; init; }
+        public decimal? VatAmount { get; init; }
+        public decimal? VatRate { get; init; }
+        public bool IsAdvancePayment { get; init; }
+        public string? Currency { get; init; }
+        public string? ProjectName { get; init; }
+        public string? DirectionName { get; init; }
+        public string? SalesPointName { get; init; }
+        public int? PaymentPriority { get; init; }
+        public string? PaidAccountName { get; init; }
+        public string? PaidInvoiceNumber { get; init; }
+        public string? PaymentOrderNumber { get; init; }
+        public string? Purpose { get; init; }
+        public MoneyOperationMatchStatus MatchStatus { get; init; }
+    }
+
     private async Task<MoneyCategoryReportDto> BuildCategoryReportAsync(
         DateTime from,
         DateTime to,
@@ -6419,7 +6489,7 @@ public class ReportsController : ControllerBase
             .GroupBy(item => new
             {
                 item.Direction,
-                IncomeTypeName = item.IncomeType != null ? item.IncomeType.Name : null,
+                item.IncomeTypeName,
                 item.CategoryName,
             })
             .Select(group => new MoneyCategoryQueryRow
@@ -7055,7 +7125,7 @@ public class ReportsController : ControllerBase
         };
     }
 
-    private IQueryable<MoneyOperation> BuildPlanFactQuery(
+    private IQueryable<MoneyReportOperation> BuildPlanFactQuery(
         DateTime from,
         DateTime to,
         MoneyOperationSource? source,
@@ -7104,34 +7174,13 @@ public class ReportsController : ControllerBase
                     ((!string.IsNullOrEmpty(client.Name) && item.CounterpartyName.Contains(client.Name)) ||
                         (!string.IsNullOrEmpty(client.Company) && item.CounterpartyName.Contains(client.Company)))));
         }
-        if (caseId.HasValue && caseId.Value > 0)
-        {
-            var targetCaseId = caseId.Value;
-            query = query.Where(item =>
-                item.LinkedInvoiceId.HasValue &&
-                _db.Payments.Any(payment =>
-                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
-                    (payment.ClientCaseId == targetCaseId ||
-                        payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId))));
-        }
-        if (contractId.HasValue && contractId.Value > 0)
-        {
-            var targetContractId = contractId.Value;
-            query = query.Where(item =>
-                item.LinkedInvoiceId.HasValue &&
-                _db.Payments.Any(payment =>
-                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
-                    (payment.ContractId == targetContractId ||
-                        _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                        _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id))));
-        }
         if (incomeTypeId.HasValue && incomeTypeId.Value > 0)
         {
             var targetIncomeTypeId = incomeTypeId.Value;
             query = query.Where(item => item.IncomeTypeId == targetIncomeTypeId);
         }
 
-        return ApplyMoneyOperationVisibility(query, paymentsVisibility);
+        return ProjectMoneyReportOperations(query, caseId, contractId, paymentsVisibility);
     }
 
     private static decimal SumPlanFact(

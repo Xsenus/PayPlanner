@@ -280,6 +280,41 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         Assert.Equal(60m, secondMovement.Amount);
         Assert.Equal(60m, secondJournal.Summary.Income);
 
+        var clientCase = new ClientCase { ClientId = f.Payment.OwnerId, Title = "Дело для второй доли", Status = ClientCaseStatus.Open };
+        var firstCase = new ClientCase { ClientId = f.Payment.OwnerId, Title = "Дело для первой доли", Status = ClientCaseStatus.Open };
+        var contract = new Contract { Number = "Договор второй доли", Date = DateTime.UtcNow.Date, SellerCompanyId = f.CompanyId };
+        db.AddRange(clientCase, firstCase, contract);
+        await db.SaveChangesAsync();
+        var secondHeader = await db.Payments.SingleAsync(payment => payment.Id == second.HeaderId);
+        secondHeader.ClientCaseId = clientCase.Id;
+        secondHeader.ContractId = contract.Id;
+        var firstHeader = await db.Payments.SingleAsync(payment => payment.Id == f.Payment.HeaderId);
+        firstHeader.ClientCaseId = firstCase.Id;
+        var user = await db.Users.SingleAsync(item => item.Id == f.Payment.ActorId);
+        db.RolePermissions.Add(new RolePermission { RoleId = user.RoleId, Section = "reports", CanView = true, ViewScope = "all" });
+        await db.SaveChangesAsync();
+
+        var date = (await db.MoneyOperations.AsNoTracking().SingleAsync()).Date;
+        ReportsController Reports() => new(db, NullLogger<ReportsController>.Instance)
+        {
+            ControllerContext = Controller(db, f.Payment.ActorId).ControllerContext,
+        };
+        async Task<CashFlowReportDto> CashFlow(int? caseId = null, int? contractId = null)
+        {
+            var response = await Reports().CashFlow(date, date, null, null, null, null, caseId, contractId, null, default);
+            return Assert.IsType<CashFlowReportDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        }
+        Assert.Equal(100m, (await CashFlow()).Income);
+        Assert.Equal(60m, (await CashFlow(caseId: clientCase.Id)).Income);
+        Assert.Equal(60m, (await CashFlow(contractId: contract.Id)).Income);
+        var both = await CashFlow(clientCase.Id, contract.Id);
+        Assert.Equal(60m, both.Income);
+        Assert.Equal(1, both.IncomeCount);
+        Assert.Equal(40m, (await CashFlow(caseId: firstCase.Id)).Income);
+        Assert.Equal(0m, (await CashFlow(firstCase.Id, contract.Id)).Income);
+        var planFact = await Reports().PlanFact(date, date, null, null, null, null, clientCase.Id, contract.Id, null, default);
+        Assert.Equal(60m, Assert.IsType<PlanFactReportDto>(Assert.IsType<OkObjectResult>(planFact.Result).Value).FactIncome);
+
         accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
         accounts.ViewScope = "own";
         await db.SaveChangesAsync();
