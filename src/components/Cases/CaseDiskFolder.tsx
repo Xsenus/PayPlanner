@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import type { CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
 import { apiService, type CaseDiskFolderPage, type CaseDiskFolderState, type YandexDiskConnectionDto } from '../../services/api';
@@ -10,6 +10,8 @@ export type CaseDiskBindingStatus =
   | { kind: 'loading' }
   | { kind: 'unavailable'; message: string }
   | { kind: 'ready'; folder: CaseDiskFolderState };
+
+type FolderListing = { kind: 'ready'; page: CaseDiskFolderPage } | { kind: 'unavailable'; message: string };
 
 type Props = {
   caseId: number;
@@ -32,13 +34,19 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
   const [folderPath, setFolderPath] = useState('');
   const [relativePath, setRelativePath] = useState('');
   const [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<CaseDiskFolderPage | null>(null);
   const [listingRevision, setListingRevision] = useState(0);
   const [documentId, setDocumentId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const { capture, begin } = owner;
+  const listingRequest = useMemo(
+    () => open && binding?.linked ? { caseId, relativePath, offset, capture, binding, revision, listingRevision } : null,
+    [open, binding, caseId, relativePath, offset, capture, revision, listingRevision],
+  );
+  const [listingResult, setListingResult] = useState<{ request: NonNullable<typeof listingRequest>; listing: FolderListing } | null>(null);
+  const listing = listingResult?.request === listingRequest ? listingResult.listing : null;
+  const page = listing?.kind === 'ready' ? listing.page : null;
 
   useEffect(() => {
     const operation = capture();
@@ -77,21 +85,24 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
   }, [canConfigure, open, capture]);
 
   useEffect(() => {
-    if (!open || !binding?.linked) return;
-    const operation = capture();
+    if (!listingRequest) return;
+    const operation = listingRequest.capture();
     if (!operation) return;
     const controller = new AbortController();
     const current = () => operation.isCurrent() && !controller.signal.aborted;
+    const { caseId, relativePath, offset } = listingRequest;
     void apiService.listCaseDiskFolder(caseId, relativePath, offset, controller.signal).then(value => {
-      if (current()) setPage(value);
+      if (current()) setListingResult({ request: listingRequest, listing: { kind: 'ready', page: value } });
     }).catch(failure => {
-      if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось открыть папку дела.'));
+      if (current()) setListingResult({
+        request: listingRequest,
+        listing: { kind: 'unavailable', message: extractDisplayErrorMessage(failure, 'Не удалось открыть папку дела.') },
+      });
     });
     return () => controller.abort();
-  }, [binding, caseId, offset, open, capture, relativePath, revision, listingRevision]);
+  }, [listingRequest]);
 
   function navigate(path: string, nextOffset = 0) {
-    setPage(null);
     setError('');
     setRelativePath(path);
     setOffset(nextOffset);
@@ -174,9 +185,12 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
           <div className="flex flex-wrap items-center gap-3">
             <span className="break-all text-slate-600">{relativePath || 'Папка дела'}</span>
             {relativePath && <button type="button" className="font-medium text-indigo-700" onClick={() => navigate(relativePath.split('/').slice(0, -1).join('/'))}>На уровень выше</button>}
-            <button type="button" className="font-medium text-indigo-700" onClick={() => navigate(relativePath)}>Обновить список</button>
+            <button type="button" className="font-medium text-indigo-700" onClick={() => navigate(relativePath, offset)}>
+              {listing?.kind === 'unavailable' ? 'Повторить загрузку списка' : 'Обновить список'}
+            </button>
           </div>
-          {!page && !error && <p role="status">Загружаем файлы…</p>}
+          {!listing && <p role="status">Загружаем файлы…</p>}
+          {listing?.kind === 'unavailable' && <p role="alert" className="text-red-700">{listing.message}</p>}
           {page && page.items.length === 0 && <p className="text-slate-600">На этой странице нет файлов и папок.</p>}
           {page && <ul className="divide-y divide-slate-100">
             {page.items.map(item => {
