@@ -2344,7 +2344,7 @@ function SmsSettingsPanel({
   );
 }
 
-function MaxDiagnosticsPanel({
+export function MaxDiagnosticsPanel({
   settings,
   form,
   setForm,
@@ -2603,10 +2603,12 @@ function MaxDiagnosticsPanel({
               <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
               {item.status === 'failed' && item.lastErrorCode === 'delivery-outcome-unknown' ? (
                 <span className="text-amber-700">MAX не подтвердил доставку</span>
+              ) : item.status === 'cancelled' && item.lastErrorCode ? (
+                <span className="text-slate-600" title={item.lastErrorCode}>{maxDeliveryCancellationReason(item.lastErrorCode)}</span>
               ) : item.status !== 'processing' && item.lastErrorCode ? (
                 <span className="text-rose-600">{item.lastErrorCode}</span>
               ) : null}
-              {item.status === 'failed' && item.attemptCount < item.maxAttempts && canEdit ? (
+              {item.status === 'failed' && item.lastErrorCode !== 'delivery-outcome-unknown' && item.attemptCount < item.maxAttempts && canEdit ? (
                 <button type="button" disabled={retryingId === item.publicId} onClick={() => void retryDelivery(item)} className="ml-auto rounded-lg border border-violet-200 px-2 py-1 font-semibold text-violet-700 disabled:opacity-60">
                   {retryingId === item.publicId ? 'Повторяем…' : 'Повторить'}
                 </button>
@@ -2646,6 +2648,29 @@ function formatDeliveryDate(value?: string | null) {
     hour: '2-digit',
     minute: '2-digit',
   }).format(date);
+}
+
+function maxDeliveryCancellationReason(code: string): string {
+  switch (code) {
+    case 'task-assignment-no-longer-current':
+      return 'Назначение устарело, задача закрыта или получатель потерял доступ.';
+    case 'task-reminder-no-longer-current':
+      return 'Напоминание больше не актуально или задача недоступна получателю.';
+    case 'task-completion-no-longer-current':
+      return 'Событие завершения устарело или задача недоступна получателю.';
+    case 'task-access-revoked':
+      return 'Получателю недоступна задача.';
+    case 'task-link-invalid':
+    case 'task-reminder-link-invalid':
+    case 'task-completion-link-invalid':
+      return 'Не удалось подтвердить ссылку на задачу.';
+    case 'recipient-unlinked':
+      return 'У сотрудника больше нет подтверждённой привязки к MAX.';
+    case 'recipient-preference-disabled':
+      return 'Отправка недоступна по текущим настройкам получателя или его роли.';
+    default:
+      return code;
+  }
 }
 
 function deliveryStatusLabel(status: string) {

@@ -1,9 +1,12 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { ToastContext, type ToastContextValue } from '../../contexts/toastContextCore';
+import { apiService } from '../../services/api';
 import type { NotificationPurposeDto, NotificationSenderDto } from '../../services/api';
 import {
   notificationPurposesForChannel,
   notificationDeliveryChannelLabel,
+  MaxDiagnosticsPanel,
   DeliveryLogPanel,
   SenderTable,
   SMS_TEST_DELIVERY_GRID_CLASS,
@@ -99,6 +102,41 @@ describe('сценарии отправителей', () => {
 });
 
 describe('журнал доставки', () => {
+  it('показывает причину отмены MAX и исключает повтор при неизвестном исходе', async () => {
+    const getMessages = vi.spyOn(apiService, 'getMaxOutboxMessages').mockResolvedValue([
+      ['cancelled', 'task-assignment-no-longer-current'],
+      ['failed', 'delivery-outcome-unknown'],
+      ['cancelled', 'future-reason'],
+    ].map(([status, lastErrorCode], index) => ({
+      publicId: String(index + 1), eventKey: 'test', scenario: 'notifications', bodyPreview: 'Текст сообщения',
+      status, lastErrorCode, attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
+    })));
+    const toast = { error: vi.fn() } as unknown as ToastContextValue;
+    try {
+      render(
+        <ToastContext.Provider value={toast}>
+          <MaxDiagnosticsPanel settings={null} saving={false} canEdit onSave={vi.fn()} setForm={vi.fn()}
+            form={{
+              enabled: true, botToken: '', keepExistingBotToken: true, webhookSecret: '', keepExistingWebhookSecret: true,
+              notificationsEnabled: true, documentsEnabled: false, correspondenceEnabled: false, confirmationsEnabled: false,
+              emergencyStop: false, quietHoursEnabled: false, quietHoursStart: '20:00', quietHoursEnd: '09:00',
+              quietHoursTimeZone: 'Asia/Novosibirsk', dailyLimitPerRecipient: 20, technicalPayloadRetentionDays: 30,
+            }}
+          />
+        </ToastContext.Provider>,
+      );
+
+      const reason = await screen.findByText('Назначение устарело, задача закрыта или получатель потерял доступ.');
+      expect(reason.getAttribute('title')).toBe('task-assignment-no-longer-current');
+      expect(screen.getByText('future-reason')).toBeTruthy();
+      expect(screen.getByText('MAX не подтвердил доставку')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+      expect(screen.queryByText('Текст сообщения')).toBeNull();
+    } finally {
+      getMessages.mockRestore();
+    }
+  });
+
   it('не подписывает неизвестный или Web Push канал как Email', () => {
     expect(notificationDeliveryChannelLabel('webPush')).toBe('Web Push');
     expect(notificationDeliveryChannelLabel('max')).toBe('MAX');
