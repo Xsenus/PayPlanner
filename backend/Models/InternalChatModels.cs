@@ -80,6 +80,8 @@ public class InternalChatMessage
     public int Id { get; set; }
     public int ThreadId { get; set; }
     public InternalChatThread Thread { get; set; } = null!;
+    // Historical attribution. Moving the task does not move existing messages.
+    public int? CaseIdAtPublication { get; set; }
     public int? AuthorUserId { get; set; }
     public User? AuthorUser { get; set; }
 

@@ -7078,8 +7078,15 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.HasIndex("AuthorUserId")
                         .HasDatabaseName("IX_InternalChatMessages_AuthorUserId");
 
+                    b.Property<int?>("CaseIdAtPublication")
+                        .HasColumnType("integer");
+
                     b.HasIndex("CreatedTaskJournalItemId")
                         .HasDatabaseName("IX_InternalChatMessages_CreatedTaskJournalItemId");
+
+                    b.HasIndex("CaseIdAtPublication", "Id")
+                        .HasDatabaseName("IX_InternalChatMessages_CaseAtPublication_Id")
+                        .HasFilter("\"CaseIdAtPublication\" IS NOT NULL");
 
                     b.HasIndex("NextNoReplyReminderAt")
                         .HasDatabaseName("IX_InternalChatMessages_NextNoReplyReminderAt");

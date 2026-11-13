@@ -595,6 +595,7 @@ public sealed partial class InternalChatController : ControllerBase
                 throw new ChatSendAccessRevokedException();
             if (request.ClientRequestId is { } guardedKey && await HasManagedSendAsync(threadId, userId.Value, guardedKey, ct))
                 throw new ChatSendNamespaceConflictException();
+            message.CaseIdAtPublication = await InternalChatThreadLock.ReadCaseForPublicationAsync(_db, threadId, ct);
             await _db.SaveChangesAsync(ct);
             commitStarted = true;
             await transaction.CommitAsync(ct);
@@ -1021,6 +1022,7 @@ public sealed partial class InternalChatController : ControllerBase
             link = new InternalChatMessage
             {
                 ThreadId = source.ThreadId,
+                CaseIdAtPublication = await InternalChatThreadLock.ReadCaseForPublicationAsync(_db, source.ThreadId, ct),
                 AuthorUserId = userId,
                 Kind = InternalChatMessageKinds.TaskLink,
                 Text = $"Создана задача «{task.Title}»",

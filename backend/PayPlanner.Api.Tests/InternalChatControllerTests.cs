@@ -856,6 +856,45 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
     }
 
     [Fact]
+    public async Task TaskChat_MessageKeepsOriginalCaseAfterTaskMoveAndSendRetry()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var author = await fixture.AddUserAsync("chat-case-author@example.test", "Постановщик");
+        var assignee = await fixture.AddUserAsync("chat-case-assignee@example.test", "Исполнитель");
+        var observer = await fixture.AddUserAsync("chat-case-observer@example.test", "Наблюдатель");
+        var task = await fixture.AddTaskAsync(author.Id, assignee.Id, observer.Id);
+        var client = new Client { Name = "Тестовый клиент" };
+        var originalCase = new ClientCase { Client = client, Title = "Первое дело" };
+        var nextCase = new ClientCase { Client = client, Title = "Второе дело" };
+        fixture.Db.ClientCases.AddRange(originalCase, nextCase);
+        task.Client = client;
+        task.ClientCase = originalCase;
+        await fixture.Db.SaveChangesAsync();
+
+        var controller = fixture.Controller(author);
+        var opened = await controller.OpenTaskChat(task.Id, default);
+        var thread = Assert.IsType<InternalChatThreadDto>(Assert.IsType<OkObjectResult>(opened.Result).Value);
+        var legacy = new InternalChatMessage { ThreadId = thread.Id, AuthorUserId = author.Id, Text = "Старое сообщение" };
+        fixture.Db.InternalChatMessages.Add(legacy);
+        await fixture.Db.SaveChangesAsync();
+        var request = new SendInternalChatMessageRequest { Text = "До переноса", ClientRequestId = Guid.NewGuid() };
+        var first = await controller.SendMessage(thread.Id, request, default);
+        var firstMessage = Assert.IsType<InternalChatMessageDto>(Assert.IsType<CreatedAtActionResult>(first.Result).Value);
+
+        task.ClientCase = nextCase;
+        await fixture.Db.SaveChangesAsync();
+        var replay = await controller.SendMessage(thread.Id, request, default);
+        var replayedMessage = Assert.IsType<InternalChatMessageDto>(Assert.IsType<CreatedAtActionResult>(replay.Result).Value);
+        Assert.Equal(firstMessage.Id, replayedMessage.Id);
+        var second = await controller.SendMessage(thread.Id, new SendInternalChatMessageRequest { Text = "После переноса" }, default);
+        Assert.IsType<CreatedAtActionResult>(second.Result);
+
+        var messages = await fixture.Db.InternalChatMessages.AsNoTracking().Where(message => message.ThreadId == thread.Id)
+            .OrderBy(message => message.Id).Select(message => message.CaseIdAtPublication).ToArrayAsync();
+        Assert.Equal(new int?[] { null, originalCase.Id, nextCase.Id }, messages);
+    }
+
+    [Fact]
     public async Task RemovedTaskParticipant_LosesChatAndAttachmentAccessWithoutReopeningTask()
     {
         await using var fixture = await Fixture.CreateAsync();

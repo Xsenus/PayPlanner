@@ -3680,6 +3680,9 @@ public class PaymentContext : DbContext
             entity.HasOne(item => item.CreatedTaskJournalItem).WithMany().HasForeignKey(item => item.CreatedTaskJournalItemId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne(item => item.PinnedByUser).WithMany().HasForeignKey(item => item.PinnedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(item => new { item.ThreadId, item.Id }).HasDatabaseName("IX_InternalChatMessages_Thread_Id");
+            entity.HasIndex(item => new { item.CaseIdAtPublication, item.Id })
+                .HasFilter("\"CaseIdAtPublication\" IS NOT NULL")
+                .HasDatabaseName("IX_InternalChatMessages_CaseAtPublication_Id");
             entity.HasIndex(item => new { item.ThreadId, item.AuthorUserId, item.ClientRequestId }).IsUnique()
                 .HasDatabaseName("IX_InternalChatMessages_SendRequest");
             entity.HasIndex(item => new { item.NotificationDispatchPending, item.LastNotificationDispatchAttemptAt, item.Id })
