@@ -787,12 +787,20 @@ describe('TaskJournal', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: /Работа на первой странице/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /Другой договор/ }));
     fireEvent.click(await dialog.findByRole('button', { name: 'Только договор №А-101' }));
     expect(dialog.getByRole('heading', { name: 'Счета договора №А-101' })).toBeTruthy();
     expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
       contractId: 101, clientId: first.clientId, page: 1,
     }), expect.anything());
     const firstRow = await dialog.findByRole('checkbox', { name: /Работа на первой странице/ });
+    expect(await dialog.findByText(/Сняты отметки с задач, которых больше нет в сверке: 1/)).toBeTruthy();
+    expect(firstRow).toHaveProperty('checked', true);
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      billingContractId: 101, taskIds: [first.id, unrelated.id],
+    }), expect.anything());
     expect(dialog.queryByText(unrelated.title)).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: /Выбрать все задачи: БАНКРОТСТВО · Договор №А-101 на странице/ }));
     expect(firstRow).toHaveProperty('checked', true);

@@ -459,14 +459,13 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setInvoiceCaseFilter(nextCase);
   };
   const filterByContract = (contract: typeof contractFilter) => {
+    if (taskActionsDisabled || saving.current || bulk.busy) return;
     changeTaskPage(1);
     changeInvoicePage(1);
     setInvoiceFilterInput(initialInvoiceFilters);
     setInvoiceFilters(initialInvoiceFilters);
     setShowAllOwnerInvoices(false);
-    initialSelection.current = [];
-    setSelectionToRefresh(null);
-    setSelection(new Map());
+    if (selection.size) setSelectionToRefresh([...selection.keys()]);
     setContractFilter(contract);
   };
   const refresh = () => {
@@ -552,7 +551,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
             {contractFilter && (
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span>Договор №{contractFilter.number}</span>
-                <button type="button" className="underline" disabled={busy} onClick={() => filterByContract(null)}>Все договоры</button>
+                <button type="button" className="underline" disabled={taskActionsDisabled || bulk.busy}
+                  onClick={() => filterByContract(null)}>Все договоры</button>
               </div>
             )}
             {taskError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
@@ -583,7 +583,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                   <div className="flex flex-wrap items-center justify-between gap-1 rounded bg-slate-50 p-2 text-xs">
                     <span className="font-semibold">{groupName}</span>
                     {!contractFilter && billingContractId && (
-                      <button type="button" className="underline" disabled={busy}
+                      <button type="button" className="underline" disabled={taskActionsDisabled || bulk.busy}
                         onClick={() => filterByContract({ id: billingContractId, number: billingContractNumber || String(billingContractId) })}>
                         Только договор №{billingContractNumber || billingContractId}
                       </button>
