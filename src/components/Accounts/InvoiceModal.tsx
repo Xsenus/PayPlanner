@@ -881,7 +881,9 @@ function buildInvoiceStatusSnapshot(
       ? `По счету есть оплаты на ${formatCurrencySmart(paidAmount).short}, но остаток ${formatCurrencySmart(outstandingAmount).short} уже просрочен.`
       : 'Срок оплаты истек, а связанные платежи по счету еще не закрыты.';
   } else if (status === 'Processing') {
-    reason = totalAmount > 0
+    reason = hasCancelledRelatedPayments && outstandingAmount === 0
+      ? `По счету оплачено ${formatCurrencySmart(paidAmount).short}. Неоплаченный остаток отменён.`
+      : totalAmount > 0
       ? `По счету оплачено ${formatCurrencySmart(paidAmount).short} из ${formatCurrencySmart(totalAmount).short}. Остаток ${formatCurrencySmart(outstandingAmount).short} еще не закрыт.`
       : 'По счету есть частичная оплата, но он еще не закрыт полностью.';
   } else if (sourcePayments.length > 0) {

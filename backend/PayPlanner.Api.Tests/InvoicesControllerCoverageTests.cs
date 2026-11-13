@@ -210,6 +210,7 @@ public class InvoicesControllerCoverageTests
         var summary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(1, summary.Total.Count);
         Assert.Equal(0m, summary.Pending.Amount);
+        Assert.Equal(0, summary.Pending.Count);
         Assert.Equal(0m, summary.Overdue.Amount);
     }
 

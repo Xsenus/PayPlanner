@@ -479,7 +479,7 @@ public class InvoicesController : ControllerBase
         int totalCount = totalItems.Count;
 
         var pendingItems = items
-            .Where(item => item.Status is PaymentStatus.Pending or PaymentStatus.Processing)
+            .Where(item => item.OutstandingAmount > 0m && (item.Status is PaymentStatus.Pending or PaymentStatus.Processing))
             .ToList();
         var paidItems = items.Where(item => item.Status == PaymentStatus.Completed).ToList();
         var overdueItems = items.Where(item => item.Status == PaymentStatus.Overdue).ToList();

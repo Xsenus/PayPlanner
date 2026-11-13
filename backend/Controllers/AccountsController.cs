@@ -335,6 +335,11 @@ public class AccountsController : ControllerBase
                 statusSourcePayments.Select(CreateStatusSourcePayment),
                 group.Representative.Status,
                 group.Representative.PaidAmount);
+            if (group.Status == "paid" && group.PaidAmount < group.TotalAmount
+                && groupPayments.Any(item => item.Status == PaymentStatus.Cancelled && item.HasInstallmentMarker))
+            {
+                group.Status = "partial";
+            }
             group.IsOverdue = statusSourcePayments.Any(item => item.Status == PaymentStatus.Overdue)
                 || (statusSourcePayments.Count == 0 && group.Representative.Status == PaymentStatus.Overdue);
         }
@@ -342,7 +347,8 @@ public class AccountsController : ControllerBase
         var normalizedStatus = NormalizeAccountStatus(status);
         var filteredGroups = groups
             .Where(group => normalizedStatus is null || string.Equals(group.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase))
-            .Where(group => !payablesOnly || (group.Type == PaymentType.Expense && group.Status is not "paid" and not "cancelled"))
+            .Where(group => !payablesOnly || (group.Type == PaymentType.Expense && group.OutstandingAmount > 0m
+                && group.Status is not "paid" and not "cancelled"))
             .ToList();
 
         var summary = BuildSummary(filteredGroups);
@@ -1050,14 +1056,14 @@ public class AccountsController : ControllerBase
                     summary.Cancelled.Count += 1;
                     break;
                 default:
-                    summary.Pending.Amount += ResolveOutstandingAccountSummaryAmount(group);
-                    summary.Pending.Count += 1;
+                    summary.Pending.Amount += group.OutstandingAmount;
+                    if (group.OutstandingAmount > 0m) summary.Pending.Count += 1;
                     break;
             }
 
             if (group.IsOverdue)
             {
-                summary.Overdue.Amount += ResolveOutstandingAccountSummaryAmount(group);
+                summary.Overdue.Amount += group.OutstandingAmount;
                 summary.Overdue.Count += 1;
             }
         }
@@ -1673,11 +1679,6 @@ public class AccountsController : ControllerBase
         var resolvedPaidAmount = ResolvePaidAmount(normalizedAmount, paidAmount, status);
         return NormalizeMoneyAmount(Math.Max(normalizedAmount - resolvedPaidAmount, 0m));
     }
-
-    private static decimal ResolveOutstandingAccountSummaryAmount(WorkingAccountGroup group)
-        => group.OutstandingAmount > 0m
-            ? group.OutstandingAmount
-            : ResolveOutstandingAmount(group.TotalAmount, group.PaidAmount, MapAccountStatusToPaymentStatus(group.Status));
 
     private static decimal ResolvePaidAccountSummaryAmount(WorkingAccountGroup group)
         => group.PaidAmount > 0m

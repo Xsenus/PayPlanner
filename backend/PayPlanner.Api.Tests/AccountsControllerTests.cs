@@ -359,6 +359,34 @@ public class AccountsControllerTests
     }
 
     [Fact]
+    public async Task GetRegistry_DoesNotReportCancelledInstallmentRemaindersAsDebtOrPaidMoney()
+    {
+        await using var db = await CreateContextAsync();
+        await CreateInstallmentInvoiceAggregateAsync(db);
+        var installments = await db.Payments.Where(payment => payment.DocumentKind == DocumentKind.Payment).ToListAsync();
+        foreach (var installment in installments.Where(payment => payment.Status != PaymentStatus.Completed))
+        {
+            installment.Status = PaymentStatus.Cancelled;
+            installment.SystemNotes += $"\n{InvoiceManagedPaymentRules.CancelledInstallmentRemainderMarker}";
+        }
+        await db.SaveChangesAsync();
+
+        var result = await new AccountsController(db).GetRegistry(
+            from: null, to: null, status: null, search: null, type: null, sortBy: null, sortDir: null,
+            page: 1, pageSize: 20, ct: CancellationToken.None);
+        var payload = Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        var row = Assert.Single(payload.Items);
+        Assert.Equal("partial", row.Status);
+        Assert.Equal(86_000m, row.TotalAmount);
+        Assert.NotNull(row.Invoice);
+        Assert.Equal(30_000m, row.Invoice.PaidAmount);
+        Assert.Equal(0m, row.Invoice.OutstandingAmount);
+        Assert.Equal(0, payload.Summary.Pending.Count);
+        Assert.Equal(0m, payload.Summary.Pending.Amount);
+        Assert.Equal(0m, payload.Summary.Overdue.Amount);
+    }
+
+    [Fact]
     public async Task GetRegistry_KeepsFullInstallmentSchedule_WhenRegistryFilteredByInvoiceDate()
     {
         await using var db = await CreateContextAsync();
