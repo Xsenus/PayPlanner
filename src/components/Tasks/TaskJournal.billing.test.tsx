@@ -393,6 +393,27 @@ describe('TaskJournal', () => {
     expect(apiMock.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ clientId: task.clientId, clientRole: 'counterparty' }), expect.anything());
   });
 
+  it('loads a task selected in the journal by ID even when it is outside the first reconciliation page', async () => {
+    const selected = createTask({ id: 340, title: 'Работа с другой страницы', billingStatus: 'unbilled' });
+    const firstPageTask = createTask({ ...selected, id: 341, title: 'Работа на первой странице сверки' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([selected, firstPageTask], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа с другой страницы' }));
+    apiMock.getTaskJournalItems.mockImplementation(async params => params?.taskIds
+      ? { items: [selected], total: 1, page: 1, pageSize: 1 }
+      : { items: [firstPageTask], total: 101, page: 1, pageSize: 100 });
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await dialog.findByText('Выбрано задач: 1')).toBeTruthy();
+    expect(await dialog.findByRole('checkbox', { name: /Работа на первой странице сверки/ })).toHaveProperty('checked', false);
+    fireEvent.click(dialog.getByText('Выбрано на других страницах (1)'));
+    expect(dialog.getByRole('button', { name: 'Снять отметку с задачи №340' })).toBeTruthy();
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      taskIds: [340], clientId: selected.clientId, billingStatus: 'unbilled',
+    }), expect.anything());
+  });
+
   it('changes the reconciliation counterparty and clears the previous task selection', async () => {
     const clientTask = createTask({ id: 340, title: 'Работа для Иванова', billingStatus: 'unbilled' });
     const legalTask = createTask({ id: 341, title: 'Работа для организации', clientId: null,

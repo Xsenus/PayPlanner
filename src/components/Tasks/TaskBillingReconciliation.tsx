@@ -209,7 +209,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const active = useRef(false);
   const saving = useRef(false);
   const [selection, setSelection] = useState(() => new Map<number, TaskJournalItem>());
-  const initialSelection = useRef(new Set(initialIds));
+  const initialSelection = useRef([...new Set(initialIds)]);
   const [taskPage, setTaskPage] = useState(1);
   const [invoicePage, setInvoicePage] = useState(1);
   const [invoiceId, setInvoiceId] = useState<number | null>(null);
@@ -239,7 +239,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [result, setResult] = useState('');
   const [writeError, setWriteError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(null);
+  const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(() =>
+    initialSelection.current.length ? initialSelection.current : null);
   const [refreshNotice, setRefreshNotice] = useState('');
 
   const { clientId, legalEntityId } = owner;
@@ -325,11 +326,6 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
           && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled'
           && (!contractFilter || task.billingContractId === contractFilter.id));
-        const initial = initialSelection.current;
-        initialSelection.current = new Set();
-        if (initial.size) {
-          setSelection(new Map(items.filter(task => initial.has(task.id)).map(task => [task.id, task])));
-        }
         setTasks({ items, total: page.total });
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
@@ -361,10 +357,14 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         const task = refreshed.get(id);
         return task ? [[id, task] as const] : [];
       })));
+      const importingSelection = initialSelection.current.length > 0;
+      initialSelection.current = [];
       const removed = selectionToRefresh.length - refreshed.size;
       setRefreshNotice(removed > 0
-        ? `Сняты отметки с задач, которых больше нет в сверке: ${removed}. Проверьте оставшиеся задачи перед привязкой.`
-        : 'Выбранные задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
+        ? importingSelection
+          ? `Не удалось перенести задачи, которых больше нет в сверке: ${removed}.`
+          : `Сняты отметки с задач, которых больше нет в сверке: ${removed}. Проверьте оставшиеся задачи перед привязкой.`
+        : importingSelection ? '' : 'Выбранные задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
       setSelectionToRefresh(null);
     };
     void refreshSelection().catch(error => {
@@ -445,20 +445,23 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setSearch('');
     setInvoiceSearch('');
     setShowAllOwnerInvoices(false);
+    initialSelection.current = [];
     setSelectionToRefresh(null);
     setSelection(new Map());
     setContractFilter(contract);
   };
   const refresh = () => {
     if (selectionToRefresh || saving.current || bulk.busy) return;
-    setSelectionToRefresh(selection.size ? [...selection.keys()] : null);
+    const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
+    setSelectionToRefresh(ids.length ? ids : null);
     setRefreshNotice('');
     setWriteError(''); setResult(''); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
   const retryTaskList = () => {
     if (taskActionsDisabled || saving.current || bulk.busy) return;
-    setSelectionToRefresh(selection.size ? [...selection.keys()] : null);
+    const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
+    setSelectionToRefresh(ids.length ? ids : null);
     setRefreshNotice('');
     setTaskListRetry(value => value + 1);
   };
@@ -517,6 +520,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
               const query = taskSearchInput.trim();
               if (query === taskSearch) return;
               changeTaskPage(1);
+              initialSelection.current = [];
               setSelectionToRefresh(null);
               setSelection(new Map());
               setTaskSearch(query);
