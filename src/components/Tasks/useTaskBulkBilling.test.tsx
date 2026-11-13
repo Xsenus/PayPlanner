@@ -98,6 +98,31 @@ describe('shared safe bulk billing dialog', () => {
     rerender(<Harness tasks={tasks} scope="company2:page1" />);
     expect(screen.queryByRole('link', { name: label })).toBeNull();
   });
+  it.each([87, null])('shows fresh billing details separately from the previous result (invoice %s)', async (invoiceId) => {
+    const skipped = result([1], 'skipped');
+    mocks.bulk.mockResolvedValueOnce({ ...skipped, items: [{ ...skipped.items[0], reason: 'invoiced', updatedAt: rows[0].updatedAt }] });
+    const updatedAt = '2026-10-24T03:04:05.1111111Z';
+    mocks.get.mockResolvedValueOnce({ ...rows[0], billingInvoiceId: invoiceId, updatedAt });
+    render(<Harness tasks={[{ ...rows[0], billingInvoiceId: 19 }]} />);
+    await open();
+    submit();
+    const linkLabel = 'Открыть связанный счёт в новой вкладке';
+    expect((await screen.findByRole('link', { name: linkLabel })).getAttribute('href')).toBe('/invoices/19');
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+
+    await screen.findByText('Готово к повтору после свежего чтения: 1.');
+    expect(screen.getByText(/^Предыдущая попытка\. Есть связанный счёт/)).toBeTruthy();
+    if (invoiceId) {
+      expect(screen.getByText(/^После обновления\. Есть связанный счёт/)).toBeTruthy();
+      expect(screen.getByRole('link', { name: linkLabel }).getAttribute('href')).toBe('/invoices/87');
+    } else {
+      expect(screen.getByText(/^После обновления\. Предварительно подходит/)).toBeTruthy();
+      expect(screen.queryByRole('link', { name: /связанный счёт/ })).toBeNull();
+    }
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
+    expect(mocks.bulk.mock.calls[1][0].expectedUpdatedAtById).toEqual({ '1': updatedAt });
+  });
   it('keeps parameters and the frozen selection after cancelled confirmation, close/reopen and UI selection changes', async () => {
     mocks.confirm.mockResolvedValueOnce(false);
     const { rerender } = render(<Harness />); await open();

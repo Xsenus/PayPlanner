@@ -5,12 +5,12 @@ import type { TaskBillingBulkItemResult } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_REASONS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   internalOnly?: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
-  busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; readErrors: Record<number, string>; canReplace: boolean;
+  busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; refreshedTaskIds: ReadonlySet<number> | null; readErrors: Record<number, string>; canReplace: boolean;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
 }) {
@@ -25,6 +25,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   });
   const isFiltered = outcomes.length > 0 && unresolved.length < tasks.length && showOnlyUnresolved;
   const visibleTasks = isFiltered ? unresolved : tasks;
+  const previewContractMode = policyReady && allowContracts ? contractMode : 'retainContractTasks';
   const title = internalOnly ? 'Отметить задачи как внутренние' : 'Массовая смена учёта задач';
   const hasCompletedTasks = Boolean(snapshot?.tasks.some(task => task.status === 'done'));
   const hasContractTasks = Boolean(snapshot?.tasks.some(task => task.billingContractId != null || task.billingMode));
@@ -56,16 +57,22 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
           </label>
         ) : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
-        {!refreshRequired && Object.keys(readErrors).length ? <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}. Недоступные строки не включены.</p> : null}
+        {!refreshRequired && refreshedTaskIds && <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}.{Object.keys(readErrors).length > 0 ? ' Недоступные строки не включены.' : ''}</p>}
         <ul aria-label="Построчный итог смены учёта" className="max-h-64 space-y-2 overflow-y-auto text-sm">
           {visibleTasks.map((task) => {
             const item = byId.get(task.id);
+            const refreshed = scopeCurrent && !refreshRequired && !readErrors[task.id] && refreshedTaskIds?.has(task.id) === true;
+            const preview = !item || refreshed ? billingPreview(task, target, includeCompleted, previewContractMode) : null;
             const invoiceId = task.billingInvoiceId;
-            const canOpenLinkedInvoice = item?.updatedAt != null && item.updatedAt === task.updatedAt
-              && typeof invoiceId === 'number' && Number.isSafeInteger(invoiceId) && invoiceId > 0;
+            const hasInvoiceId = typeof invoiceId === 'number' && Number.isSafeInteger(invoiceId) && invoiceId > 0;
+            const canOpenLinkedInvoice = hasInvoiceId && (refreshed || (item?.reason === 'invoiced'
+              && item.updatedAt != null && item.updatedAt === task.updatedAt));
+            const showInvoiceLink = scopeCurrent && !readErrors[task.id]
+              && (refreshed ? hasInvoiceId : item?.reason === 'invoiced');
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
-              <div>{item ? item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.' : billingPreview(task, target, includeCompleted, policyReady && allowContracts ? contractMode : 'retainContractTasks')}</div>
-              {scopeCurrent && item?.reason === 'invoiced' && !readErrors[task.id] ? (
+              {item && <div>{refreshed && 'Предыдущая попытка. '}{item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.'}</div>}
+              {preview && <div>{refreshed && 'После обновления. '}{preview}</div>}
+              {showInvoiceLink ? (
                 <a href={canOpenLinkedInvoice ? `/invoices/${invoiceId}` : `/tasks/${task.id}`} target="_blank" rel="noopener noreferrer"
                   className="mt-1 inline-block text-sm font-medium text-blue-700 underline">
                   {canOpenLinkedInvoice ? 'Открыть связанный счёт в новой вкладке' : 'Проверить связанный счёт в задаче'}
