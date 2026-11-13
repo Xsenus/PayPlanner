@@ -2,6 +2,7 @@ import type { Invoice, Payment } from '../types';
 import { toDateInputValue } from './dateUtils';
 
 export const INSTALLMENT_PAYMENT_MARKER = '[pp:installment-payment]';
+export const CANCELLED_INSTALLMENT_REMAINDER_MARKER = '[pp:cancelled-installment-remainder]';
 export const PARTIAL_REMAINDER_PAYMENT_MARKER = '[pp:partial-remainder]';
 export const PARTIAL_REMAINDER_SOURCE_MARKER = '[pp:partial-remainder-source]';
 
@@ -92,6 +93,10 @@ export function filterRelatedPaymentsForInvoiceWithOptions(
 
 export function isGeneratedInstallmentPayment(payment: Pick<Payment, 'systemNotes'>): boolean {
   return Boolean(payment.systemNotes?.includes(INSTALLMENT_PAYMENT_MARKER));
+}
+
+export function isCancelledInstallmentRemainder(payment: Pick<Payment, 'status' | 'systemNotes'>): boolean {
+  return payment.status === 'Cancelled' && Boolean(payment.systemNotes?.includes(CANCELLED_INSTALLMENT_REMAINDER_MARKER));
 }
 
 export function isTransferredRemainderPayment(payment: Pick<Payment, 'systemNotes'>): boolean {
@@ -316,7 +321,8 @@ export function getStatusSourcePaymentsForInvoice(payments: Payment[]): Payment[
   const representativeInvoice = getRepresentativeInvoicePayment(statusCandidates);
   const representativePaymentId = representativeInvoice?.id ?? 0;
   const representativeAmount = representativeInvoice?.amount ?? 0;
-  if (representativeInvoice && isConvertedLegacyInstallmentAggregate(statusCandidates)) {
+  if (representativeInvoice && !payments.some(isCancelledInstallmentRemainder)
+    && isConvertedLegacyInstallmentAggregate(statusCandidates)) {
     return keepOnlySettlingPaymentsWhenInvoiceIsCovered(statusCandidates, representativePaymentId, representativeAmount);
   }
 
@@ -382,7 +388,7 @@ export function filterRepresentativeInvoiceWhenInstallmentsExist(payments: Payme
     return payments;
   }
 
-  if (isConvertedLegacyInstallmentAggregate(payments)) {
+  if (!payments.some(isCancelledInstallmentRemainder) && isConvertedLegacyInstallmentAggregate(payments)) {
     return payments;
   }
 

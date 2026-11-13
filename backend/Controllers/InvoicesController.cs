@@ -2895,8 +2895,10 @@ public class InvoicesController : ControllerBase
         var invoiceNumber = Normalize(representativeInvoice?.Number) ?? Normalize(representative?.Account) ?? string.Empty;
         var invoiceAmount = representative?.Amount ?? 0m;
         var childPaymentsTotal = childPayments.Sum(payment => payment.Amount);
-        var legacyAggregateDetected = representative is not null && IsLegacyBrokenInstallmentAggregate(payments);
-        var convertedLegacyAggregateDetected = representative is not null && IsConvertedLegacyInstallmentAggregate(payments, representative);
+        var hasClosedRemainder = payments.Any(InvoiceManagedPaymentRules.IsCancelledInstallmentRemainder);
+        var legacyAggregateDetected = !hasClosedRemainder && representative is not null && IsLegacyBrokenInstallmentAggregate(payments);
+        var convertedLegacyAggregateDetected = !hasClosedRemainder && representative is not null
+            && IsConvertedLegacyInstallmentAggregate(payments, representative);
         var summary = new InvoiceLegacyInstallmentRepairSummaryDto
         {
             InvoiceEntityId = invoiceEntityId,
@@ -5236,8 +5238,7 @@ public class InvoicesController : ControllerBase
                 && payment.Id != invoicePayment.Id)
             .ToListAsync(ct);
 
-        if (ShouldReplaceInstallmentPlan(request) && existingPaymentRows.Any(payment =>
-                payment.SystemNotes?.Contains(InvoiceManagedPaymentRules.CancelledInstallmentRemainderMarker, StringComparison.Ordinal) == true))
+        if (ShouldReplaceInstallmentPlan(request) && existingPaymentRows.Any(InvoiceManagedPaymentRules.IsCancelledInstallmentRemainder))
             return BadRequest("График с отменённым остатком нельзя пересоздать.");
 
         var existingInstallmentPayments = existingPaymentRows

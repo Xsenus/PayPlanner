@@ -1525,6 +1525,12 @@ public class InvoicesControllerCrudTests
             Assert.Equal(PaymentStatus.Cancelled, closed.Status);
             Assert.Equal(partialRemainder, closed.Amount);
             Assert.Equal(0m, closed.PaidAmount);
+            var repair = await controller.RepairLegacyInstallments(storedUpdatedParent.InvoiceId.Value, dryRun: false);
+            var repairSummary = Assert.IsType<InvoiceLegacyInstallmentRepairSummaryDto>(Assert.IsType<OkObjectResult>(repair.Result).Value);
+            Assert.False(repairSummary.LegacyAggregateDetected);
+            Assert.False(repairSummary.ConvertedLegacyAggregateDetected);
+            Assert.Equal(0, repairSummary.CreatedPayments);
+            Assert.Equal(3, (await LoadInstallmentPaymentsAsync(db, storedUpdatedParent.InvoiceId.Value, storedUpdatedParent.Id)).Count);
         }
 
         Assert.Empty(await db.ClientBalanceTransactions.AsNoTracking().ToListAsync());

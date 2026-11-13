@@ -8,6 +8,9 @@ public static class InvoiceManagedPaymentRules
 {
     public const string InstallmentPaymentMarker = "[pp:installment-payment]";
     public const string CancelledInstallmentRemainderMarker = "[pp:cancelled-installment-remainder]";
+
+    internal static bool IsCancelledInstallmentRemainder(Payment payment)
+        => payment.SystemNotes?.Contains(CancelledInstallmentRemainderMarker, StringComparison.Ordinal) == true;
     public const string UpdateBlockedMessage = "Платежи счета и график рассрочки редактируются только через раздел \"Счета\".";
     public const string DeleteBlockedMessage = "Счет и график рассрочки удаляются только через раздел \"Счета\".";
 

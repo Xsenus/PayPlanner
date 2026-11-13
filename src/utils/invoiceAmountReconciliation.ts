@@ -1,5 +1,5 @@
 import type { Payment } from '../types';
-import { getStatusSourcePaymentsForInvoice } from './invoicePayments';
+import { getStatusSourcePaymentsForInvoice, isCancelledInstallmentRemainder } from './invoicePayments';
 import { parseInstallmentPaymentMetadata } from './installmentPlan';
 
 export type InvoiceAmountMismatchDirection = 'increase' | 'decrease';
@@ -86,6 +86,9 @@ export function buildInvoiceAmountReconciliation(
   const normalizedPreviousAmount = previousAmount === null || previousAmount === undefined
     ? null
     : normalizeMoney(previousAmount);
+  if (invoiceAmount === normalizedPreviousAmount && payments.some(isCancelledInstallmentRemainder)) {
+    return null;
+  }
   const plannedAmount = normalizeMoney(sourcePayments.reduce((sum, payment) => sum + resolvePlannedAmount(payment), 0));
   const paidAmount = normalizeMoney(sourcePayments.reduce((sum, payment) => sum + resolvePaidAmount(payment), 0));
   const expectedPaymentAmount = Math.max(plannedAmount, paidAmount);

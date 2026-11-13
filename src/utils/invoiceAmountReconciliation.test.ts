@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Payment } from '../types';
-import { INSTALLMENT_PAYMENT_MARKER } from './invoicePayments';
+import { CANCELLED_INSTALLMENT_REMAINDER_MARKER, INSTALLMENT_PAYMENT_MARKER } from './invoicePayments';
 import { buildInvoiceAmountReconciliation } from './invoiceAmountReconciliation';
 
 function createPayment(overrides: Partial<Payment> = {}): Payment {
@@ -29,6 +29,17 @@ function createPayment(overrides: Partial<Payment> = {}): Payment {
 }
 
 describe('buildInvoiceAmountReconciliation', () => {
+  it('allows keeping the original invoice amount after a partial installment remainder was cancelled', () => {
+    const payments = [
+      createPayment({ id: 1, amount: 600, paidAmount: 600, outstandingAmount: 0, status: 'Completed',
+        systemNotes: `${INSTALLMENT_PAYMENT_MARKER} {"sequence":1,"item":{"date":"2026-04-15","principal":1000}}` }),
+      createPayment({ id: 2, amount: 400, outstandingAmount: 0, status: 'Cancelled',
+        systemNotes: `${INSTALLMENT_PAYMENT_MARKER}\n${CANCELLED_INSTALLMENT_REMAINDER_MARKER}` }),
+    ];
+    expect(buildInvoiceAmountReconciliation(payments, 1000, 1000)).toBeNull();
+    expect(buildInvoiceAmountReconciliation(payments, 1000, 1200)).toMatchObject({ direction: 'increase', difference: 200 });
+  });
+
   it('does not warn when invoice and payment totals match', () => {
     const result = buildInvoiceAmountReconciliation(
       [
