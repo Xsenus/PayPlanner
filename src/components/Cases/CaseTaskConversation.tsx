@@ -35,7 +35,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   const [toDate, setToDate] = useState('');
   const invalidPeriod = Boolean(fromDate && toDate && fromDate > toDate);
   const [loading, setLoading] = useState(true);
-  const [readError, setReadError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<{ message: string; retryPage: boolean } | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [refreshAvailable, setRefreshAvailable] = useState(false);
   const { capture, begin, busy } = useDocumentDeliveryOwner(`case-task-conversation:${caseId}`);
@@ -69,11 +69,19 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       })
       .catch((error: unknown) => {
         if (!current()) return;
+        const status = error instanceof ApiHttpFailure ? error.status : undefined;
+        const retryPage = Boolean(before) && (error instanceof TypeError || status === 408 || status === 429
+          || (status !== undefined && status >= 500));
+        if (retryPage) {
+          setReadError({ message: 'Не удалось загрузить более ранние сообщения.', retryPage });
+          return;
+        }
         setMessages([]);
         setNextBefore(null);
-        setReadError(error instanceof ApiHttpFailure && error.status === 409
-          ? 'Переписка изменилась. Загрузите её с начала.'
-          : 'Не удалось загрузить переписку.');
+        setReadError({
+          message: status === 409 ? 'Переписка изменилась. Загрузите её с начала.' : 'Не удалось загрузить переписку.',
+          retryPage,
+        });
       })
       .finally(() => { if (current()) setLoading(false); });
     return () => controller.abort();
@@ -184,10 +192,6 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
         <button type="button" className="text-blue-700 hover:underline"
           onClick={() => loadFirstPage({ ...request, task: undefined })}>{includeCaseMessages ? 'Показать всю переписку' : 'Показать все задачи'}</button>
       </div> : null}
-      {readError ? <div role="alert" className="text-sm text-amber-900">
-        {readError}{' '}
-        <button type="button" onClick={() => loadFirstPage(request)} className="font-semibold underline">Повторить загрузку</button>
-      </div> : null}
       {downloadFailed ? <p role="alert" className="text-sm text-amber-900">Не удалось скачать вложение.</p> : null}
       {messages.map(({ taskMessage: message, caseMessage }) => message ? (
         <article key={`task:${message.id}`} className="space-y-2 rounded-lg border border-slate-100 p-3">
@@ -224,11 +228,21 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
           </button>) : null}
         </article>
       ) : null)}
+      {readError ? <div role="alert" className="text-sm text-amber-900">
+        {readError.message}{' '}
+        <button type="button" onClick={() => {
+          if (readError.retryPage) {
+            setLoading(true);
+            setReadError(null);
+            setRequest({ ...request });
+          } else loadFirstPage(request);
+        }} className="font-semibold underline">Повторить загрузку</button>
+      </div> : null}
       {loading ? <p role="status" className="text-sm text-slate-500">Загрузка переписки…</p> : null}
       {!loading && !readError && messages.length === 0 ? <p className="text-sm text-slate-500">
         {request.search || request.fromDate || request.toDate ? 'По этому запросу ничего не найдено.' : 'Пока нет доступных сообщений.'}
       </p> : null}
-      {!loading && nextBefore ? <button type="button" onClick={() => setRequest({ ...request, before: nextBefore, publication })}
+      {!loading && !readError && nextBefore ? <button type="button" onClick={() => setRequest({ ...request, before: nextBefore, publication })}
         className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">Загрузить более ранние сообщения</button> : null}
     </section>
   );

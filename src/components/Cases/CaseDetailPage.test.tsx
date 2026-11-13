@@ -4294,6 +4294,36 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
   });
 
+  it('retries the same older page after a transient conversation error and clears the feed on denied access', async () => {
+    const newest = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Последний ответ', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const earlier = { ...newest, id: 15, text: 'Ответ на предыдущей странице' };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    load.mockResolvedValueOnce({ items: [{ id: newest.id, taskMessage: newest }], nextBefore: 'older' })
+      .mockRejectedValueOnce(new ApiHttpFailure(503, 'Сервис временно недоступен'))
+      .mockResolvedValueOnce({ items: [{ id: earlier.id, taskMessage: earlier }], nextBefore: 'oldest' })
+      .mockRejectedValueOnce(new ApiHttpFailure(403, 'Доступ закрыт'));
+
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    const initialMessage = await screen.findByText(newest.text);
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Не удалось загрузить более ранние сообщения.');
+    expect(screen.getByText(newest.text)).toBe(initialMessage);
+    expect(screen.queryByText(earlier.text)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
+    await screen.findByText(earlier.text);
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'older' }));
+    expect(screen.getByText(newest.text)).toBe(initialMessage);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Не удалось загрузить переписку.');
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'oldest' }));
+    expect(screen.queryByText(newest.text)).toBeNull();
+    expect(screen.queryByText(earlier.text)).toBeNull();
+  });
+
   it('finds task conversations by title from the common feed and narrows them to one task', async () => {
     const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Согласен, можно отправлять', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
     vi.mocked(apiService.getCaseConversationFeed).mockResolvedValueOnce({ items: [] })
