@@ -16,6 +16,7 @@ type Params = {
   resetOnClose?: boolean;
   internalOnly?: boolean;
   onApplied: (result: TaskBillingBulkResult) => void;
+  onResult?: (result: TaskBillingBulkResult) => void;
 };
 
 type ActiveSnapshot = BillingSnapshot & {
@@ -181,8 +182,9 @@ export function useTaskBulkBilling(params: Params) {
       setOutcomes([...merged.values()]); setFreshRetryIds(null);
       setRefreshRequired(Boolean(snapshot?.tasks.some((task) => !['updated', 'unchanged'].includes(merged.get(task.id)?.outcome ?? ''))));
       // Refresh only the originating visible scope. The frozen result remains available after navigation.
-      if (currentOrigin() && revision === authorityRef.current.revision && (result.updated > 0 || result.unchanged > 0)) {
-        live.current.onApplied(result);
+      if (currentOrigin() && revision === authorityRef.current.revision) {
+        live.current.onResult?.(result);
+        if (result.updated > 0 || result.unchanged > 0) live.current.onApplied(result);
       }
     } catch (reason) {
       if (mounted.current) {

@@ -334,15 +334,17 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     internalOnly: true,
     onApplied: (response) => {
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
-      if (ids.length) {
-        reloadTasks(ids);
-        const unresolved = response.skipped + response.conflicted;
-        setResult([
-          response.updated > 0 ? `Отмечено как внутренние: ${response.updated}.` : '',
-          response.unchanged > 0 ? `Уже были внутренними: ${response.unchanged}.` : '',
-          unresolved > 0 ? `Требуют проверки: ${unresolved}.` : '',
-        ].filter(Boolean).join(' '));
-      }
+      reloadTasks(ids);
+    },
+    onResult: (response) => {
+      const unresolved = response.skipped + response.conflicted;
+      const message = [
+        response.updated > 0 ? `Отмечено как внутренние: ${response.updated}.` : '',
+        response.unchanged > 0 ? `Уже были внутренними: ${response.unchanged}.` : '',
+      ].filter(Boolean);
+      if (!message.length) message.push('Учёт выбранных задач не изменился.');
+      if (unresolved > 0) message.push(`Требуют проверки: ${unresolved}.`);
+      setResult(message.join(' '));
     },
   });
   const close = () => { if (!saving.current && !bulk.busy) onClose(); };
