@@ -484,9 +484,18 @@ public class InvoicesController : ControllerBase
         var paidItems = items.Where(item => item.Status == PaymentStatus.Completed).ToList();
         var overdueItems = items.Where(item => item.Status == PaymentStatus.Overdue).ToList();
 
+        var contractSettlements = contractId.HasValue
+            ? totalItems.Where(item => item.Status != PaymentStatus.Cancelled
+                    && InvoiceWorkflowStatus.Normalize(item.WorkflowStatus) != InvoiceWorkflowStatus.Cancelled)
+                .GroupBy(item => item.Type)
+                .ToDictionary(group => group.Key, group => new InvoiceSettlementSummaryDto(
+                    group.Sum(item => item.PaidAmount), group.Sum(item => item.OutstandingAmount), group.Count()))
+            : null;
         var summary = new InvoiceSummaryDto
         {
             Total = new InvoiceSummaryBucketDto { Amount = totalAmount, Count = totalCount },
+            IncomeSettlement = contractSettlements?.GetValueOrDefault(PaymentType.Income, new InvoiceSettlementSummaryDto(0m, 0m, 0)),
+            ExpenseSettlement = contractSettlements?.GetValueOrDefault(PaymentType.Expense, new InvoiceSettlementSummaryDto(0m, 0m, 0)),
             Pending = new InvoiceSummaryBucketDto
             {
                 Amount = pendingItems.Sum(item => item.OutstandingAmount),

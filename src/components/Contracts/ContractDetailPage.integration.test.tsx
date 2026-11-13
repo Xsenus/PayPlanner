@@ -119,6 +119,7 @@ vi.mock('../../services/api', () => ({
     getContract: vi.fn(),
     getContractRulesSettings: vi.fn(),
     getInvoices: vi.fn(),
+    getInvoicesSummary: vi.fn(),
     getActs: vi.fn(),
     getPaymentsV2: vi.fn(),
     getTaskJournalItems: vi.fn(),
@@ -203,6 +204,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContract).mockReset();
     vi.mocked(apiService.getContractRulesSettings).mockReset();
     vi.mocked(apiService.getInvoices).mockReset();
+    vi.mocked(apiService.getInvoicesSummary).mockReset();
     vi.mocked(apiService.getActs).mockReset();
     vi.mocked(apiService.getPaymentsV2).mockReset();
     vi.mocked(apiService.getTaskJournalItems).mockReset();
@@ -239,6 +241,12 @@ describe('ContractDetailPage integration', () => {
       total: 0,
       page: 1,
       pageSize: 25,
+    });
+    const emptyBucket = { amount: 0, count: 0 };
+    const emptySettlement = { paid: 0, outstanding: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
+      total: emptyBucket, pending: emptyBucket, paid: emptyBucket, overdue: emptyBucket,
+      incomeSettlement: emptySettlement, expenseSettlement: emptySettlement,
     });
     vi.mocked(apiService.getActs).mockResolvedValue({
       items: [],
@@ -654,11 +662,22 @@ describe('ContractDetailPage integration', () => {
       ...contractFixture, status: 'Terminated', terminationDate: '2026-11-12',
       invoiceAmountTotal: 50_000, terminationFinancialTerms: 'Возврат по соглашению сторон',
     });
+    const baseline = await apiService.getInvoicesSummary();
+    vi.mocked(apiService.getInvoicesSummary).mockClear();
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
+      ...baseline, incomeSettlement: { paid: 250, outstanding: 0, count: 1 },
+      expenseSettlement: { paid: 50, outstanding: 75, count: 1 },
+    });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const overview = await screen.findByRole('region', { name: 'Обзор договора' });
     expect(screen.getByRole('button', { name: 'Обзор' }).getAttribute('aria-current')).toBe('true');
     expect(within(overview).getByText('Возврат по соглашению сторон')).toBeTruthy();
     expect(within(overview).getByText(/80% · Осталось выставить/)).toBeTruthy();
+    const balances = within(await within(overview).findByRole('region', { name: 'Оплаты и остатки по счетам' }));
+    expect((await balances.findByText('Получено')).nextElementSibling?.textContent).toBe('250 ₽');
+    expect(balances.getByText('Осталось получить').nextElementSibling?.textContent).toBe('0 ₽');
+    expect(balances.getByText('Осталось оплатить').nextElementSibling?.textContent).toBe('75 ₽');
+    expect(apiService.getInvoicesSummary).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
 

@@ -4356,6 +4356,8 @@ export interface InvoiceSummary {
   pending: InvoiceSummaryBucket;
   paid: InvoiceSummaryBucket;
   overdue: InvoiceSummaryBucket;
+  incomeSettlement?: InvoiceSettlementSummary;
+  expenseSettlement?: InvoiceSettlementSummary;
   byWorkflowStatus?: DocumentWorkflowStatusCount<InvoiceWorkflowStatus>[];
   overdueAging?: {
     day0To10: number;
@@ -4365,6 +4367,12 @@ export interface InvoiceSummary {
     day91Plus: number;
     total: number;
   };
+}
+
+export interface InvoiceSettlementSummary {
+  paid: number;
+  outstanding: number;
+  count: number;
 }
 
 export interface AccountsSummaryBucket {

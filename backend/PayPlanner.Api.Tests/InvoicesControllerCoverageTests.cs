@@ -135,7 +135,7 @@ public class InvoicesControllerCoverageTests
         var clientId = await CreateClientAsync(db, "Processing Summary Client");
         var today = DateTime.UtcNow.Date;
 
-        await CreateInvoicePaymentAsync(
+        var invoiceId = await CreateInvoicePaymentAsync(
             db,
             "SUM-PROC-001",
             clientId,
@@ -144,6 +144,13 @@ public class InvoicesControllerCoverageTests
             PaymentStatus.Processing,
             PaymentType.Income,
             paidAmount: 42_000m);
+        var expenseId = await CreateInvoicePaymentAsync(db, "SUM-PROC-002", clientId, today.AddDays(5),
+            1_000m, PaymentStatus.Processing, PaymentType.Expense, paidAmount: 250m);
+        var contract = new Contract { Number = "SUMMARY-SETTLEMENT", Date = today };
+        db.Contracts.Add(contract);
+        var contractInvoices = await db.Payments.Where(payment => payment.Id == invoiceId || payment.Id == expenseId).ToListAsync();
+        foreach (var payment in contractInvoices) payment.Contract = contract;
+        await db.SaveChangesAsync();
 
         var controller = CreateController(db, isAdmin: true, userId: null);
 
@@ -167,6 +174,12 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(13_500m, summary.Pending.Amount);
         Assert.Equal(0, summary.Paid.Count);
         Assert.Equal(0, summary.Overdue.Count);
+        Assert.Null(summary.IncomeSettlement);
+
+        var contractAction = await controller.GetSummary(null, null, null, null, contractId: contract.Id);
+        var contractSummary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(contractAction.Result).Value);
+        Assert.Equal(new InvoiceSettlementSummaryDto(42_000m, 13_500m, 1), contractSummary.IncomeSettlement);
+        Assert.Equal(new InvoiceSettlementSummaryDto(250m, 750m, 1), contractSummary.ExpenseSettlement);
     }
 
     [Fact]

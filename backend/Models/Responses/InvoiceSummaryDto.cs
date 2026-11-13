@@ -6,11 +6,14 @@ public class InvoiceSummaryDto
     public InvoiceSummaryBucketDto Pending { get; set; } = new();
     public InvoiceSummaryBucketDto Paid { get; set; } = new();
     public InvoiceSummaryBucketDto Overdue { get; set; } = new();
+    public InvoiceSettlementSummaryDto? IncomeSettlement { get; set; }
+    public InvoiceSettlementSummaryDto? ExpenseSettlement { get; set; }
     public InvoiceOverdueAgingDto OverdueAging { get; set; } = new();
     public IReadOnlyList<DocumentWorkflowStatusCountDto> ByWorkflowStatus { get; set; } = [];
 }
 
 public sealed record DocumentWorkflowStatusCountDto(string? Status, int Count);
+public sealed record InvoiceSettlementSummaryDto(decimal Paid, decimal Outstanding, int Count);
 
 public class InvoiceSummaryBucketDto
 {

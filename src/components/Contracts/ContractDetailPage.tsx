@@ -10,7 +10,7 @@ import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { apiService, type ContractRulesSettingsDto } from '../../services/api';
-import type { Act, Contract, ContractInput, ContractLegalEntity, Invoice, Payment } from '../../types';
+import type { Act, Contract, ContractInput, ContractLegalEntity, Invoice, InvoiceSettlementSummary, Payment } from '../../types';
 import {
   DEFAULT_CONTRACT_STATUS_LABELS,
   getContractBillingModeLabel,
@@ -56,6 +56,7 @@ type InvoiceTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'paid' | 
 type ActTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'status';
 type PaymentTableColumnKey = 'id' | 'date' | 'client' | 'description' | 'amount';
 type RelatedDocumentsScope = 'contract' | 'clients';
+type SettlementResult = { income: InvoiceSettlementSummary; expense: InvoiceSettlementSummary } | { error: string };
 
 type TabListState<T> = {
   items: T[];
@@ -238,6 +239,28 @@ export function ContractDetailPage({
   });
   const [amountInput, setAmountInput] = useState('');
   const [activeTab, setActiveTab] = useState<Tab>('overview');
+  const [settlementRevision, setSettlementRevision] = useState(0);
+  const [settlement, setSettlement] = useState<{ key: string; result: SettlementResult } | null>(null);
+  const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
+  const showSettlement = activeTab === 'overview' && !editMode && canViewInvoices && contract?.id === contractId;
+  const settlementResult = showSettlement && settlement?.key === settlementKey ? settlement.result : null;
+  useEffect(() => {
+    if (!showSettlement) return;
+    const controller = new AbortController();
+    void apiService.getInvoicesSummary({ contractId }, { signal: controller.signal }).then(response => {
+      if (controller.signal.aborted) return;
+      const { incomeSettlement: income, expenseSettlement: expense } = response;
+      const result = income && expense && [income, expense].every(row =>
+        Number.isFinite(row.paid) && Number.isFinite(row.outstanding) && Number.isInteger(row.count) && row.count >= 0)
+        ? { income, expense } : { error: 'Сводка оплат по договору недоступна.' };
+      setSettlement({ key: settlementKey, result });
+    }).catch(error => {
+      if (!controller.signal.aborted) setSettlement({
+        key: settlementKey, result: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить оплаты и остатки.') },
+      });
+    });
+    return () => controller.abort();
+  }, [contractId, settlementKey, showSettlement]);
   const [loading, setLoading] = useState(true);
   const [workflowSaving, setWorkflowSaving] = useState(false);
   const canCancelInstallments = canViewInvoices && (isAdmin || rolePermissions.accounts.canEdit);
@@ -1514,6 +1537,33 @@ export function ContractDetailPage({
           </div>
         </div>
 
+        {showSettlement && (
+          <section aria-label="Оплаты и остатки по счетам" className="rounded border bg-white p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold">Оплаты и остатки по счетам</h3>
+              <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
+                className="text-sm font-medium text-blue-700 hover:underline">Обновить оплаты</button>
+            </div>
+            {!settlementResult ? <p role="status" className="mt-2 text-sm text-slate-600">Загрузка оплат…</p>
+              : 'error' in settlementResult ? <p role="alert" className="mt-2 text-sm text-rose-700">{settlementResult.error}</p>
+                : settlementResult.income.count === 0 && settlementResult.expense.count === 0
+                  ? <p className="mt-2 text-sm text-slate-600">Нет доступных действующих счетов по договору.</p>
+                  : <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                    {([
+                      ['Доходные счета', 'Получено', 'Осталось получить', settlementResult.income],
+                      ['Расходные счета', 'Оплачено', 'Осталось оплатить', settlementResult.expense],
+                    ] as const).filter(([, , , totals]) => totals.count > 0).map(([title, paidLabel, remainderLabel, totals]) => (
+                      <div key={title}>
+                        <h4 className="text-sm font-medium">{title}</h4>
+                        <dl className="mt-1 space-y-1 text-sm">
+                          <div className="flex justify-between gap-2"><dt>{paidLabel}</dt><dd>{formatAmount(totals.paid)} ₽</dd></div>
+                          <div className="flex justify-between gap-2"><dt>{remainderLabel}</dt><dd>{formatAmount(totals.outstanding)} ₽</dd></div>
+                        </dl>
+                      </div>
+                    ))}
+                  </div>}
+          </section>
+        )}
         {reconciliationWarnings.length > 0 ? (
           <div className="flex gap-3 rounded border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
