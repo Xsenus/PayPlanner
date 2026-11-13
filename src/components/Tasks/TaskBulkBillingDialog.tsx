@@ -144,6 +144,13 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             </dl>
             {selectedPreviewGroup && <button type="button" onClick={() => setPreviewFilter(null)}
               className="mt-1 text-blue-700 underline">Показать все выбранные задачи</button>}
+            {selectedPreviewGroup === 'eligible' && !activeContract && !refreshRequired
+              && visibleTasks.length > 0 && visibleTasks.length < tasks.length && (
+                <button type="button" disabled={busy} onClick={() => onNarrowSelection(visibleTasks.map(task => task.id))}
+                  className="mt-1 block rounded border border-blue-200 bg-white px-2 py-1 font-medium text-blue-700 disabled:opacity-50">
+                  Оставить предварительно подходящие задачи ({visibleTasks.length})
+                </button>
+              )}
             <p className="mt-1 text-xs text-slate-600">Перед сохранением сервер проверит каждую задачу. Меняется только дальнейший учёт.</p>
           </section>
         ) : null}

@@ -78,6 +78,24 @@ describe('shared safe bulk billing dialog', () => {
     expect(screen.queryByRole('region', { name: 'Предварительная оценка смены учёта' })).toBeNull();
   });
 
+  it('keeps only the explicitly selected eligible group across contracts for the first submission', async () => {
+    render(<Harness tasks={[
+      rows[0],
+      { ...rows[1], billingInvoiceId: 87 },
+      { ...rows[0], id: 3, status: 'done' },
+      { ...rows[0], id: 4 },
+    ]} />);
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Предварительно подходят: 2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Оставить предварительно подходящие задачи (2)' }));
+    expect(screen.getByText(/^Зафиксировано: 2\./)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Вернуть исходный выбор (4)' })).toBeTruthy();
+    expect(mocks.bulk).not.toHaveBeenCalled();
+    submit();
+    await waitFor(() => expect(mocks.applied).toHaveBeenCalledOnce());
+    expect(mocks.bulk.mock.calls[0][0].ids).toEqual([1, 4]);
+  });
+
   it('explicitly narrows the operation to the visible contract rows before confirming', async () => {
     mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
     render(<Harness tasks={[
@@ -89,6 +107,7 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Предварительно подходят: 2' }));
     fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '12' } });
+    expect(screen.queryByRole('button', { name: /Оставить предварительно подходящие задачи/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Оставить только показанные задачи (1)' }));
 
     expect(screen.getByText(/^Зафиксировано: 1\./)).toBeTruthy();
