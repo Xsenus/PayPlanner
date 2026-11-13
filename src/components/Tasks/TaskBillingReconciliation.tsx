@@ -22,8 +22,14 @@ const paymentStatusLabels: Record<PaymentStatus, string> = {
   Cancelled: 'Аннулирован',
 };
 
+export type BillingReconciliationOwner = {
+  clientId?: number | null;
+  legalEntityId?: number | null;
+  name: string;
+};
+
 type Props = {
-  anchor: TaskJournalItem;
+  owner: BillingReconciliationOwner;
   initialIds: number[];
   identityKey: string;
   canLink: boolean;
@@ -72,7 +78,7 @@ function ReconciliationInvoiceDetails({ invoice }: { invoice: Invoice }) {
   );
 }
 
-export function TaskBillingReconciliation({ anchor, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ owner, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const active = useRef(false);
@@ -96,7 +102,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
   const [writeError, setWriteError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const { clientId, legalEntityId } = anchor;
+  const { clientId, legalEntityId } = owner;
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
     (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null);
   const selected = tasks?.items.filter(task => selectedIds.has(task.id)) ?? [];
@@ -124,7 +130,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
   const bulk = useTaskBulkBilling({
     tasks: selected,
     scopeKey: identityKey,
-    scopeLabel: `Сверка по клиенту, ${anchor.objectName}`,
+    scopeLabel: `Сверка по клиенту, ${owner.name}`,
     identityKey,
     canEdit,
     loading: busy || tasks === null,
@@ -238,7 +244,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
       <div ref={root} role="dialog" aria-modal="true" aria-label="Сверка по клиенту" tabIndex={-1} onKeyDown={keyDown}
         className="max-h-[calc(100dvh-1.5rem)] w-full max-w-6xl space-y-3 overflow-y-auto rounded-xl bg-white p-3 text-slate-900 shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div><h2 className="text-lg font-bold">Сверка по клиенту</h2><p className="text-sm">{anchor.clientName || anchor.legalEntityName || anchor.objectName}</p></div>
+          <div><h2 className="text-lg font-bold">Сверка по клиенту</h2><p className="text-sm">{owner.name}</p></div>
           <div className="flex gap-2">
             <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={refresh}>Обновить</button>
             <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={close}>Закрыть</button>

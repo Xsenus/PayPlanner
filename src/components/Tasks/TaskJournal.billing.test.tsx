@@ -362,6 +362,22 @@ describe('TaskJournal', () => {
     expect(within(analysis).getByText(/Категория открыта в таблице ниже/i)).toBeTruthy();
   });
 
+  it('opens reconciliation for a counterparty selected in the search without selecting a task', async () => {
+    const task = createTask({ id: 340, title: 'Работа по делу Иванова', billingStatus: 'unbilled', status: 'done' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([task], { billingAnalysisMode: true, waitForTitle: null });
+    const search = screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' });
+    fireEvent.change(search, { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Сверка по клиенту' });
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await dialog.findByText(task.title)).toBeTruthy();
+    expect(dialog.getByText('Выбрано задач: 0')).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ clientId: task.clientId, clientRole: 'counterparty' }), expect.anything());
+  });
+
   it('reviews existing invoice lines and links a confirmed group from the selected client', async () => {
     const first = createTask({ id: 341, title: 'Подготовка заявления', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled',
       updatedAt: '2026-10-24T01:02:03.1234567Z' });

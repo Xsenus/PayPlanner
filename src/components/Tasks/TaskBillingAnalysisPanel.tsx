@@ -43,7 +43,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, respo
                   {billingFilter
                     ? 'Категория открыта в таблице ниже. Повторное нажатие вернёт полный журнал.'
                     : unbilledClientTaskCount > 0
-                    ? 'В очереди остаются и выполненные задачи. Отметьте задачу клиента, чтобы сверить его работы со счетами.'
+                    ? 'В очереди остаются и выполненные задачи. Для сверки выберите контрагента в поиске или отметьте его задачи.'
                     : 'Все активные задачи распределены, новых счетов по ним готовить не требуется.'}
                 </div>
                 <div className={`mt-1 text-xs font-semibold ${responsibleName ? 'text-slate-700' : 'text-amber-800'}`}>
@@ -57,7 +57,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, respo
               <div className="flex flex-wrap gap-2">
               {showReconciliation ? (
                 <button type="button" onClick={onReconcile} disabled={!canReconcile}
-                  title={canReconcile ? undefined : 'Отметьте одну или несколько задач без счёта одного клиента'}
+                  title={canReconcile ? undefined : 'Выберите контрагента в поиске или отметьте задачи без счёта одного клиента'}
                   className="rounded-xl border border-rose-300 bg-white px-4 py-2.5 text-sm font-semibold text-rose-900 disabled:cursor-not-allowed disabled:opacity-50">
                   Сверка по клиенту
                 </button>
