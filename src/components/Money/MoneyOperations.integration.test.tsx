@@ -3059,16 +3059,18 @@ describe('MoneyOperations integration', () => {
     expect(screen.queryByText('Останется к оплате 14,90 ₽')).toBeNull();
     expect(submit()).toHaveProperty('disabled', true);
     const refreshSecond = () => screen.getByRole('button', { name: 'Обновить остаток счёта А-34' });
-    await user.click(refreshSecond());
+    await user.click(screen.getByRole('button', { name: 'Обновить остатки выбранных счетов' }));
     await screen.findByText('Не удалось обновить остаток. Повторите попытку.');
+    expect(await screen.findByText('Останется к оплате 9,95 ₽')).toBeTruthy();
+    expect(submit()).toHaveProperty('disabled', true);
+    expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(1);
     await user.click(refreshSecond());
     expect(await screen.findByText('Останется к оплате 9,90 ₽')).toBeTruthy();
     expect(second).toHaveProperty('value', '60,10');
-    expect(submit()).toHaveProperty('disabled', true);
-    await user.click(screen.getByRole('button', { name: 'Обновить остаток счёта А-33' }));
     await waitFor(() => expect(submit()).toHaveProperty('disabled', false));
     await user.click(submit());
-    expect(getMoneyOperationInvoiceCandidatePageMock).toHaveBeenCalledWith(8, 'id:34', undefined, expect.any(AbortSignal));
+    expect(getMoneyOperationInvoiceCandidatePageMock.mock.calls.map(call => call[1]).filter(Boolean))
+      .toEqual(['id:33', 'id:34', 'id:34']);
 
     await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Операция распределена по счетам.', 'Деньги'));
     expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(2);

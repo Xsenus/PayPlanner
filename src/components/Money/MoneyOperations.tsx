@@ -2007,7 +2007,8 @@ function MoneyOperationModal({
   const distributedCents = distributionPreview.reduce((sum, row) => sum + (row.cents ?? 0n), 0n);
   const hasInvalidDistributionAmount = distributionPreview.some(row => row.invalid);
   const operationCents = exactMoneyCents(initialData?.amount ?? 0);
-  const canFillDistributionAmounts = !hasInvalidDistributionAmount && !distribution?.some(row => row.needsReview);
+  const distributionRowsToReview = distribution?.filter(row => row.needsReview) ?? [];
+  const canFillDistributionAmounts = !hasInvalidDistributionAmount && distributionRowsToReview.length === 0;
   const distributionValid = canDistribute && !hasDraftEdits && distribution != null && distribution.length >= 2
     && operationCents === distributedCents && distribution.every((row, index) => {
       const { remainder } = distributionPreview[index];
@@ -2708,6 +2709,13 @@ function MoneyOperationModal({
                 {distribution && (
                   <section aria-label="Распределение по счетам" className="mt-3 space-y-2 rounded-lg border border-blue-100 bg-white p-3 text-sm">
                     <p>Выберите от 2 до {MAX_INVOICES_PER_DISTRIBUTION} счетов и укажите сумму для каждого.</p>
+                    {distributionRowsToReview.length > 1 && (
+                      <button type="button" disabled={distributionRefreshing.size > 0}
+                        onClick={() => { void Promise.all(distributionRowsToReview.map(refreshDistributionInvoice)); }}
+                        className="rounded-lg border border-blue-200 px-3 py-2 text-blue-800 disabled:opacity-60">
+                        Обновить остатки выбранных счетов
+                      </button>
+                    )}
                     {distribution.map((row, index) => {
                       const preview = distributionPreview[index];
                       const invoiceId = row.candidate.invoiceId;
