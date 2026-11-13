@@ -16,12 +16,14 @@ export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocu
 }) {
   const preview = onOpenDocuments !== undefined;
   const [page, setPage] = useState(1);
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
   const [revision, setRevision] = useState(0);
   const [selection, setSelection] = useState<{ file: File; key: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const owner = useDocumentDeliveryOwner(JSON.stringify([contractId, canEdit, canExport]));
   const { capture, scope } = owner;
-  const readKey = JSON.stringify([scope, page, revision]);
+  const readKey = JSON.stringify([scope, page, search, revision]);
   const [result, setResult] = useState<{
     key: string;
     outcome: { data: PagedResult<ContractAttachmentDto> } | { error: string };
@@ -33,13 +35,16 @@ export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocu
     if (!read) return;
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && read.isCurrent();
-    void apiService.getContractAttachments(contractId, page, { signal: controller.signal }).then(data => {
+    const options = { signal: controller.signal };
+    const request = search ? apiService.getContractAttachments(contractId, page, options, search)
+      : apiService.getContractAttachments(contractId, page, options);
+    void request.then(data => {
       if (current()) setResult({ key: readKey, outcome: { data } });
     }).catch(error => {
       if (current()) setResult({ key: readKey, outcome: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить список вложений.') } });
     });
     return () => controller.abort();
-  }, [capture, contractId, page, readKey]);
+  }, [capture, contractId, page, readKey, search]);
 
   const upload = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -55,6 +60,8 @@ export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocu
       form.reset();
       setSelection(null);
       setPage(1);
+      setSearch('');
+      setSearchInput('');
       setRevision(value => value + 1);
     } catch (error) {
       if (operation.isCurrent()) setActionError(extractDisplayErrorMessage(error, 'Не удалось загрузить файл.'));
@@ -104,6 +111,25 @@ export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocu
       {preview && outcome && 'data' in outcome && outcome.data.total > 3 && (
         <p className="text-xs text-slate-600">Показано 3 из {outcome.data.total}</p>
       )}
+      {!preview && (
+        <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+          event.preventDefault();
+          setPage(1);
+          setSearch(searchInput.trim());
+        }}>
+          <label className="grid gap-1">
+            Поиск по имени файла
+            <input className="rounded border px-2 py-1" type="search" maxLength={255} value={searchInput}
+              onChange={event => setSearchInput(event.target.value)} />
+          </label>
+          <button type="submit" className="rounded border px-2 py-1">Найти файл</button>
+          {search && <button type="button" className="rounded border px-2 py-1" onClick={() => {
+            setPage(1);
+            setSearch('');
+            setSearchInput('');
+          }}>Сбросить поиск файлов</button>}
+        </form>
+      )}
       {!preview && canEdit && (
         <form className="flex flex-wrap items-end gap-2" onSubmit={event => void upload(event)}>
           <label className="block min-w-0">
@@ -127,7 +153,7 @@ export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocu
           <p role="alert" className="text-rose-700">{outcome.error}</p>
           <button type="button" className="rounded border px-2 py-1" onClick={() => setRevision(value => value + 1)}>Повторить</button>
         </div>
-      ) : outcome.data.items.length === 0 ? <p className="text-slate-600">Вложений пока нет.</p> : (
+      ) : outcome.data.items.length === 0 ? <p className="text-slate-600">{search ? 'Файлы с таким именем не найдены.' : 'Вложений пока нет.'}</p> : (
         <>
           <ul className="divide-y divide-slate-100">
             {(preview ? outcome.data.items.slice(0, 3) : outcome.data.items).map(item => (

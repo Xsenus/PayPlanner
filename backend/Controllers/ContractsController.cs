@@ -472,7 +472,7 @@ public class ContractsController : ControllerBase
 
     [HttpGet("{id:int}/attachments")]
     public async Task<ActionResult<PagedResponse<ContractAttachmentDto>>> GetAttachments(
-        int id, [FromQuery] int page = 1, CancellationToken ct = default)
+        int id, [FromQuery] int page = 1, CancellationToken ct = default, [FromQuery] string? search = null)
     {
         var visibility = await ResolveContractsVisibilityAsync(ct);
         if (visibility is null) return MissingContractsVisibilityResult();
@@ -481,11 +481,41 @@ public class ContractsController : ControllerBase
 
         const int pageSize = 25;
         var query = _db.ContractAttachments.AsNoTracking().Where(item => item.ContractId == id && contract.Any());
-        var total = await query.CountAsync(ct);
-        page = Math.Clamp(page, 1, Math.Max(1, (total - 1) / pageSize + 1));
-        var items = await query.OrderByDescending(item => item.Id).Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(item => new ContractAttachmentDto(item.Id, item.FileName, item.SizeBytes, item.UploadedBy, item.UploadedAt))
-            .ToListAsync(ct);
+        var term = search?.Trim();
+        if (term is { Length: > 255 }) return BadRequest(new { message = "Введите не более 255 символов для поиска файла." });
+        if (!string.IsNullOrEmpty(term) && _db.Database.IsNpgsql())
+        {
+            var pattern = "%" + term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+            query = query.Where(item => EF.Functions.ILike(item.FileName, pattern, "\\"));
+        }
+        var metadata = query.OrderByDescending(item => item.Id)
+            .Select(item => new ContractAttachmentDto(item.Id, item.FileName, item.SizeBytes, item.UploadedBy, item.UploadedAt));
+        List<ContractAttachmentDto> items;
+        int total;
+        if (!string.IsNullOrEmpty(term) && !_db.Database.IsNpgsql())
+        {
+            // SQLite's built-in case folding is ASCII-only. Stream names and metadata without file bytes.
+            var requestedPage = Math.Max(1, page);
+            var lastPage = new List<ContractAttachmentDto>(pageSize);
+            items = new List<ContractAttachmentDto>(pageSize);
+            total = 0;
+            await foreach (var item in metadata.AsAsyncEnumerable().WithCancellation(ct))
+            {
+                if (!item.FileName.Contains(term, StringComparison.OrdinalIgnoreCase)) continue;
+                if (total % pageSize == 0) lastPage.Clear();
+                lastPage.Add(item);
+                if (total / pageSize == requestedPage - 1) items.Add(item);
+                total++;
+            }
+            page = Math.Clamp(requestedPage, 1, Math.Max(1, (total - 1) / pageSize + 1));
+            if (page != requestedPage) items = lastPage;
+        }
+        else
+        {
+            total = await query.CountAsync(ct);
+            page = Math.Clamp(page, 1, Math.Max(1, (total - 1) / pageSize + 1));
+            items = await metadata.Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
+        }
         return Ok(new PagedResponse<ContractAttachmentDto>
         {
             Items = items.Select(item => item with { UploadedAt = DateTime.SpecifyKind(item.UploadedAt, DateTimeKind.Utc) }).ToArray(),

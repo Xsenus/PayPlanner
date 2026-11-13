@@ -3837,8 +3837,8 @@ export class ApiService {
     );
   }
 
-  async getContractAttachments(id: number, page: number, options?: Pick<RequestInit, 'signal'>) {
-    return this.request<PagedResult<ContractAttachmentDto>>(`/contracts/${id}/attachments${buildQuery({ page })}`, options);
+  async getContractAttachments(id: number, page: number, options?: Pick<RequestInit, 'signal'>, search?: string) {
+    return this.request<PagedResult<ContractAttachmentDto>>(`/contracts/${id}/attachments${buildQuery({ page, search })}`, options);
   }
 
   async uploadContractAttachment(id: number, file: File, uploadKey: string) {

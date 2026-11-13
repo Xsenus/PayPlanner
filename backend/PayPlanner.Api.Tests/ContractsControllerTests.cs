@@ -210,6 +210,14 @@ public class ContractsControllerTests
         Assert.Contains("Изменение срока<br>&lt;script&gt;", html);
         Assert.DoesNotContain("<script>", html);
 
+        var search = await controller.GetAttachments(contractId, page: 3, search: "СОГЛАШЕНИЕ 1-2026");
+        var matches = Assert.IsType<PagedResponse<ContractAttachmentDto>>(Assert.IsType<OkObjectResult>(search.Result).Value);
+        Assert.Equal(1, matches.Page);
+        Assert.Equal(1, matches.Total);
+        Assert.Equal(attachment.Id, Assert.Single(matches.Items).Id);
+        var literalSearch = await controller.GetAttachments(contractId, search: "%");
+        Assert.Empty(Assert.IsType<PagedResponse<ContractAttachmentDto>>(Assert.IsType<OkObjectResult>(literalSearch.Result).Value).Items);
+
         var current = await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == contractId);
         Assert.Equal(original.Status, current.Status);
         Assert.Equal(original.ValidUntil, current.ValidUntil);

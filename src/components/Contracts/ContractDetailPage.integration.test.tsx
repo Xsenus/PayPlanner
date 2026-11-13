@@ -642,6 +642,19 @@ describe('ContractDetailPage integration', () => {
     expect(vi.mocked(apiService.uploadContractAttachment).mock.calls[1]).toEqual(vi.mocked(apiService.uploadContractAttachment).mock.calls[0]);
   });
 
+  it('finds a saved agreement by filename after opening the contract', async () => {
+    const attachment = { id: 7, fileName: 'Дополнительное соглашение 1-2026.doc', sizeBytes: 300, uploadedBy: '', uploadedAt: '2026-11-13T00:00:00Z' };
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const documents = await openContractDocuments();
+    vi.mocked(apiService.getContractAttachments).mockResolvedValueOnce({ items: [attachment], total: 1, page: 1, pageSize: 25 });
+    fireEvent.change(documents.getByRole('searchbox', { name: 'Поиск по имени файла' }), { target: { value: '  соглашение 1-2026  ' } });
+    fireEvent.click(documents.getByRole('button', { name: 'Найти файл' }));
+    expect(await documents.findByRole('button', { name: attachment.fileName })).toBeTruthy();
+    expect(apiService.getContractAttachments).toHaveBeenLastCalledWith(77, 1, { signal: expect.any(AbortSignal) }, 'соглашение 1-2026');
+    fireEvent.click(documents.getByRole('button', { name: 'Сбросить поиск файлов' }));
+    expect(await documents.findByText('Вложений пока нет.')).toBeTruthy();
+  });
+
   it('retries saving the same agreement draft and opens its attachment', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     const attachment = { id: 7, fileName: 'Дополнительное соглашение (проект).doc', sizeBytes: 300, uploadedBy: 'Сотрудник', uploadedAt: '2026-11-13T00:00:00Z' };
