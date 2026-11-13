@@ -2891,7 +2891,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] string? courtInstance = null,
         [FromQuery] string? ourCourtRole = null,
         [FromQuery] decimal? minClaimAmount = null,
-        [FromQuery] decimal? maxClaimAmount = null)
+        [FromQuery] decimal? maxClaimAmount = null,
+        [FromQuery] int[]? responsibleUserIds = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
         {
@@ -2926,7 +2927,7 @@ public partial class CasesV2Controller : ControllerBase
             || maxClaimAmount.HasValue
             ? new CourtCalendarRegistryFilters(search, scope, caseType, courtState, courtInstance, ourCourtRole, minClaimAmount, maxClaimAmount)
             : null;
-        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct, registryFilters);
+        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct, registryFilters, responsibleUserIds);
         return Ok(events);
     }
 
@@ -2937,7 +2938,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] int? clientCaseId,
         [FromQuery] int? responsibleUserId,
         [FromQuery] bool includeTasks = true,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] int[]? responsibleUserIds = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
         {
@@ -2957,7 +2959,7 @@ public partial class CasesV2Controller : ControllerBase
             return BadRequest(new { message = "Дата окончания периода не может быть раньше даты начала." });
         }
 
-        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct);
+        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct, responsibleUserIds: responsibleUserIds);
         return Ok(BuildCaseCalendarSummary(events, range));
     }
 
@@ -2969,7 +2971,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] int? responsibleUserId,
         [FromQuery] bool includeTasks = true,
         [FromQuery] string? reminderMinutes = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] int[]? responsibleUserIds = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } viewForbidden)
         {
@@ -2995,7 +2998,7 @@ public partial class CasesV2Controller : ControllerBase
         }
 
         var reminders = IcsReminderOptions.Normalize(reminderMinutes);
-        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct);
+        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct, responsibleUserIds: responsibleUserIds);
         _db.ObjectAuditEvents.Add(CalendarExportAudit.CreateExportEvent(
             User,
             "cases",
@@ -3008,6 +3011,7 @@ public partial class CasesV2Controller : ControllerBase
                 to = range.ToDate,
                 clientCaseId,
                 responsibleUserId,
+                responsibleUserIds,
                 includeTasks,
             }));
         await _db.SaveChangesAsync(ct);
@@ -6131,7 +6135,8 @@ public partial class CasesV2Controller : ControllerBase
         int? responsibleUserId,
         bool includeTasks,
         CancellationToken ct,
-        CourtCalendarRegistryFilters? registryFilters = null)
+        CourtCalendarRegistryFilters? registryFilters = null,
+        int[]? responsibleUserIds = null)
     {
         // Preserve Cases-only access to ordinary task metadata; sales-linked tasks keep their separate live Requests scope.
         var calendarTasks = _db.TaskJournalItems.ApplySalesRequestTaskPrivacy(visibility, _db);
@@ -6163,6 +6168,10 @@ public partial class CasesV2Controller : ControllerBase
         if (responsibleUserId.HasValue)
         {
             caseQuery = caseQuery.Where(item => item.ResponsibleUserId == responsibleUserId.Value);
+        }
+        if (responsibleUserIds is { Length: > 0 })
+        {
+            caseQuery = caseQuery.Where(item => item.ResponsibleUserId.HasValue && responsibleUserIds.Contains(item.ResponsibleUserId.Value));
         }
 
         caseQuery = caseQuery.Where(item =>

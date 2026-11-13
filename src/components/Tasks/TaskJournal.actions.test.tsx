@@ -193,8 +193,8 @@ describe('TaskJournal', () => {
     expect(screen.getByText('2 событий')).toBeTruthy();
     expect(screen.getByText('Сроков: 1')).toBeTruthy();
     expect(screen.getByText('Судов: 1')).toBeTruthy();
-    expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({ includeTasks: false }));
-    expect(apiMock.getCaseCalendarSummary).toHaveBeenCalledWith(expect.objectContaining({ includeTasks: false }));
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({ includeTasks: false }), { signal: expect.any(AbortSignal) });
+    expect(apiMock.getCaseCalendarSummary).toHaveBeenCalledWith(expect.objectContaining({ includeTasks: false }), { signal: expect.any(AbortSignal) });
     const calendarParams = apiMock.getCaseCalendarEvents.mock.calls.at(-1)?.[0];
     expect(calendarParams?.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(calendarParams?.to).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -268,17 +268,17 @@ describe('TaskJournal', () => {
   it('filters case calendar events by selected assignee', async () => {
     await renderJournal([createTask()], { initialView: 'calendar' });
 
-    fireEvent.change(screen.getByLabelText('Исполнитель'), { target: { value: '7' } });
+    fireEvent.change(screen.getByLabelText('Календарь сотрудника или отдела'), { target: { value: '7' } });
 
     await waitFor(() => {
       expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({
         includeTasks: false,
         responsibleUserId: 7,
-      }));
+      }), { signal: expect.any(AbortSignal) });
       expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(expect.objectContaining({
         includeTasks: false,
         responsibleUserId: 7,
-      }));
+      }), { signal: expect.any(AbortSignal) });
     });
   });
 

@@ -8027,6 +8027,7 @@ export class ApiService {
     to?: string;
     clientCaseId?: number;
     responsibleUserId?: number;
+    responsibleUserIds?: number[];
     includeTasks?: boolean;
     reminderMinutes?: number[];
     search?: string;
@@ -8037,12 +8038,13 @@ export class ApiService {
     ourCourtRole?: string;
     minClaimAmount?: number;
     maxClaimAmount?: number;
-  }) {
+  }, options?: Pick<RequestInit, 'signal'>) {
     const q = buildQuery({
       from: params?.from,
       to: params?.to,
       clientCaseId: params?.clientCaseId,
       responsibleUserId: params?.responsibleUserId,
+      responsibleUserIds: params?.responsibleUserIds,
       includeTasks: params?.includeTasks,
       reminderMinutes: params?.reminderMinutes,
       search: params?.search,
@@ -8054,7 +8056,7 @@ export class ApiService {
       minClaimAmount: params?.minClaimAmount,
       maxClaimAmount: params?.maxClaimAmount,
     });
-    return this.request<CaseCalendarEvent[]>(`/case-calendar/events${q}`);
+    return this.request<CaseCalendarEvent[]>(`/case-calendar/events${q}`, options);
   }
 
   async getCaseCalendarSummary(params?: {
@@ -8062,16 +8064,18 @@ export class ApiService {
     to?: string;
     clientCaseId?: number;
     responsibleUserId?: number;
+    responsibleUserIds?: number[];
     includeTasks?: boolean;
-  }) {
+  }, options?: Pick<RequestInit, 'signal'>) {
     const q = buildQuery({
       from: params?.from,
       to: params?.to,
       clientCaseId: params?.clientCaseId,
       responsibleUserId: params?.responsibleUserId,
+      responsibleUserIds: params?.responsibleUserIds,
       includeTasks: params?.includeTasks,
     });
-    return this.request<CaseCalendarSummary>(`/case-calendar/summary${q}`);
+    return this.request<CaseCalendarSummary>(`/case-calendar/summary${q}`, options);
   }
 
   async downloadCaseCalendarIcs(params?: {
@@ -8079,6 +8083,7 @@ export class ApiService {
     to?: string;
     clientCaseId?: number;
     responsibleUserId?: number;
+    responsibleUserIds?: number[];
     includeTasks?: boolean;
     reminderMinutes?: number[];
   }) {
@@ -8087,6 +8092,7 @@ export class ApiService {
       to: params?.to,
       clientCaseId: params?.clientCaseId,
       responsibleUserId: params?.responsibleUserId,
+      responsibleUserIds: params?.responsibleUserIds,
       includeTasks: params?.includeTasks,
       reminderMinutes: params?.reminderMinutes,
     });

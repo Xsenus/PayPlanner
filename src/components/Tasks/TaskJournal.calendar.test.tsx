@@ -225,7 +225,7 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({
       from: profileDateKey,
       to: profileDateKey,
-    })));
+    }), { signal: expect.any(AbortSignal) }));
   });
 
   it('uses the selected assignee profile time zone when an admin views the task calendar', async () => {
@@ -270,7 +270,7 @@ describe('TaskJournal', () => {
       from: assigneeDateKey,
       to: assigneeDateKey,
       responsibleUserId: 8,
-    })));
+    }), { signal: expect.any(AbortSignal) }));
   });
 
   it('uses the selected assignee profile time zone when the role can view employee task calendars', async () => {
@@ -317,7 +317,7 @@ describe('TaskJournal', () => {
       from: assigneeDateKey,
       to: assigneeDateKey,
       responsibleUserId: 8,
-    })));
+    }), { signal: expect.any(AbortSignal) }));
   });
 
   it('limits task calendar rows to the current user when the calendar role scope is own', async () => {
@@ -353,7 +353,7 @@ describe('TaskJournal', () => {
     expect(screen.queryByTestId('task-calendar-task-102')).toBeNull();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({
       responsibleUserId: 7,
-    })));
+    }), { signal: expect.any(AbortSignal) }));
   });
 
   it('limits task calendar rows to the current department when the calendar role scope is department', async () => {
@@ -401,7 +401,36 @@ describe('TaskJournal', () => {
     expect(screen.queryByTestId('task-calendar-task-102')).toBeNull();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({
       responsibleUserId: 8,
-    })));
+    }), { signal: expect.any(AbortSignal) }));
+  });
+
+  it('lets an administrator select a department or an individual calendar', async () => {
+    permissionsState.calendarViewScope = 'own';
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
+      { id: 9, name: 'Борис', email: 'boris@example.com', departmentId: 2, department: 'Юристы' },
+    ];
+    await renderJournal(assignees.map(assignee => createTask({
+      id: 100 + assignee.id, title: 'Задача ' + assignee.name, assigneeUserId: assignee.id,
+      assigneeName: assignee.name, dueAt: todayAt(11), participants: [],
+    })), { initialView: 'calendar', assignees, waitForTitle: null });
+    const filter = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await screen.findByTestId('task-calendar-task-109');
+    fireEvent.change(filter, { target: { value: 'department:1' } });
+    expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
+    expect(screen.getByTestId('task-calendar-task-108')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserIds: [7, 8] }), { signal: expect.any(AbortSignal) }));
+    expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserIds: [7, 8] }), { signal: expect.any(AbortSignal) });
+
+    fireEvent.change(filter, { target: { value: '9' } });
+    expect(await screen.findByTestId('task-calendar-task-109')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    expect(apiMock.getCaseCalendarEvents.mock.lastCall?.[0]).toEqual(expect.objectContaining({ responsibleUserId: 9 }));
+    expect(apiMock.getCaseCalendarEvents.mock.lastCall?.[0]).not.toHaveProperty('responsibleUserIds');
   });
 
   it('links an administrator from task calendar to the exact shared visibility setting', async () => {

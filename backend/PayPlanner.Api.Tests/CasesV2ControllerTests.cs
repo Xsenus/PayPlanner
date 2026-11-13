@@ -5304,6 +5304,38 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Fact]
+    public async Task CaseCalendarGroupSelectionUsesSameCasesInEventsSummaryAndExport()
+    {
+        await using var db = await CreateContextAsync();
+        var first = await CreateUserAsync(db, "calendar-group-first@example.test", "Первый", DataVisibilityScope.All);
+        var second = await CreateUserAsync(db, "calendar-group-second@example.test", "Второй");
+        var other = await CreateUserAsync(db, "calendar-group-other@example.test", "Третий");
+        var from = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var to = from.AddDays(15);
+        var client = new Client { Name = "Клиент календаря", IsActive = true, ResponsibleUserId = first.Id };
+        db.ClientCases.AddRange(
+            new ClientCase { Client = client, Title = "Дело первого", ResponsibleUserId = first.Id, DueDate = from.AddDays(2) },
+            new ClientCase { Client = client, Title = "Дело второго", ResponsibleUserId = second.Id, DueDate = from.AddDays(3) },
+            new ClientCase { Client = client, Title = "Дело третьего", ResponsibleUserId = other.Id, DueDate = from.AddDays(4) });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, first);
+        int[] group = [first.Id, second.Id];
+
+        var result = await controller.GetCaseCalendarEvents(from, to, null, null, includeTasks: false, responsibleUserIds: group);
+        var events = Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.CaseCalendarEventDto>>(
+            Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(new[] { "Дело первого", "Дело второго" }, events.Select(item => item.CaseTitle).ToArray());
+        var summary = await controller.GetCaseCalendarSummary(from, to, null, null, includeTasks: false, responsibleUserIds: group);
+        Assert.Equal(2, Assert.IsType<CasesV2Controller.CaseCalendarSummaryDto>(Assert.IsType<OkObjectResult>(summary.Result).Value).TotalEventCount);
+        var export = Assert.IsType<FileContentResult>(await controller.ExportCaseCalendarIcs(
+            from, to, null, null, includeTasks: false, responsibleUserIds: group));
+        var contents = Encoding.UTF8.GetString(export.FileContents);
+        Assert.Contains("Дело первого", contents, StringComparison.Ordinal);
+        Assert.Contains("Дело второго", contents, StringComparison.Ordinal);
+        Assert.DoesNotContain("Дело третьего", contents, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task CaseCalendarEvents_AppliesCourtRegistryFiltersWithoutUsingCurrentPage()
     {
         await using var db = await CreateContextAsync();

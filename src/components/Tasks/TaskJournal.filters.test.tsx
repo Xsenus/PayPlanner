@@ -468,7 +468,7 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({
       clientCaseId: 200,
       includeTasks: false,
-    })));
+    }), { signal: expect.any(AbortSignal) }));
 
     fireEvent.change(counterpartySearch, { target: { value: 'Иванов' } });
     fireEvent.click(screen.getByRole('option', { name: 'Иванов Иван Иванович' }));

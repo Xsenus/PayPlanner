@@ -2635,6 +2635,8 @@ export function TaskJournal({
   const [dateFromFilter, setDateFromFilter] = useState(initialPreferences.dateFrom);
   const [dateToFilter, setDateToFilter] = useState(initialPreferences.dateTo);
   const [viewMode, setViewMode] = useState<ViewMode>(initialPreferences.viewMode);
+  const calendarLayout = viewMode === 'calendar' || viewMode === 'timeline';
+  const [calendarDepartment, setCalendarDepartment] = useState<{ scope: string; value: string } | null>(null);
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
   const shouldUseCalendarVisibility = viewMode === 'calendar' || initialView === 'calendar';
   const keepsCompletedInCalendar = completedTaskCalendarAction === 'color'
@@ -2876,6 +2878,7 @@ export function TaskJournal({
     setCounterpartyFilter(nextPreferences.counterpartyFilter);
     setCaseFilter(nextPreferences.caseFilter);
     setAssigneeFilter(nextPreferences.assigneeFilter);
+    setCalendarDepartment(null);
     setTypeFilter(nextPreferences.typeFilter);
     setPriorityFilter(nextPreferences.priorityFilter);
     setPeriodMode(nextPreferences.periodMode);
@@ -2960,6 +2963,7 @@ export function TaskJournal({
     setCounterpartyFilter(filters.counterpartyFilter);
     setCaseFilter(filters.caseFilter);
     setAssigneeFilter(filters.assigneeFilter);
+    setCalendarDepartment(null);
     setTypeFilter(filters.typeFilter);
     setPriorityFilter(filters.priorityFilter);
     setPeriodMode(filters.periodMode);
@@ -4180,6 +4184,29 @@ export function TaskJournal({
     return visibleUserIds;
   }, [assigneeOptions, calendarVisibleUserIds, currentUserId, isAdminUser, taskCalendarViewScope, user?.department, user?.departmentId]);
 
+  const calendarAssignees = useMemo(() => visibleTaskCalendarUserIds
+    ? assigneeOptions.filter(assignee => visibleTaskCalendarUserIds.has(assignee.id))
+    : assigneeOptions, [assigneeOptions, visibleTaskCalendarUserIds]);
+  const calendarDepartments = useMemo(() => {
+    const groups = new Map<string, { label: string; ids: Set<number> }>();
+    for (const assignee of calendarAssignees) {
+      const label = assignee.department?.trim();
+      if (!label) continue;
+      const key = assignee.departmentId ? String(assignee.departmentId) : normalizeDepartmentName(label);
+      const group = groups.get(key) ?? { label, ids: new Set<number>() };
+      group.ids.add(assignee.id);
+      groups.set(key, group);
+    }
+    return groups;
+  }, [calendarAssignees]);
+  const calendarDepartmentScope = JSON.stringify([currentUserId, user?.role?.id, taskCalendarViewScope, isAdminUser, calendarVisibleUserIds]);
+  const selectedCalendarDepartment = calendarLayout && canViewEmployeeTaskCalendars && calendarDepartment?.scope === calendarDepartmentScope
+    ? calendarDepartments.get(calendarDepartment.value) : undefined;
+  const departmentResponsibleUserIds = useMemo(
+    () => selectedCalendarDepartment ? Array.from(selectedCalendarDepartment.ids) : undefined,
+    [selectedCalendarDepartment],
+  );
+
   const selectedAssigneeTimeZoneId = useMemo(() => {
     if (!canViewEmployeeTaskCalendars || assigneeFilter === 'all' || !/^\d+$/.test(assigneeFilter)) {
       return null;
@@ -4227,7 +4254,19 @@ export function TaskJournal({
     previousCalendarTimeZoneRef.current = effectiveTaskJournalTimeZoneId;
   }, [effectiveTaskJournalTimeZoneId]);
 
-  const refreshCaseCalendarEvents = useCallback(async () => {
+  const buildCaseCalendarParams = useCallback(() => {
+    const range = getCaseCalendarRange(calendarAnchorDate, viewMode === 'timeline' ? 'week' : periodMode);
+    return {
+      from: toLocalDateKey(range.from),
+      to: toLocalDateKey(range.to),
+      clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
+      responsibleUserId: departmentResponsibleUserIds ? undefined : calendarResponsibleUserId ?? undefined,
+      ...(departmentResponsibleUserIds && { responsibleUserIds: departmentResponsibleUserIds }),
+      includeTasks: false,
+    };
+  }, [calendarAnchorDate, calendarResponsibleUserId, caseFilter, departmentResponsibleUserIds, periodMode, viewMode]);
+
+  useEffect(() => {
     if (viewMode !== 'calendar' && viewMode !== 'timeline') {
       return;
     }
@@ -4239,48 +4278,25 @@ export function TaskJournal({
       return;
     }
 
-    const range = getCaseCalendarRange(calendarAnchorDate, viewMode === 'timeline' ? 'week' : periodMode);
-    const responsibleUserId = calendarResponsibleUserId ?? undefined;
-    const params = {
-      from: toLocalDateKey(range.from),
-      to: toLocalDateKey(range.to),
-      clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
-      responsibleUserId,
-      includeTasks: false,
-    };
+    const controller = new AbortController();
+    const params = buildCaseCalendarParams();
+    setCaseCalendarEvents([]);
+    setCaseCalendarSummary(null);
     setCaseCalendarLoading(true);
-    try {
-      const [events, summary] = await Promise.all([
-        apiService.getCaseCalendarEvents(params),
-        apiService.getCaseCalendarSummary(params),
-      ]);
+    void Promise.all([
+      apiService.getCaseCalendarEvents(params, { signal: controller.signal }),
+      apiService.getCaseCalendarSummary(params, { signal: controller.signal }),
+    ]).then(([events, summary]) => {
+      if (controller.signal.aborted) return;
       setCaseCalendarEvents(events.filter((event) => event.kind !== 'task'));
       setCaseCalendarSummary(summary);
-    } catch {
-      setCaseCalendarEvents([]);
-      setCaseCalendarSummary(null);
-      toast.error('Не удалось загрузить сроки и судебные события.', 'Календарь дел');
-    } finally {
-      setCaseCalendarLoading(false);
-    }
-  }, [calendarAnchorDate, calendarResponsibleUserId, canViewCases, caseFilter, periodMode, toast, viewMode]);
-
-  const buildCaseCalendarParams = useCallback(() => {
-    const range = getCaseCalendarRange(calendarAnchorDate, viewMode === 'timeline' ? 'week' : periodMode);
-    const responsibleUserId = calendarResponsibleUserId ?? undefined;
-
-    return {
-      from: toLocalDateKey(range.from),
-      to: toLocalDateKey(range.to),
-      clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
-      responsibleUserId,
-      includeTasks: false,
-    };
-  }, [calendarAnchorDate, calendarResponsibleUserId, caseFilter, periodMode, viewMode]);
-
-  useEffect(() => {
-    void refreshCaseCalendarEvents();
-  }, [refreshCaseCalendarEvents]);
+    }).catch(() => {
+      if (!controller.signal.aborted) toast.error('Не удалось загрузить сроки и судебные события.', 'Календарь дел');
+    }).finally(() => {
+      if (!controller.signal.aborted) setCaseCalendarLoading(false);
+    });
+    return () => controller.abort();
+  }, [buildCaseCalendarParams, calendarDepartmentScope, canViewCases, toast, viewMode]);
 
   const createAutomationTask = useCallback(async (candidate: TaskJournalCaseAutomationCandidate) => {
     if (!canCreateTasks) {
@@ -4539,7 +4555,10 @@ export function TaskJournal({
       const approvalScopeOk = !isApprovalsMode || isTaskInApprovalsScope(task, currentUserId, isAdminUser);
       const quickOk = matchesQuickFilter(task, activeQuickFilter, currentUserId, currentUserName);
       const assigneeOk =
-        assigneeFilter === 'all' ||
+        selectedCalendarDepartment
+          ? (task.assigneeUserId != null && selectedCalendarDepartment.ids.has(task.assigneeUserId))
+            || getTaskParticipants(task, 'assignee').some(participant => participant.userId != null && selectedCalendarDepartment.ids.has(participant.userId))
+          : assigneeFilter === 'all' ||
         String(task.assigneeUserId ?? task.assigneeName) === assigneeFilter ||
         hasAssigneeParticipant(task, assigneeFilter);
       const taskCounterpartyKey = task.clientId
@@ -4565,7 +4584,7 @@ export function TaskJournal({
 
       return approvalScopeOk && quickOk && assigneeOk && counterpartyOk && caseOk && typeOk && priorityOk && dateOk && searchOk;
     });
-  }, [activeQuickFilter, assigneeFilter, caseFilter, counterpartyFilter, currentUserId, currentUserName, dateRangeBounds, isAdminUser, isApprovalsMode, priorityFilter, search, tasks, typeFilter]);
+  }, [activeQuickFilter, assigneeFilter, caseFilter, counterpartyFilter, currentUserId, currentUserName, dateRangeBounds, isAdminUser, isApprovalsMode, priorityFilter, search, selectedCalendarDepartment, tasks, typeFilter]);
 
   const statusAndPeriodFilteredTasks = useMemo(() => {
     const nowDate = getCurrentCalendarDate();
@@ -5081,6 +5100,7 @@ export function TaskJournal({
 
     if (nextFilter === 'assignedToMe') {
       setAssigneeFilter('all');
+      setCalendarDepartment(null);
     } else if (nextFilter === 'untriaged') {
       setViewMode('list');
       setPeriodMode('all');
@@ -6840,13 +6860,21 @@ export function TaskJournal({
               {canViewCases && filterCasesError ? <div role="alert" className="mt-1 text-xs text-rose-700">{extractDisplayErrorMessage(filterCasesError, 'Не удалось загрузить дела.')} <button type="button" onClick={() => void refreshFilterCases()} className="underline">Повторить загрузку дел фильтра</button></div> : null}
             </div>
             <SystemSelect
-              value={assigneeFilter}
-              onChange={(event) => setAssigneeFilter(event.target.value)}
+              value={selectedCalendarDepartment ? 'department:' + calendarDepartment?.value : assigneeFilter}
+              onChange={(event) => {
+                const value = event.target.value;
+                const department = calendarLayout && value.startsWith('department:') ? value.slice('department:'.length) : null;
+                setCalendarDepartment(department ? { scope: calendarDepartmentScope, value: department } : null);
+                setAssigneeFilter(department ? 'all' : value);
+              }}
               className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-              aria-label="Исполнитель"
+              aria-label={calendarLayout ? 'Календарь сотрудника или отдела' : 'Исполнитель'}
             >
-              <option value="all">Все исполнители</option>
-              {assigneeOptions.map((assignee) => (
+              <option value="all">{calendarLayout ? 'Все доступные календари' : 'Все исполнители'}</option>
+              {calendarLayout && canViewEmployeeTaskCalendars && Array.from(calendarDepartments, ([key, group]) => (
+                <option key={key} value={'department:' + key}>{group.label} (отдел)</option>
+              ))}
+              {(calendarLayout ? calendarAssignees : assigneeOptions).map((assignee) => (
                 <option key={assignee.id} value={String(assignee.id)}>{assignee.name}</option>
               ))}
             </SystemSelect>
