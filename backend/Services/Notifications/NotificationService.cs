@@ -665,6 +665,20 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         foreach (var recipientUserId in recipientUserIds)
         {
+            var enabledChannels = channels
+                .Where(recipientNotificationChannels[recipientUserId].Contains)
+                .ToList();
+            externalRecipients.TryGetValue(recipientUserId, out var recipient);
+            if ((!inAppEnabled && (enabledChannels.Count == 0 || recipient is null))
+                || !await _context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(recipientUserId)
+                    .AnyAsync(current => current.Id == task.Id
+                        && current.DueAt == task.DueAt
+                        && current.RemindersJson == task.RemindersJson
+                        && current.ChannelsJson == task.ChannelsJson, cancellationToken))
+            {
+                continue;
+            }
+
             var recipientTimeZone = recipientTimeZones[recipientUserId];
             var eventKey = reminderKey == "dailyOverdue"
                 ? $"task:{task.Id}:reminder:{reminderKey}:{CalendarTimeZoneHelper.ToUserLocal(nowUtc, recipientTimeZone):yyyyMMdd}"
@@ -701,10 +715,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     recipientNotificationChannels[recipientUserId]);
             }
 
-            var enabledChannels = channels
-                .Where(recipientNotificationChannels[recipientUserId].Contains)
-                .ToList();
-            if (enabledChannels.Count > 0 && externalRecipients.TryGetValue(recipientUserId, out var recipient))
+            if (enabledChannels.Count > 0 && recipient is not null)
             {
                 deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
             }
@@ -4501,6 +4512,13 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             return;
         }
 
+        if (!await CanSendTaskReminderDeliveryAsync(delivery, cancellationToken))
+        {
+            delivery.Status = NotificationDeliveryStatus.Skipped;
+            delivery.Error = "Напоминание больше не актуально для получателя.";
+            return;
+        }
+
         if (delivery.Channel == NotificationChannels.Email)
         {
             if (!await CaseCourtNotificationDeliveryGuard.CanSendAsync(_context, delivery.EventKey, delivery.RecipientUserId,
@@ -4591,6 +4609,28 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         delivery.Status = NotificationDeliveryStatus.Skipped;
         delivery.Error = $"Канал '{delivery.Channel}' не поддерживается.";
+    }
+
+    private async Task<bool> CanSendTaskReminderDeliveryAsync(NotificationDelivery delivery, CancellationToken ct)
+    {
+        if (!delivery.EventKey.StartsWith("task:", StringComparison.Ordinal)) return true;
+        var parts = delivery.EventKey.Split(':', 6);
+        if (parts.Length < 3 || parts[2] != "reminder") return true;
+        if (parts.Length < 5 || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var taskId)
+            || delivery.RecipientUserId is not > 0)
+            return false;
+
+        var task = await _context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(delivery.RecipientUserId.Value)
+            .Where(current => current.Id == taskId)
+            .Select(current => new { current.DueAt, current.RemindersJson, current.ChannelsJson })
+            .SingleOrDefaultAsync(ct);
+        if (task is null || !DeserializeList(task.RemindersJson).Contains(parts[3], StringComparer.OrdinalIgnoreCase)
+            || !DeserializeList(task.ChannelsJson).Contains(delivery.Channel, StringComparer.OrdinalIgnoreCase))
+            return false;
+
+        return parts[3] == "dailyOverdue"
+            ? task.DueAt < _timeProvider.GetUtcNow().UtcDateTime
+            : task.DueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) == parts[4];
     }
 
     private static NotificationRecipient? BuildRetryRecipient(NotificationDelivery delivery, string channel)

@@ -2374,6 +2374,7 @@ public partial class NotificationServiceTests
 
         var firstDeliveries = await service.NotifyTaskReminderAsync(task, "atDue", firstDueAt);
         task.DueAt = firstDueAt.AddDays(1);
+        await db.SaveChangesAsync();
         var secondDeliveries = await service.NotifyTaskReminderAsync(task, "atDue", task.DueAt);
 
         Assert.Single(firstDeliveries);
@@ -2386,6 +2387,77 @@ public partial class NotificationServiceTests
         Assert.Equal(2, eventKeys.Distinct(StringComparer.Ordinal).Count());
         Assert.Contains(":20260604100000", eventKeys[0], StringComparison.Ordinal);
         Assert.Contains(":20260605100000", eventKeys[1], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("cancelled")]
+    [InlineData("reassigned")]
+    [InlineData("rescheduled")]
+    [InlineData("reminder removed")]
+    [InlineData("channels changed")]
+    public async Task NotifyTaskReminderAsync_SkipsOutdatedSchedulerSnapshot(string change)
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var assignee = await CreateUserAsync(db, "stale-reminder@example.com");
+        var dueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело клиента",
+            Title = "Устаревшее напоминание",
+            AssigneeUserId = assignee.Id,
+            AssigneeName = assignee.FullName,
+            DueAt = dueAt,
+            RemindersJson = "[\"atDue\"]",
+            ChannelsJson = "[\"inApp\",\"email\"]",
+            Status = "new"
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var snapshot = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+
+        switch (change)
+        {
+            case "closed":
+                task.Status = "done";
+                break;
+            case "cancelled":
+                task.Status = "cancelled";
+                break;
+            case "reassigned":
+                var otherAssignee = new User
+                {
+                    Email = "new-reminder-assignee@example.com",
+                    FullName = "Другой исполнитель",
+                    PasswordHash = "hash",
+                    RoleId = assignee.RoleId,
+                    IsActive = true,
+                    IsApproved = true,
+                };
+                db.Users.Add(otherAssignee);
+                await db.SaveChangesAsync();
+                task.AssigneeUserId = otherAssignee.Id;
+                break;
+            case "rescheduled":
+                task.DueAt = dueAt.AddDays(1);
+                break;
+            case "reminder removed":
+                task.RemindersJson = "[]";
+                break;
+            case "channels changed":
+                task.ChannelsJson = "[\"telegram\"]";
+                break;
+        }
+        await db.SaveChangesAsync();
+
+        var emailService = new RecordingEmailService();
+        var service = CreateService(db, emailService, new RecordingTelegramService());
+
+        Assert.Empty(await service.NotifyTaskReminderAsync(snapshot, "atDue", dueAt));
+        Assert.Empty(emailService.Messages);
+        Assert.False(await db.UserNotifications.AnyAsync());
+        Assert.False(await db.NotificationDeliveries.AnyAsync());
     }
 
     [Fact]
@@ -10684,6 +10756,47 @@ public partial class NotificationServiceTests
 
         await db.Entry(original).ReloadAsync();
         Assert.Equal(NotificationDeliveryStatus.Failed, original.Status);
+    }
+
+    [Theory]
+    [InlineData("done", false)]
+    [InlineData("new", true)]
+    public async Task RetryDeliveryAsync_RevalidatesTaskReminderBeforeTransport(string status, bool shouldSend)
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var user = await CreateUserAsync(db, "task-reminder-retry@example.com");
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело",
+            Title = "Напоминание",
+            AssigneeUserId = user.Id,
+            DueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc),
+            Status = status,
+            RemindersJson = "[\"atDue\"]",
+            ChannelsJson = "[\"email\"]",
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var original = new NotificationDelivery
+        {
+            EventKey = $"task:{task.Id}:reminder:atDue:20260604100000",
+            Channel = NotificationChannels.Email,
+            RecipientUserId = user.Id,
+            RecipientAddress = user.Email,
+            Subject = "Напоминание",
+            Status = NotificationDeliveryStatus.Failed,
+            CreatedAt = DateTime.UtcNow.AddMinutes(-10),
+        };
+        db.NotificationDeliveries.Add(original);
+        await db.SaveChangesAsync();
+        var email = new RecordingEmailService();
+        var service = CreateService(db, email, new RecordingTelegramService());
+
+        var delivery = Assert.Single(await service.RetryDeliveryAsync(original.Id));
+
+        Assert.Equal(shouldSend ? NotificationDeliveryStatus.Sent : NotificationDeliveryStatus.Skipped, delivery.Status);
+        Assert.Equal(shouldSend ? 1 : 0, email.Messages.Count);
     }
 
     [Fact]
