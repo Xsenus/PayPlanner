@@ -26,7 +26,8 @@ public static class MoneyOperationInvoiceAllocationService
         int invoiceId,
         CancellationToken ct = default,
         IReadOnlyCollection<Payment>? loadedPayments = null,
-        decimal? expectedOutstanding = null)
+        decimal? expectedOutstanding = null,
+        int? actorUserId = null)
     {
         if (operation.Direction is not (MoneyOperationDirection.Income or MoneyOperationDirection.Expense) || operation.Amount <= 0m)
         {
@@ -42,6 +43,8 @@ public static class MoneyOperationInvoiceAllocationService
             throw new MoneyInvoiceAllocationException("В контексте уже есть несохранённые изменения платежей. Сначала завершите предыдущее действие.");
         if (operation.Id <= 0 || !await db.MoneyOperations.AsNoTracking().AnyAsync(row => row.Id == operation.Id, ct))
             throw new MoneyInvoiceAllocationException("Денежная операция ещё не сохранена для сверки.");
+        if (await db.MoneyOperationInvoiceAllocations.AsNoTracking().AnyAsync(row => row.MoneyOperationId == operation.Id, ct))
+            throw new MoneyInvoiceAllocationException("По операции уже есть распределение. Проверьте историю сверки.");
         var graph = db.Payments.Where(payment => payment.InvoiceId == invoiceId);
         var ids = await graph.AsNoTracking().OrderBy(payment => payment.Id).Select(payment => payment.Id).Take(MaximumRelatedPayments + 1).ToArrayAsync(ct);
         if (ids.Length == 0 || ids.Length > MaximumRelatedPayments)
@@ -95,6 +98,7 @@ public static class MoneyOperationInvoiceAllocationService
         };
         var movementLabel = targetType == PaymentType.Expense ? "списание" : "поступление";
         var now = DateTime.UtcNow;
+        var allocations = new List<MoneyOperationInvoiceAllocation>();
 
         foreach (var payment in sources.OrderBy(InvoicePaymentStateService.EffectivePlannedDate).ThenBy(item => item.Id))
         {
@@ -124,6 +128,16 @@ public static class MoneyOperationInvoiceAllocationService
             }
 
             AppendNote(payment, $"Системно: {now:dd.MM.yyyy HH:mm:ss} — зачтено {movementLabel} из раздела \"Деньги\" ({sourceLabel}) на сумму {amount.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"))}.");
+            allocations.Add(new MoneyOperationInvoiceAllocation
+            {
+                MoneyOperationId = operation.Id,
+                PaymentId = payment.Id,
+                InvoiceId = invoiceId,
+                CompanyId = companyId.Value,
+                ActorUserId = actorUserId is > 0 ? actorUserId : null,
+                AmountInKopecks = decimal.ToInt64(amount * 100m),
+                CreatedAtUtc = now,
+            });
             remaining -= amount;
             applied += amount;
             lastApplied = payment;
@@ -152,8 +166,10 @@ public static class MoneyOperationInvoiceAllocationService
         }
         if (applied <= 0m || remaining > 0.009m && (targetType != PaymentType.Income || !clientId.HasValue))
             throw new MoneyInvoiceAllocationException("Остаток оплаты счёта изменился; распределение не выполнено.");
+        db.MoneyOperationInvoiceAllocations.AddRange(allocations);
         await db.SaveChangesAsync(ct);
         if (!await credit.KeepsAppliedCreditAsync(ct)) throw new MoneyInvoiceAllocationException(PaymentCreditInvariantScope.RejectionMessage);
+        foreach (var allocation in allocations) db.Entry(allocation).State = EntityState.Detached;
     }
 
     // One projection refreshes every mapped scalar, including hidden audit and

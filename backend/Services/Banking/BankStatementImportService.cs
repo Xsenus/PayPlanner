@@ -320,7 +320,8 @@ public sealed partial class BankStatementImportService(PaymentContext db)
             }
             foreach (var operation in created.Where(item => item.LinkedInvoiceId.HasValue && item.MatchStatus == MoneyOperationMatchStatus.Matched))
             {
-                await MoneyOperationInvoiceAllocationService.ApplyAsync(db, operation, operation.LinkedInvoiceId!.Value, ct);
+                await MoneyOperationInvoiceAllocationService.ApplyAsync(db, operation, operation.LinkedInvoiceId!.Value, ct,
+                    actorUserId: context.ImportedByUserId);
                 // Allocation has saved and verified this graph. Later rows reload
                 // it under the same locks instead of retaining every invoice in a file.
                 foreach (var entry in db.ChangeTracker.Entries<Payment>().Where(entry => entry.Entity.InvoiceId == operation.LinkedInvoiceId

@@ -47,6 +47,14 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
     {
         await using var db = await SqliteTestContextFactory.CreateAsync(); var f = await SeedAsync(db, legal); var result = await LinkAsync(db, f); Assert.True(result is OkObjectResult, (result as ObjectResult)?.Value?.ToString());
         Assert.Equal(25m, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == f.Payment.ChildId)).PaidAmount); Assert.Equal(25m, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == f.Payment.HeaderId)).PaidAmount);
+        var allocation = await db.MoneyOperationInvoiceAllocations.AsNoTracking().SingleAsync();
+        Assert.Equal(f.OperationId, allocation.MoneyOperationId);
+        Assert.Equal(f.Payment.ChildId, allocation.PaymentId);
+        Assert.Equal(f.Payment.InvoiceId, allocation.InvoiceId);
+        Assert.Equal(f.CompanyId, allocation.CompanyId);
+        Assert.Equal(f.Payment.ActorId, allocation.ActorUserId);
+        Assert.Equal(2500L, allocation.AmountInKopecks);
+        Assert.Equal("RUB", allocation.Currency);
     }
     [Theory]
     [InlineData("create", false)]
@@ -58,6 +66,8 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         await using var db = await SqliteTestContextFactory.CreateAsync(); var f = await SeedAsync(db, legal); var response = await WriteAsync(db, f, endpoint); Assert.True(response is CreatedResult or OkObjectResult, (response as ObjectResult)?.Value?.ToString());
         Assert.All(await db.Payments.AsNoTracking().Where(p => p.InvoiceId == f.Payment.InvoiceId).ToArrayAsync(), p => Assert.Equal(25m, p.PaidAmount));
         Assert.Equal(endpoint == "create" ? 2 : 1, await db.MoneyOperations.CountAsync()); Assert.Single(await db.MoneyOperations.Where(o => o.LinkedInvoiceId == f.Payment.InvoiceId).ToArrayAsync());
+        var linked = await db.MoneyOperations.AsNoTracking().SingleAsync(o => o.LinkedInvoiceId == f.Payment.InvoiceId);
+        Assert.Equal(linked.Id, (await db.MoneyOperationInvoiceAllocations.AsNoTracking().SingleAsync()).MoneyOperationId);
     }
     [Theory]
     [InlineData("link")]
@@ -88,6 +98,7 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
     {
         await using var db = await SqliteTestContextFactory.CreateAsync(); var f = await SeedAsync(db, amount: 150m); Assert.IsType<OkObjectResult>(await LinkAsync(db, f)); var credit = await db.ClientBalanceTransactions.AsNoTracking().SingleAsync(row => row.ExternalKey == $"money-operation-overpayment:{f.OperationId}"); Assert.Equal(50m, credit.Amount); Assert.Equal(f.Payment.ChildId, credit.PaymentId);
         var before = await SnapshotAsync(db); Assert.IsType<OkObjectResult>(await LinkAsync(db, f)); Assert.Equal(before, await SnapshotAsync(db));
+        Assert.Equal(10000L, (await db.MoneyOperationInvoiceAllocations.AsNoTracking().SingleAsync()).AmountInKopecks);
     }
     [Theory]
     [InlineData(false)]
@@ -139,6 +150,14 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         var response = await Controller(db, f.Payment.ActorId).ImportBankStatement(new FormFile(stream, 0, bytes.Length, "file", "synthetic-memory.csv"), default, f.CompanyId, f.AccountId);
         var result = Assert.IsType<PayPlanner.Api.Models.Responses.BankStatementImportResultDto>(Assert.IsType<OkObjectResult>(response.Result).Value); Assert.Equal(8, result.Created); Assert.All(result.Operations, op => Assert.Equal(MoneyOperationMatchStatus.Matched, op.MatchStatus));
         Assert.Equal(8, probe.Counts.Count); Assert.All(probe.Counts, count => Assert.Equal(2, count)); Assert.Empty(db.ChangeTracker.Entries<Payment>());
+        Assert.Empty(db.ChangeTracker.Entries<MoneyOperationInvoiceAllocation>());
+        var allocations = await db.MoneyOperationInvoiceAllocations.AsNoTracking().OrderBy(row => row.MoneyOperationId).ToArrayAsync();
+        Assert.Equal(result.Operations.Select(operation => operation.Id).Order(), allocations.Select(row => row.MoneyOperationId));
+        Assert.All(allocations, row =>
+        {
+            Assert.Equal(f.Payment.ActorId, row.ActorUserId);
+            Assert.Equal(2500L, row.AmountInKopecks);
+        });
     }
     private sealed class PaymentTrackingProbe : SaveChangesInterceptor
     {
@@ -165,5 +184,10 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
     internal static MoneyOperationsController Controller(PaymentContext db, int actorId)
         => new(db, NullLogger<MoneyOperationsController>.Instance) { ControllerContext = new() { HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, actorId.ToString())], "Synthetic")) } } };
     internal static Task<IActionResult> LinkAsync(PaymentContext db, Fixture f) => Controller(db, f.Payment.ActorId).LinkInvoice(f.OperationId, new() { InvoiceId = f.Payment.InvoiceId }, default);
-    internal static async Task<string> SnapshotAsync(PaymentContext db) => JsonSerializer.Serialize(new { Financial = await PaymentAdvanceHistoryBoundaryTests.SnapshotAsync(db), Operations = await db.MoneyOperations.AsNoTracking().OrderBy(o => o.Id).Select(o => new { o.Id, o.Amount, o.MoneyAccountId, o.LinkedInvoiceId, o.MatchStatus, o.PaidInvoiceNumber, o.MatchComment }).ToArrayAsync() });
+    internal static async Task<string> SnapshotAsync(PaymentContext db) => JsonSerializer.Serialize(new
+    {
+        Financial = await PaymentAdvanceHistoryBoundaryTests.SnapshotAsync(db),
+        Operations = await db.MoneyOperations.AsNoTracking().OrderBy(o => o.Id).Select(o => new { o.Id, o.Amount, o.MoneyAccountId, o.LinkedInvoiceId, o.MatchStatus, o.PaidInvoiceNumber, o.MatchComment }).ToArrayAsync(),
+        Allocations = await db.MoneyOperationInvoiceAllocations.AsNoTracking().OrderBy(row => row.MoneyOperationId).ThenBy(row => row.PaymentId).ToArrayAsync(),
+    });
 }

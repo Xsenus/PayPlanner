@@ -3143,7 +3143,8 @@ public partial class MoneyOperationsController : ControllerBase
         int invoiceId,
         CancellationToken ct = default,
         decimal? expectedOutstanding = null)
-        => MoneyOperationInvoiceAllocationService.ApplyAsync(_db, operation, invoiceId, ct, expectedOutstanding: expectedOutstanding);
+        => MoneyOperationInvoiceAllocationService.ApplyAsync(_db, operation, invoiceId, ct,
+            expectedOutstanding: expectedOutstanding, actorUserId: GetCurrentUserId());
 
     private sealed class BankStatementAutoImportSettings
     {

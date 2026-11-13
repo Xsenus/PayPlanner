@@ -8550,6 +8550,45 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("MoneyBalanceReconciliationResults");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.MoneyOperationInvoiceAllocation", b =>
+                {
+                    b.Property<int>("MoneyOperationId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("PaymentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ActorUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("AmountInKopecks")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("InvoiceId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("MoneyOperationId", "PaymentId");
+
+                    b.HasIndex("InvoiceId", "CreatedAtUtc");
+
+                    b.ToTable("MoneyOperationInvoiceAllocations", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_MoneyOperationInvoiceAllocations_ValidEntry", "\"MoneyOperationId\" > 0 AND \"PaymentId\" > 0 AND \"InvoiceId\" > 0 AND \"CompanyId\" > 0 AND \"AmountInKopecks\" > 0 AND \"Currency\" = 'RUB' AND (\"ActorUserId\" IS NULL OR \"ActorUserId\" > 0)");
+                        });
+                });
+
+
             modelBuilder.Entity("PayPlanner.Api.Models.MoneyOperation", b =>
                 {
                     b.Property<int>("Id")

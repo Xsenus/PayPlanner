@@ -271,6 +271,7 @@ public class PaymentContext : DbContext
     public DbSet<PaymentCreateAttempt> PaymentCreateAttempts => Set<PaymentCreateAttempt>();
     public DbSet<BalanceApplicationReceipt> BalanceApplicationReceipts => Set<BalanceApplicationReceipt>();
     public DbSet<MoneyOperation> MoneyOperations => Set<MoneyOperation>();
+    public DbSet<MoneyOperationInvoiceAllocation> MoneyOperationInvoiceAllocations => Set<MoneyOperationInvoiceAllocation>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
     public DbSet<CashOrder> CashOrders => Set<CashOrder>();
     public DbSet<CashInventory> CashInventories => Set<CashInventory>();
@@ -1324,6 +1325,16 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => new { e.Source, e.Name }).IsUnique().HasFilter("\"CompanyId\" IS NULL").HasDatabaseName("IX_MoneyAccounts_Source_Name");
             entity.HasIndex(e => new { e.CompanyId, e.Source, e.Name }).IsUnique().HasFilter("\"CompanyId\" IS NOT NULL").HasDatabaseName("IX_MoneyAccounts_Company_Source_Name");
             entity.HasIndex(e => e.BankConnectionAccountId).IsUnique().HasDatabaseName("IX_MoneyAccounts_BankConnectionAccountId");
+        });
+
+        modelBuilder.Entity<MoneyOperationInvoiceAllocation>(entity =>
+        {
+            entity.ToTable("MoneyOperationInvoiceAllocations", table =>
+                table.HasCheckConstraint("CK_MoneyOperationInvoiceAllocations_ValidEntry",
+                    "\"MoneyOperationId\" > 0 AND \"PaymentId\" > 0 AND \"InvoiceId\" > 0 AND \"CompanyId\" > 0 AND \"AmountInKopecks\" > 0 AND \"Currency\" = 'RUB' AND (\"ActorUserId\" IS NULL OR \"ActorUserId\" > 0)"));
+            entity.HasKey(row => new { row.MoneyOperationId, row.PaymentId });
+            entity.HasIndex(row => new { row.InvoiceId, row.CreatedAtUtc });
+            entity.Property(row => row.Currency).HasMaxLength(3).IsRequired();
         });
 
         // ------------------ MoneyOperation ------------------

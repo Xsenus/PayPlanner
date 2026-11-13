@@ -6512,7 +6512,17 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(4_000m, (await db.Payments.SingleAsync(item => item.Id == second.Id)).PaidAmount);
         Assert.Equal(10_000m, (await db.Payments.SingleAsync(item => item.Id == parent.Id)).PaidAmount);
         Assert.Empty(await db.ClientBalanceTransactions.ToListAsync());
-        Assert.Equal(MoneyOperationMatchStatus.Matched, (await db.MoneyOperations.SingleAsync()).MatchStatus);
+        var operation = await db.MoneyOperations.SingleAsync();
+        Assert.Equal(MoneyOperationMatchStatus.Matched, operation.MatchStatus);
+        var allocations = await db.MoneyOperationInvoiceAllocations.AsNoTracking().ToDictionaryAsync(row => row.PaymentId);
+        Assert.Equal(2, allocations.Count);
+        Assert.Equal(600_000L, allocations[first.Id].AmountInKopecks);
+        Assert.Equal(400_000L, allocations[second.Id].AmountInKopecks);
+        Assert.All(allocations.Values, row =>
+        {
+            Assert.Equal(operation.Id, row.MoneyOperationId);
+            Assert.Equal(invoice.Id, row.InvoiceId);
+        });
     }
 
     [Fact]
