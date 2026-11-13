@@ -2561,7 +2561,7 @@ function MoneyOperationModal({
                 <h3 ref={invoiceReconciliationHeadingRef} tabIndex={-1}
                   className="mb-3 flex items-center gap-2 text-sm font-semibold text-blue-900">
                   <Link2 className="h-4 w-4" aria-hidden="true" />
-                  {form.direction === 'Expense' ? 'Сверка с расходным счётом' : 'Сверка с выставленным счётом'}
+                  {form.direction === 'Expense' ? 'Сверка с расходным счётом' : 'Сверка с доходным счётом'}
                 </h3>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-[180px_1fr_180px]">
                   <label className="flex flex-col gap-1 text-sm text-slate-600">
@@ -7110,7 +7110,15 @@ export function MoneyOperations({
                           <div>{formatDate(row.date)}</div>
                           {row.paymentOrderNumber ? <div className="mt-1 break-all text-xs text-slate-500">Поручение №{row.paymentOrderNumber}</div> : null}
                         </td>
-                        <td className="px-3 py-2">{formatMoney(row.amount)} {moneyBalanceCurrencyLabel(row.currency ?? null)}</td>
+                        <td className="px-3 py-2">
+                          <div>{formatMoney(row.amount)} {moneyBalanceCurrencyLabel(row.currency ?? null)}</div>
+                          {row.moneyOperationId != null && row.moneyOperationId > 0 && !row.isInternalTransfer &&
+                            (row.direction === 'Income' || row.direction === 'Expense') && (
+                              <div className="mt-1 text-xs text-slate-600">
+                                {row.direction === 'Income' ? 'Поступление' : 'Списание'}
+                              </div>
+                            )}
+                        </td>
                         <td className="px-3 py-2">{row.counterpartyName || '—'}</td>
                         <td className="px-3 py-2">
                           <div className="line-clamp-2" title={row.purpose ?? undefined}>

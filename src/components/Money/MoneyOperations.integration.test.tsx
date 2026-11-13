@@ -4719,7 +4719,7 @@ describe('MoneyOperations integration', () => {
 
   describe('bank import row operation navigation', () => {
     let rowReconciliation: Pick<BankStatementImportRow, 'operationMatchStatus' | 'isInternalTransfer' | 'linkedInvoiceNumber'>;
-    const prepare = () => {
+    const prepare = (direction: BankStatementImportRow['direction'] = 'Expense') => {
       rowReconciliation = {};
       const original = getBankStatementImportMock.getMockImplementation()!;
       getBankStatementImportMock.mockImplementation(async (id: number, page = 1, search?: string, _signal?: AbortSignal, pendingOnly = false) => {
@@ -4729,12 +4729,12 @@ describe('MoneyOperations integration', () => {
           rowsSearch: search || null, rowsMatched: pendingOnly ? pendingCount : search ? 70 : null,
           rowsPendingReconciliationOnly: pendingOnly, hasReprocessableRows: true,
           rows: pendingOnly && (page - 1) * 50 >= pendingCount ? [] :
-            [{ ...detail.rows[0], id: page, rowNumber: page === 2 ? 51 : 1, direction: 'Expense', moneyOperationId: pendingOnly && page === 1 ? 43 : 44,
+            [{ ...detail.rows[0], id: page, rowNumber: page === 2 ? 51 : 1, direction, moneyOperationId: pendingOnly && page === 1 ? 43 : 44,
               ...(pendingOnly && page === 1 ? { operationMatchStatus: 'None' } : rowReconciliation) }] };
       });
       getBankStatementImportsMock.mockImplementation(async () => ({ items: [await original(1)], total: 1, page: 1, pageSize: 5 }));
       importBankStatementMock.mockResolvedValueOnce({ batchId: 1, rowsRead: 130, created: 129, skipped: 1, errors: [], operations: [] });
-      const operation = createOperation({ id: 44, moneyAccountId: 101, amount: 25000, date: '2026-04-29',
+      const operation = createOperation({ id: 44, moneyAccountId: 101, amount: 25000, date: '2026-04-29', direction,
         purpose: 'Свежие данные операции', isAdvancePayment: false, paidAmount: 0, paidInvoiceNumber: '', paidAccountName: '', matchStatus: 'ClarificationRequired' });
       getMoneyOperationMock.mockResolvedValue(operation);
       return operation;
@@ -4857,13 +4857,14 @@ describe('MoneyOperations integration', () => {
       await waitFor(() => expect(changeMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(44, 72, false));
       const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
       await within(statement).findByText('Внутренний перевод');
+      expect(within(statement).queryByText('Списание')).toBeNull();
       expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
     });
 
     it.each(['Income', 'Expense'] as const)('reconciles a %s statement row and returns to the filtered page', async (direction) => {
       const user = userEvent.setup();
-      const operation = { ...prepare(), direction, updatedAt: '2026-04-30T10:00:00Z' };
+      const operation = { ...prepare(direction), updatedAt: '2026-04-30T10:00:00Z' };
       getMoneyOperationMock.mockResolvedValue(operation);
       getMoneyOperationInvoiceCandidatePageMock.mockResolvedValue(candidatePage());
       updateMoneyOperationMock.mockImplementation(async () => {
@@ -4872,10 +4873,11 @@ describe('MoneyOperations integration', () => {
       });
       const { dialog } = await openBatch(user);
       await filteredSecondPage(user, dialog);
-      await user.click(within(dialog).getByRole('button', { name: 'Сверить со счётом строку 51' }));
+      const row = within(dialog).getByRole('row', { name: direction === 'Expense' ? /51.*Списание/ : /51.*Поступление/ });
+      await user.click(within(row).getByRole('button', { name: 'Сверить со счётом строку 51' }));
       const editor = await screen.findByRole('dialog', { name: 'Сверка операции из выписки' });
       const section = within(editor).getByRole('heading', { name: direction === 'Expense'
-        ? 'Сверка с расходным счётом' : 'Сверка с выставленным счётом' });
+        ? 'Сверка с расходным счётом' : 'Сверка с доходным счётом' });
       expect(document.activeElement).toBe(section);
       const confirm = within(editor).getByRole('button', { name: 'Подтвердить сверку' });
       expect(confirm).toHaveProperty('disabled', true);
@@ -5230,6 +5232,7 @@ describe('MoneyOperations integration', () => {
       const { dialog } = await openBatch(user);
       expect(within(dialog).getByRole('button', { name: 'Открыть денежную операцию строки 1' })).toHaveProperty('disabled', true);
       expect(within(dialog).queryByRole('button', { name: 'Открыть денежную операцию строки 2' })).toBeNull();
+      expect(within(dialog).getAllByText('Списание')).toHaveLength(1);
       expect(within(dialog).getByText('Операция не создана')).toBeTruthy();
       expect(getMoneyOperationMock).not.toHaveBeenCalled();
       expect(createMoneyOperationMock).not.toHaveBeenCalled();
