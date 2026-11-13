@@ -6815,8 +6815,8 @@ export class ApiService {
     });
   }
 
-  async getSalesRequestReport(from: string, to: string) {
-    return this.request<SalesRequestReport>(`/requests/report${buildQuery({ from, to })}`);
+  async getSalesRequestReport(from: string, to: string, signal?: AbortSignal) {
+    return this.request<SalesRequestReport>(`/requests/report${buildQuery({ from, to })}`, { signal, cache: 'no-store' });
   }
 
   async getOwnCompanyOptions(options?: { signal?: AbortSignal }) {

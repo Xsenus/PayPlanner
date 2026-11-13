@@ -13,10 +13,10 @@ import type {
   SalesRequestStatusItem,
 } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
-import { formatLocalYMD } from '../../utils/dateUtils';
 import { formatDateTimeInTimeZone, parseInstant } from '../../utils/timeZoneDate';
 import { SalesRequestFunnelSettings } from './SalesRequestFunnelSettings';
 import { SalesRequestInvoice } from './SalesRequestInvoice';
+import { SalesRequestReportPanel } from './SalesRequestReportPanel';
 import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
 
 interface SalesRequestsPageProps {
@@ -188,7 +188,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const [taskForm, setTaskForm] = useState({ assigneeUserId: '', title: '' });
-  const [report, setReport] = useState<string | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<'list' | 'board'>('list');
   const [revision, setRevision] = useState(0);
@@ -541,7 +541,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     <section className="space-y-3 p-3 lg:p-4" data-testid="sales-requests-page">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold text-slate-900">Заявки</h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {allowConfigure ? (
             <button type="button" className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm hover:bg-slate-50" onClick={() => setSettingsOpen((value) => !value)}>
               Настройка воронки
@@ -550,22 +550,11 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           {allowAnalytics ? (
             <button
               type="button"
+              aria-expanded={reportOpen}
               className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm hover:bg-slate-50"
-              onClick={() => {
-                const to = new Date();
-                const from = new Date(to.getFullYear(), to.getMonth(), 1);
-                void apiService
-                  .getSalesRequestReport(formatLocalYMD(from), formatLocalYMD(to))
-                  .then((r) =>
-                    setReport(
-                      `За месяц: заявок ${r.total}, оплачено ${r.succeeded}, брошено/отказ ${r.failed}, в работе ${r.inProgress}, конверсия ${r.conversionPercent}% · сумма оплаченных заявок ${money(r.wonAmount)}, сумма потерянных заявок ${money(r.lostAmount)}` +
-                      (r.lossByStage.length > 0 ? `. Провалы по этапам: ${r.lossByStage.map((item) => `${item.stage} — ${item.count} (${money(item.lostAmount)})`).join(', ')}` : ''),
-                    ),
-                  )
-                  .catch((error) => toast.error(extractDisplayErrorMessage(error, 'Не удалось построить отчёт.'), 'Заявки'));
-              }}
+              onClick={() => setReportOpen(value => !value)}
             >
-              Отчёт за месяц
+              Отчёт
             </button>
           ) : null}
           {allowCreate ? (
@@ -585,7 +574,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
               .sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id);
           });
         }} /> : null}
-      {report ? <p className="rounded-lg bg-slate-50 p-2 text-sm text-slate-700" data-testid="sales-requests-report">{report}</p> : null}
+      {reportOpen && allowAnalytics && <SalesRequestReportPanel key={currentUserId ?? 'anonymous'} sourceLabels={SOURCE_LABELS} />}
 
       <div className="flex flex-wrap items-end gap-2 text-sm">
         <select aria-label="Статус" value={filters.statusId} onChange={(event) => setFilters((prev) => ({ ...prev, statusId: event.target.value, page: 1 }))} className="rounded-lg border border-slate-300 px-2 py-1">

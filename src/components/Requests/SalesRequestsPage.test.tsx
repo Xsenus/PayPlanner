@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -68,6 +68,7 @@ const request = (overrides: Partial<SalesRequestItem> = {}): SalesRequestItem =>
 });
 
 const detail = (item = request()) => ({ request: item, tasks: [], events: [] });
+const emptyReport = { total: 0, succeeded: 0, failed: 0, inProgress: 0, conversionPercent: 0, wonAmount: 0, lostAmount: 0, bySource: [], lossByStage: [] };
 
 describe('SalesRequestsPage', () => {
   beforeEach(() => {
@@ -84,7 +85,7 @@ describe('SalesRequestsPage', () => {
 
     expect(await screen.findByText('Иванов Иван')).toBeTruthy();
     expect((await screen.findAllByText('Аня')).length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: 'Отчёт за месяц' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Отчёт' })).toBeNull();
   });
 
   it('uses the configured stage order and opens the same request detail from the board', async () => {
@@ -399,11 +400,58 @@ describe('SalesRequestsPage', () => {
 
   it('uses calendar dates for the monthly report without shifting the first day into the previous month', async () => {
     const today = new Date();
-    vi.mocked(apiService.getSalesRequestReport).mockResolvedValue({ total: 0, succeeded: 0, failed: 0, inProgress: 0, conversionPercent: 0, wonAmount: 0, lostAmount: 0, bySource: [], lossByStage: [] });
+    vi.mocked(apiService.getSalesRequestReport).mockResolvedValue(emptyReport);
     render(<SalesRequestsPage allowCreate allowEdit allowAnalytics />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Отчёт за месяц' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Отчёт' }));
 
-    expect(apiService.getSalesRequestReport).toHaveBeenCalledWith(formatLocalYMD(new Date(today.getFullYear(), today.getMonth(), 1)), formatLocalYMD(today));
+    expect(apiService.getSalesRequestReport).toHaveBeenCalledWith(
+      formatLocalYMD(new Date(today.getFullYear(), today.getMonth(), 1)), formatLocalYMD(today), expect.any(AbortSignal));
+    expect(await screen.findByText('За выбранный период заявок нет.')).toBeTruthy();
+  });
+
+  it('loads a chosen period with source conversion and losses by stage, and rejects reversed dates', async () => {
+    const getReport = vi.mocked(apiService.getSalesRequestReport);
+    getReport.mockResolvedValue(emptyReport);
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics />);
+    await userEvent.click(screen.getByRole('button', { name: 'Отчёт' }));
+    await screen.findByText('За выбранный период заявок нет.');
+    const callsBeforeSubmit = getReport.mock.calls.length;
+    fireEvent.change(screen.getByLabelText('Начало периода'), { target: { value: '2026-10-15' } });
+    fireEvent.change(screen.getByLabelText('Конец периода'), { target: { value: '2026-10-14' } });
+    const submit = screen.getByRole('button', { name: 'Построить отчёт' });
+    expect(submit.hasAttribute('disabled')).toBe(true);
+    expect(getReport).toHaveBeenCalledTimes(callsBeforeSubmit);
+
+    getReport.mockResolvedValue({
+      ...emptyReport, total: 4, succeeded: 2, failed: 1, inProgress: 1, conversionPercent: 50,
+      bySource: [{ source: 'Call', total: 4, succeeded: 2, conversionPercent: 50 }],
+      lossByStage: [{ stage: 'Консультация', count: 1, lostAmount: 1200 }],
+    });
+    fireEvent.change(screen.getByLabelText('Конец периода'), { target: { value: '2026-10-31' } });
+    await userEvent.click(submit);
+    expect(getReport).toHaveBeenLastCalledWith('2026-10-15', '2026-10-31', expect.any(AbortSignal));
+    expect(await screen.findByRole('heading', { name: 'Заявки, созданные с 15.10.2026 по 31.10.2026' })).toBeTruthy();
+    expect(within(screen.getByRole('table', { name: 'Источники заявок' })).getByRole('row', { name: 'Звонок 4 2 50%' })).toBeTruthy();
+    expect(within(screen.getByRole('table', { name: 'Закрытие без результата по этапам' })).getByRole('rowheader', { name: 'Консультация' })).toBeTruthy();
+  });
+
+  it('cancels a previous account report and hides analytics after permission is removed', async () => {
+    const getReport = vi.mocked(apiService.getSalesRequestReport);
+    const previousRequests: { signal?: AbortSignal; resolve: (report: typeof emptyReport) => void }[] = [];
+    getReport.mockImplementation((_from, _to, signal) => new Promise(resolve => { previousRequests.push({ signal, resolve }); }));
+    const props = { allowCreate: true, allowEdit: true, allowAnalytics: true };
+    const page = render(<SalesRequestsPage {...props} currentUserId={1} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Отчёт' }));
+    expect(previousRequests.some(item => item.signal && !item.signal.aborted)).toBe(true);
+    getReport.mockResolvedValue(emptyReport);
+    page.rerender(<SalesRequestsPage {...props} currentUserId={2} />);
+    expect(previousRequests.every(item => item.signal?.aborted)).toBe(true);
+    await screen.findByText('За выбранный период заявок нет.');
+    await act(async () => previousRequests.forEach(item => item.resolve({ ...emptyReport, total: 1 })));
+    expect(screen.getByText('За выбранный период заявок нет.')).toBeTruthy();
+
+    page.rerender(<SalesRequestsPage {...props} currentUserId={2} allowAnalytics={false} />);
+    expect(screen.queryByRole('region', { name: 'Отчёт по заявкам' })).toBeNull();
   });
 
   it('creates a request for a found client and offers existing cases', async () => {
