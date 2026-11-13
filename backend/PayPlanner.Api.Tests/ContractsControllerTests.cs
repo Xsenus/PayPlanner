@@ -25,6 +25,34 @@ namespace PayPlanner.Api.Tests;
 public class ContractsControllerTests
 {
     [Fact]
+    public async Task CounterpartyRole_OmittedUpdatePreservesRoleAndExplicitNullClearsIt()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        UpsertContractRequest Payload() => new()
+        {
+            Number = "ROLE-1",
+            Date = new DateTime(2026, 5, 1),
+            Amount = 100m,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+        };
+
+        var create = Payload();
+        create.CounterpartyRole = "Supplier";
+        var created = await controller.Create(create, default);
+        var dto = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        Assert.Equal("Supplier", dto.CounterpartyRole);
+
+        var omitted = await controller.Update(dto.Id, Payload(), default);
+        Assert.Equal("Supplier", Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(omitted.Result).Value).CounterpartyRole);
+        var clear = Payload();
+        clear.CounterpartyRole = null;
+        var cleared = await controller.Update(dto.Id, clear, default);
+        Assert.Null(Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(cleared.Result).Value).CounterpartyRole);
+    }
+
+    [Fact]
     public async Task StatusSummary_UsesContractVisibilityAndInclusiveDateRange()
     {
         await using var db = await CreateContextAsync();
@@ -46,6 +74,7 @@ public class ContractsControllerTests
         var previouslySigned = MakeContract("SIGNED-OLDER", start.AddDays(-5), ContractStatus.Terminated, 777.35m);
         previouslySigned.ConcludedAt = DateTime.SpecifyKind(start.AddHours(-3), DateTimeKind.Utc);
         previouslySigned.TerminationDate = end;
+        previouslySigned.CounterpartyRole = "Supplier";
         var signedAfter = MakeContract("SIGNED-AFTER", start.AddDays(-5), ContractStatus.Concluded, 900m);
         signedAfter.ConcludedAt = DateTime.SpecifyKind(end.AddDays(1).AddHours(-3), DateTimeKind.Utc);
         db.UserSettings.Add(new UserSetting { UserId = viewer.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "Europe/Moscow" });
@@ -70,6 +99,10 @@ public class ContractsControllerTests
         Assert.Equal(3, summary.ByStatus.Count);
         Assert.Equal(new ContractStatusCountDto(null, 1, 777.35m, 1), summary.SignedInPeriod);
         Assert.Equal(new ContractStatusCountDto(null, 1, 777.35m, 1), summary.TerminatedInPeriod);
+        var supplier = Assert.Single(summary.ByCounterpartyRole!, row => row.Role == "Supplier");
+        Assert.Equal(1, supplier.Signed.Count);
+        Assert.Equal(1, supplier.Terminated.Count);
+        Assert.Equal(0, Assert.Single(summary.ByCounterpartyRole!, row => row.Role is null).Signed.Count);
         var journal = await CreateControllerForUser(db, viewer.Id).Get(
             start, end, clientId: null, search: null, sortBy: null, sortDir: null, status: ContractStatus.Concluded);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(journal).Value));
@@ -77,7 +110,7 @@ public class ContractsControllerTests
         foreach (var dateBasis in new[] { "signed", "terminated" })
         {
             var activity = await CreateControllerForUser(db, viewer.Id).Get(
-                start, end, clientId: null, search: null, sortBy: null, sortDir: null, dateBasis: dateBasis);
+                start, end, clientId: null, search: null, sortBy: null, sortDir: null, dateBasis: dateBasis, counterpartyRole: "Supplier");
             var payload = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(activity).Value);
             Assert.Equal(1, payload.GetProperty("total").GetInt32());
             Assert.Equal("SIGNED-OLDER", Assert.Single(payload.GetProperty("items").EnumerateArray()).GetProperty("Number").GetString());

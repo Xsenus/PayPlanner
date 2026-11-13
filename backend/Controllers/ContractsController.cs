@@ -318,7 +318,7 @@ public class ContractsController : ControllerBase
         [FromQuery] string? search, [FromQuery] string? sortBy, [FromQuery] string? sortDir, [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20, CancellationToken ct = default, [FromQuery] string? status = null,
         [FromQuery] int? invoiceId = null, [FromQuery] int? actId = null, [FromQuery] int? paymentId = null,
-        [FromQuery] int? legalEntityId = null, [FromQuery] string? dateBasis = null)
+        [FromQuery] int? legalEntityId = null, [FromQuery] string? dateBasis = null, [FromQuery] string? counterpartyRole = null)
     {
         page = page <= 0 ? 1 : page;
         pageSize = pageSize <= 0 ? 20 : Math.Min(pageSize, 200);
@@ -339,6 +339,13 @@ public class ContractsController : ControllerBase
         if (dateBasis is not null && to?.Date == DateTime.MaxValue.Date)
             return ValidationError(nameof(to), "Укажите допустимую дату окончания.");
         var source = BuildContractsListCountQuery(visibility);
+        if (counterpartyRole is not (null or "Client" or "Supplier" or "Unspecified"))
+            return ValidationError(nameof(counterpartyRole), "Выберите роль контрагента.");
+        if (counterpartyRole is not null)
+        {
+            var role = counterpartyRole == "Unspecified" ? null : counterpartyRole;
+            source = source.Where(item => item.CounterpartyRole == role);
+        }
         if (dateBasis is not null)
         {
             var timeZone = dateBasis == "signed" ? await ResolveContractTimeZoneAsync(ct) : TimeZoneInfo.Utc;
@@ -392,7 +399,9 @@ public class ContractsController : ControllerBase
         var timeZone = await ResolveContractTimeZoneAsync(ct);
         var signed = await CountActivityAsync(ApplyActivityPeriod(source, "signed", from, to, timeZone), ct);
         var terminated = await CountActivityAsync(ApplyActivityPeriod(source, "terminated", from, to, timeZone), ct);
-        return Ok(new ContractStatusSummaryDto(groups.Sum(group => group.Count), byStatus, signed, terminated));
+        var byRole = new string?[] { "Client", "Supplier", null }.Select(role => new ContractCounterpartyActivityDto(
+            role, SumActivity(signed.Where(item => item.Role == role)), SumActivity(terminated.Where(item => item.Role == role)))).ToArray();
+        return Ok(new ContractStatusSummaryDto(groups.Sum(group => group.Count), byStatus, SumActivity(signed), SumActivity(terminated), byRole));
     }
 
     private static IQueryable<Contract> ApplyActivityPeriod(IQueryable<Contract> source, string dateBasis, DateTime? from, DateTime? to, TimeZoneInfo timeZone)
@@ -419,16 +428,15 @@ public class ContractsController : ControllerBase
         return source;
     }
 
-    private static async Task<ContractStatusCountDto> CountActivityAsync(IQueryable<Contract> source, CancellationToken ct)
+    private sealed record ContractActivityGroup(string? Role, string BillingMode, int Count, int AmountCount, decimal? Amount);
+
+    private static Task<List<ContractActivityGroup>> CountActivityAsync(IQueryable<Contract> source, CancellationToken ct)
+        => source.GroupBy(item => new { item.CounterpartyRole, item.BillingMode })
+            .Select(group => new ContractActivityGroup(group.Key.CounterpartyRole, group.Key.BillingMode, group.Count(),
+                group.Count(item => item.Amount.HasValue), group.Sum(item => item.Amount))).ToListAsync(ct);
+
+    private static ContractStatusCountDto SumActivity(IEnumerable<ContractActivityGroup> groups)
     {
-        var groups = await source.GroupBy(item => item.BillingMode)
-            .Select(group => new
-            {
-                BillingMode = group.Key,
-                Count = group.Count(),
-                AmountCount = group.Count(item => item.Amount.HasValue),
-                Amount = group.Sum(item => item.Amount),
-            }).ToListAsync(ct);
         var fixedGroups = groups.Where(item => ContractBillingMode.Normalize(item.BillingMode) == ContractBillingMode.Fixed).ToArray();
         var fixedCount = fixedGroups.Sum(item => item.AmountCount);
         return new(null, groups.Sum(item => item.Count), fixedCount > 0 ? fixedGroups.Sum(item => item.Amount) : null, fixedCount);
@@ -1744,6 +1752,8 @@ public class ContractsController : ControllerBase
 
             var normalized = await ValidateAndNormalizePayload(request, null, ct);
             if (normalized.Error is not null) return normalized.Error;
+            if (request.CounterpartyRole is not (null or "Client" or "Supplier"))
+                return ValidationError(nameof(request.CounterpartyRole), "Выберите роль контрагента.");
             var status = NormalizeContractStatusOrNull(request.Status) ?? ContractStatus.Draft;
             if (!string.IsNullOrWhiteSpace(request.Status) && !ContractStatus.IsValid(request.Status))
             {
@@ -1758,6 +1768,7 @@ public class ContractsController : ControllerBase
                 Title = Normalize(request.Title),
                 Description = Normalize(request.Description),
                 BillingMode = normalized.BillingMode!,
+                CounterpartyRole = request.CounterpartyRole,
                 Status = status,
                 IsOpenEnded = normalized.IsOpenEnded,
                 Amount = normalized.Amount,
@@ -1828,6 +1839,8 @@ public class ContractsController : ControllerBase
             var originalAmount = contract.Amount;
             var normalized = await ValidateAndNormalizePayload(request, id, ct);
             if (normalized.Error is not null) return normalized.Error;
+            if (request.CounterpartyRole is not (null or "Client" or "Supplier"))
+                return ValidationError(nameof(request.CounterpartyRole), "Выберите роль контрагента.");
             var status = NormalizeContractStatusOrNull(request.Status) ?? contract.Status;
             if (!string.IsNullOrWhiteSpace(request.Status) && !ContractStatus.IsValid(request.Status))
             {
@@ -1838,6 +1851,7 @@ public class ContractsController : ControllerBase
             contract.Title = Normalize(request.Title);
             contract.Description = Normalize(request.Description);
             contract.BillingMode = normalized.BillingMode!;
+            if (request.CounterpartyRoleSpecified) contract.CounterpartyRole = request.CounterpartyRole;
             contract.Status = status;
             contract.IsOpenEnded = normalized.IsOpenEnded;
             contract.Amount = normalized.Amount;
@@ -1906,6 +1920,7 @@ public class ContractsController : ControllerBase
         Title = contract.Title,
         Description = contract.Description,
         BillingMode = contract.BillingMode,
+        CounterpartyRole = contract.CounterpartyRole,
         Status = contract.Status,
         SentForSigningAt = ContractDomainService.NormalizeUtcInstant(contract.SentForSigningAt),
         ConcludedAt = ContractDomainService.NormalizeUtcInstant(contract.ConcludedAt),
@@ -2704,6 +2719,7 @@ public class ContractsController : ControllerBase
             Title = contract.Title,
             Description = contract.Description,
             BillingMode = contract.BillingMode,
+            CounterpartyRole = contract.CounterpartyRole,
             Status = contract.Status,
             SentForSigningAt = ContractDomainService.NormalizeUtcInstant(contract.SentForSigningAt),
             ConcludedAt = ContractDomainService.NormalizeUtcInstant(contract.ConcludedAt),

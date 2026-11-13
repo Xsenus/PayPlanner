@@ -4562,6 +4562,10 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
+                    b.Property<string>("CounterpartyRole")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<DateTime?>("ConcludedAt")
                         .HasColumnType("timestamp without time zone");
 

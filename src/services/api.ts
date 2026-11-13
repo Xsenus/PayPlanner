@@ -3805,6 +3805,7 @@ export class ApiService {
     paymentId?: number;
     status?: ContractStatus;
     dateBasis?: 'signed' | 'terminated';
+    counterpartyRole?: 'Client' | 'Supplier' | 'Unspecified';
     search?: string;
     sortBy?: ContractsSortKey;
     sortDir?: SortDir;
@@ -3826,6 +3827,7 @@ export class ApiService {
       byStatus: { status: ContractStatus | null; count: number; fixedAmount?: number | null; fixedAmountCount?: number }[];
       signedInPeriod?: ActivityCount;
       terminatedInPeriod?: ActivityCount;
+      byCounterpartyRole?: { role?: 'Client' | 'Supplier' | null; signed: ActivityCount; terminated: ActivityCount }[];
     }>(
       `/contracts/summary${buildQuery(params)}`, options,
     );

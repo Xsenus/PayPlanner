@@ -492,6 +492,7 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => e.SellerBranchId);
             entity.Property(e => e.Description).HasMaxLength(2000);
             entity.Property(e => e.BillingMode).HasMaxLength(32).HasDefaultValue(ContractBillingMode.Fixed).IsRequired();
+            entity.Property(e => e.CounterpartyRole).HasMaxLength(16);
             entity.Property(e => e.Status).HasMaxLength(32).HasDefaultValue(ContractStatus.Draft).IsRequired();
             entity.Property(e => e.SentForSigningAt);
             entity.Property(e => e.ConcludedAt);

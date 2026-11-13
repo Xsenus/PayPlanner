@@ -31,6 +31,20 @@ public class UpsertContractRequest
     [StringLength(32)]
     public string BillingMode { get; set; } = ContractBillingMode.Fixed;
 
+    private string? _counterpartyRole;
+    public string? CounterpartyRole
+    {
+        get => _counterpartyRole;
+        set
+        {
+            _counterpartyRole = value;
+            CounterpartyRoleSpecified = true;
+        }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool CounterpartyRoleSpecified { get; private set; }
+
     [StringLength(32)]
     public string? Status { get; set; }
 

@@ -1229,6 +1229,23 @@ export default function AccountingOverview({
                   ))}
                 </dl>
               )}
+              {summary.byCounterpartyRole && <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                {summary.byCounterpartyRole.map(({ role, signed, terminated }) => (
+                  <section key={role ?? 'Unspecified'} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
+                    <h3 className="font-semibold">{role === 'Client' ? 'Договоры с клиентами'
+                      : role === 'Supplier' ? 'Договоры с поставщиками' : 'Роль не указана'}</h3>
+                    <dl className="mt-1 space-y-1">
+                      {([['signed', 'Подписано', signed], ['terminated', 'Расторгнуто', terminated]] as const).map(([dateBasis, label, row]) => (
+                        <div key={dateBasis} className="flex flex-wrap justify-between gap-x-2">
+                          <dt><button type="button" className="text-indigo-700 hover:underline"
+                            onClick={() => onOpenContracts({ from, to, dateBasis, counterpartyRole: role ?? 'Unspecified' })}>{label}</button></dt>
+                          <dd className="tabular-nums">{row.count}{row.fixedAmount != null && ` · ${money(row.fixedAmount, 'RUB')}`}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                ))}
+              </div>}
               {summary.byStatus.some(row => row.fixedAmount != null) && (
                 <p className="mt-2 text-xs text-slate-600">Суммы по договорам с фиксированной ценой, у которых указана сумма.</p>
               )}

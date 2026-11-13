@@ -5,7 +5,8 @@ import { SystemSelect } from '../ui/SystemSelect';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Plus, X } from 'lucide-react';
 import { apiService, type ContractRulesSettingsDto } from '../../services/api';
-import type { Contract, ContractBillingMode, ContractClient, ContractInput, ContractLegalEntity, ContractStatus } from '../../types';
+import type { Contract, ContractBillingMode, ContractClient, ContractCounterpartyRole, ContractInput, ContractLegalEntity, ContractStatus } from '../../types';
+import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import { fromInputToApiDate, todayYMDInTimeZone, toDateInputValue } from '../../utils/dateUtils';
 import { useTranslation } from '../../hooks/useTranslation';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
@@ -31,6 +32,7 @@ type FormState = {
   title: string;
   date: string;
   billingMode: ContractBillingMode;
+  counterpartyRole?: ContractCounterpartyRole | null;
   status: ContractStatus;
   isOpenEnded: boolean;
   amount: string;
@@ -83,6 +85,7 @@ function normalizeContractToForm(contract: Contract | null, timeZoneId?: string 
     title: contract.title ?? '',
     date: toDateInputValue(contract.date) || todayYMDInTimeZone(timeZoneId),
     billingMode: contract.billingMode ?? 'Fixed',
+    counterpartyRole: contract.counterpartyRole,
     status: contract.status ?? 'Draft',
     isOpenEnded: contract.isOpenEnded ?? false,
     amount:
@@ -319,6 +322,7 @@ export function ContractModal({
       title: form.title.trim() ? form.title.trim() : undefined,
       date: fromInputToApiDate(form.date) ?? form.date,
       billingMode: form.billingMode,
+      counterpartyRole: form.counterpartyRole,
       status: form.status,
       isOpenEnded: form.isOpenEnded,
       description: form.description.trim() ? form.description.trim() : undefined,
@@ -421,6 +425,8 @@ export function ContractModal({
                 className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
               />
             </label>
+            <ContractCounterpartyRoleField value={form.counterpartyRole} disabled={submitting}
+              onChange={counterpartyRole => setForm(previous => ({ ...previous, counterpartyRole }))} />
             <label className="flex flex-col gap-1 text-sm">
               <span className="font-medium text-slate-700">Режим договора</span>
               <SystemSelect

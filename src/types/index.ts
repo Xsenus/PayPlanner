@@ -3948,6 +3948,7 @@ export interface ContractLegalEntity {
 }
 
 export type ContractBillingMode = 'Fixed' | 'Actual';
+export type ContractCounterpartyRole = 'Client' | 'Supplier';
 export type ContractStatus =
   | 'Draft'
   | 'NotSigned'
@@ -3962,6 +3963,7 @@ export type ContractStatus =
   | 'Cancelled';
 
 export interface Contract {
+  counterpartyRole?: ContractCounterpartyRole | null;
   id: number;
   sellerCompanyId?: number | null;
   sellerBranchId?: number | null;
@@ -4052,6 +4054,7 @@ export interface ContractTerminationCheck {
 
 
 export interface ContractInput extends DocumentSellerCreateSelection {
+  counterpartyRole?: ContractCounterpartyRole | null;
   number: string;
   title?: string | null;
   date: string;

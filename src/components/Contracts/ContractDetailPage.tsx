@@ -11,6 +11,7 @@ import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { apiService, type ContractRulesSettingsDto } from '../../services/api';
 import type { Act, Contract, ContractInput, ContractLegalEntity, Invoice, InvoiceSettlementSummary, Payment } from '../../types';
+import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import {
   DEFAULT_CONTRACT_STATUS_LABELS,
   getContractBillingModeLabel,
@@ -918,6 +919,7 @@ export function ContractDetailPage({
       startDate: contract.startDate,
       title: contract.title,
       billingMode: contract.billingMode,
+      counterpartyRole: contract.counterpartyRole,
       status: contract.status ?? 'Draft',
       isOpenEnded: contract.isOpenEnded,
       description: contract.description,
@@ -1417,6 +1419,8 @@ export function ContractDetailPage({
             />
           </label>
 
+          <ContractCounterpartyRoleField value={contract.counterpartyRole} disabled={!editMode}
+            onChange={counterpartyRole => setContract(previous => previous ? { ...previous, counterpartyRole } : previous)} />
           <label className="text-sm">
             Режим договора
             <SystemSelect

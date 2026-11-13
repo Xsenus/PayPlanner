@@ -18,6 +18,8 @@ public class ContractDto
     public DateTime? StartDate { get; set; }
     public string? Description { get; set; }
     public string BillingMode { get; set; } = ContractBillingMode.Fixed;
+
+    public string? CounterpartyRole { get; set; }
     public string Status { get; set; } = ContractStatus.Draft;
     public DateTime? SentForSigningAt { get; set; }
     public DateTime? ConcludedAt { get; set; }

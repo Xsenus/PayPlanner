@@ -9,7 +9,8 @@ import { useTranslation } from '../../hooks/useTranslation';
 import { useToast } from '../../hooks/useToast';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService, type ContractRulesSettingsDto } from '../../services/api';
-import type { ContractBillingMode, ContractClient, ContractInput, ContractLegalEntity, ContractStatus } from '../../types';
+import type { ContractBillingMode, ContractClient, ContractCounterpartyRole, ContractInput, ContractLegalEntity, ContractStatus } from '../../types';
+import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import { fromInputToApiDate, todayYMDInTimeZone } from '../../utils/dateUtils';
 import { TablePagination } from '../ui/TablePagination';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
@@ -26,6 +27,7 @@ type FormState = {
   date: string;
   startDate: string;
   billingMode: ContractBillingMode;
+  counterpartyRole?: ContractCounterpartyRole | null;
   status: ContractStatus;
   isOpenEnded: boolean;
   amount: string;
@@ -245,6 +247,7 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
       date: fromInputToApiDate(form.date) ?? form.date,
       startDate: form.startDate ? fromInputToApiDate(form.startDate) : undefined,
       billingMode: form.billingMode,
+      counterpartyRole: form.counterpartyRole,
       status: form.status,
       isOpenEnded: form.isOpenEnded,
       amount: form.billingMode === 'Fixed' ? amountValue : undefined,
@@ -330,6 +333,8 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
               <span className="font-medium text-slate-700">Дата начала действия</span>
               <SystemDateInput type="date" value={form.startDate} onChange={(e) => setForm((prev) => ({ ...prev, startDate: e.target.value }))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm" />
             </label>
+            <ContractCounterpartyRoleField value={form.counterpartyRole}
+              onChange={counterpartyRole => setForm(previous => ({ ...previous, counterpartyRole }))} />
             <label className="flex flex-col gap-1 text-sm">
               <span className="font-medium text-slate-700">Режим договора</span>
               <SystemSelect

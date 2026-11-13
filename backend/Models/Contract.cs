@@ -52,6 +52,8 @@ public class Contract : PayPlanner.Api.Services.Companies.IDocumentSeller
 
     public string BillingMode { get; set; } = ContractBillingMode.Fixed;
 
+    public string? CounterpartyRole { get; set; }
+
     public string Status { get; set; } = ContractStatus.Draft;
 
     public DateTime? SentForSigningAt { get; set; }

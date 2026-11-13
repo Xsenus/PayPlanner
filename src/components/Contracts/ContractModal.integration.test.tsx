@@ -70,8 +70,11 @@ describe('ContractModal', () => {
     const submit = vi.fn().mockRejectedValue(error);
     render(<ContractModal open mode="create" contract={null} onClose={vi.fn()} onSubmit={submit} submitting={false} defaultClients={[{ id: 51, name: 'Контрагент' }]} />);
     await waitFor(() => expect((screen.getByLabelText('Номер договора') as HTMLInputElement).value).toBe('Д-1'));
-    fireEvent.change(screen.getByLabelText('Сумма договора'), { target: { value: '1000' } }); fireEvent.click(screen.getByRole('button', { name: 'Создать' }));
+    fireEvent.change(screen.getByLabelText('Сумма договора'), { target: { value: '1000' } });
+    fireEvent.change(screen.getByLabelText('Роль контрагента'), { target: { value: 'Supplier' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Создать' }));
     await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ counterpartyRole: 'Supplier' }));
     await waitFor(() => expect(Boolean(screen.queryByText(error.message))).toBe(kind === 'ordinary'));
   });
   it('сохраняет введённую дату при смене часового пояса открытой формы', async () => {

@@ -25,7 +25,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
 import type { Client, Contract, ContractStatus } from '../../types';
-import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractInvoicingMetrics, type ContractActivityDate, type ContractJournalFilters } from '../../utils/contracts';
+import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractInvoicingMetrics, type ContractActivityDate, type ContractCounterpartyFilter, type ContractJournalFilters } from '../../utils/contracts';
 import { toRuDate, toDateInputValue } from '../../utils/dateUtils';
 import { formatDateInTimeZone } from '../../utils/timeZoneDate';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
@@ -102,6 +102,7 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
   const [from, setFrom] = useState(start?.from ?? '');
   const [to, setTo] = useState(start?.to ?? '');
   const [dateBasis, setDateBasis] = useState<ContractActivityDate | undefined>(start?.dateBasis);
+  const [counterpartyRole, setCounterpartyRole] = useState<ContractCounterpartyFilter | undefined>(start?.counterpartyRole);
   const [clientFilter, setClientFilter] = useState(initialPosition?.clientFilter ?? 'all');
   const [statusFilter, setStatusFilter] = useState<'all' | ContractStatus>(start?.status ?? 'all');
   const [search, setSearch] = useState(initialPosition?.search ?? '');
@@ -152,7 +153,7 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
     minColumnWidth: 120,
   });
 
-  const pageFilters = JSON.stringify([from, to, dateBasis, clientIdFilter, statusFilter, debouncedSearch, sortState, pageSize]);
+  const pageFilters = JSON.stringify([from, to, dateBasis, counterpartyRole, clientIdFilter, statusFilter, debouncedSearch, sortState, pageSize]);
   const previousPageFilters = useRef(pageFilters);
   const [restoredPage, setRestoredPage] = useState(() => initialPosition?.page ?? 1);
   const filtersChanged = previousPageFilters.current !== pageFilters;
@@ -161,6 +162,7 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
     from: from || undefined,
     to: to || undefined,
     dateBasis,
+    counterpartyRole,
     clientId: Number.isNaN(clientIdFilter) ? undefined : clientIdFilter,
     status: statusFilter === 'all' ? undefined : statusFilter,
     search: debouncedSearch || undefined,
@@ -177,7 +179,7 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
   }, [currentPage, pageFilters]);
 
   const openContract = (id: number) => onOpenContract?.(id, onBackToAccountingOverview ? {
-    from, to, dateBasis, status: statusFilter === 'all' ? undefined : statusFilter,
+    from, to, dateBasis, counterpartyRole, status: statusFilter === 'all' ? undefined : statusFilter,
     clientFilter, search: debouncedSearch, sort: sortState, page: currentPage, pageSize,
   } : undefined);
 
@@ -289,6 +291,7 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
     setFrom('');
     setTo('');
     changeDateBasis();
+    setCounterpartyRole(undefined);
     setClientFilter('all');
     setStatusFilter('all');
     setSearch('');
@@ -585,6 +588,19 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
                 <option value="terminated">Дата расторжения</option>
               </select>
             </label>}
+            <label className="flex flex-col gap-1 text-sm text-slate-700">
+              Роль контрагента
+              <SystemSelect value={counterpartyRole ?? ''} className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                onChange={event => {
+                  const role = event.target.value;
+                  setCounterpartyRole(role === 'Client' || role === 'Supplier' || role === 'Unspecified' ? role : undefined);
+                }}>
+                <option value="">Все роли</option>
+                <option value="Client">Клиент</option>
+                <option value="Supplier">Поставщик</option>
+                <option value="Unspecified">Не указана</option>
+              </SystemSelect>
+            </label>
             {canViewLinkedClients ? (
               <LookupSelect
                 label={t('contractsClientFilter') ?? t('client') ?? 'Клиент'}

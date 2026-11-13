@@ -1,7 +1,8 @@
-import type { Contract, ContractBillingMode, ContractStatus } from '../types';
+import type { Contract, ContractBillingMode, ContractCounterpartyRole, ContractStatus } from '../types';
 
 export type ContractActivityDate = 'signed' | 'terminated';
-export type ContractJournalFilters = { from: string; to: string; status?: ContractStatus; dateBasis?: ContractActivityDate };
+export type ContractCounterpartyFilter = ContractCounterpartyRole | 'Unspecified';
+export type ContractJournalFilters = { from: string; to: string; status?: ContractStatus; dateBasis?: ContractActivityDate; counterpartyRole?: ContractCounterpartyFilter };
 
 export const DEFAULT_CONTRACT_STATUS_LABELS: Record<ContractStatus, string> = {
   Draft: 'Черновик',

@@ -59,12 +59,14 @@ describe('AccountingOverview', () => {
       ],
       signedInPeriod: { count: 2, fixedAmount: 1200, fixedAmountCount: 1 },
       terminatedInPeriod: { count: 4 },
+      byCounterpartyRole: [{ role: 'Supplier', signed: { count: 2 }, terminated: { count: 1 } },
+        { signed: { count: 0 }, terminated: { count: 3 } }],
     });
     render(<AccountingOverview {...props} canViewContracts />);
 
     expect(await screen.findByText('5')).toBeTruthy();
-    expect(screen.getByText('Подписан клиентом')).toBeTruthy();
-    expect(screen.getByText('3')).toBeTruthy();
+    const signedStatus = screen.getByRole('button', { name: 'Подписан клиентом' });
+    expect(signedStatus.closest('dt')?.nextElementSibling?.firstElementChild?.textContent).toBe('3');
     expect(screen.getByText('Статус не распознан')).toBeTruthy();
     expect(screen.getByText(/^3 000,35 ₽$/)).toBeTruthy();
     expect(screen.getByText('(2 из 3)')).toBeTruthy();
@@ -85,6 +87,10 @@ describe('AccountingOverview', () => {
     expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, dateBasis: 'signed' });
     fireEvent.click(screen.getByRole('button', { name: 'Расторгнуто за период' }));
     expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, dateBasis: 'terminated' });
+    fireEvent.click(within(screen.getByRole('heading', { name: 'Договоры с поставщиками' }).closest('section')!).getByRole('button', { name: 'Подписано' }));
+    expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, dateBasis: 'signed', counterpartyRole: 'Supplier' });
+    fireEvent.click(within(screen.getByRole('heading', { name: 'Роль не указана' }).closest('section')!).getByRole('button', { name: 'Расторгнуто' }));
+    expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, dateBasis: 'terminated', counterpartyRole: 'Unspecified' });
     fireEvent.click(screen.getByRole('button', { name: 'Подписан клиентом' }));
     expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, status: 'Concluded' });
     fireEvent.click(screen.getByRole('button', { name: 'Открыть договоры' }));
