@@ -195,11 +195,18 @@ export function ContractDetailPage({
   }, [canViewClients, canViewLegalEntities]);
   const canSelectCounterparties = allowedCounterpartyScopes.length > 0;
   const requiresFinancialActionReason = Boolean(user?.requiresFinancialActionReason);
-  const detailScope = JSON.stringify([contractId, user?.id, user?.role?.id, canView, rolePermissions.contracts.viewScope]);
+  const canEditContract = canView && (isAdmin || rolePermissions.contracts.canEdit);
+  const detailScope = JSON.stringify([contractId, user?.id, user?.role?.id, canView, canEditContract, rolePermissions.contracts.viewScope]);
   const detailScopeRef = useRef(detailScope);
   detailScopeRef.current = detailScope;
   const [contractState, setContractState] = useState<{ scope: string; value: Contract | null }>({ scope: detailScope, value: null });
-  const contract = contractState.scope === detailScope ? contractState.value : null;
+  const [editScope, setEditScope] = useState<string | null>(null);
+  const [editSnapshot, setEditSnapshot] = useState<{ scope: string; contract: Contract; amountInput: string } | null>(null);
+  const editOwner = useDocumentDeliveryOwner(detailScope);
+  const editMode = canEditContract && editScope === editOwner.scope;
+  const saving = editOwner.busy;
+  const contract = !editMode && editSnapshot?.scope === detailScope ? editSnapshot.contract
+    : contractState.scope === detailScope ? contractState.value : null;
   const setContract = useCallback((next: Contract | null | ((previous: Contract | null) => Contract | null)) => {
     if (detailScopeRef.current !== detailScope) return;
     setContractState(previous => {
@@ -217,14 +224,11 @@ export function ContractDetailPage({
   const [amountInput, setAmountInput] = useState('');
   const [activeTab, setActiveTab] = useState<Tab>('clients');
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [workflowSaving, setWorkflowSaving] = useState(false);
-  const canTerminate = canView && (isAdmin || rolePermissions.contracts.canEdit);
   const canCancelInstallments = canViewInvoices && (isAdmin || rolePermissions.accounts.canEdit);
-  const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canTerminate, canCancelInstallments, requiresFinancialActionReason, contract?.status, contract?.updatedAt]));
+  const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canCancelInstallments, requiresFinancialActionReason, contract?.status, contract?.updatedAt]));
   const [terminationRequest, setTerminationRequest] = useState<{ scope: string; owner: DocumentDeliveryRead } | null>(null);
   useEffect(() => { setTerminationRequest(null); }, [terminationOwner.scope]);
-  const [editMode, setEditMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [messengerDeliveryOpen, setMessengerDeliveryOpen] = useState<string | null>(null);
   const [electronicSignatureOpen, setElectronicSignatureOpen] = useState<string | null>(null);
@@ -387,7 +391,8 @@ export function ContractDetailPage({
     let cancel = false;
     setContract(null);
     setLoadError(null);
-    setEditMode(false);
+    setEditScope(null);
+    setEditSnapshot(null);
     setSettingsOpen(false);
     setPickerOpen(false);
     setMessengerDeliveryOpen(null);
@@ -676,8 +681,26 @@ export function ContractDetailPage({
     [paymentOrderedVisibleColumns],
   );
 
+  const startEditing = () => {
+    if (!contract || !canEditContract || !editOwner.capture() || workflowSaving) return;
+    setEditSnapshot({ scope: detailScope, contract, amountInput });
+    setContract(contract);
+    setAmountInput(formatAmountInput(contract.billingMode === 'Fixed' ? contract.amount : null));
+    setEditScope(editOwner.scope);
+  };
+
+  const discardEdits = () => {
+    const snapshot = editSnapshot;
+    if (saving || !snapshot || snapshot.scope !== detailScope || !editOwner.capture()) return;
+    setContract(snapshot.contract);
+    setAmountInput(snapshot.amountInput);
+    setPickerOpen(false);
+    setEditSnapshot(null);
+    setEditScope(null);
+  };
+
   const save = async () => {
-    if (!contract) return;
+    if (!contract || !editMode || editSnapshot?.scope !== detailScope) return;
 
     const parsedAmount = parseAmountInput(amountInput);
     if (parsedAmount === undefined) {
@@ -720,17 +743,21 @@ export function ContractDetailPage({
       paymentIds: contract.paymentIds ?? [],
     };
 
-    setSaving(true);
+    const operation = editOwner.begin('save-contract');
+    if (!operation) return;
     try {
       const updatedContract = await apiService.updateContract(contract.id, payload);
+      if (!operation.isCurrent()) return;
+      if (updatedContract.id !== contract.id) throw new Error('CRM вернула данные другого договора.');
       setContract(updatedContract);
       setAmountInput(formatAmountInput(updatedContract.billingMode === 'Fixed' ? updatedContract.amount : null));
-      setEditMode(false);
+      setEditSnapshot(null);
+      setEditScope(null);
       toast.success('Договор сохранён.', 'Договоры');
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить договор'), 'Договоры');
+      if (operation.isCurrent()) toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить договор'), 'Договоры');
     } finally {
-      setSaving(false);
+      operation.finish();
     }
   };
 
@@ -800,7 +827,7 @@ export function ContractDetailPage({
   };
 
   const runWorkflowAction = async (action: 'markNotSigned' | 'sendToSigning' | 'markConcluded' | 'cancel') => {
-    if (!contract || workflowSaving) return;
+    if (!contract || !canEditContract || editMode || workflowSaving) return;
 
     let cancelReason: string | null = null;
 
@@ -1007,9 +1034,9 @@ export function ContractDetailPage({
   const isTerminated = contract?.status === 'Terminated';
   const isCancelled = contract?.status === 'Cancelled';
   const canCreateTerminationAgreement = Boolean(isTerminated && contract?.terminationDate && contract?.terminationTerms);
-  const notSignedDisabled = workflowSaving || editMode || contract?.status === 'NotSigned' || isTerminated || isCancelled;
   const workflowDisabled = workflowSaving || editMode || isTerminated || isCancelled;
-  const terminateDisabled = !canTerminate || workflowSaving || editMode || isTerminated || isCancelled;
+  const notSignedDisabled = workflowDisabled || contract?.status === 'NotSigned';
+  const terminateDisabled = !canEditContract || workflowDisabled;
   const cancelDisabled =
     workflowSaving ||
     editMode ||
@@ -1031,9 +1058,9 @@ export function ContractDetailPage({
   }
 
   return (
-    <div className="p-6">
+    <div className="p-3 lg:p-4">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <button onClick={() => { printOwner.invalidate(); delivery.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2">
+        <button onClick={() => { printOwner.invalidate(); delivery.invalidate(); editOwner.invalidate(); terminationOwner.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2">
           <ArrowLeft className="h-4 w-4" />
           Назад
         </button>
@@ -1117,76 +1144,79 @@ export function ContractDetailPage({
             {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}
             Я.Диск
           </button>
-          <button
-            type="button"
-            onClick={() => void runWorkflowAction('markNotSigned')}
-            disabled={notSignedDisabled}
-            className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
-          >
-            {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
-            Не подписан
-          </button>
-          <button
-            type="button"
-            onClick={() => void runWorkflowAction('sendToSigning')}
-            disabled={workflowDisabled}
-            className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
-          >
-            {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            На подписание
-          </button>
-          <button
-            type="button"
-            onClick={() => void runWorkflowAction('markConcluded')}
-            disabled={workflowDisabled}
-            className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
-          >
-            {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-            Подписан клиентом
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const owner = terminationOwner.capture();
-              if (owner) setTerminationRequest({ scope: terminationOwner.scope, owner });
-            }}
-            disabled={terminateDisabled}
-            className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60"
-          >
-            {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileX className="h-4 w-4" />}
-            Расторгнуть
-          </button>
-          <button
-            type="button"
-            onClick={() => void runWorkflowAction('cancel')}
-            disabled={cancelDisabled}
-            className="inline-flex items-center gap-2 rounded border border-rose-200 px-3 py-2 text-sm text-rose-700 disabled:opacity-60"
-          >
-            {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
-            Аннулировать
-          </button>
-          {!editMode ? (
+          {canEditContract && <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={() => setEditMode(true)}
-              className="inline-flex items-center gap-2 rounded border px-3 py-2"
+              type="button"
+              onClick={() => void runWorkflowAction('markNotSigned')}
+              disabled={notSignedDisabled}
+              className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
             >
-              <Pencil className="h-4 w-4" />
-              Редактировать
+              {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
+              Не подписан
             </button>
-          ) : (
-            <button onClick={() => setEditMode(false)} className="rounded border px-3 py-2">
-              Отменить редактирование
+            <button
+              type="button"
+              onClick={() => void runWorkflowAction('sendToSigning')}
+              disabled={workflowDisabled}
+              className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
+            >
+              {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              На подписание
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => void runWorkflowAction('markConcluded')}
+              disabled={workflowDisabled}
+              className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
+            >
+              {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+              Подписан клиентом
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const owner = terminationOwner.capture();
+                if (owner) setTerminationRequest({ scope: terminationOwner.scope, owner });
+              }}
+              disabled={terminateDisabled}
+              className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60"
+            >
+              {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileX className="h-4 w-4" />}
+              Расторгнуть
+            </button>
+            <button
+              type="button"
+              onClick={() => void runWorkflowAction('cancel')}
+              disabled={cancelDisabled}
+              className="inline-flex items-center gap-2 rounded border border-rose-200 px-3 py-2 text-sm text-rose-700 disabled:opacity-60"
+            >
+              {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
+              Аннулировать
+            </button>
+            {!editMode ? (
+              <button
+                onClick={startEditing}
+                disabled={workflowSaving}
+                className="inline-flex items-center gap-2 rounded border px-3 py-2"
+              >
+                <Pencil className="h-4 w-4" />
+                Редактировать
+              </button>
+            ) : (
+              <button onClick={discardEdits} disabled={saving} className="rounded border px-3 py-2 disabled:opacity-60">
+                Отменить редактирование
+              </button>
+            )}
 
-          <button
-            onClick={() => void save()}
-            disabled={saving || !editMode}
-            className="inline-flex items-center gap-2 rounded bg-emerald-600 px-4 py-2 text-white disabled:opacity-60"
-          >
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            Сохранить
-          </button>
+            {editMode && <button
+              onClick={() => void save()}
+              disabled={saving}
+              className="inline-flex items-center gap-2 rounded bg-emerald-600 px-4 py-2 text-white disabled:opacity-60"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Сохранить
+            </button>}
+          </div>}
         </div>
       </div>
 
@@ -1207,161 +1237,210 @@ export function ContractDetailPage({
         />
       </div>
 
-      <div className="mb-4 grid grid-cols-1 gap-3 rounded border bg-white p-4 md:grid-cols-2 lg:grid-cols-4">
-        <label className="text-sm">
-          Номер договора
-          <input
-            value={contract.number}
-            disabled={!editMode || !contractRules.allowManualNumberEdit}
-            onChange={(event) =>
-              setContract((prev) => (prev ? { ...prev, number: event.target.value } : prev))
-            }
-            className="mt-1 w-full rounded border px-2 py-1"
-          />
-        </label>
+      <section aria-labelledby="contract-heading" className="mb-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h1 id="contract-heading" className="break-words text-xl font-semibold text-slate-900">Договор № {contract.number || contract.id}</h1>
+            {contract.title && <p className="mt-1 break-words text-sm text-slate-600">{contract.title}</p>}
+          </div>
+          <span className="rounded-md bg-slate-100 px-2.5 py-1 text-sm font-medium text-slate-700">
+            {contractStatusLabels[contract.status ?? 'Draft']}
+          </span>
+        </div>
+        {!editMode && (
+          <dl className="mt-4 grid grid-cols-1 gap-4 border-t border-slate-100 pt-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              ['Дата договора', formatDate(contract.date)],
+              ['Дата начала действия', formatDate(contract.startDate)],
+              ['Срок действия', contract.isOpenEnded ? 'До исполнения обязательств' : formatDate(contract.validUntil)],
+              ['Режим договора', getContractBillingModeLabel(contract.billingMode)],
+              ...(contract.sentForSigningAt ? [['Передан на подписание', formatDate(contract.sentForSigningAt)]] : []),
+              ...(contract.concludedAt ? [['Заключён', formatDate(contract.concludedAt)]] : []),
+              ...(contract.terminationDate ? [['Расторгнут', formatDate(contract.terminationDate)]] : []),
+              ...(contract.cancelledAt ? [['Аннулирован', formatDate(contract.cancelledAt)]] : []),
+            ].map(([label, value]) => (
+              <div key={label}><dt className="text-slate-600">{label}</dt><dd className="mt-1 font-medium text-slate-900">{value}</dd></div>
+            ))}
+            {contract.description && <div className="sm:col-span-2 lg:col-span-4">
+              <dt className="text-slate-600">Описание</dt>
+              <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{contract.description}</dd>
+            </div>}
+            {contract.terminationTerms && <div className="sm:col-span-2 lg:col-span-4">
+              <dt className="text-slate-600">Условия расторжения</dt>
+              <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{contract.terminationTerms}</dd>
+            </div>}
+            {contract.cancelledReason && <div className="sm:col-span-2 lg:col-span-4">
+              <dt className="text-slate-600">Причина аннулирования</dt>
+              <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{contract.cancelledReason}</dd>
+            </div>}
+          </dl>
+        )}
+      </section>
 
-        <label className="text-sm">
-          Дата договора
-          <SystemDateInput
-            type="date"
-            value={toDateInputValue(contract.date) ?? ''}
-            disabled={!editMode}
-            onChange={(event) =>
-              setContract((prev) =>
-                prev ? { ...prev, date: fromInputToApiDate(event.target.value) ?? prev.date } : prev,
-              )
-            }
-            className="mt-1 w-full rounded border px-2 py-1"
-          />
-        </label>
-
-        <label className="text-sm">
-          Дата начала действия
-          <SystemDateInput
-            type="date"
-            value={toDateInputValue(contract.startDate) ?? ''}
-            disabled={!editMode}
-            onChange={(event) =>
-              setContract((prev) =>
-                prev ? { ...prev, startDate: fromInputToApiDate(event.target.value) } : prev,
-              )
-            }
-            className="mt-1 w-full rounded border px-2 py-1"
-          />
-        </label>
-
-        <label className="text-sm">
-          Режим договора
-          <SystemSelect
-            value={contract.billingMode}
-            disabled={!editMode}
-            onChange={(event) => {
-              if (event.target.value === 'Actual') {
-                setAmountInput('');
+      {editMode && <fieldset disabled={saving} className="mb-4 grid grid-cols-1 gap-3 rounded border bg-white p-4 md:grid-cols-2 lg:grid-cols-4">
+          <legend className="px-1 text-sm font-semibold text-slate-800">Редактирование договора</legend>
+          <label className="text-sm md:col-span-2">
+            Название договора
+            <input value={contract.title ?? ''} maxLength={200}
+              onChange={event => setContract(previous => previous ? { ...previous, title: event.target.value } : previous)}
+              className="mt-1 w-full rounded border px-2 py-1" />
+          </label>
+          <label className="text-sm">
+            Номер договора
+            <input
+              value={contract.number}
+              disabled={!editMode || !contractRules.allowManualNumberEdit}
+              onChange={(event) =>
+                setContract((prev) => (prev ? { ...prev, number: event.target.value } : prev))
               }
+              className="mt-1 w-full rounded border px-2 py-1"
+            />
+          </label>
 
-              setContract((prev) =>
-                prev
-                  ? {
-                    ...prev,
-                    billingMode: event.target.value as Contract['billingMode'],
-                    amount: event.target.value === 'Actual' ? null : prev.amount,
-                  }
-                  : prev,
-              );
-            }}
-            className="mt-1 w-full rounded border px-2 py-1"
-          >
-            <option value="Fixed">Фиксированная сумма</option>
-            <option value="Actual">Оплата по факту</option>
-          </SystemSelect>
-        </label>
-
-        <label className="text-sm">
-          Действует до
-          <SystemDateInput
-            type="date"
-            value={toDateInputValue(contract.validUntil) ?? ''}
-            disabled={!editMode || contract.isOpenEnded}
-            onChange={(event) =>
-              setContract((prev) =>
-                prev ? { ...prev, validUntil: fromInputToApiDate(event.target.value) } : prev,
-              )
-            }
-            className="mt-1 w-full rounded border px-2 py-1"
-          />
-        </label>
-
-        <label className="text-sm">
-          Дата расторжения
-          <SystemDateInput
-            type="date"
-            value={toDateInputValue(contract.terminationDate) ?? ''}
-            disabled={!editMode}
-            onChange={(event) =>
-              setContract((prev) =>
-                prev ? { ...prev, terminationDate: fromInputToApiDate(event.target.value) } : prev,
-              )
-            }
-            className="mt-1 w-full rounded border px-2 py-1"
-          />
-        </label>
-
-        <label className="text-sm">
-          Сумма договора
-          <input
-            value={amountInput}
-            disabled={!editMode || contract.billingMode === 'Actual'}
-            onChange={(event) => {
-              const nextValue = event.target.value;
-              setAmountInput(nextValue);
-
-              const parsedAmount = parseAmountInput(nextValue);
-              if (parsedAmount !== undefined) {
-                setContract((prev) => (prev ? { ...prev, amount: parsedAmount } : prev));
+          <label className="text-sm">
+            Дата договора
+            <SystemDateInput
+              type="date"
+              value={toDateInputValue(contract.date) ?? ''}
+              disabled={!editMode}
+              onChange={(event) =>
+                setContract((prev) =>
+                  prev ? { ...prev, date: fromInputToApiDate(event.target.value) ?? prev.date } : prev,
+                )
               }
-            }}
-            className="mt-1 w-full rounded border px-2 py-1"
-            placeholder="0,00"
-          />
-          {contract.billingMode === 'Actual' ? (
-            <div className="mt-1 text-xs text-slate-500">Сумма считается по привязанным счетам.</div>
-          ) : null}
-        </label>
+              className="mt-1 w-full rounded border px-2 py-1"
+            />
+          </label>
 
-        <label className="flex items-center gap-3 rounded border px-3 py-2 text-sm md:col-span-2 lg:col-span-1">
-          <SystemCheckbox
-            type="checkbox"
-            checked={contract.isOpenEnded}
-            disabled={!editMode}
-            onChange={(event) =>
-              setContract((prev) =>
-                prev
-                  ? {
-                    ...prev,
-                    isOpenEnded: event.target.checked,
-                    validUntil: event.target.checked ? null : prev.validUntil,
-                  }
-                  : prev,
-              )
-            }
-            className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-          />
-          <span>До исполнения обязательств</span>
-        </label>
+          <label className="text-sm">
+            Дата начала действия
+            <SystemDateInput
+              type="date"
+              value={toDateInputValue(contract.startDate) ?? ''}
+              disabled={!editMode}
+              onChange={(event) =>
+                setContract((prev) =>
+                  prev ? { ...prev, startDate: fromInputToApiDate(event.target.value) } : prev,
+                )
+              }
+              className="mt-1 w-full rounded border px-2 py-1"
+            />
+          </label>
 
-        <label className="text-sm md:col-span-2 lg:col-span-3">
-          Описание
-          <input
-            value={contract.description ?? ''}
-            disabled={!editMode}
-            onChange={(event) =>
-              setContract((prev) => (prev ? { ...prev, description: event.target.value } : prev))
-            }
-            className="mt-1 w-full rounded border px-2 py-1"
-          />
-        </label>
-      </div>
+          <label className="text-sm">
+            Режим договора
+            <SystemSelect
+              value={contract.billingMode}
+              disabled={!editMode}
+              onChange={(event) => {
+                if (event.target.value === 'Actual') {
+                  setAmountInput('');
+                }
+
+                setContract((prev) =>
+                  prev
+                    ? {
+                      ...prev,
+                      billingMode: event.target.value as Contract['billingMode'],
+                      amount: event.target.value === 'Actual' ? null : prev.amount,
+                    }
+                    : prev,
+                );
+              }}
+              className="mt-1 w-full rounded border px-2 py-1"
+            >
+              <option value="Fixed">Фиксированная сумма</option>
+              <option value="Actual">Оплата по факту</option>
+            </SystemSelect>
+          </label>
+
+          <label className="text-sm">
+            Действует до
+            <SystemDateInput
+              type="date"
+              value={toDateInputValue(contract.validUntil) ?? ''}
+              disabled={!editMode || contract.isOpenEnded}
+              onChange={(event) =>
+                setContract((prev) =>
+                  prev ? { ...prev, validUntil: fromInputToApiDate(event.target.value) } : prev,
+                )
+              }
+              className="mt-1 w-full rounded border px-2 py-1"
+            />
+          </label>
+
+          <label className="text-sm">
+            Дата расторжения
+            <SystemDateInput
+              type="date"
+              value={toDateInputValue(contract.terminationDate) ?? ''}
+              disabled={!editMode}
+              onChange={(event) =>
+                setContract((prev) =>
+                  prev ? { ...prev, terminationDate: fromInputToApiDate(event.target.value) } : prev,
+                )
+              }
+              className="mt-1 w-full rounded border px-2 py-1"
+            />
+          </label>
+
+          <label className="text-sm">
+            Сумма договора
+            <input
+              value={amountInput}
+              disabled={!editMode || contract.billingMode === 'Actual'}
+              onChange={(event) => {
+                const nextValue = event.target.value;
+                setAmountInput(nextValue);
+
+                const parsedAmount = parseAmountInput(nextValue);
+                if (parsedAmount !== undefined) {
+                  setContract((prev) => (prev ? { ...prev, amount: parsedAmount } : prev));
+                }
+              }}
+              className="mt-1 w-full rounded border px-2 py-1"
+              placeholder="0,00"
+            />
+            {contract.billingMode === 'Actual' ? (
+              <div className="mt-1 text-xs text-slate-500">Сумма считается по привязанным счетам.</div>
+            ) : null}
+          </label>
+
+          <label className="flex items-center gap-3 rounded border px-3 py-2 text-sm md:col-span-2 lg:col-span-1">
+            <SystemCheckbox
+              type="checkbox"
+              checked={contract.isOpenEnded}
+              disabled={!editMode}
+              onChange={(event) =>
+                setContract((prev) =>
+                  prev
+                    ? {
+                      ...prev,
+                      isOpenEnded: event.target.checked,
+                      validUntil: event.target.checked ? null : prev.validUntil,
+                    }
+                    : prev,
+                )
+              }
+              className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            <span>До исполнения обязательств</span>
+          </label>
+
+          <label className="text-sm md:col-span-2 lg:col-span-3">
+            Описание
+            <textarea
+              value={contract.description ?? ''}
+              disabled={!editMode}
+              maxLength={2000}
+              rows={2}
+              onChange={(event) =>
+                setContract((prev) => (prev ? { ...prev, description: event.target.value } : prev))
+              }
+              className="mt-1 w-full rounded border px-2 py-1"
+            />
+          </label>
+      </fieldset>}
 
       <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-6">
         <div className="rounded border bg-white p-4">
@@ -1392,18 +1471,7 @@ export function ContractDetailPage({
           </div>
         </div>
         <div className="rounded border bg-white p-4">
-          <div className="text-xs uppercase tracking-wide text-slate-500">Статус документа</div>
-          <div className="mt-2 text-xl font-semibold text-slate-900">
-            {contractStatusLabels[contract.status ?? 'Draft']}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            Подписание: {formatDate(contract.sentForSigningAt)}
-            {contract.concludedAt ? ` · заключён ${formatDate(contract.concludedAt)}` : ''}
-            {contract.terminationDate ? ` · расторгнут ${formatDate(contract.terminationDate)}` : ''}
-            {contract.cancelledAt ? ` · аннулирован ${formatDate(contract.cancelledAt)}` : ''}
-            {contract.terminationTerms ? ` · ${contract.terminationTerms}` : ''}
-            {contract.cancelledReason ? ` · ${contract.cancelledReason}` : ''}
-          </div>
+          <div className="text-xs uppercase tracking-wide text-slate-500">Наша организация</div>
           <div className="mt-2 text-sm">
             <DocumentSellerPicker
               kind="contract"

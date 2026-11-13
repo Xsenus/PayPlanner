@@ -178,6 +178,7 @@ describe('ContractDetailPage integration', () => {
     vi.useRealTimers();
     authState.user = { id: 7, role: { id: 1 } };
     rolePermissionsResult.contracts.canView = true;
+    rolePermissionsResult.contracts.canEdit = false;
     rolePermissionsResult.contracts.canExport = true;
     rolePermissionsResult.contracts.viewScope = 'all';
     Object.assign(rolePermissionsResult.clients, { canView: true, canCreate: false, canEdit: false, canDelete: false });
@@ -451,6 +452,7 @@ describe('ContractDetailPage integration', () => {
   it('disables counterparty selection when clients and legal entities are hidden', async () => {
     Object.assign(rolePermissionsResult.clients, { canView: false });
     Object.assign(rolePermissionsResult.legalEntities, { canView: false });
+    rolePermissionsResult.contracts.canEdit = true;
 
     render(
       <ContractDetailPage
@@ -467,6 +469,66 @@ describe('ContractDetailPage integration', () => {
 
     const addCounterpartyButton = screen.getByRole('button', { name: 'Добавить контрагента' }) as HTMLButtonElement;
     expect(addCounterpartyButton.disabled).toBe(true);
+  });
+
+  it('shows saved contract data in read mode and discards an unsaved edit', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, title: 'Ведение дела', description: 'Согласованные услуги' });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    expect(await screen.findByRole('heading', { name: 'Договор № CTR-77' })).toBeTruthy();
+    expect(screen.getByText('Ведение дела')).toBeTruthy();
+    expect(screen.queryByLabelText('Название договора')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Редактировать' }));
+    fireEvent.change(screen.getByLabelText('Название договора'), { target: { value: 'Черновик названия' } });
+    fireEvent.change(screen.getByLabelText('Описание'), { target: { value: 'Черновик описания' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отменить редактирование' }));
+
+    expect(screen.getByText('Ведение дела')).toBeTruthy();
+    expect(screen.getByText('Согласованные услуги')).toBeTruthy();
+    expect(screen.queryByText('Черновик названия')).toBeNull();
+    expect(apiService.updateContract).not.toHaveBeenCalled();
+  });
+
+  it('omits editing controls for a read-only contract role', async () => {
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    expect(await screen.findByRole('heading', { name: 'Договор № CTR-77' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Редактировать' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+  });
+
+  it('shows the contract returned by the server after saving', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.updateContract).mockResolvedValue({ ...contractFixture, title: 'Новое название' });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Редактировать' }));
+    fireEvent.change(screen.getByLabelText('Название договора'), { target: { value: ' Новое название ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+    expect(await screen.findByText('Новое название')).toBeTruthy();
+    expect(apiService.updateContract).toHaveBeenCalledWith(77, expect.objectContaining({ title: ' Новое название ' }));
+    expect(screen.queryByLabelText('Название договора')).toBeNull();
+  });
+
+  it('discards the draft and ignores the pending save response when edit access is revoked', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const savedContract = { ...contractFixture, title: 'Действующее название' };
+    vi.mocked(apiService.getContract).mockResolvedValue(savedContract);
+    let resolveSave: (contract: Contract) => void = () => {};
+    vi.mocked(apiService.updateContract).mockReturnValue(new Promise(resolve => { resolveSave = resolve; }));
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Редактировать' }));
+    fireEvent.change(screen.getByLabelText('Название договора'), { target: { value: 'Черновик названия' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(apiService.updateContract).toHaveBeenCalledOnce();
+
+    rolePermissionsResult.contracts.canEdit = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    await screen.findByText('Действующее название');
+    await act(async () => { resolveSave({ ...savedContract, title: 'Поздний ответ на сохранение' }); });
+
+    expect(screen.queryByText('Поздний ответ на сохранение')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Редактировать' })).toBeNull();
+    expect(deliveryToastSuccess).not.toHaveBeenCalled();
   });
 
   describe('canonical delivery image defaults', () => {
@@ -893,52 +955,52 @@ describe('ContractDetailPage integration', () => {
       expect((await screen.findByRole('alert')).textContent).toContain('Нет доступа к договору.');
       expect(apiService.getContract).not.toHaveBeenCalled();
       expect(apiService.getContractRulesSettings).not.toHaveBeenCalled();
-      expect(screen.queryByDisplayValue('CTR-77')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Договор № CTR-77' })).toBeNull();
     });
 
     it('hides cached data on revocation and requires a fresh load after view is restored', async () => {
       const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      await screen.findByDisplayValue('CTR-77');
+      await screen.findByRole('heading', { name: 'Договор № CTR-77' });
       rolePermissionsResult.contracts.canView = false;
       view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
       expect(screen.getByRole('alert').textContent).toContain('Нет доступа к договору.');
-      expect(screen.queryByDisplayValue('CTR-77')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Договор № CTR-77' })).toBeNull();
       expect(apiService.getContract).toHaveBeenCalledTimes(1);
       const fresh = deferred(); vi.mocked(apiService.getContract).mockReturnValueOnce(fresh.promise);
       rolePermissionsResult.contracts.canView = true;
       view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      expect(screen.queryByDisplayValue('CTR-77')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Договор № CTR-77' })).toBeNull();
       await act(async () => { fresh.resolve({ ...contractFixture, number: 'FRESH-77' }); await fresh.promise; });
-      expect(await screen.findByDisplayValue('FRESH-77')).toBeTruthy();
+      expect(await screen.findByRole('heading', { name: 'Договор № FRESH-77' })).toBeTruthy();
     });
 
     it('hides old data across visibility changes and ignores a late response from the previous scope', async () => {
       const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      await screen.findByDisplayValue('CTR-77');
+      await screen.findByRole('heading', { name: 'Договор № CTR-77' });
       const own = deferred(); vi.mocked(apiService.getContract).mockReturnValueOnce(own.promise);
       rolePermissionsResult.contracts.viewScope = 'own';
       view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      expect(screen.queryByDisplayValue('CTR-77')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Договор № CTR-77' })).toBeNull();
       const all = deferred(); vi.mocked(apiService.getContract).mockReturnValueOnce(all.promise);
       rolePermissionsResult.contracts.viewScope = 'all';
       view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      expect(screen.queryByDisplayValue('CTR-77')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Договор № CTR-77' })).toBeNull();
       await act(async () => { own.resolve({ ...contractFixture, number: 'HIDDEN-LATE' }); await own.promise; });
-      expect(screen.queryByDisplayValue('HIDDEN-LATE')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Договор № HIDDEN-LATE' })).toBeNull();
       await act(async () => { all.resolve({ ...contractFixture, number: 'CURRENT-ALL' }); await all.promise; });
-      expect(await screen.findByDisplayValue('CURRENT-ALL')).toBeTruthy();
+      expect(await screen.findByRole('heading', { name: 'Договор № CURRENT-ALL' })).toBeTruthy();
       expect(apiService.getContract).toHaveBeenCalledTimes(3);
     });
 
     it.each(['user', 'role'] as const)('hides cached data before reloading for a changed %s', async change => {
       const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      await screen.findByDisplayValue('CTR-77');
+      await screen.findByRole('heading', { name: 'Договор № CTR-77' });
       const fresh = deferred(); vi.mocked(apiService.getContract).mockReturnValueOnce(fresh.promise);
       authState.user = change === 'user' ? { id: 8, role: { id: 1 } } : { id: 7, role: { id: 2 } };
       view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      expect(screen.queryByDisplayValue('CTR-77')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Договор № CTR-77' })).toBeNull();
       await act(async () => { fresh.resolve({ ...contractFixture, number: 'CURRENT-USER' }); await fresh.promise; });
-      expect(await screen.findByDisplayValue('CURRENT-USER')).toBeTruthy();
+      expect(await screen.findByRole('heading', { name: 'Договор № CURRENT-USER' })).toBeTruthy();
       expect(apiService.getContract).toHaveBeenCalledTimes(2);
     });
 
@@ -946,17 +1008,17 @@ describe('ContractDetailPage integration', () => {
       vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, id: 78, number: 'FOREIGN-78' });
       render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
       expect((await screen.findByRole('alert')).textContent).toContain('Договор недоступен.');
-      expect(screen.queryByDisplayValue('FOREIGN-78')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Договор № FOREIGN-78' })).toBeNull();
     });
 
     it('shows a failed scope reload without restoring cached contract data', async () => {
       const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      await screen.findByDisplayValue('CTR-77');
+      await screen.findByRole('heading', { name: 'Договор № CTR-77' });
       vi.mocked(apiService.getContract).mockRejectedValueOnce(new Error('Нет доступа к этому договору.'));
       rolePermissionsResult.contracts.viewScope = 'own';
       view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
       expect((await screen.findByRole('alert')).textContent).toContain('Нет доступа к этому договору.');
-      expect(screen.queryByDisplayValue('CTR-77')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Договор № CTR-77' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Word' })).toBeNull();
     });
   });
