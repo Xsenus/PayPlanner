@@ -713,6 +713,39 @@ public sealed class StorageOperationProcessorTests(ITestOutputHelper output)
         Assert.Equal(1, fixture.Target.PutCalls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task S3ReplicationRequiresReadBackAndDoesNotWriteAgainWhenVerificationRecovers(bool corrupt)
+    {
+        await using var fixture = await Fixture.CreateAsync(targetKey: "s3");
+        var operationId = await fixture.SeedReplicateAsync();
+        fixture.Target.AfterPut = () =>
+        {
+            if (corrupt)
+            {
+                var locator = Assert.Single(fixture.Target.Objects.Keys);
+                fixture.Target.Objects[locator] = fixture.Content.Select(value => (byte)(value ^ 1)).ToArray();
+            }
+            else fixture.Target.HeadUnavailable = true;
+            return Task.CompletedTask;
+        };
+
+        Assert.Equal(0, (await fixture.Processor.ProcessBatchAsync("worker-a", default)).Succeeded);
+        Assert.Empty(await fixture.Db.StorageReplicas.Where(replica => replica.Status == StorageReplicaStatuses.Available).ToListAsync());
+        Assert.Equal(1, fixture.Target.PutCalls);
+
+        fixture.Target.HeadUnavailable = false;
+        fixture.Clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(corrupt ? 0 : 1, (await fixture.Processor.ProcessBatchAsync("worker-b", default)).Succeeded);
+        Assert.Equal(1, fixture.Target.PutCalls);
+        var verified = await fixture.Db.StorageReplicas.Where(replica => replica.Status == StorageReplicaStatuses.Available).ToListAsync();
+        if (corrupt) Assert.Empty(verified);
+        else Assert.Equal(fixture.Sha256, Assert.Single(verified).Sha256);
+        Assert.Equal(corrupt ? StorageOperationStatuses.Failed : StorageOperationStatuses.Succeeded,
+            (await fixture.Db.StorageOperations.SingleAsync(item => item.Id == operationId)).Status);
+    }
+
     [Fact]
     public async Task ProcessBatch_ReconcilesUnknownWriteWithoutWritingTwice()
     {
@@ -800,7 +833,8 @@ public sealed class StorageOperationProcessorTests(ITestOutputHelper output)
         public byte[] Content { get; } = Encoding.UTF8.GetBytes("durable storage payload");
         public string Sha256 => Convert.ToHexString(SHA256.HashData(Content)).ToLowerInvariant();
 
-        public static async Task<Fixture> CreateAsync(bool connected = false, int maxAttempts = 3, bool legacySource = false, PaymentContext? database = null)
+        public static async Task<Fixture> CreateAsync(bool connected = false, int maxAttempts = 3, bool legacySource = false,
+            PaymentContext? database = null, string targetKey = "target")
         {
             SqliteConnection? connection = null;
             var failure = new ReceiptSaveFailure();
@@ -815,7 +849,7 @@ public sealed class StorageOperationProcessorTests(ITestOutputHelper output)
                 await db.Database.EnsureCreatedAsync();
             }
             return new Fixture(connection, db, new FakeTimeProvider(), connected ? new ConnectedFakeProvider("source") : new FakeProvider(legacySource ? "legacy-local" : "source"),
-                connected ? new ConnectedFakeProvider("target") : new FakeProvider("target"), maxAttempts)
+                connected ? new ConnectedFakeProvider(targetKey) : new FakeProvider(targetKey), maxAttempts)
             { SaveFailure = failure, CommitFailure = commitFailure };
         }
 

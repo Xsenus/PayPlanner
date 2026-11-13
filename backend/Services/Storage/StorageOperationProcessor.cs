@@ -436,6 +436,7 @@ public sealed class StorageOperationProcessor(
         var repair = operation.OperationType == StorageOperationTypes.Repair;
         var verifiedCopy = RequiresVerifiedCopy(operation, payload);
         var legacyReplication = verifiedCopy && !repair;
+        var verifyS3Write = !verifiedCopy && string.Equals(target.Key, "s3", StringComparison.OrdinalIgnoreCase);
         if (verifiedCopy && !await HasRepairAuthorityAsync(operation, payload, cancellationToken, requireSource: false))
             return new(StorageOperationStatus.Conflict, "Repair source, target or lease no longer matches the live catalog.");
 
@@ -443,7 +444,7 @@ public sealed class StorageOperationProcessor(
         if (operation.Status == StorageOperationStatuses.Running && operation.AttemptCount > 0)
         {
             var existing = await target.HeadAsync(payload.TargetLocator, cancellationToken);
-            if (Matches(existing, generation))
+            if (Matches(existing, generation) && (!verifyS3Write || existing.Locator == payload.TargetLocator))
             {
                 if (legacyReplication && !await VerifyTargetBytesAsync(target, payload.TargetLocator, generation, cancellationToken))
                     return new(StorageOperationStatus.Conflict, "Legacy migration target bytes cannot be verified.");
@@ -452,6 +453,8 @@ public sealed class StorageOperationProcessor(
                 PublishReplica(operation, payload, existing);
                 return new OperationOutcome(StorageOperationStatus.Succeeded);
             }
+            if (verifyS3Write && existing.Status != StorageOperationStatus.NotFound)
+                return DescribeUnverifiedS3Replica(existing);
             if (repair && existing.Status != StorageOperationStatus.Succeeded && existing.Status != StorageOperationStatus.NotFound)
                 return new(existing.Status, "Repair target cannot be verified; writing was suppressed.");
         }
@@ -513,7 +516,7 @@ public sealed class StorageOperationProcessor(
         if (write.Status == StorageOperationStatus.Conflict)
         {
             var existing = await target.HeadAsync(payload.TargetLocator, cancellationToken);
-            if (Matches(existing, generation))
+            if (Matches(existing, generation) && (!verifyS3Write || existing.Locator == payload.TargetLocator))
             {
                 if (legacyReplication && !await VerifyTargetBytesAsync(target, payload.TargetLocator, generation, cancellationToken))
                     return new(StorageOperationStatus.Conflict, "Legacy migration target bytes cannot be verified.");
@@ -525,7 +528,13 @@ public sealed class StorageOperationProcessor(
         }
         if (write.Status == StorageOperationStatus.Succeeded)
         {
-            var metadata = new StorageObjectMetadata(write.Status, write.Locator, write.SizeBytes, write.Sha256, null, write.ProviderVersion);
+            // S3 acknowledgement proves what was sent. The S3 provider's HeadAsync
+            // streams the stored object and hashes the bytes before publication.
+            var metadata = verifyS3Write
+                ? await target.HeadAsync(payload.TargetLocator, cancellationToken)
+                : new StorageObjectMetadata(write.Status, write.Locator, write.SizeBytes, write.Sha256, null, write.ProviderVersion);
+            if (verifyS3Write && (!Matches(metadata, generation) || metadata.Locator != payload.TargetLocator))
+                return DescribeUnverifiedS3Replica(metadata);
             if (verifiedCopy && (!Matches(metadata, generation) || !string.Equals(write.Locator, payload.TargetLocator, StringComparison.Ordinal)))
                 return new(StorageOperationStatus.Conflict, "Repair acknowledgement does not match the expected target and generation.");
             if (legacyReplication && !await VerifyTargetBytesAsync(target, payload.TargetLocator, generation, cancellationToken))
@@ -536,6 +545,11 @@ public sealed class StorageOperationProcessor(
         }
         return new OperationOutcome(write.Status, write.Error);
     }
+
+    private static OperationOutcome DescribeUnverifiedS3Replica(StorageObjectMetadata metadata)
+        => metadata.Status == StorageOperationStatus.Succeeded
+            ? new(StorageOperationStatus.Conflict, "Stored S3 replica does not match the expected size or checksum.")
+            : new(StorageOperationStatus.Unavailable, "Stored S3 replica could not be verified.");
 
     private async Task<StorageOperationPayload?> UpgradeLegacyRepairAsync(StorageOperation operation, StorageOperationPayload payload,
         IStorageProvider target, Action captureDurablePlan, CancellationToken ct)
