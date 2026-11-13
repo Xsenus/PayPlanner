@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService } from '../../services/api';
-import type { MoneyOperationDailyBalance, OwnCompanyOption } from '../../types';
+import type { MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -57,6 +57,8 @@ const loadMoney = async (period: Period, signal: AbortSignal) => (
   await apiService.getMoneyOperationsPaged({ ...period, accountingType: 'Fact', pageSize: 5 }, { signal })
 ).summary;
 const loadMovements = (period: Period, signal: AbortSignal) => apiService.getMoneyOperationDailyBalances(period, { signal });
+const loadAccountBalances = (period: Period, signal: AbortSignal) =>
+  apiService.getMoneyOperationAccountSummaries({ from: period.from, to: period.to }, { signal });
 const loadIncomeInvoices = (period: Period, signal: AbortSignal) =>
   apiService.getInvoicesSummary({ ...period, type: 'Income' }, { signal });
 const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
@@ -150,6 +152,51 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
   );
 }
 
+function BalancesBySource({ rows, onNavigate }: {
+  rows: MoneyOperationAccountSummary[];
+  onNavigate: OverviewProps['onNavigate'];
+}) {
+  const grouped = new Map<MoneyOperationSource, Map<string, number>>();
+  let excluded = false;
+  for (const row of rows) {
+    if (row.currencyStatus !== 'single' || !row.currency || !/^[A-Z]{3}$/.test(row.currency)
+      || row.endBalance == null || !Number.isFinite(row.endBalance)) {
+      excluded = true;
+      continue;
+    }
+    const amounts = grouped.get(row.source) ?? new Map<string, number>();
+    amounts.set(row.currency, (amounts.get(row.currency) ?? 0) + row.endBalance);
+    grouped.set(row.source, amounts);
+  }
+
+  return (
+    <>
+      <p className="mb-2 text-sm text-slate-600">Остатки на конец периода по операциям, привязанным к денежным счетам.</p>
+      {excluded && <p className="mb-2 text-sm text-amber-800">Строки без подтверждённой валюты или привязки к счёту и компании исключены.</p>}
+      {grouped.size === 0 ? <p className="text-sm text-slate-600">Нет остатков с подтверждённой валютой.</p> : (
+        <ul className="divide-y divide-slate-100 text-sm">
+          {(Object.keys(sources) as MoneyOperationSource[]).map(source => {
+            const amounts = grouped.get(source);
+            if (!amounts) return null;
+            return (
+              <li key={source} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+                <button type="button" className="font-medium text-indigo-700 hover:underline" onClick={() => onNavigate(sources[source].tab)}>
+                  {sources[source].label}
+                </button>
+                <ul className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                  {Array.from(amounts).sort(([left], [right]) => left.localeCompare(right)).map(([currency, amount]) => (
+                    <li key={currency}>{money(amount, currency)}</li>
+                  ))}
+                </ul>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
+  );
+}
+
 function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
   const [selectedCurrency, setSelectedCurrency] = useState('');
   const byCurrency = useMemo(() => {
@@ -237,6 +284,7 @@ export default function AccountingOverview({
   const validPeriod = Boolean(from && to && from <= to);
   const moneyResult = useOverviewData(canViewMoney && validPeriod, period, loadMoney);
   const movements = useOverviewData(canViewMoney && validPeriod, period, loadMovements);
+  const accountBalances = useOverviewData(canViewMoney && validPeriod, period, loadAccountBalances);
   const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
   const payables = useOverviewData(canViewAccounts, currentSnapshot, loadPayables);
@@ -282,18 +330,13 @@ export default function AccountingOverview({
                   ['Чистый денежный поток', money(summary.income == null || summary.expense == null ? null : summary.income - summary.expense, currency)],
                   ['Остаток на конец периода', money(summary.endBalance, currency)],
                 ]} />
-                <ul className="mt-3 divide-y divide-slate-100 text-sm">
-                  {summary.bySource.map(row => (
-                    <li key={row.source} className="flex items-baseline justify-between gap-4 py-1">
-                      {open(sources[row.source].tab, sources[row.source].label)}
-                      <span className="tabular-nums">{money(row.endBalance, currency)}</span>
-                    </li>
-                  ))}
-                </ul>
                 {open('moneyTotal', 'Открыть журнал операций')}
               </>
             );
           }}</Panel>
+          <Panel title="Остатки по источникам" result={accountBalances}>
+            {rows => <BalancesBySource rows={rows} onNavigate={onNavigate} />}
+          </Panel>
           <Panel title="Движение денег по дням" result={movements}>{rows => <Movements rows={rows} />}</Panel>
         </div>
       )}

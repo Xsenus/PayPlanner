@@ -9596,9 +9596,10 @@ export class ApiService {
     from?: string;
     to?: string;
     source?: MoneyOperationSource;
-  }) {
+  }, options?: Pick<RequestInit, 'signal'>) {
     const q = buildQuery(params ?? {});
     return this.request<MoneyOperationAccountSummary[]>(`/money-operations/account-summaries${q}`, {
+      signal: options?.signal,
       headers: { 'X-PayPlanner-Currency-Contract': '1' },
     });
   }

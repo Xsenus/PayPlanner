@@ -1,13 +1,15 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AccountingOverview from './AccountingOverview';
 import { apiService } from '../../services/api';
+import { formatCurrencySmart } from '../../utils/formatters';
 
 vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'Europe/Moscow' }));
 vi.mock('../../services/api', () => ({
   apiService: {
     getMoneyOperationsPaged: vi.fn(),
     getMoneyOperationDailyBalances: vi.fn(),
+    getMoneyOperationAccountSummaries: vi.fn(),
     getInvoicesSummary: vi.fn(),
     getPayablesDashboard: vi.fn(),
     getActsSummary: vi.fn(),
@@ -27,7 +29,10 @@ const props = {
 };
 
 describe('AccountingOverview', () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(apiService.getMoneyOperationAccountSummaries).mockResolvedValue([]);
+  });
 
   it('loads only authorized sections and opens the matching journal', async () => {
     vi.mocked(apiService.getContracts).mockResolvedValue({ items: [], total: 4, page: 1, pageSize: 1 });
@@ -36,6 +41,7 @@ describe('AccountingOverview', () => {
     expect(await screen.findByText('4')).toBeTruthy();
     expect(apiService.getMoneyOperationsPaged).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationDailyBalances).not.toHaveBeenCalled();
+    expect(apiService.getMoneyOperationAccountSummaries).not.toHaveBeenCalled();
     expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
     expect(apiService.getPayablesDashboard).not.toHaveBeenCalled();
     expect(apiService.getActsSummary).not.toHaveBeenCalled();
@@ -43,6 +49,37 @@ describe('AccountingOverview', () => {
     expect(apiService.getTaxRegisterBook).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Открыть договоры' }));
     expect(props.onNavigate).toHaveBeenCalledWith('contracts');
+  });
+
+  it('shows confirmed balances by source and currency even when the journal totals are mixed', async () => {
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 4, page: 1, pageSize: 5,
+      summary: { startBalance: null, endBalance: null, income: null, expense: null, currencyStatus: 'mixed', incomeCount: 4, expenseCount: 0, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const account = {
+      accountName: 'Расчётный счёт', source: 'Bank', currencyStatus: 'single', currency: 'RUB',
+      moneyAccountId: 10, companyId: 1, startBalance: 0, income: 200, expense: 0, endBalance: 200, incomeCount: 1, expenseCount: 0,
+    } as const;
+    vi.mocked(apiService.getMoneyOperationAccountSummaries).mockResolvedValue([
+      account,
+      { ...account, moneyAccountId: 11, endBalance: 100 },
+      { ...account, moneyAccountId: 12, currency: 'USD', endBalance: 45 },
+      { ...account, moneyAccountId: null, currencyStatus: 'unattributed', endBalance: 999 },
+    ]);
+    render(<AccountingOverview {...props} canViewMoney />);
+    const bank = await screen.findByRole('button', { name: 'Банк' });
+    const row = within(bank.closest('li')!);
+    expect(row.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      formatCurrencySmart(300, { currency: 'RUB' }).full,
+      formatCurrencySmart(45, { currency: 'USD' }).full,
+    ]);
+    expect(row.queryByText(/999/)).toBeNull();
+    expect(screen.getByText(/Строки без подтверждённой валюты/)).toBeTruthy();
+    expect(apiService.getMoneyOperationAccountSummaries).toHaveBeenCalledWith(
+      { from: expect.any(String), to: expect.any(String) }, { signal: expect.any(AbortSignal) });
+    fireEvent.click(bank);
+    expect(props.onNavigate).toHaveBeenCalledWith('moneyBank');
   });
 
   it('keeps unrelated panels usable when one request fails and never displays mixed-currency totals', async () => {
