@@ -7,7 +7,7 @@ import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 import { VatRateSelect } from '../Documents/VatRateSelect';
 import { SystemSelect } from '../ui/SystemSelect';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Ban, Check, ChevronDown, Copy, Download, FileText, Link2, List, Loader2, Pencil, Plus, Printer, Send, Trash2, UploadCloud, UserRoundSearch, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, Copy, Download, FileText, Link2, List, Loader2, Pencil, Plus, Printer, Send, Trash2, UploadCloud, UserRoundSearch, X } from 'lucide-react';
 import type {
   Act,
   ActInput,
@@ -1073,11 +1073,15 @@ export function InvoiceModal({
     initialOptions: DocumentImagePrintOptions; owner: DocumentDeliveryRead;
   } | null>(null);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const statusMenuRef = useRef<HTMLDivElement>(null);
+  const statusMenuButton = useRef<HTMLButtonElement>(null);
   const printMenuLayout = useDocumentMenuLayout(printMenuOpen && open && canReadPrint && canExport, 24);
   const downloadMenuLayout = useDocumentMenuLayout(downloadMenuOpen && open && canReadPrint && canExport, 28);
   const [messengerDeliveryOpen, setMessengerDeliveryOpen] = useState<string | null>(null);
   const [electronicSignatureOpen, setElectronicSignatureOpen] = useState<string | null>(null);
   useEffect(() => { setImagePrintRequest(null); setPrintMenuOpen(false); setDownloadMenuOpen(false); }, [printScope]);
+
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelScope, setCancelScope] = useState<InvoiceCancellationScope>('All');
@@ -1656,6 +1660,27 @@ export function InvoiceModal({
   useEffect(() => { invoiceWriteMounted.current = true; return () => { invoiceWriteMounted.current = false; }; }, []);
   const currentWriteKey = String(invoice?.id ?? 'new');
   const invoiceWriteBusy = invoiceWrites.current.has(currentWriteKey);
+  const statusActionsDisabled = submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice;
+  const showStatusMenu = statusMenuOpen && open && pageViewMode && !statusActionsDisabled;
+  const statusMenuLayout = useDocumentMenuLayout(showStatusMenu, 15);
+  useEffect(() => { setStatusMenuOpen(false); }, [printScope, pageViewMode, statusActionsDisabled]);
+  useEffect(() => {
+    if (!showStatusMenu) return;
+    const dismissOutside = (event: PointerEvent) => {
+      if (!statusMenuRef.current?.contains(event.target as Node)) setStatusMenuOpen(false);
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setStatusMenuOpen(false);
+      statusMenuButton.current?.focus();
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('keydown', dismissOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('keydown', dismissOnEscape);
+    };
+  }, [showStatusMenu]);
   const beginInvoiceWrite = (kind: string, allowed: boolean) => {
     if (!open || !allowed || submitting || invoiceWrites.current.has(currentWriteKey)) return null;
     const operation = invoiceWriteOwner.begin(kind);
@@ -4589,15 +4614,48 @@ export function InvoiceModal({
               ) : null}
             </div>
             </div>
-            <div className="flex flex-wrap gap-1 rounded-md border border-slate-200 bg-slate-50 p-1">
-              <button type="button" onClick={() => void handlePageAction('markNotSigned')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Ban className="h-4 w-4" />Не подписан</button>
-              <button type="button" onClick={() => void handlePageAction('sendToSigning')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Send className="h-4 w-4" />На подписание</button>
-              <button type="button" onClick={() => void handlePageAction('markSigned')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Check className="h-4 w-4" />Подписан</button>
+            <div className="relative flex items-center" ref={statusMenuRef}>
+              <button
+                type="button"
+                ref={statusMenuButton}
+                aria-expanded={showStatusMenu}
+                disabled={statusActionsDisabled}
+                onClick={() => {
+                  setStatusMenuOpen((previous) => !previous);
+                  setPrintMenuOpen(false);
+                  setDownloadMenuOpen(false);
+                }}
+                className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:opacity-60"
+              >
+                Статус<ChevronDown className="h-4 w-4" aria-hidden="true" />
+              </button>
+              {showStatusMenu ? (
+                <div ref={statusMenuLayout} role="group" aria-label="Изменение статуса счёта" className="absolute bottom-full left-0 z-20 mb-2 max-h-[70dvh] w-60 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+                  {([
+                    ['markNotSigned', 'Не подписан'],
+                    ['sendToSigning', 'На подписание'],
+                    ['markSigned', 'Подписан'],
+                    ['paid', 'Оплачен'],
+                    ['cancel', 'Отменен'],
+                  ] as const).map(([action, label]) => (
+                    <button
+                      key={action}
+                      type="button"
+                      onClick={() => {
+                        setStatusMenuOpen(false);
+                        statusMenuButton.current?.focus();
+                        void handlePageAction(action);
+                      }}
+                      className="block w-full rounded-md px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 focus-visible:outline-blue-500"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
             <div className="flex flex-wrap gap-1 rounded-md border border-slate-200 bg-slate-50 p-1">
               <button type="button" onClick={() => void handlePageAction('copy')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canCreateInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Copy className="h-4 w-4" />Копировать</button>
-              <button type="button" onClick={() => void handlePageAction('paid')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Check className="h-4 w-4" />Оплачен</button>
-              <button type="button" onClick={() => void handlePageAction('cancel')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Ban className="h-4 w-4" />Отменен</button>
               <button type="button" onClick={() => void handlePageAction('delete')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canDeleteInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Trash2 className="h-4 w-4" />Удалить</button>
             </div>
           </div>

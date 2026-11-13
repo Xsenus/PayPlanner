@@ -21,6 +21,7 @@ import {
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useDialog } from '../../hooks/useDialog';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useTranslation } from '../../hooks/useTranslation';
@@ -639,10 +640,15 @@ export function Accounts({
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [pageEditingInvoiceId, setPageEditingInvoiceId] = useState<number | null>(null);
   const [pageEditingInvoice, setPageEditingInvoice] = useState<Invoice | null>(null);
+  const createdInvoiceSeedId = useRef<number | null>(null);
   const [pageInvoiceLoading, setPageInvoiceLoading] = useState(false);
   const [resumeInvoiceDraft, setResumeInvoiceDraft] = useState<InvoiceEditorDraftState | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [invoiceSaveRevision, setInvoiceSaveRevision] = useState(0);
   const [modalError, setModalError] = useState<string | null>(null);
+  const invoiceSaveOwner = useDocumentDeliveryOwner(JSON.stringify([
+    user?.id, user?.role?.id, modalOpen, pageEditingInvoiceId, routeInvoiceId, canCreate, canEdit, permissions.accounts.canView,
+  ]));
+  const submitting = invoiceSaveOwner.busy;
   const [tableMenuPosition, setTableMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const [changeResponsibleOpen, setChangeResponsibleOpen] = useState(false);
   const [changeResponsibleSubmitting, setChangeResponsibleSubmitting] = useState(false);
@@ -888,10 +894,6 @@ export function Accounts({
       setPage(totalPages);
     }
   }, [page, totalPages]);
-
-  const deferEditorClose = useCallback((callback: () => void) => {
-    window.setTimeout(callback, 160);
-  }, []);
 
   const statusLabels: Partial<Record<AccountStatus, string>> = {
     created: 'Создан',
@@ -1335,6 +1337,7 @@ export function Accounts({
       setModalError(null);
       return;
     }
+    createdInvoiceSeedId.current = null;
     setPageEditingInvoiceId(invoiceId);
     setPageEditingInvoice(null);
     setPageInvoiceLoading(true);
@@ -1345,6 +1348,7 @@ export function Accounts({
 
   useEffect(() => {
     if (!pageEditingInvoiceId) return;
+    if (createdInvoiceSeedId.current === pageEditingInvoiceId) return;
 
     let active = true;
     const requestedInvoiceId = pageEditingInvoiceId;
@@ -1421,6 +1425,7 @@ export function Accounts({
   }, [canEdit, openEditPage]);
 
   const closeModal = () => {
+    invoiceSaveOwner.invalidate();
     clearInvoiceEditorDraft();
     setModalOpen(false);
     setSelectedInvoice(null);
@@ -1429,7 +1434,9 @@ export function Accounts({
   };
 
   const closeEditPage = (options?: { restoreClientContext?: boolean }) => {
+    invoiceSaveOwner.invalidate();
     clearInvoiceEditorDraft();
+    createdInvoiceSeedId.current = null;
     setPageEditingInvoiceId(null);
     setPageEditingInvoice(null);
     setPageInvoiceLoading(false);
@@ -1459,32 +1466,44 @@ export function Accounts({
   };
 
   const submitInvoice = async (payload: InvoiceInput) => {
-    setSubmitting(true);
+    const operation = invoiceSaveOwner.begin('save');
+    if (!operation) return;
     setModalError(null);
     try {
       if (pageEditingInvoiceId) {
-        await apiService.updateInvoice(pageEditingInvoiceId, payload);
+        const saved = await apiService.updateInvoice(pageEditingInvoiceId, payload);
+        if (!operation.isCurrent()) return;
+        clearInvoiceEditorDraft();
+        setResumeInvoiceDraft(null);
+        setPageEditingInvoice(saved);
+        setInvoiceSaveRevision((revision) => revision + 1);
         toast.success('Изменения по счету сохранены.', 'Счет обновлен');
-        await refreshAccounts();
-        deferEditorClose(closeEditPage);
+        void refreshAccounts();
       } else {
-        await apiService.createInvoice(payload);
+        const saved = await apiService.createInvoice(payload);
+        if (!operation.isCurrent()) return;
         if (payload.billingTaskIds?.length) {
           window.dispatchEvent(new CustomEvent(TASK_JOURNAL_EVENT, { detail: { bulkBillingIds: payload.billingTaskIds } }));
         }
         if (page !== 1) {
           setPage(1);
         } else {
-          await refreshAccounts();
+          void refreshAccounts();
         }
         toast.success('Счет успешно создан.', 'Счет сохранен');
-        deferEditorClose(closeModal);
+        closeModal();
+        if (permissions.accounts.canView) {
+          createdInvoiceSeedId.current = saved.id;
+          setPageEditingInvoiceId(saved.id);
+          setPageEditingInvoice(saved);
+          setPageInvoiceLoading(false);
+          onRouteInvoiceChange?.(saved.id);
+        }
       }
     } catch (err) {
-      const message = extractDisplayErrorMessage(err, 'Не удалось сохранить счет.');
-      setModalError(message);
+      if (operation.isCurrent()) setModalError(extractDisplayErrorMessage(err, 'Не удалось сохранить счет.'));
     } finally {
-      setSubmitting(false);
+      operation.finish();
     }
   };
 
@@ -2581,6 +2600,7 @@ export function Accounts({
     return (
       <div className="min-h-screen bg-gray-50">
         <InvoiceModal
+          key={`invoice-${currentPageInvoice.id}-${invoiceSaveRevision}`}
           open
           mode="edit"
           presentation="page"

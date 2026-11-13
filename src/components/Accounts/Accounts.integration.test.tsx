@@ -15,6 +15,7 @@ const {
   getLegalEntitiesMock,
   getContractsMock,
   getInvoiceMock,
+  updateInvoiceMock,
   invoiceModalPropsSpy,
   paymentModalPropsSpy,
   refreshAccountsMock,
@@ -38,6 +39,7 @@ const {
   getLegalEntitiesMock: vi.fn(),
   getContractsMock: vi.fn(),
   getInvoiceMock: vi.fn(),
+  updateInvoiceMock: vi.fn(),
   invoiceModalPropsSpy: vi.fn(),
   paymentModalPropsSpy: vi.fn(),
   refreshAccountsMock: vi.fn(),
@@ -260,14 +262,15 @@ vi.mock('../../hooks/useDebouncedValue', () => ({
   useDebouncedValue: (value: string) => value,
 }));
 
-vi.mock('../../hooks/useToast', () => ({
-  useToast: () => ({
+vi.mock('../../hooks/useToast', () => {
+  const toast = {
     success: vi.fn(),
     error: toastErrorMock,
     info: vi.fn(),
     warning: vi.fn(),
-  }),
-}));
+  };
+  return { useToast: () => toast };
+});
 
 vi.mock('../../hooks/usePersistedTableSettings', () => ({
   usePersistedTableSettings: ({
@@ -316,6 +319,7 @@ vi.mock('../../services/api', () => ({
     createInvoice: createInvoiceMock,
     createPayment: createPaymentMock,
     getInvoice: getInvoiceMock,
+    updateInvoice: updateInvoiceMock,
     getClients: getClientsMock,
     getLegalEntities: getLegalEntitiesMock,
     getContracts: getContractsMock,
@@ -597,6 +601,7 @@ describe('Accounts integration', () => {
     getLegalEntitiesMock.mockReset();
     getContractsMock.mockReset();
     getInvoiceMock.mockReset();
+    updateInvoiceMock.mockReset();
     invoiceModalPropsSpy.mockReset();
     paymentModalPropsSpy.mockReset();
     refreshAccountsMock.mockReset();
@@ -700,16 +705,61 @@ describe('Accounts integration', () => {
     const listener = (event: Event) => events.push(event as CustomEvent);
     window.addEventListener('pp.task_journal.changed', listener);
     try {
-      render(<Accounts defaultType="Income" lockType initialCreateDraft={{ key: 123, draft }} />);
+      const routeChange = vi.fn();
+      render(<Accounts defaultType="Income" lockType initialCreateDraft={{ key: 123, draft }} onRouteInvoiceChange={routeChange} />);
       await screen.findByTestId('invoice-modal');
       const props = invoiceModalPropsSpy.mock.lastCall?.[0] as { onSubmit: (payload: unknown) => Promise<void> };
       await act(async () => props.onSubmit({ type: 'Income', billingTaskIds: [42] }));
       expect(createInvoiceMock).toHaveBeenCalledOnce();
       expect(events).toHaveLength(success ? 1 : 0);
-      if (success) expect(events[0].detail).toEqual({ bulkBillingIds: [42] });
+      if (success) {
+        expect(events[0].detail).toEqual({ bulkBillingIds: [42] });
+        expect(invoiceModalPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+          presentation: 'page', mode: 'edit', invoice: expect.objectContaining({ id: createInvoice().id }),
+        }));
+        expect(routeChange).toHaveBeenCalledWith(createInvoice().id);
+        expect(getInvoiceMock).not.toHaveBeenCalled();
+      } else {
+        expect(invoiceModalPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'create', open: true }));
+        expect(routeChange).not.toHaveBeenCalled();
+      }
     } finally {
       window.removeEventListener('pp.task_journal.changed', listener);
     }
+  });
+
+  it('shows the saved invoice after editing and keeps the current route', async () => {
+    const invoice = createInvoice({ id: 528 });
+    const updated = { ...invoice, description: 'Сохранённое описание' };
+    getInvoiceMock.mockResolvedValue(invoice);
+    updateInvoiceMock.mockResolvedValue(updated);
+    const routeChange = vi.fn();
+    render(<Accounts routeInvoiceId={528} onRouteInvoiceChange={routeChange} />);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(528));
+    await screen.findByTestId('invoice-modal');
+    routeChange.mockClear();
+    const props = invoiceModalPropsSpy.mock.lastCall?.[0] as { onSubmit: (payload: unknown) => Promise<void> };
+    await act(async () => props.onSubmit({ description: updated.description }));
+    expect(updateInvoiceMock).toHaveBeenCalledWith(528, { description: updated.description });
+    expect(invoiceModalPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ presentation: 'page', invoice: updated }));
+    expect(routeChange).not.toHaveBeenCalled();
+  });
+
+  it('does not open a newly saved invoice after the user closed its form', async () => {
+    let finishSave!: (invoice: Invoice) => void;
+    createInvoiceMock.mockReturnValue(new Promise<Invoice>((resolve) => { finishSave = resolve; }));
+    const routeChange = vi.fn();
+    render(<Accounts defaultType="Income" lockType onRouteInvoiceChange={routeChange} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить счёт' }));
+    const modal = await screen.findByTestId('invoice-modal');
+    const props = invoiceModalPropsSpy.mock.lastCall?.[0] as { onSubmit: (payload: unknown) => Promise<void> };
+    let pending!: Promise<void>;
+    act(() => { pending = props.onSubmit({ type: 'Income' }); });
+    expect(createInvoiceMock).toHaveBeenCalledOnce();
+    fireEvent.click(within(modal).getByRole('button', { name: 'invoice-close' }));
+    await act(async () => { finishSave(createInvoice()); await pending; });
+    expect(screen.queryByTestId('invoice-modal')).toBeNull();
+    expect(routeChange).not.toHaveBeenCalled();
   });
 
   it('does not refresh task queues when a new invoice has no linked tasks', async () => {

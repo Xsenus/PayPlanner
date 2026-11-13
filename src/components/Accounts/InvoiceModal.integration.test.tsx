@@ -354,10 +354,29 @@ describe('InvoiceModal integration', () => {
   });
   describe('invoice direct writes lifecycle', () => {
     const pageProps = () => ({ ...paymentReadProps(), presentation: 'page' as const, onRefreshRequested: vi.fn() });
+    const openDirectAction = async (name: string) => {
+      if (name !== 'Копировать' && name !== 'Удалить') {
+        fireEvent.click(await screen.findByRole('button', { name: 'Статус' }));
+      }
+      return screen.findByRole('button', { name });
+    };
     beforeEach(() => {
       vi.mocked(apiService.updateInvoice).mockReset();
       vi.mocked(apiService.deleteInvoice).mockReset();
       vi.mocked(apiService.updateInvoiceWorkflowStatus).mockReset();
+    });
+    it('opens all status actions from one button and dismisses them with Escape', async () => {
+      render(<InvoiceModal {...pageProps()} />);
+      const trigger = await screen.findByRole('button', { name: 'Статус' });
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(trigger);
+      const group = screen.getByRole('group', { name: 'Изменение статуса счёта' });
+      expect(within(group).getAllByRole('button').map((item) => item.textContent)).toEqual([
+        'Не подписан', 'На подписание', 'Подписан', 'Оплачен', 'Отменен',
+      ]);
+      fireEvent.keyDown(group, { key: 'Escape' });
+      expect(screen.queryByRole('group', { name: 'Изменение статуса счёта' })).toBeNull();
+      expect(document.activeElement).toBe(trigger);
     });
     it('does not dispatch a copy after its confirmation belongs to a former invoice', async () => {
       const confirmation = createDeferred<boolean>(); confirmMock.mockReturnValueOnce(confirmation.promise);
@@ -373,7 +392,7 @@ describe('InvoiceModal integration', () => {
     it('does not accept a paid response or refresh from a former invoice', async () => {
       const response = createDeferred<Invoice>(); vi.mocked(apiService.updateInvoice).mockReturnValueOnce(response.promise);
       const props = pageProps(); const view = render(<InvoiceModal {...props} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Оплачен' }));
+      fireEvent.click(await openDirectAction('Оплачен'));
       await waitFor(() => expect(apiService.updateInvoice).toHaveBeenCalledOnce());
       view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, id: 92, invoiceEntityId: 920, number: 'СЧ-92' }} />);
       await act(async () => response.resolve({ ...props.invoice, status: 'Completed' }));
@@ -386,7 +405,7 @@ describe('InvoiceModal integration', () => {
     it.each(['copy', 'paid'])('refuses %s payload when server fields change during confirmation', async action => {
       const confirmation = createDeferred<boolean>(); confirmMock.mockReturnValueOnce(confirmation.promise);
       const props = pageProps(); const view = render(<InvoiceModal {...props} />);
-      fireEvent.click(await screen.findByRole('button', { name: action === 'copy' ? 'Копировать' : 'Оплачен' })); expect(confirmMock).toHaveBeenCalledOnce();
+      fireEvent.click(await openDirectAction(action === 'copy' ? 'Копировать' : 'Оплачен')); expect(confirmMock).toHaveBeenCalledOnce();
       view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, amount: 2500 }} />);
       await act(async () => confirmation.resolve(true)); expect(apiService.createInvoice).not.toHaveBeenCalled(); expect(apiService.updateInvoice).not.toHaveBeenCalled();
     });
@@ -418,10 +437,11 @@ describe('InvoiceModal integration', () => {
     it('does not dispatch any direct action without its permission', async () => {
       permissionState.value = { ...defaultRolePermissions, accounts: { ...defaultRolePermissions.accounts, canCreate: false, canEdit: false, canDelete: false } };
       render(<InvoiceModal {...pageProps()} />);
-      for (const name of ['Копировать', 'Оплачен', 'Удалить', 'Подписан', 'Отменен']) {
+      for (const name of ['Копировать', 'Статус', 'Удалить']) {
         const button = await screen.findByRole('button', { name }); expect(button).toHaveProperty('disabled', true); fireEvent.click(button);
       }
       expect(confirmMock).not.toHaveBeenCalled(); expect(apiService.cancelInvoice).not.toHaveBeenCalled(); expect(apiService.updateInvoice).not.toHaveBeenCalled();
+      expect(screen.queryByRole('group', { name: 'Изменение статуса счёта' })).toBeNull();
     });
     const writeCases = [
       { label: 'Копировать', method: 'createInvoice' as const },
@@ -433,7 +453,7 @@ describe('InvoiceModal integration', () => {
       'refuses $label after its confirmation outlives $change', async ({ label, method, change }) => {
         const confirmation = createDeferred<boolean>(); confirmMock.mockReturnValueOnce(confirmation.promise);
         const props = pageProps(); const view = render(<InvoiceModal {...props} />);
-        fireEvent.click(await screen.findByRole('button', { name: label })); expect(confirmMock).toHaveBeenCalledOnce();
+        fireEvent.click(await openDirectAction(label)); expect(confirmMock).toHaveBeenCalledOnce();
         if (change === 'card') view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, id: 92, invoiceEntityId: 920 }} />);
         if (change === 'closed') view.rerender(<InvoiceModal {...props} open={false} />);
         if (change === 'permissions') { permissionState.value = { ...defaultRolePermissions, accounts: { ...defaultRolePermissions.accounts, canCreate: false, canEdit: false, canDelete: false } }; view.rerender(<InvoiceModal {...props} />); }
@@ -446,7 +466,7 @@ describe('InvoiceModal integration', () => {
       'does not accept $label late $outcome after $change', async ({ label, method, change, outcome }) => {
         const pending = createDeferred<Invoice>(); vi.mocked(apiService[method]).mockReturnValueOnce(pending.promise as never);
         const props = pageProps(); const view = render(<InvoiceModal {...props} />);
-        fireEvent.click(await screen.findByRole('button', { name: label })); await waitFor(() => expect(apiService[method]).toHaveBeenCalledOnce());
+        fireEvent.click(await openDirectAction(label)); await waitFor(() => expect(apiService[method]).toHaveBeenCalledOnce());
         if (change === 'card') view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, id: 92, invoiceEntityId: 920 }} />);
         if (change === 'permissions') { permissionState.value = { ...defaultRolePermissions, accounts: { ...defaultRolePermissions.accounts, canView: false, canCreate: false, canEdit: false, canDelete: false } }; view.rerender(<InvoiceModal {...props} />); }
         if (change === 'login') baseAuthSession.replace('actor');
@@ -458,42 +478,43 @@ describe('InvoiceModal integration', () => {
     it.each(writeCases)('dispatches $label only once and refreshes the current card', async ({ label, method }) => {
       const pending = createDeferred<Invoice>(); vi.mocked(apiService[method]).mockReturnValueOnce(pending.promise as never);
       const props = pageProps(); render(<InvoiceModal {...props} />);
-      const button = await screen.findByRole('button', { name: label }); fireEvent.click(button); fireEvent.click(button);
+      const button = await openDirectAction(label); fireEvent.click(button); fireEvent.click(button);
       await waitFor(() => expect(apiService[method]).toHaveBeenCalledOnce());
-      expect((button as HTMLButtonElement).disabled).toBe(true);
+      const trigger = label === 'Копировать' || label === 'Удалить' ? button : screen.getByRole('button', { name: 'Статус' });
+      expect((trigger as HTMLButtonElement).disabled).toBe(true);
       await act(async () => pending.resolve({ ...props.invoice, status: 'Completed', workflowStatus: 'SignedByClient' }));
       expect(props.onRefreshRequested).toHaveBeenCalledOnce(); expect(toastSuccessMock).toHaveBeenCalledOnce();
     });
     it('keeps a dispatched target locked through close and reopen until its own response settles', async () => {
       const pending = createDeferred<Invoice>(); vi.mocked(apiService.updateInvoice).mockReturnValueOnce(pending.promise);
       const props = pageProps(); const view = render(<InvoiceModal {...props} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Оплачен' })); await waitFor(() => expect(apiService.updateInvoice).toHaveBeenCalledOnce());
+      fireEvent.click(await openDirectAction('Оплачен')); await waitFor(() => expect(apiService.updateInvoice).toHaveBeenCalledOnce());
       view.rerender(<InvoiceModal {...props} open={false} />); view.rerender(<InvoiceModal {...props} />);
-      expect((await screen.findByRole('button', { name: 'Оплачен' }) as HTMLButtonElement).disabled).toBe(true);
+      expect((await screen.findByRole('button', { name: 'Статус' }) as HTMLButtonElement).disabled).toBe(true);
       await act(async () => pending.resolve(props.invoice)); expect(props.onRefreshRequested).not.toHaveBeenCalled();
-      await waitFor(() => expect((screen.getByRole('button', { name: 'Оплачен' }) as HTMLButtonElement).disabled).toBe(false));
+      await waitFor(() => expect((screen.getByRole('button', { name: 'Статус' }) as HTMLButtonElement).disabled).toBe(false));
     });
     it('cannot release the new card write when a former card response settles', async () => {
       const first = createDeferred<Invoice>(); const second = createDeferred<Invoice>();
       vi.mocked(apiService.updateInvoice).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
       const props = pageProps(); const view = render(<InvoiceModal {...props} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Оплачен' })); await waitFor(() => expect(apiService.updateInvoice).toHaveBeenCalledTimes(1));
+      fireEvent.click(await openDirectAction('Оплачен')); await waitFor(() => expect(apiService.updateInvoice).toHaveBeenCalledTimes(1));
       const next = { ...props.invoice, id: 92, invoiceEntityId: 920 }; view.rerender(<InvoiceModal {...props} invoice={next} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Оплачен' })); await waitFor(() => expect(apiService.updateInvoice).toHaveBeenCalledTimes(2));
-      await act(async () => first.resolve(props.invoice)); expect((screen.getByRole('button', { name: 'Оплачен' }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(await openDirectAction('Оплачен')); await waitFor(() => expect(apiService.updateInvoice).toHaveBeenCalledTimes(2));
+      await act(async () => first.resolve(props.invoice)); expect((screen.getByRole('button', { name: 'Статус' }) as HTMLButtonElement).disabled).toBe(true);
       await act(async () => second.resolve(next)); expect(props.onRefreshRequested).toHaveBeenCalledOnce();
     });
     it('does not dispatch a paid update after its reason belongs to a previous login', async () => {
       Object.assign(printAuthState.user, { requiresFinancialActionReason: true });
       const reason = createDeferred<string>(); promptMock.mockReturnValueOnce(reason.promise);
-      render(<InvoiceModal {...pageProps()} />); fireEvent.click(await screen.findByRole('button', { name: 'Оплачен' }));
+      render(<InvoiceModal {...pageProps()} />); fireEvent.click(await openDirectAction('Оплачен'));
       await waitFor(() => expect(promptMock).toHaveBeenCalledOnce()); baseAuthSession.replace();
       await act(async () => reason.resolve('')); expect(apiService.updateInvoice).not.toHaveBeenCalled(); expect(toastErrorMock).not.toHaveBeenCalled();
     });
     it.each(['success', 'error'])('does not accept cancellation late %s in another card', async outcome => {
       const pending = createDeferred<Invoice>(); vi.mocked(apiService.cancelInvoice).mockReturnValueOnce(pending.promise);
       const props = pageProps(); const view = render(<InvoiceModal {...props} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Отменен' }));
+      fireEvent.click(await openDirectAction('Отменен'));
       fireEvent.change(await screen.findByTestId('invoice-cancel-reason'), { target: { value: 'Отмена услуги' } });
       fireEvent.click(screen.getByTestId('invoice-cancel-submit')); await waitFor(() => expect(apiService.cancelInvoice).toHaveBeenCalledOnce());
       view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, id: 92, invoiceEntityId: 920 }} />);
@@ -1698,6 +1719,7 @@ describe('InvoiceModal integration', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Статус' }));
     fireEvent.click(screen.getByRole('button', { name: /Отмен[её]н/i }));
 
     expect(await screen.findByTestId('invoice-cancel-dialog')).toBeTruthy();
@@ -1763,6 +1785,7 @@ describe('InvoiceModal integration', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Статус' }));
     fireEvent.click(screen.getByRole('button', { name: /Отмен[её]н/i }));
 
     expect(await screen.findByTestId('invoice-cancel-dialog')).toBeTruthy();
@@ -1828,6 +1851,7 @@ describe('InvoiceModal integration', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Статус' }));
     fireEvent.click(screen.getByRole('button', { name: /Отмен[её]н/i }));
     expect(await screen.findByTestId('invoice-cancel-dialog')).toBeTruthy();
 
@@ -1900,6 +1924,7 @@ describe('InvoiceModal integration', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Статус' }));
     fireEvent.click(screen.getByRole('button', { name: /Отмен[её]н/i }));
     expect(await screen.findByTestId('invoice-cancel-dialog')).toBeTruthy();
 
@@ -2005,6 +2030,7 @@ describe('InvoiceModal integration', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Статус' }));
     fireEvent.click(screen.getByRole('button', { name: /Отмен[её]н/i }));
     expect(await screen.findByTestId('invoice-cancel-dialog')).toBeTruthy();
 
@@ -2076,6 +2102,7 @@ describe('InvoiceModal integration', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Статус' }));
     fireEvent.click(screen.getByRole('button', { name: /Отмен[её]н/i }));
     expect(await screen.findByTestId('invoice-cancel-dialog')).toBeTruthy();
 
