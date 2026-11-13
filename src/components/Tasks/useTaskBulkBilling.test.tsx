@@ -80,6 +80,24 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Только задачи, требующие проверки (0)' }));
     expect(list.getAllByRole('listitem')).toHaveLength(2);
   });
+  it.each([
+    ['2026-10-24T01:02:03.1234567Z', '/invoices/87', 'Открыть связанный счёт в новой вкладке'],
+    ['2026-10-24T01:02:03.1234568Z', '/tasks/1', 'Проверить связанный счёт в задаче'],
+    [null, '/tasks/1', 'Проверить связанный счёт в задаче'],
+  ])('opens the appropriate card for an invoiced task at version %s', async (updatedAt, path, label) => {
+    const skipped = result([1], 'skipped');
+    mocks.bulk.mockResolvedValueOnce({ ...skipped, items: [{ ...skipped.items[0], reason: 'invoiced', updatedAt }] });
+    const tasks = [{ ...rows[0], billingInvoiceId: 87 }];
+    const { rerender } = render(<Harness tasks={tasks} />);
+    await open();
+    submit();
+    const link = await screen.findByRole('link', { name: label });
+    expect(link.getAttribute('href')).toBe(path);
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(mocks.bulk).toHaveBeenCalledTimes(1);
+    rerender(<Harness tasks={tasks} scope="company2:page1" />);
+    expect(screen.queryByRole('link', { name: label })).toBeNull();
+  });
   it('keeps parameters and the frozen selection after cancelled confirmation, close/reopen and UI selection changes', async () => {
     mocks.confirm.mockResolvedValueOnce(false);
     const { rerender } = render(<Harness />); await open();

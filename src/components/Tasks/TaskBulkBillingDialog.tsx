@@ -60,8 +60,17 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         <ul aria-label="Построчный итог смены учёта" className="max-h-64 space-y-2 overflow-y-auto text-sm">
           {visibleTasks.map((task) => {
             const item = byId.get(task.id);
+            const invoiceId = task.billingInvoiceId;
+            const canOpenLinkedInvoice = item?.updatedAt != null && item.updatedAt === task.updatedAt
+              && typeof invoiceId === 'number' && Number.isSafeInteger(invoiceId) && invoiceId > 0;
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               <div>{item ? item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.' : billingPreview(task, target, includeCompleted, policyReady && allowContracts ? contractMode : 'retainContractTasks')}</div>
+              {scopeCurrent && item?.reason === 'invoiced' && !readErrors[task.id] ? (
+                <a href={canOpenLinkedInvoice ? `/invoices/${invoiceId}` : `/tasks/${task.id}`} target="_blank" rel="noopener noreferrer"
+                  className="mt-1 inline-block text-sm font-medium text-blue-700 underline">
+                  {canOpenLinkedInvoice ? 'Открыть связанный счёт в новой вкладке' : 'Проверить связанный счёт в задаче'}
+                </a>
+              ) : null}
               {readErrors[task.id] ? <div className="text-xs text-amber-800">Обновление перед повтором: {readErrors[task.id]}</div> : null}
             </li>;
           })}
