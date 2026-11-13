@@ -104,6 +104,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [result, setResult] = useState('');
   const [writeError, setWriteError] = useState('');
   const [busy, setBusy] = useState(false);
+  const refreshingSelection = useRef<Set<number> | null>(null);
+  const [refreshNotice, setRefreshNotice] = useState('');
 
   const { clientId, legalEntityId } = owner;
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
@@ -147,7 +149,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     scopeLabel: `Сверка по клиенту, ${owner.name}`,
     identityKey,
     canEdit,
-    loading: busy || tasks === null,
+    loading: busy || tasks === null || Boolean(writeError),
     resetOnClose: true,
     internalOnly: true,
     onApplied: (response) => {
@@ -168,6 +170,16 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         if (controller.signal.aborted) return;
         const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
           && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled');
+        const previousSelection = refreshingSelection.current;
+        if (previousSelection) {
+          refreshingSelection.current = null;
+          const retained = items.filter(task => previousSelection.has(task.id));
+          const removed = previousSelection.size - retained.length;
+          setSelectedIds(new Set(retained.map(task => task.id)));
+          setRefreshNotice(removed > 0
+            ? `Сняты отметки с задач, которых больше нет на этой странице: ${removed}. Проверьте оставшиеся задачи перед привязкой.`
+            : 'Задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
+        }
         setTasks({ items, total: page.total });
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
@@ -214,6 +226,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     return next;
   });
   const changeTaskPage = (page: number) => {
+    refreshingSelection.current = null;
+    setRefreshNotice('');
     setSelectedIds(new Set());
     setTasks(null);
     setTaskPage(page);
@@ -222,6 +236,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
   };
   const refresh = () => {
+    refreshingSelection.current = new Set(selectedIds);
+    setRefreshNotice('');
     setWriteError(''); setResult(''); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
@@ -369,15 +385,23 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
             </button>
           </div>
         )}
-        {writeError || bulk.error ? <p role="alert" className="text-sm text-rose-700">{writeError || bulk.error}</p> : null}
+        {writeError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-rose-700">
+            <p>{writeError}</p>
+            <button type="button" disabled={busy} onClick={refresh} className="rounded border px-2 py-1">
+              Обновить задачи и счёт
+            </button>
+          </div>
+        ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
+        {refreshNotice && <p role="status" className="text-sm text-slate-700">{refreshNotice}</p>}
         {result ? <p role="status" className="text-sm text-emerald-800">{result}</p> : null}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="mr-auto">Выбрано задач: {selected.length}</span>
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || !invoice || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={busy || !hasCases} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
-          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || !allEditable} onClick={bulk.begin}>Отметить как внутренние</button> : null}
+            disabled={busy || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
+          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || !allEditable || Boolean(writeError)} onClick={bulk.begin}>Отметить как внутренние</button> : null}
         </div>
       </div>
     </div>

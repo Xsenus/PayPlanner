@@ -489,6 +489,46 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(dialog.queryByText(first.title)).toBeNull());
   });
 
+  it('refreshes both sides after a rejected link and retries only with current tasks and invoice', async () => {
+    const first = createTask({ id: 341, title: 'Работа для сверки', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled' });
+    const second = createTask({ ...first, id: 342, title: 'Работа уже учтена' });
+    const tasks = [first, second];
+    const original = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
+      description: 'Старый состав' };
+    const current = { ...original, description: 'Обновлённый состав', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z' };
+    const taskVersion = '2026-11-01T09:15:00Z';
+    apiMock.getInvoices.mockResolvedValue({ items: [original], total: 1 });
+    apiMock.getInvoice.mockResolvedValueOnce(original).mockResolvedValue(current);
+    apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
+      tasks[0] = { ...first, updatedAt: taskVersion };
+      tasks[1] = { ...second, billingStatus: 'invoiced', billingInvoiceId: original.id };
+      throw new Error('Счёт изменился.');
+    }).mockResolvedValueOnce([{ ...first, billingInvoiceId: original.id }]);
+    await renderJournal(tasks, { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Выбрать все задачи: Сверяемое дело на странице' }));
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    await dialog.findByText('Старый состав');
+    const link = dialog.getByRole<HTMLButtonElement>('button', { name: 'Привязать к счёту' });
+    fireEvent.click(link);
+    const reload = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
+    expect(link.disabled).toBe(true);
+    expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' }).disabled).toBe(true);
+    fireEvent.click(reload);
+    expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
+    expect(await dialog.findByText(/Сняты отметки с задач, которых больше нет на этой странице: 1/)).toBeTruthy();
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+    fireEvent.click(link);
+    await waitFor(() => expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenLastCalledWith(
+      current.id, current.billingReconciliationUpdatedAt, { [first.id]: taskVersion }));
+  });
+
   it('searches the client queue and selects a contract group without including other contracts', async () => {
     const first = createTask({ id: 341, title: 'Подготовка заявления', clientCaseTitle: 'Сверяемое дело',
       billingStatus: 'unbilled', billingContractId: 101, billingContractNumber: 'А-101' });
