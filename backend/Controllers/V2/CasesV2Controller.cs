@@ -5272,24 +5272,40 @@ public partial class CasesV2Controller : ControllerBase
         var managed = await _productStorageReader.OpenReadAsync(LegacyStorageSources.CaseDocuments,
             document.Id, document.OriginalFileName, document.ContentType, ct);
         if (managed.Status == ProductStorageReadStatus.Legacy) return null;
-        if (managed.Status == ProductStorageReadStatus.Deleted) return NotFound();
-        if (managed.Status != ProductStorageReadStatus.Available || managed.File is not { } file)
-            return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                new { message = "Проверенная копия документа временно недоступна. Повторите скачивание позже." });
+        var file = managed.File;
+        var handedOff = false;
         try
         {
+            // Remote verification can finish after the user's access or the document has changed.
+            var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Cases, ct, requireApprovedUser: true);
+            if (access?.Permission?.CanView != true) return MissingCasesVisibilityResult();
+            var visibleCases = _db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(access.Visibility);
+            var current = await _db.ClientCaseDocuments.AsNoTracking().AnyAsync(item =>
+                item.Id == document.Id && item.ClientCaseId == clientCase.Id
+                && item.Version == document.Version && item.DocumentKey == document.DocumentKey
+                && item.StoragePath == document.StoragePath && item.OriginalFileName == document.OriginalFileName
+                && item.ContentType == document.ContentType && item.SizeBytes == document.SizeBytes
+                && visibleCases.Any(visible => visible.Id == item.ClientCaseId
+                    && visible.ClientId == clientCase.ClientId && visible.LegalEntityId == clientCase.LegalEntityId), ct);
+            if (!current) return NotFound();
+            if (managed.Status == ProductStorageReadStatus.Deleted) return NotFound();
+            if (managed.Status != ProductStorageReadStatus.Available || file is null)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                    new { message = "Проверенная копия документа временно недоступна. Повторите скачивание позже." });
+
             AddCaseDocumentAuditEvent(clientCase, document, "Downloaded", $"Документ «{document.OriginalFileName}» скачан.");
             await _db.SaveChangesAsync(ct);
-            return new FileStreamResult(file.Content, document.ContentType)
+            var result = new FileStreamResult(file.Content, document.ContentType)
             {
                 FileDownloadName = document.OriginalFileName,
                 EnableRangeProcessing = true,
             };
+            handedOff = true;
+            return result;
         }
-        catch
+        finally
         {
-            await file.DisposeAsync();
-            throw;
+            if (!handedOff && file is not null) await file.DisposeAsync();
         }
     }
 

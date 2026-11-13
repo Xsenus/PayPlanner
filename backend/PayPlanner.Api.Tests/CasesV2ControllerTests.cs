@@ -9183,24 +9183,72 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         }
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task DownloadDocument_RejectsPermissionOrDocumentChangeDuringManagedRead(bool scoped, bool revokePermission)
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "managed-revocation@example.com", "Владелец");
+        var clientCase = new ClientCase
+        {
+            Client = new Client { Name = "Клиент", ResponsibleUserId = owner.Id },
+            Title = "Дело", ResponsibleUserId = owner.Id,
+        };
+        var document = new ClientCaseDocument
+        {
+            ClientCase = clientCase, DocumentKey = "managed", OriginalFileName = "managed.txt",
+            ContentType = "text/plain", StoragePath = "managed.txt", SizeBytes = 3,
+        };
+        db.ClientCaseDocuments.Add(document);
+        await db.SaveChangesAsync();
+        var reader = new RecordingCaseProductReader(ProductStorageReadStatus.Available)
+        {
+            BeforeReadReturns = async () =>
+            {
+                if (revokePermission)
+                    await db.RolePermissions.Where(item => item.RoleId == owner.RoleId && item.Section == RolePermissionCatalog.Cases)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CanView, false));
+                else
+                    await db.ClientCaseDocuments.Where(item => item.Id == document.Id)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.OriginalFileName, "renamed.txt"));
+            },
+        };
+        var controller = CreateController(db, owner, productStorageReader: reader);
+
+        var result = scoped ? await controller.DownloadDocument(clientCase.Id, document.Id, default)
+            : await controller.DownloadDocumentById(document.Id, default);
+
+        if (revokePermission) Assert.IsType<ForbidResult>(result);
+        else Assert.IsType<NotFoundResult>(result);
+        Assert.Equal(1, reader.Calls);
+        Assert.False(reader.OpenedStream!.CanRead);
+        Assert.False(await db.ObjectAuditEvents.AnyAsync(item => item.ObjectType == "client-case-document"));
+    }
+
     private sealed class RecordingCaseProductReader(ProductStorageReadStatus status) : IProductStorageReader
     {
         public int Calls { get; private set; }
         public long FileId { get; private set; }
+        public Func<Task>? BeforeReadReturns { get; init; }
+        public MemoryStream? OpenedStream { get; private set; }
         public IReadOnlyDictionary<int, DateTime> VerifiedS3Copies { get; init; } = new Dictionary<int, DateTime>();
         public Task<IReadOnlyDictionary<int, DateTime>> GetVerifiedS3CopiesAsync(
             IReadOnlyCollection<ClientCaseDocument> documents, CancellationToken ct)
             => Task.FromResult(VerifiedS3Copies);
 
-        public Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
+        public async Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
             string contentType, CancellationToken cancellationToken)
         {
             Calls++;
             FileId = fileId;
             Assert.Equal(LegacyStorageSources.CaseDocuments, source);
-            return Task.FromResult(new ProductStorageReadResult(status, status == ProductStorageReadStatus.Available
-                ? new(LegacyStorageSources.GetObjectId(source, fileId), 1, contentType, logicalName, 3, new MemoryStream([1, 2, 3]), "mirror")
-                : null));
+            if (BeforeReadReturns is { } beforeReadReturns) await beforeReadReturns();
+            if (status != ProductStorageReadStatus.Available) return new(status);
+            OpenedStream = new MemoryStream([1, 2, 3]);
+            return new(status, new(LegacyStorageSources.GetObjectId(source, fileId), 1, contentType, logicalName, 3, OpenedStream, "mirror"));
         }
     }
 
