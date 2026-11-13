@@ -2624,6 +2624,7 @@ export function TaskJournal({
       }
     : initialPreferencesRef.current;
   const [tasks, setTasks] = useState<TaskJournalItem[]>([]);
+  const [loadedCalendarTaskScope, setLoadedCalendarTaskScope] = useState<string | null>(null);
   const [offlineSnapshotSource, setOfflineSnapshotSource] = useState<{ userId: number; items: TaskJournalItem[] } | null>(null);
   const offlineSnapshotSourceRef = useRef(offlineSnapshotSource);
   offlineSnapshotSourceRef.current = offlineSnapshotSource;
@@ -2701,12 +2702,14 @@ export function TaskJournal({
   const calendarLayout = viewMode === 'calendar' || viewMode === 'timeline';
   const [calendarDepartment, setCalendarDepartment] = useState(initialPreferences.calendarDepartment ?? null);
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
-  const shouldUseCalendarVisibility = viewMode === 'calendar' || initialView === 'calendar';
+  const shouldUseCalendarVisibility = calendarLayout;
+  const canViewTaskCalendar = isAdminUser || permissions.calendar.canView;
+  const calendarTaskScope = JSON.stringify([
+    currentUserId, user?.role?.id, user?.departmentId, user?.department, isAdminUser, permissions.calendar,
+  ]);
   const keepsCompletedInCalendar = completedTaskCalendarAction === 'color'
     && (viewMode === 'calendar' || viewMode === 'timeline');
-  const shouldUseOfflineCalendar = shouldUseCalendarVisibility
-    || viewMode === 'timeline'
-    || initialView === 'timeline';
+  const shouldUseOfflineCalendar = calendarLayout && canViewTaskCalendar;
   const shouldUseOfflineCalendarRef = useRef(shouldUseOfflineCalendar);
   shouldUseOfflineCalendarRef.current = shouldUseOfflineCalendar;
   const [calendarColorMode, setCalendarColorMode] = useState<TaskCalendarColorMode>(initialPreferences.calendarColorMode);
@@ -3493,6 +3496,12 @@ export function TaskJournal({
     taskListRequestRef.current?.abort();
     if (isRouteTaskPage) return;
     if (filterOwnerKey !== getTaskJournalFilterStorageKey(currentUserId, preferenceMode) || debouncedSearch !== search) return;
+    if (!shouldUseCalendarVisibility) setLoadedCalendarTaskScope(null);
+    if (shouldUseCalendarVisibility && !canViewTaskCalendar) {
+      setLoadedCalendarTaskScope(null);
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     taskListRequestRef.current = controller;
     offlineSnapshotSourceRef.current = null;
@@ -3566,6 +3575,7 @@ export function TaskJournal({
         if (!isCurrent()) return;
         if (!await prepareOfflineAccess()) return;
         setTasks(taskItems);
+        if (shouldUseCalendarVisibility) setLoadedCalendarTaskScope(calendarTaskScope);
         if (currentUserId) setOfflineSnapshotSource({ userId: currentUserId, items: taskItems });
         setCalendarLoadError(false);
         taskListLoadedRef.current = true;
@@ -3579,6 +3589,7 @@ export function TaskJournal({
       if (status === 401 || status === 403) {
         setTaskListLoadError(false);
         setTasks([]);
+        setLoadedCalendarTaskScope(null);
         setModal((current) => current?.task ? null : current);
         setHighlightedTaskId(null);
         setCompletionPromptTask(null);
@@ -3601,6 +3612,7 @@ export function TaskJournal({
       if (snapshot) {
         setCalendarLoadError(false);
         setTasks(snapshot.items);
+        setLoadedCalendarTaskScope(calendarTaskScope);
         taskListLoadedRef.current = true;
         setTaskListTotal(snapshot.items.length);
         setTaskListSummary(null);
@@ -3623,6 +3635,8 @@ export function TaskJournal({
       finishListProcessing?.();
     }
   }, [
+    calendarTaskScope,
+    canViewTaskCalendar,
     contextFilter,
     currentUserId,
     debouncedSearch,
@@ -4316,7 +4330,7 @@ export function TaskJournal({
     const allowedIds = selectedCalendarDepartment?.ids ?? visibleTaskCalendarUserIds;
     return allowedIds ? Array.from(allowedIds).sort((left, right) => left - right) : null;
   }, [calendarSelectionUnresolved, calendarResponsibleUserId, selectedCalendarDepartment, visibleTaskCalendarUserIds]);
-  const canLoadCaseCalendar = canViewCases && caseCalendarResponsibleIds?.length !== 0;
+  const canLoadCaseCalendar = canViewTaskCalendar && canViewCases && caseCalendarResponsibleIds?.length !== 0;
   const taskCalendarAssigneeIds = selectedCalendarDepartment
     ? Array.from(selectedCalendarDepartment.ids).sort((left, right) => left - right)
     : selectedCalendarEmployee ? [selectedCalendarEmployee.id] : undefined;
@@ -4334,7 +4348,7 @@ export function TaskJournal({
     assigneeUserIds: taskCalendarAssigneeIds,
   };
   const canExportTaskCalendar = canExportTasks && !calendarSelectionUnresolved && !offlineCalendarSnapshot
-    && (!calendarLayout || isAdminUser || permissions.calendar.canView);
+    && (!calendarLayout || canViewTaskCalendar);
   const taskCalendarExportScope = JSON.stringify([
     caseReferenceScope, calendarDepartmentScope, permissions.tasks, permissions.calendar,
     canExportTaskCalendar, taskCalendarExportParams,
@@ -4938,7 +4952,7 @@ export function TaskJournal({
 
   const calendarTasks = useMemo(
     () => {
-      if (calendarSelectionUnresolved) return [];
+      if (!canViewTaskCalendar || loadedCalendarTaskScope !== calendarTaskScope || calendarSelectionUnresolved) return [];
       const scopeLimitedTasks = !visibleTaskCalendarUserIds
         ? filteredTasks
         : filteredTasks.filter((task) => taskTouchesCalendarUsers(task, visibleTaskCalendarUserIds, currentUserId, currentUserName));
@@ -4947,7 +4961,8 @@ export function TaskJournal({
         ? scopeLimitedTasks.filter((task) => isTaskJournalActive(task.status))
         : scopeLimitedTasks;
     },
-    [calendarSelectionUnresolved, completedTaskCalendarAction, currentUserId, currentUserName, filteredTasks, visibleTaskCalendarUserIds],
+    [calendarSelectionUnresolved, calendarTaskScope, canViewTaskCalendar, completedTaskCalendarAction, currentUserId, currentUserName,
+      filteredTasks, loadedCalendarTaskScope, visibleTaskCalendarUserIds],
   );
 
   useEffect(() => {
@@ -6694,7 +6709,9 @@ export function TaskJournal({
           </div>
         ) : null}
 
-        {calendarLayout && canViewEmployeeTaskCalendars && assigneeSnapshot.error ? (
+        {calendarLayout && !canViewTaskCalendar ? (
+          <p role="status" className="mb-3 text-sm text-slate-700">Календарь недоступен для вашей роли.</p>
+        ) : calendarLayout && canViewEmployeeTaskCalendars && assigneeSnapshot.error ? (
           <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
             Не удалось загрузить список календарей сотрудников и отделов.
             <button type="button" className="font-semibold underline" onClick={() => void assigneeSnapshot.refresh()}>Повторить загрузку календарей</button>
@@ -7477,12 +7494,12 @@ export function TaskJournal({
             )}
           />
           </div>
-        ) : viewMode === 'calendar' ? (
+        ) : !canViewTaskCalendar ? null : viewMode === 'calendar' ? (
           <>
             {!embedded ? (
             <CaseCalendarEventsPanel
-              events={calendarSelectionUnresolved ? [] : caseCalendarEvents}
-              summary={calendarSelectionUnresolved ? null : caseCalendarSummary}
+              events={canLoadCaseCalendar ? caseCalendarEvents : []}
+              summary={canLoadCaseCalendar ? caseCalendarSummary : null}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
               canExport={canExportCases && canLoadCaseCalendar}
@@ -7526,8 +7543,8 @@ export function TaskJournal({
           <>
             {!embedded ? (
             <CaseCalendarEventsPanel
-              events={calendarSelectionUnresolved ? [] : caseCalendarEvents}
-              summary={calendarSelectionUnresolved ? null : caseCalendarSummary}
+              events={canLoadCaseCalendar ? caseCalendarEvents : []}
+              summary={canLoadCaseCalendar ? caseCalendarSummary : null}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
               canExport={canExportCases && canLoadCaseCalendar}

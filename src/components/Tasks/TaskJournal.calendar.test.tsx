@@ -95,6 +95,52 @@ describe('TaskJournal', () => {
     expect(screen.getByText('Загрузка за день')).toBeTruthy();
   });
 
+  it('reloads task rows and staff with calendar visibility when switching from the journal to workload', async () => {
+    authState.isAdmin = false;
+    await renderJournal([createTask()], { waitForTitle: null });
+    await screen.findByText('Тестовая задача');
+    apiMock.getTaskJournalItems.mockClear();
+    apiMock.getTaskJournalAssignees.mockClear();
+    let finish!: (page: { items: ReturnType<typeof createTask>[]; page: number; pageSize: number; total: number }) => void;
+    apiMock.getTaskJournalItems.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Нагрузка' }));
+    expect(screen.queryByTestId('task-timeline-task-101')).toBeNull();
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(
+      expect.objectContaining({ calendarView: true }), expect.anything());
+    expect(apiMock.getTaskJournalAssignees).toHaveBeenCalledWith(
+      { calendarView: true }, expect.anything());
+
+    await act(async () => {
+      finish({ items: [createTask({ id: 102 })], page: 1, pageSize: 200, total: 1 });
+    });
+    expect(await screen.findByTestId('task-timeline-task-102')).toBeTruthy();
+    expect(screen.queryByTestId('task-timeline-task-101')).toBeNull();
+  });
+
+  it('keeps the journal available when a role cannot open either calendar view', async () => {
+    authState.isAdmin = false;
+    permissionsState.calendarCanView = false;
+    await renderJournal([createTask()], { waitForTitle: null });
+    await screen.findByText('Тестовая задача');
+    apiMock.getTaskJournalItems.mockClear();
+    apiMock.getCaseCalendarEvents.mockClear();
+    apiMock.getCaseCalendarSummary.mockClear();
+
+    for (const name of ['Нагрузка', 'Календарь']) {
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(screen.getByText('Календарь недоступен для вашей роли.')).toBeTruthy();
+      expect(screen.queryByTestId('task-calendar-task-101')).toBeNull();
+      expect(screen.queryByTestId('task-timeline-task-101')).toBeNull();
+      expect(screen.getByRole('button', { name: 'ICS' })).toHaveProperty('disabled', true);
+    }
+    expect(apiMock.getTaskJournalItems).not.toHaveBeenCalled();
+    expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
+    expect(apiMock.getCaseCalendarSummary).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Список' }));
+    expect(await screen.findByText('Тестовая задача')).toBeTruthy();
+  });
+
   it('opens quick create form from a calendar date', async () => {
     await renderJournal([createTask()], { initialView: 'calendar' });
 

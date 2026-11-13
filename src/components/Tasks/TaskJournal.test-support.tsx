@@ -115,6 +115,7 @@ const permissionsState = vi.hoisted(() => ({
   taskCanCompleteOthers: true,
   taskCanDeleteOthers: true,
   taskCanExport: true,
+  calendarCanView: true,
   caseCanExport: true,
   clientCanView: true,
   caseCanView: true,
@@ -193,6 +194,7 @@ vi.mock('../../hooks/useRolePermissions', () => ({
     return {
       calendar: {
         ...section,
+        canView: permissionsState.calendarCanView,
         canViewAnalytics: true,
         viewScope: permissionsState.calendarViewScope,
         visibleUserIds: permissionsState.calendarVisibleUserIds,
@@ -571,6 +573,7 @@ export function setupTaskJournalTests() {
     permissionsState.taskCanCompleteOthers = true;
     permissionsState.taskCanDeleteOthers = true;
     permissionsState.taskCanExport = true;
+    permissionsState.calendarCanView = true;
     permissionsState.caseCanExport = true;
     permissionsState.clientCanView = true;
     permissionsState.caseCanView = true;
