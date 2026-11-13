@@ -213,9 +213,11 @@ type ApprovalDecisionPromptState = {
   participant: TaskJournalParticipant;
 } | null;
 type TaskJournalMode = 'journal' | 'approvals' | 'untriaged' | 'billing';
+type TaskJournalPreferenceMode = TaskJournalMode | 'calendar';
 type TaskApprovalFinalAction = 'complete' | 'returnToAssignee';
 type TaskJournalProps = {
   initialView?: ViewMode;
+  calendarEntry?: boolean;
   billingAnalysisMode?: boolean;
   mode?: TaskJournalMode;
   embedded?: boolean;
@@ -426,14 +428,14 @@ const PARTICIPANT_ROLE_LABELS: Record<TaskJournalParticipantRole, string> = {
   observer: 'Наблюдатели',
 };
 
-function getTaskJournalFilterStorageKey(userId: number | null, mode: TaskJournalMode = 'journal') {
+function getTaskJournalFilterStorageKey(userId: number | null, mode: TaskJournalPreferenceMode = 'journal') {
   const ownerKey = userId ? `user:${userId}` : 'guest';
   return mode === 'journal'
     ? `${TASK_JOURNAL_FILTERS_STORAGE_PREFIX}.${ownerKey}`
     : `${TASK_JOURNAL_FILTERS_STORAGE_PREFIX}.${mode}.${ownerKey}`;
 }
 
-function getTaskJournalSavedViewsStorageKey(userId: number | null, mode: TaskJournalMode = 'journal') {
+function getTaskJournalSavedViewsStorageKey(userId: number | null, mode: TaskJournalPreferenceMode = 'journal') {
   const ownerKey = userId ? `user:${userId}` : 'guest';
   return mode === 'journal'
     ? `${TASK_JOURNAL_SAVED_VIEWS_STORAGE_PREFIX}.${ownerKey}`
@@ -525,14 +527,14 @@ function getDefaultQuickFilter(_userId: number | null, mode: TaskJournalMode = '
   return 'all';
 }
 
-function createDefaultFilterPreferences(userId: number | null, mode: TaskJournalMode = 'journal', viewMode: ViewMode = 'list'): TaskJournalFilterPreferences {
+function createDefaultFilterPreferences(userId: number | null, mode: TaskJournalPreferenceMode = 'journal', viewMode: ViewMode = 'list'): TaskJournalFilterPreferences {
   return {
     viewMode,
     calendarColorMode: 'smart',
     calendarConflictPolicy: 'warn',
     calendarLoadWarningMode: 'standard',
     icsReminderPreset: 'default',
-    quickFilter: getDefaultQuickFilter(userId, mode),
+    quickFilter: getDefaultQuickFilter(userId, mode === 'calendar' ? 'journal' : mode),
     metricFilter: 'none',
     search: '',
     dateFrom: '',
@@ -699,24 +701,30 @@ function normalizeTaskJournalFilterPreferences(
   };
 }
 
-function readTaskJournalFilterPreferences(userId: number | null, mode: TaskJournalMode = 'journal', viewMode: ViewMode = 'list'): TaskJournalFilterPreferences {
+function readTaskJournalFilterPreferences(userId: number | null, mode: TaskJournalPreferenceMode = 'journal', viewMode: ViewMode = 'list'): TaskJournalFilterPreferences {
   const defaults = createDefaultFilterPreferences(userId, mode, viewMode);
   if (typeof window === 'undefined') {
     return defaults;
   }
 
   try {
-    const raw = window.localStorage.getItem(getTaskJournalFilterStorageKey(userId, mode));
+    const ownPreferences = window.localStorage.getItem(getTaskJournalFilterStorageKey(userId, mode));
+    const raw = ownPreferences ?? (mode === 'calendar' ? window.localStorage.getItem(getTaskJournalFilterStorageKey(userId)) : null);
     if (!raw) {
       return defaults;
     }
 
     const parsed = JSON.parse(raw) as Partial<TaskJournalFilterPreferences>;
+    const preferences = normalizeTaskJournalFilterPreferences(parsed, defaults);
+    if (mode === 'calendar' && preferences.viewMode !== 'calendar' && preferences.viewMode !== 'timeline') {
+      if (!ownPreferences) return defaults;
+      preferences.viewMode = defaults.viewMode;
+    }
     // A previously selected column is only a temporary table sort. Every fresh
     // journal visit starts with the nearest execution date; saved views retain
     // their own explicit sorting when the user selects one.
     return {
-      ...normalizeTaskJournalFilterPreferences(parsed, defaults),
+      ...preferences,
       sortBy: defaults.sortBy,
       sortDir: defaults.sortDir,
     };
@@ -725,7 +733,7 @@ function readTaskJournalFilterPreferences(userId: number | null, mode: TaskJourn
   }
 }
 
-function writeTaskJournalFilterPreferences(userId: number | null, preferences: TaskJournalFilterPreferences, mode: TaskJournalMode = 'journal') {
+function writeTaskJournalFilterPreferences(userId: number | null, preferences: TaskJournalFilterPreferences, mode: TaskJournalPreferenceMode = 'journal') {
   if (typeof window === 'undefined') {
     return;
   }
@@ -737,7 +745,7 @@ function writeTaskJournalFilterPreferences(userId: number | null, preferences: T
   }
 }
 
-function readTaskJournalSavedViews(userId: number | null, mode: TaskJournalMode = 'journal', viewMode: ViewMode = 'list'): TaskJournalSavedView[] {
+function readTaskJournalSavedViews(userId: number | null, mode: TaskJournalPreferenceMode = 'journal', viewMode: ViewMode = 'list'): TaskJournalSavedView[] {
   if (typeof window === 'undefined') {
     return [];
   }
@@ -774,7 +782,7 @@ function readTaskJournalSavedViews(userId: number | null, mode: TaskJournalMode 
   }
 }
 
-function writeTaskJournalSavedViews(userId: number | null, mode: TaskJournalMode, views: TaskJournalSavedView[]) {
+function writeTaskJournalSavedViews(userId: number | null, mode: TaskJournalPreferenceMode, views: TaskJournalSavedView[]) {
   if (typeof window === 'undefined') {
     return;
   }
@@ -2542,6 +2550,7 @@ const TIMELINE_TASK_LANE_GAP = 8;
 
 export function TaskJournal({
   initialView = 'list',
+  calendarEntry = false,
   billingAnalysisMode = false,
   mode = 'journal',
   embedded = false,
@@ -2560,7 +2569,7 @@ export function TaskJournal({
   const { confirm, prompt } = useDialog();
   const currentUserName = user?.fullName || user?.email || 'Текущий пользователь';
   const currentUserId = user?.id ?? null;
-  const preferenceMode: TaskJournalMode = billingAnalysisMode ? 'billing' : mode;
+  const preferenceMode: TaskJournalPreferenceMode = billingAnalysisMode ? 'billing' : calendarEntry ? 'calendar' : mode;
   const [offlineCalendarEnabled, setOfflineCalendarEnabled] = useState(false);
   const [offlineCalendarSnapshot, setOfflineCalendarSnapshot] = useState<OfflineCalendarSnapshot | null>(null);
   const [calendarLoadError, setCalendarLoadError] = useState(false);

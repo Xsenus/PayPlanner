@@ -181,8 +181,8 @@ vi.mock('../ui/TablePagination', () => ({
 }));
 
 vi.mock('../Tasks/TaskJournal', () => ({
-  TaskJournal: ({ initialView }: { initialView?: string }) => (
-    <div data-testid="crm-task-calendar">{initialView}</div>
+  TaskJournal: ({ initialView, calendarEntry }: { initialView?: string; calendarEntry?: boolean }) => (
+    <div data-testid="crm-task-calendar" data-calendar-entry={calendarEntry}>{initialView}</div>
   ),
 }));
 
@@ -243,6 +243,7 @@ describe('Calendar integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'CRM' }));
 
     expect((await screen.findByTestId('crm-task-calendar')).textContent).toContain('timeline');
+    expect(screen.getByTestId('crm-task-calendar').getAttribute('data-calendar-entry')).toBe('true');
     expect(screen.queryByTestId('calendar-grid')).toBeNull();
     expect(localStorage.getItem('pp.calendar_section_mode')).toBe('crm');
   });

@@ -1438,6 +1438,7 @@ function AppContent() {
               <TaskJournal
                 key="tasks-calendar"
                 initialView="calendar"
+                calendarEntry
                 onRouteTaskChange={handleRouteTaskChange}
                 onOpenClient={handleOpenTaskClient}
                 onOpenCase={openRelatedCase}

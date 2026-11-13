@@ -664,6 +664,7 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
           >
             <TaskJournal
               initialView="timeline"
+              calendarEntry
               onOpenClient={(clientId, caseId) => onOpenClient?.(clientId, caseId ?? undefined)}
             />
           </Suspense>

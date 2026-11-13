@@ -1,12 +1,35 @@
 import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState, todayAt, dateKey, dateAt, getSameWeekDateOutsideTodayForTest, createDataTransfer, createTask, renderJournal } from './TaskJournal.test-support';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fromTimeZoneDateTimeInput, getZonedParts, toTimeZoneDateKey } from '../../utils/timeZoneDate';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
+import { TaskJournal } from './TaskJournal';
 
 describe('TaskJournal', () => {
   setupTaskJournalTests();
+
+  it.each([['calendar', 'list'], ['timeline', 'board']] as const)(
+    'opens the %s entry independently of the saved %s journal view',
+    async (initialView, savedView) => {
+      const journalKey = 'pp.task_journal.filters.v1.user:7';
+      const calendarKey = 'pp.task_journal.filters.v1.calendar.user:7';
+      const journalFilters = JSON.stringify({ viewMode: savedView, assigneeFilter: '8' });
+      window.localStorage.setItem(journalKey, journalFilters);
+      const first = render(<TaskJournal initialView={initialView} calendarEntry />);
+      const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
+      expect(selector).toHaveProperty('value', 'all');
+      expect(screen.getByTestId(`task-view-${initialView}`).getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(screen.getByTestId('task-view-list'));
+      expect(JSON.parse(window.localStorage.getItem(calendarKey) ?? '{}')).toMatchObject({ viewMode: 'list' });
+      first.unmount();
+
+      render(<TaskJournal initialView={initialView} calendarEntry />);
+      expect(await screen.findByLabelText('Календарь сотрудника или отдела')).toBeTruthy();
+      expect(screen.getByTestId(`task-view-${initialView}`).getAttribute('aria-pressed')).toBe('true');
+      expect(window.localStorage.getItem(journalKey)).toBe(journalFilters);
+    },
+  );
 
   it('rejects a calendar load when an empty page arrives before the reported total', async () => {
     apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask()], page: 1, pageSize: 200, total: 2 });
