@@ -699,6 +699,18 @@ export interface YandexDiskOperationResultDto {
   path: string;
 }
 
+export interface CaseDiskFolderState {
+  linked: boolean;
+  connectionId: string | null;
+  path: string | null;
+}
+
+export interface CaseDiskFolderPage {
+  items: { name: string; isDirectory: boolean; size: number | null; modified: string | null }[];
+  nextOffset: number | null;
+  pageSize: number;
+}
+
 export interface YandexDiskConnectionTestStepDto {
   key: string;
   name: string;
@@ -3361,6 +3373,48 @@ export class ApiService {
       ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/resources`
       : '/yandex-disk/resources';
     return this.request<YandexDiskListResponseDto>(`${base}?path=${encodeURIComponent(path)}`);
+  }
+
+  async getCaseDiskFolder(caseId: number, signal?: AbortSignal) {
+    return this.request<CaseDiskFolderState>(`/yandex-disk/crm/cases/${caseId}/folder`, { signal, cache: 'no-store' });
+  }
+
+  async setCaseDiskFolder(caseId: number, connectionId: string, path: string, signal?: AbortSignal) {
+    return this.request<CaseDiskFolderState>(`/yandex-disk/crm/cases/${caseId}/folder`, {
+      method: 'PUT', body: JSON.stringify({ connectionId, path }), signal,
+    });
+  }
+
+  async unbindCaseDiskFolder(caseId: number, signal?: AbortSignal) {
+    return this.request<void>(`/yandex-disk/crm/cases/${caseId}/folder`, { method: 'DELETE', signal });
+  }
+
+  async listCaseDiskFolder(caseId: number, path: string, offset: number, signal?: AbortSignal) {
+    const query = buildQuery({ path, offset });
+    return this.request<CaseDiskFolderPage>(`/yandex-disk/crm/cases/${caseId}/folder/files${query}`, { signal, cache: 'no-store' });
+  }
+
+  async uploadCaseDocumentToBoundDiskFolder(caseId: number, documentId: number, signal?: AbortSignal) {
+    return this.request<YandexDiskOperationResultDto>(`/yandex-disk/crm/cases/${caseId}/folder/documents/${documentId}`, {
+      method: 'POST', signal,
+    });
+  }
+
+  async downloadCaseDiskFile(caseId: number, path: string, signal?: AbortSignal) {
+    const session = captureAuthSessionIdentity();
+    const query = buildQuery({ path });
+    const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(
+      `${API_BASE_URL}/yandex-disk/crm/cases/${caseId}/folder/download${query}`, { signal, cache: 'no-store' });
+    assertAuthSessionIdentity(session);
+    if (!response.ok) {
+      if (response.status === 401 && !sessionRefreshed) notifyAuthSessionExpired();
+      const message = await extractResponseErrorMessage(response);
+      assertAuthSessionIdentity(session);
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    assertAuthSessionIdentity(session);
+    return { blob, fileName: parseContentDispositionFileName(response.headers.get('content-disposition')) || path.split('/').pop() || 'document' };
   }
 
   async createYandexDiskFolder(path: string, connectionId?: string | null) {

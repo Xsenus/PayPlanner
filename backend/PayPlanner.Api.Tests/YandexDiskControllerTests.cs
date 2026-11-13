@@ -419,6 +419,63 @@ public sealed class YandexDiskControllerTests
     }
 
     [Fact]
+    public async Task CaseDiskFolderUsesCaseRightsAndNeverExposesConnectionOrAbsolutePathsToStaff()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var db = scope.Db;
+        var admin = await SeedUserAsync(db, permission => permission);
+        var adminRole = await db.Roles.FindAsync(admin.RoleId);
+        adminRole!.Name = "admin";
+        admin.IsApproved = true;
+        var lawyer = await SeedUserAsync(db, permission => permission with { CanView = false },
+            (section, permission) => section == RolePermissionCatalog.Cases
+                ? permission with { CanView = true, CanEdit = false, ViewScope = DataVisibilityScope.Own }
+                : permission);
+        lawyer.IsApproved = true;
+        var client = new Client { Name = "Клиент", ResponsibleUserId = lawyer.Id, IsActive = true };
+        var visible = new ClientCase { Title = "Дело", Client = client, ResponsibleUserId = lawyer.Id };
+        var hidden = new ClientCase
+        {
+            Title = "Другое дело",
+            Client = new Client { Name = "Закрытый клиент", ResponsibleUserId = admin.Id, IsActive = true },
+            ResponsibleUserId = admin.Id,
+        };
+        db.ClientCases.AddRange(visible, hidden);
+        await db.SaveChangesAsync();
+        var service = new FakeYandexDiskService();
+        var administrator = CreateController(db, service, CreateUserPrincipal(admin.Id));
+        var employee = CreateController(db, service, CreateUserPrincipal(lawyer.Id, isAdminClaim: true));
+        var ct = CancellationToken.None;
+
+        Assert.IsType<ForbidResult>((await employee.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case"), ct)).Result);
+        Assert.True((await administrator.SetCaseFolder(visible.Id, new("test-disk", "Clients/Case"), ct)).Value!.Linked);
+        Assert.IsType<ConflictObjectResult>((await administrator.SetCaseFolder(hidden.Id, new("test-disk", "Clients"), ct)).Result);
+        var state = (await employee.GetCaseFolder(visible.Id, ct)).Value!;
+        Assert.True(state.Linked);
+        Assert.Null(state.ConnectionId);
+        Assert.Null(state.Path);
+        Assert.IsType<NotFoundResult>((await employee.GetCaseFolder(hidden.Id, ct)).Result);
+        Assert.IsType<NotFoundResult>((await employee.UploadBoundCaseDocument(visible.Id, 123, ct)).Result);
+        Assert.IsType<BadRequestObjectResult>((await employee.ListCaseFolder(visible.Id, "../Other", 0, ct)).Result);
+        Assert.Equal("report.pdf", Assert.Single((await employee.ListCaseFolder(visible.Id, null, 0, ct)).Value!.Items).Name);
+        Assert.IsType<BadRequestObjectResult>(await employee.DownloadCaseFolderFile(visible.Id, "/report.pdf", ct));
+        var file = Assert.IsType<FileStreamResult>(await employee.DownloadCaseFolderFile(visible.Id, "report.pdf", ct));
+        await using (file.FileStream)
+        {
+            Assert.Equal("report.pdf", file.FileDownloadName);
+            Assert.Equal("application/octet-stream", file.ContentType);
+            Assert.Equal(1, file.FileStream.ReadByte());
+        }
+
+        visible.Client = new Client { Name = "Другой клиент", ResponsibleUserId = lawyer.Id, IsActive = true };
+        await db.SaveChangesAsync();
+        Assert.False((await employee.GetCaseFolder(visible.Id, ct)).Value!.Linked);
+        Assert.IsType<NotFoundResult>((await employee.ListCaseFolder(visible.Id, null, 0, ct)).Result);
+        Assert.IsType<ForbidResult>(await employee.UnbindCaseFolder(visible.Id, ct));
+        Assert.IsType<NoContentResult>(await administrator.UnbindCaseFolder(visible.Id, ct));
+    }
+
+    [Fact]
     public async Task UploadTaskFile_AppliesTaskVisibilityScope()
     {
         await using var scope = await CreateDbScopeAsync();
@@ -770,6 +827,28 @@ public sealed class YandexDiskControllerTests
 
     private sealed class FakeYandexDiskService : IYandexDiskService
     {
+        public Task<YandexDiskFolderIdentity> GetExistingFolderIdentityAsync(string connectionId, string path, CancellationToken ct)
+            => Task.FromResult(new YandexDiskFolderIdentity(path, $"disk:/{path}"));
+
+        public Task<YandexDiskListResponseDto> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
+            string relative, int offset, CancellationToken ct)
+            => Task.FromResult(new YandexDiskListResponseDto
+            {
+                Current = new() { FullPath = folder.FullPath, Type = "dir" },
+                Items =
+                [
+                    new() { Name = "report.pdf", Type = "file", FullPath = folder.FullPath + "/report.pdf" },
+                    new() { Name = "foreign.pdf", Type = "file", FullPath = "disk:/Outside/foreign.pdf" },
+                ],
+            });
+
+        public Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+            string relative, CancellationToken ct)
+        {
+            var stream = new MemoryStream([1, 2, 3]);
+            return Task.FromResult(new YandexDiskStreamDownload(relative, "application/pdf", stream, stream.Length, stream));
+        }
+
         public YandexDiskOperationResultDto CreateFolderResult { get; set; } = new() { Success = true, Path = "/" };
         public bool ListCalled { get; private set; }
         public bool CopyCalled { get; private set; }

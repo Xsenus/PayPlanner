@@ -19,6 +19,7 @@ import { CourtRecoveryPanel } from './CourtRecoveryPanel';
 import { CourtPartiesReadError, CourtPartiesSummary } from './CourtPartiesSummary';
 import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
+import { CaseDiskFolder } from './CaseDiskFolder';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
@@ -132,6 +133,7 @@ interface CaseDetailPageProps {
   canExportTasks?: boolean;
   canSendMessenger?: boolean;
   canSendToYandexDisk?: boolean;
+  canConfigureCaseDiskFolder?: boolean;
 }
 
 type CaseDetailTab = 'overview' | 'participants' | 'tasks' | 'court' | 'events' | 'finance' | 'workOrder' | 'documents' | 'conversation' | 'history';
@@ -1520,7 +1522,8 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     user?.id, user?.role?.id, user?.departmentId, user?.department,
     props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canViewTasks ?? true,
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
-    props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false, session, explicitAccessRevision]);
+    props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false,
+    props.canConfigureCaseDiskFolder ?? false, session, explicitAccessRevision]);
   // Keep at most one in-memory draft across a connection refresh. A different
   // case, session, actor or permission scope discards it before the next render.
   const retainedEditor = useRef({ scope: accessScope, draft: { current: null as CaseEditDraft | null } });
@@ -1563,6 +1566,7 @@ function CaseDetailScreen({
   canExportTasks = false,
   canSendMessenger = false,
   canSendToYandexDisk = false,
+  canConfigureCaseDiskFolder = false,
 }: CaseDetailPageProps & { screenOwner: CaseOperationParent; retainedEditorDraft: { current: CaseEditDraft | null }; markedViewedCaseIdRef: { current: number | null } }) {
   const { confirm, prompt } = useDialog();
   const { capture: captureScreen, begin: beginScreenOperation, busy: pageBusy } = screenOwner;
@@ -1794,6 +1798,13 @@ function CaseDetailScreen({
   const [documentTypeDraft, setDocumentTypeDraft] = useState(initialViewState.documentTypeDraft ?? '');
   const [documentStatusDraft, setDocumentStatusDraft] = useState(initialViewState.documentStatusDraft ?? '');
   const [documentFile, setDocumentFile] = useState<File | null>(null);
+  const [caseDiskFolderLinked, setCaseDiskFolderLinked] = useState(false);
+  const [copyUploadedDocumentToDisk, setCopyUploadedDocumentToDisk] = useState(false);
+  const [diskFolderRevision, setDiskFolderRevision] = useState(0);
+  const handleCaseDiskFolderLinked = useCallback((linked: boolean) => {
+    setCaseDiskFolderLinked(linked);
+    if (!linked) setCopyUploadedDocumentToDisk(false);
+  }, []);
   const [documentSourceType, setDocumentSourceType] = useState<DocumentSourceType>('case');
   const [documentSourceId, setDocumentSourceId] = useState('');
   const documentSourceAccessRef = useRef(taskAccessKey);
@@ -3020,6 +3031,7 @@ function CaseDetailScreen({
 
     setUploadingDocument(true);
     setError(null);
+    setNotice(null);
     try {
       const documentKey = buildDocumentSourceKey({
         sourceType: documentSourceType,
@@ -3035,8 +3047,8 @@ function CaseDetailScreen({
       if (documentKey) {
         payload.documentKey = documentKey;
       }
-      await awaitOwnedUiResult(() => apiService.uploadCaseDocument(caseItem.id, documentFile, payload), operation.isCurrent);
-      setNotice(`Документ «${documentFile.name}» загружен.`);
+      const uploaded = await awaitOwnedUiResult(() => apiService.uploadCaseDocument(caseItem.id, documentFile, payload), operation.isCurrent);
+      const fileName = documentFile.name;
       setDocumentTypeDraft('');
       setDocumentStatusDraft('');
       setDocumentFile(null);
@@ -3045,6 +3057,18 @@ function CaseDetailScreen({
       }
       setActiveTab('documents');
       setDocumentReloadToken((value) => value + 1);
+      if (caseDiskFolderLinked && copyUploadedDocumentToDisk) {
+        try {
+          await awaitOwnedUiResult(() => apiService.uploadCaseDocumentToBoundDiskFolder(caseItem.id, uploaded.id), operation.isCurrent);
+          setDiskFolderRevision(value => value + 1);
+          setNotice(`Документ «${fileName}» сохранён в CRM и в папке дела на Яндекс.Диске.`);
+        } catch (err) {
+          if (operation.isCurrent() && !(err instanceof StaleUiOperationError))
+            setError(`Документ сохранён в CRM. Яндекс.Диск: ${extractDisplayErrorMessage(err, 'не удалось подтвердить выгрузку.')}`);
+        }
+      } else {
+        setNotice(`Документ «${fileName}» загружен.`);
+      }
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) setError(extractDisplayErrorMessage(err, 'Не удалось загрузить документ по делу.'));
     } finally {
@@ -5285,8 +5309,15 @@ function CaseDetailScreen({
                       {uploadingDocument ? <Loader2 className="h-4 w-4 animate-spin" /> : <FilePlus2 className="h-4 w-4" />} Загрузить
                     </button>
                   </div>
+                  {caseDiskFolderLinked && <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+                    <input type="checkbox" checked={copyUploadedDocumentToDisk}
+                      onChange={event => setCopyUploadedDocumentToDisk(event.target.checked)} />
+                    Сохранить копию в папку дела на Яндекс.Диске
+                  </label>}
                 </fieldset>
               ) : null}
+              <CaseDiskFolder caseId={caseItem.id} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
+                documents={documents} owner={childCaseOwner} revision={diskFolderRevision} onLinked={handleCaseDiskFolderLinked} />
               {canManageDocuments ? <CaseDocumentUploadStatusPanel key={caseItem.id} caseId={caseItem.id} revision={uploadRevision}
                 actionOwner={childCaseOwner}
                 onPublished={(signal) => refreshPublishedDocuments(signal, captureScreen())} /> : null}

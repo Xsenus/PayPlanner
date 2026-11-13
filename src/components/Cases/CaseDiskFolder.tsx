@@ -1,0 +1,199 @@
+import { useEffect, useState } from 'react';
+import { FolderOpen } from 'lucide-react';
+import type { CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
+import { apiService, type CaseDiskFolderPage, type CaseDiskFolderState, type YandexDiskConnectionDto } from '../../services/api';
+import type { ClientCaseDocument } from '../../types';
+import { downloadBlob } from '../../utils/downloadBlob';
+import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+
+type Props = {
+  caseId: number;
+  canConfigure: boolean;
+  canEdit: boolean;
+  documents: ClientCaseDocument[];
+  owner: CaseOperationParent;
+  revision: number;
+  onLinked: (value: boolean) => void;
+};
+
+export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner, revision, onLinked }: Props) {
+  const [open, setOpen] = useState(false);
+  const [binding, setBinding] = useState<CaseDiskFolderState | null>(null);
+  const [connections, setConnections] = useState<YandexDiskConnectionDto[] | null>(null);
+  const [connectionId, setConnectionId] = useState('');
+  const [folderPath, setFolderPath] = useState('');
+  const [relativePath, setRelativePath] = useState('');
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<CaseDiskFolderPage | null>(null);
+  const [listingRevision, setListingRevision] = useState(0);
+  const [documentId, setDocumentId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const { capture, begin } = owner;
+
+  useEffect(() => {
+    const operation = capture();
+    if (!operation) return;
+    const controller = new AbortController();
+    const current = () => operation.isCurrent() && !controller.signal.aborted;
+    void apiService.getCaseDiskFolder(caseId, controller.signal).then(value => {
+      if (!current()) return;
+      setBinding(value);
+      onLinked(value.linked);
+      setConnectionId(value.connectionId ?? '');
+      setFolderPath(value.path ?? '');
+    }).catch(failure => {
+      if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось проверить привязку папки.'));
+    });
+    return () => controller.abort();
+  }, [caseId, capture, onLinked]);
+
+  useEffect(() => {
+    if (open && canConfigure) {
+      const operation = capture();
+      if (!operation) return;
+      let active = true;
+      const current = () => active && operation.isCurrent();
+      void apiService.getYandexDiskConnections().then(value => {
+        if (current()) setConnections(value.connections.filter(item => item.isEnabled && item.isConfigured && !item.requiresReconnect));
+      }).catch(failure => {
+        if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось загрузить подключения Яндекс.Диска.'));
+      });
+      return () => { active = false; };
+    }
+  }, [canConfigure, open, capture]);
+
+  useEffect(() => {
+    if (!open || !binding?.linked) return;
+    const operation = capture();
+    if (!operation) return;
+    const controller = new AbortController();
+    const current = () => operation.isCurrent() && !controller.signal.aborted;
+    void apiService.listCaseDiskFolder(caseId, relativePath, offset, controller.signal).then(value => {
+      if (current()) setPage(value);
+    }).catch(failure => {
+      if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось открыть папку дела.'));
+    });
+    return () => controller.abort();
+  }, [binding, caseId, offset, open, capture, relativePath, revision, listingRevision]);
+
+  function navigate(path: string, nextOffset = 0) {
+    setPage(null);
+    setError('');
+    setRelativePath(path);
+    setOffset(nextOffset);
+    setListingRevision(value => value + 1);
+  }
+
+  async function run(action: (isCurrent: () => boolean) => Promise<void>) {
+    if (busy) return;
+    const operation = begin('document:caseDiskFolder');
+    if (!operation) return;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await action(operation.isCurrent);
+    } catch (failure) {
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(failure, 'Не удалось выполнить действие.'));
+    } finally {
+      if (operation.isCurrent()) setBusy(false);
+      operation.finish();
+    }
+  }
+
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-4">
+      <button type="button" aria-expanded={open} disabled={busy} onClick={() => setOpen(value => !value)}
+        className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800">
+        <FolderOpen className="size-4" aria-hidden="true" /> Папка дела на Яндекс.Диске
+      </button>
+      {open && <div className="mt-3 space-y-3 text-sm">
+        {error && <p role="alert" className="text-red-700">{error}</p>}
+        {message && <p role="status" className="text-emerald-800">{message}</p>}
+        {!binding && !error && <p role="status">Проверяем привязку папки…</p>}
+        {binding && !binding.linked && <p className="text-slate-600">Папка к этому делу пока не привязана.</p>}
+        {canConfigure && binding && connections && <form className="space-y-2" onSubmit={event => {
+          event.preventDefault();
+          void run(async current => {
+            const value = await apiService.setCaseDiskFolder(caseId, connectionId, folderPath);
+            if (!current()) return;
+            setBinding(value);
+            onLinked(value.linked);
+            navigate('');
+            setMessage('Папка привязана к делу.');
+          });
+        }}>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="grid gap-1">Подключение
+              <select value={connectionId} onChange={event => setConnectionId(event.target.value)} disabled={busy}
+                className="rounded-md border border-slate-300 px-2 py-1.5">
+                <option value="">Выберите подключение</option>
+                {connections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </label>
+            <label className="grid min-w-56 flex-1 gap-1">Путь внутри подключения
+              <input value={folderPath} onChange={event => setFolderPath(event.target.value)} disabled={busy} maxLength={1000}
+                placeholder="Клиенты/Папка дела" className="rounded-md border border-slate-300 px-2 py-1.5" />
+            </label>
+            <button type="submit" disabled={busy || !connectionId || !folderPath.trim()} className="rounded-md border px-3 py-1.5 disabled:opacity-50">Привязать</button>
+            {binding.linked && <button type="button" disabled={busy} className="rounded-md border px-3 py-1.5 disabled:opacity-50"
+              onClick={() => void run(async current => {
+                await apiService.unbindCaseDiskFolder(caseId);
+                if (!current()) return;
+                setBinding({ linked: false, connectionId: null, path: null });
+                onLinked(false);
+                setFolderPath('');
+                navigate('');
+                setMessage('Привязка снята. Файлы остались на Диске.');
+              })}>Снять привязку</button>}
+          </div>
+          {connections.length === 0 && <p className="text-slate-600">Добавьте доступное подключение в разделе «Яндекс.Диск».</p>}
+        </form>}
+        {binding?.linked && <>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="break-all text-slate-600">{relativePath || 'Папка дела'}</span>
+            {relativePath && <button type="button" className="font-medium text-indigo-700" onClick={() => navigate(relativePath.split('/').slice(0, -1).join('/'))}>На уровень выше</button>}
+            <button type="button" className="font-medium text-indigo-700" onClick={() => navigate(relativePath)}>Обновить список</button>
+          </div>
+          {!page && !error && <p role="status">Загружаем файлы…</p>}
+          {page && page.items.length === 0 && <p className="text-slate-600">На этой странице нет файлов и папок.</p>}
+          {page && <ul className="divide-y divide-slate-100">
+            {page.items.map(item => {
+              const path = relativePath ? `${relativePath}/${item.name}` : item.name;
+              return <li key={item.name} className="flex items-center justify-between gap-2 py-2">
+                <span className="break-all">{item.name}</span>
+                {item.isDirectory ? <button type="button" className="text-indigo-700" onClick={() => navigate(path)}>Открыть</button>
+                  : <button type="button" disabled={busy} className="text-indigo-700 disabled:opacity-50" onClick={() => void run(async current => {
+                    const result = await apiService.downloadCaseDiskFile(caseId, path);
+                    if (current()) downloadBlob(result.blob, result.fileName);
+                  })}>Скачать</button>}
+              </li>;
+            })}
+          </ul>}
+          {page && (offset > 0 || page.nextOffset !== null) && <div className="flex gap-3">
+            {offset > 0 && <button type="button" className="text-indigo-700" onClick={() => navigate(relativePath, Math.max(0, offset - Math.max(1, page.pageSize)))}>Назад</button>}
+            {page.nextOffset !== null && <button type="button" className="text-indigo-700" onClick={() => navigate(relativePath, page.nextOffset ?? 0)}>Далее</button>}
+          </div>}
+          {canEdit && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
+            <label className="grid min-w-0 max-w-full gap-1">Документ из карточки дела
+              <select value={documentId} disabled={busy} onChange={event => setDocumentId(event.target.value)}
+                className="max-w-full rounded-md border border-slate-300 px-2 py-1.5">
+                <option value="">Выберите документ</option>
+                {documents.map(document => <option key={document.id} value={document.id}>{document.originalFileName} · версия {document.version}</option>)}
+              </select>
+            </label>
+            <button type="button" disabled={busy || !documents.some(document => String(document.id) === documentId)}
+              className="rounded-md border px-3 py-1.5 disabled:opacity-50" onClick={() => void run(async current => {
+                await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId));
+                if (!current()) return;
+                navigate('');
+                setMessage('Документ сохранён в папке дела.');
+              })}>Сохранить в папку дела</button>
+          </div>}
+        </>}
+      </div>}
+    </section>
+  );
+}

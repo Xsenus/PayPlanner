@@ -83,7 +83,18 @@ public interface IYandexDiskService
     Task<YandexDiskCrmSyncSettingsDto> UpdateCrmSyncSettingsAsync(UpdateYandexDiskCrmSyncSettingsRequest request, CancellationToken cancellationToken = default);
     Task<YandexDiskCrmSyncPreviewDto> PreviewCrmSyncAsync(CancellationToken cancellationToken = default);
     Task<YandexDiskOperationResultDto> UploadCrmDocumentAsync(YandexDiskCrmDocumentUpload upload, CancellationToken cancellationToken = default);
+    Task<YandexDiskFolderIdentity> GetExistingFolderIdentityAsync(string connectionId, string path, CancellationToken ct)
+        => throw new NotSupportedException();
+    Task<YandexDiskListResponseDto> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, int offset, CancellationToken ct)
+        => throw new NotSupportedException();
+    Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, CancellationToken ct)
+        => throw new NotSupportedException();
+    Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
+        string fileName, Stream content, string? contentType, CancellationToken ct)
+        => throw new NotSupportedException();
 }
+
+public sealed record YandexDiskFolderIdentity(string ResourceId, string FullPath);
 
 public sealed record YandexDiskDownload(string FileName, string ContentType, byte[] Content);
 
@@ -798,12 +809,14 @@ public sealed class YandexDiskService : IYandexDiskService
         Stream content,
         string? contentType,
         bool overwrite,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool createParents = true)
     {
         var relativePath = NormalizeRequiredRelativePath(path, "Укажите путь файла для загрузки.");
         var separatorIndex = relativePath.LastIndexOf('/');
         var parentPath = separatorIndex > 0 ? relativePath[..separatorIndex] : string.Empty;
-        await EnsureFolderPathAsync(settings, parentPath, cancellationToken);
+        if (createParents)
+            await EnsureFolderPathAsync(settings, parentPath, cancellationToken);
         var fullPath = BuildFullPath(settings.RootPath, relativePath);
         var token = settings.OAuthToken!;
         var link = await SendJsonAsync<YandexDiskLinkPayload>(
@@ -837,6 +850,65 @@ public sealed class YandexDiskService : IYandexDiskService
             throw new YandexDiskOperationException(ex.StatusCode, ex.Message) { OutcomeUnknown = true };
         }
         return BuildResult(relativePath);
+    }
+
+    public async Task<YandexDiskFolderIdentity> GetExistingFolderIdentityAsync(string connectionId, string path, CancellationToken ct)
+    {
+        var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
+        return await ReadFolderIdentityAsync(settings, path, ct);
+    }
+
+    public async Task<YandexDiskListResponseDto> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
+        string relative, int offset, CancellationToken ct)
+    {
+        var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
+        var target = await ResolveBoundPathAsync(settings, folder, relative, ct);
+        var listing = await ListAsync(settings, target, 100, offset, ct);
+        if (listing.Current.Type != "dir" || listing.Current.FullPath != BuildFullPath(settings.RootPath, target))
+            throw new YandexDiskOperationException(409, "Яндекс.Диск не подтвердил выбранную папку.");
+        return listing;
+    }
+
+    public async Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+        string relative, CancellationToken ct)
+    {
+        var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
+        var target = await ResolveBoundPathAsync(settings, folder, relative, ct);
+        return await OpenReadAsync(settings, target, ct);
+    }
+
+    public async Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
+        string fileName, Stream content, string? contentType, CancellationToken ct)
+    {
+        var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
+        var target = await ResolveBoundPathAsync(settings, folder, fileName, ct);
+        return await UploadAsync(settings, target, content, contentType,
+            overwrite: false, ct, createParents: false);
+    }
+
+    private async Task<string> ResolveBoundPathAsync(YandexDiskSettingsState settings, YandexDiskFolderIdentity folder,
+        string relative, CancellationToken ct)
+    {
+        var root = settings.RootPath.TrimEnd('/') + "/";
+        if (!folder.FullPath.StartsWith(root, StringComparison.Ordinal))
+            throw new YandexDiskOperationException(409, "Корень подключения изменился. Проверьте привязку дела.");
+        var path = folder.FullPath[root.Length..];
+        if (await ReadFolderIdentityAsync(settings, path, ct) != folder)
+            throw new YandexDiskOperationException(409, "Папка дела изменилась. Проверьте привязку.");
+        var suffix = NormalizeRelativePath(relative);
+        return suffix.Length == 0 ? path : $"{path}/{suffix}";
+    }
+
+    private async Task<YandexDiskFolderIdentity> ReadFolderIdentityAsync(YandexDiskSettingsState settings, string path, CancellationToken ct)
+    {
+        var relative = NormalizeRequiredRelativePath(path, "Выберите папку дела внутри корня подключения.");
+        var fullPath = BuildFullPath(settings.RootPath, relative);
+        var resource = await SendJsonAsync<YandexDiskResourcePayload>(HttpMethod.Get,
+            $"{ApiBaseUrl}/resources?path={Uri.EscapeDataString(fullPath)}&fields=type,path,resource_id",
+            settings.OAuthToken!, null, ct);
+        if (resource.Type != "dir" || string.IsNullOrWhiteSpace(resource.ResourceId) || resource.Path != fullPath)
+            throw new YandexDiskOperationException(400, "Яндекс.Диск не подтвердил существующую папку.");
+        return new(resource.ResourceId, fullPath);
     }
 
     public async Task<YandexDiskDownload> DownloadAsync(string? path, CancellationToken cancellationToken = default)
@@ -2265,6 +2337,8 @@ public sealed class YandexDiskService : IYandexDiskService
         public string? Name { get; set; }
         public string? Path { get; set; }
         public string? Type { get; set; }
+        [JsonPropertyName("resource_id")]
+        public string? ResourceId { get; set; }
         [JsonPropertyName("mime_type")]
         public string? MimeType { get; set; }
         public long? Size { get; set; }

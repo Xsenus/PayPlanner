@@ -96,6 +96,7 @@ vi.mock('../../services/api', () => ({
     getLegalEntityDirectoryPage: vi.fn(),
     getContacts: vi.fn(),
     getCaseDocuments: vi.fn(),
+    getCaseDiskFolder: vi.fn().mockResolvedValue({ linked: false, connectionId: null, path: null }),
     getPendingCaseDocumentUploads: vi.fn(),
     retireCaseDocumentUpload: vi.fn(),
     getCaseDocumentUploadStates: vi.fn(),
@@ -112,6 +113,7 @@ vi.mock('../../services/api', () => ({
     uploadCaseDocumentVersion: vi.fn(),
     downloadCaseDocument: vi.fn(),
     uploadCaseDocumentToYandexDisk: vi.fn(),
+    uploadCaseDocumentToBoundDiskFolder: vi.fn(),
     getMessengerDocumentDeliveryConfiguration: vi.fn(),
     updateCaseDocument: vi.fn(),
     deleteCaseDocument: vi.fn(),
@@ -4490,6 +4492,28 @@ describe('CaseDetailPage', () => {
       expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(2);
     });
     expect(await screen.findByText('Документ «claim.pdf» загружен.')).toBeTruthy();
+  });
+
+  it.each([false, true])('keeps the CRM upload when copying to the bound folder (failure: %s)', async fails => {
+    vi.mocked(apiService.getCaseDiskFolder).mockResolvedValueOnce({ linked: true, connectionId: null, path: null });
+    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+    copy.mockReset();
+    if (fails) copy.mockRejectedValueOnce(new Error('Диск недоступен'));
+    else copy.mockResolvedValueOnce({ success: true, path: 'claim.pdf' });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+
+    const file = new File(['claim'], 'claim.pdf', { type: 'application/pdf' });
+    fireEvent.change(await screen.findByLabelText('Файл документа'), { target: { files: [file] } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Сохранить копию в папку дела на Яндекс.Диске' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Загрузить$/u }));
+
+    expect(await screen.findByText(fails
+      ? 'Документ сохранён в CRM. Яндекс.Диск: Диск недоступен'
+      : 'Документ «claim.pdf» сохранён в CRM и в папке дела на Яндекс.Диске.')).toBeTruthy();
+    expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9);
+    expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
   });
 
   it.each(['document', 'version'] as const)('refreshes only documents without restarting pending reads after %s upload', async kind => {

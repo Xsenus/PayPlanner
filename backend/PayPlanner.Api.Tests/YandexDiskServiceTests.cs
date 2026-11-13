@@ -20,6 +20,40 @@ public sealed class YandexDiskServiceTests
     // Token fixtures and their services share this process; parallel workers must not share a disk key ring.
     private static readonly IDataProtectionProvider TestDataProtectionProvider = new EphemeralDataProtectionProvider();
 
+    [Fact]
+    public async Task BoundFolderRejectsReplacementAndUploadsWithoutCreatingParentsOrOverwriting()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var resourceId = "original-folder";
+        var requests = new List<(HttpMethod Method, string Url)>();
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            requests.Add((request.Method, url));
+            if (url.Contains("/resources/upload?", StringComparison.Ordinal))
+                return JsonResponse("""{"href":"https://upload.local/case-file"}""");
+            if (url == "https://upload.local/case-file") return new HttpResponseMessage(HttpStatusCode.Created);
+            return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path = "disk:/Clients/Case 42", resource_id = resourceId }));
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var connection = await service.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
+        { Name = "Clients", OAuthToken = "owned-test-token", RootPath = "/Clients", IsEnabled = true });
+        var ct = CancellationToken.None;
+        var folder = await service.GetExistingFolderIdentityAsync(connection.Id, "Case 42", ct);
+        using var content = new MemoryStream([1, 2, 3]);
+
+        Assert.True((await service.UploadToExistingFolderAsync(connection.Id, folder, "file.pdf", content, "application/pdf", ct)).Success);
+        Assert.Contains(requests, row => row.Method == HttpMethod.Get && row.Url.Contains("Case%2042%2Ffile.pdf&overwrite=false", StringComparison.Ordinal));
+        Assert.Single(requests, row => row.Method == HttpMethod.Put);
+
+        requests.Clear();
+        resourceId = "replacement-folder";
+        var failure = await Assert.ThrowsAsync<YandexDiskOperationException>(
+            () => service.UploadToExistingFolderAsync(connection.Id, folder, "file.pdf", content, "application/pdf", ct));
+        Assert.Equal(409, failure.StatusCode);
+        Assert.Single(requests);
+    }
+
     [Theory]
     [InlineData(1000L, 200L, 800L)]
     [InlineData(1000L, 1000L, 0L)]
