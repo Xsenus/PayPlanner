@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
@@ -20,7 +21,8 @@ public sealed class StorageAdminController(
     ILegacyStorageCatalogBackfillService legacyBackfill,
     IStorageStageCapacityService stageCapacity,
     PaymentContext db,
-    IStorageStageWriterMarkerRecoveryService markerRecovery) : ControllerBase
+    IStorageStageWriterMarkerRecoveryService markerRecovery,
+    IOptionsMonitor<StorageOrchestrationOptions>? storageOptions = null) : ControllerBase
 {
     [HttpGet("objects")]
     public async Task<ActionResult<object>> GetObjects(
@@ -265,13 +267,15 @@ public sealed class StorageAdminController(
             })
             .SingleOrDefaultAsync(cancellationToken);
         var providerSnapshots = providerHealth.Snapshot(providers.Providers.Select(item => item.Key));
+        var caseDocumentS3AdmissionIssue = GetCaseDocumentS3AdmissionIssue();
         // Healthy means no outstanding work or unverified/damaged copies, not
         // merely the absence of dead-letter operations and confirmed corruption.
         var degraded = operationCounts.Any(item => item.Value > 0 && item.Key != StorageOperationStatuses.Succeeded)
             || replicaCounts.Any(item => item.Value > 0
                 && item.Key != StorageReplicaStatuses.Available && item.Key != StorageReplicaStatuses.Deleted)
             || capacityDebt is not null && capacityDebt.oldest <= DateTime.UtcNow.AddMinutes(-10)
-            || providerSnapshots.Any(item => item.State != "healthy");
+            || providerSnapshots.Any(item => item.State != "healthy")
+            || caseDocumentS3AdmissionIssue is not null;
         return Ok(new
         {
             status = degraded ? "degraded" : "healthy",
@@ -283,6 +287,23 @@ public sealed class StorageAdminController(
             pendingStageCapacityReservations = capacityDebt?.stageCount ?? 0,
             oldestStageCapacityReservationAt = capacityDebt?.oldestStage,
             providers = providerSnapshots,
+            caseDocumentS3AdmissionIssue,
         });
+    }
+
+    private string? GetCaseDocumentS3AdmissionIssue()
+    {
+        var settings = storageOptions?.CurrentValue;
+        if (settings is null || !settings.Enabled || !settings.UploadCapacityChecksEnabled
+            || !settings.ProductWriteEnabledClasses.Contains("case-document", StringComparer.Ordinal))
+            return null;
+
+        var policy = policies.Evaluate("case-document");
+        if (!policy.IsValid || !policy.WriteProviders.Contains("s3", StringComparer.OrdinalIgnoreCase))
+            return null;
+        if (string.IsNullOrWhiteSpace(settings.ProviderConnections.GetValueOrDefault("s3")))
+            return "connectionMissing";
+        return providers.TryGet("s3", out var provider) && provider is IStorageCapacityProvider
+            ? null : "capacityUnsupported";
     }
 }

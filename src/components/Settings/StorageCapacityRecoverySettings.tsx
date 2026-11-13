@@ -114,6 +114,13 @@ export function StorageCapacityRecoverySettings({ releasedMarkers = false }: { r
             Обновить
           </button>
         </div>
+        {health?.caseDocumentS3AdmissionIssue && (
+          <p role="status" className="mt-3 text-sm text-amber-900">
+            {health.caseDocumentS3AdmissionIssue === 'connectionMissing'
+              ? 'В политике хранения документов дела выбран S3, но подключение не задано. Загрузка документов по этой политике недоступна.'
+              : 'PayPlanner не может проверить свободное место в S3 для этой политики. Загрузка документов по этой политике недоступна.'}
+          </p>
+        )}
         {health && (
           <p className="mt-3 text-sm text-slate-700">
             Ожидающих резервов всех загрузок: <strong>{health.pendingCapacityReservations}</strong>

@@ -119,6 +119,19 @@ describe('StorageCapacityRecoverySettings', () => {
     mocks.confirm.mockResolvedValue(false);
   });
 
+  it.each([
+    ['connectionMissing', /подключение не задано/],
+    ['capacityUnsupported', /проверить свободное место в S3/],
+  ])('shows the S3 upload restriction when health reports %s', async (issue, message) => {
+    mocks.getHealth.mockResolvedValueOnce({
+      status: 'degraded', caseDocumentS3AdmissionIssue: issue,
+      pendingCapacityReservations: 0, pendingStageCapacityReservations: 0,
+    });
+    render(<StorageCapacityRecoverySettings />);
+    expect((await screen.findByRole('status')).textContent).toMatch(message);
+    expect(screen.getByText(/Ожидающих резервов всех загрузок/)).toBeTruthy();
+  });
+
   it('previews reservations without applying until the administrator confirms', async () => {
     render(<StorageCapacityRecoverySettings />);
     expect(await screen.findByText('Файл неполный — резерв сохранён')).toBeTruthy();

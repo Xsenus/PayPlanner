@@ -15,6 +15,35 @@ namespace PayPlanner.Api.Tests;
 public sealed class StorageAdminHealthTests
 {
     [Theory]
+    [InlineData(true, false, "connectionMissing")]
+    [InlineData(true, true, "capacityUnsupported")]
+    [InlineData(false, true, null)]
+    public async Task HealthReportsCaseDocumentS3AdmissionIssueWithoutProbingStorage(
+        bool caseWritesEnabled, bool connectionConfigured, string? expected)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var registry = new StorageProviderRegistry([new UnusedProvider(), new S3StorageProvider(null!)]);
+        var settings = new StorageOrchestrationOptions
+        {
+            Enabled = true,
+            UploadCapacityChecksEnabled = true,
+            ProductWriteEnabledClasses = caseWritesEnabled ? ["case-document"] : [],
+            Policies = new() { ["case-document"] = new() { RequiredCopies = 2, WriteProviders = ["local", "s3"] } },
+        };
+        if (connectionConfigured) settings.ProviderConnections["s3"] = "owned-fixture";
+        var options = new SyntheticFixedOptions<StorageOrchestrationOptions>(settings);
+        var controller = new StorageAdminController(new StoragePolicyService(options, registry), registry,
+            new HealthSnapshot("healthy"), null!, null!, null!, null!, db, null!, options);
+        var response = Assert.IsType<OkObjectResult>((await controller.GetHealth(default)).Result);
+        using var body = JsonDocument.Parse(JsonSerializer.Serialize(response.Value));
+        Assert.Equal(expected, body.RootElement.GetProperty("caseDocumentS3AdmissionIssue").GetString());
+        Assert.Equal(expected is null ? "healthy" : "degraded", body.RootElement.GetProperty("status").GetString());
+    }
+
+    [Theory]
     [InlineData(StorageOperationStatuses.Pending, StorageReplicaStatuses.Available, "healthy", "degraded")]
     [InlineData(StorageOperationStatuses.Running, StorageReplicaStatuses.Available, "healthy", "degraded")]
     [InlineData(StorageOperationStatuses.Failed, StorageReplicaStatuses.Available, "healthy", "degraded")]

@@ -1620,6 +1620,7 @@ export interface DatabaseStatusDto {
 
 export interface StorageCapacityHealthDto {
   status: 'healthy' | 'degraded';
+  caseDocumentS3AdmissionIssue?: 'connectionMissing' | 'capacityUnsupported' | null;
   pendingCapacityReservations: number;
   oldestCapacityReservationAt?: string | null;
   pendingStageCapacityReservations: number;
