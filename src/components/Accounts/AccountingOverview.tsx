@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
+import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
-import type { MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption } from '../../types';
+import type { ContractStatus, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
+import { DEFAULT_CONTRACT_STATUS_LABELS } from '../../utils/contracts';
+import { getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 
 type Period = { from: string; to: string };
 type OverviewProps = {
@@ -65,9 +68,8 @@ const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
   apiService.getInvoicesSummary({ ...period, type: 'Expense' }, { signal });
 const loadPayables = (_period: Period, signal: AbortSignal) => apiService.getPayablesDashboard(undefined, { signal });
 const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSummary(period, { signal });
-const loadContracts = async (period: Period, signal: AbortSignal) => (
-  await apiService.getContracts({ ...period, pageSize: 1 }, { signal })
-).total;
+const loadContracts = ({ from, to }: Period, signal: AbortSignal) =>
+  apiService.getContractStatusSummary({ from, to }, { signal });
 const loadTaxCompanies = (_refreshCount: number, signal: AbortSignal) => apiService.getOwnCompanyOptions({ signal });
 const loadTaxBook = async ({ companyId, year }: { companyId: number | null; year: number }, signal: AbortSignal) => {
   if (companyId === null) throw new Error('Выберите компанию.');
@@ -290,6 +292,8 @@ export default function AccountingOverview({
   const payables = useOverviewData(canViewAccounts, currentSnapshot, loadPayables);
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
+  const statusSettings = useDocumentStatusSettings({ enabled: canViewContracts && validPeriod });
+  const contractLabels = getDocumentStatusLabels(statusSettings, 'contract', DEFAULT_CONTRACT_STATUS_LABELS);
   const taxCompanies = useOverviewData(canViewTaxRegister, taxCompaniesRetry, loadTaxCompanies);
 
   const open = (tab: Tab, label: string) => (
@@ -419,8 +423,28 @@ export default function AccountingOverview({
           )}</Panel>
         )}
         {canViewContracts && validPeriod && (
-          <Panel title="Договоры за период" result={contracts}>{total => (
-            <><Metrics rows={[[ 'Всего договоров', total ]]} />{open('contracts', 'Открыть договоры')}</>
+          <Panel title="Договоры за период" result={contracts}>{summary => (
+            <>
+              <Metrics rows={[[ 'Всего договоров', summary.total ]]} />
+              {summary.byStatus.length > 0 && (
+                <dl className="mt-2 divide-y divide-slate-100 text-sm">
+                  {(Object.keys(DEFAULT_CONTRACT_STATUS_LABELS) as ContractStatus[]).map(status => {
+                    const count = summary.byStatus.find(row => row.status === status)?.count;
+                    return count ? (
+                      <div key={status} className="flex justify-between gap-2 py-1">
+                        <dt>{contractLabels[status]}</dt><dd className="tabular-nums">{count}</dd>
+                      </div>
+                    ) : null;
+                  })}
+                  {summary.byStatus.filter(row => row.status === null).map(row => (
+                    <div key="unknown" className="flex justify-between gap-2 py-1">
+                      <dt>Статус не распознан</dt><dd className="tabular-nums">{row.count}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+              {open('contracts', 'Открыть договоры')}
+            </>
           )}</Panel>
         )}
         {canViewTaxRegister && (

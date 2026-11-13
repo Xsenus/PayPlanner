@@ -24,7 +24,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
 import type { Client, Contract, ContractStatus } from '../../types';
-import { getContractBillingModeLabel, getContractEffectiveAmount, getContractExecutionMetrics } from '../../utils/contracts';
+import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractExecutionMetrics } from '../../utils/contracts';
 import { toRuDate, toDateInputValue } from '../../utils/dateUtils';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -193,26 +193,9 @@ export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
     [columnsByKey, orderedVisibleColumns],
   );
 
-  const defaultContractStatusLabels = useMemo<Record<ContractStatus, string>>(
-    () => ({
-      Draft: 'Черновик',
-      NotSigned: 'Не подписан',
-      RequiresClientSignature: 'Требуется подпись клиента',
-      OnApproval: 'На согласовании',
-      Approved: 'Согласован',
-      ApprovalRejected: 'Отказ в согласовании',
-      NeedsCorrection: 'Требует исправления',
-      OnSigning: 'На подписании',
-      Concluded: 'Подписан клиентом',
-      Terminated: 'Расторгнут',
-      Cancelled: 'Аннулирован',
-    }),
-    [],
-  );
-
   const contractStatusLabels = useMemo(
-    () => getDocumentStatusLabels(documentStatusSettings, 'contract', defaultContractStatusLabels),
-    [defaultContractStatusLabels, documentStatusSettings],
+    () => getDocumentStatusLabels(documentStatusSettings, 'contract', DEFAULT_CONTRACT_STATUS_LABELS),
+    [documentStatusSettings],
   );
 
   const contractStatusClasses = useMemo<Record<ContractStatus, string>>(

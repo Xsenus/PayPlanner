@@ -5,6 +5,7 @@ import { apiService } from '../../services/api';
 import { formatCurrencySmart } from '../../utils/formatters';
 
 vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'Europe/Moscow' }));
+vi.mock('../../hooks/useDocumentStatusSettings', () => ({ useDocumentStatusSettings: () => null }));
 vi.mock('../../services/api', () => ({
   apiService: {
     getMoneyOperationsPaged: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock('../../services/api', () => ({
     getInvoicesSummary: vi.fn(),
     getPayablesDashboard: vi.fn(),
     getActsSummary: vi.fn(),
-    getContracts: vi.fn(),
+    getContractStatusSummary: vi.fn(),
     getOwnCompanyOptions: vi.fn(),
     getTaxRegisterBook: vi.fn(),
   },
@@ -35,10 +36,15 @@ describe('AccountingOverview', () => {
   });
 
   it('loads only authorized sections and opens the matching journal', async () => {
-    vi.mocked(apiService.getContracts).mockResolvedValue({ items: [], total: 4, page: 1, pageSize: 1 });
+    vi.mocked(apiService.getContractStatusSummary).mockResolvedValue({
+      total: 4, byStatus: [{ status: 'Concluded', count: 3 }, { status: null, count: 1 }],
+    });
     render(<AccountingOverview {...props} canViewContracts />);
 
     expect(await screen.findByText('4')).toBeTruthy();
+    expect(screen.getByText('Подписан клиентом')).toBeTruthy();
+    expect(screen.getByText('3')).toBeTruthy();
+    expect(screen.getByText('Статус не распознан')).toBeTruthy();
     expect(apiService.getMoneyOperationsPaged).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationDailyBalances).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationAccountSummaries).not.toHaveBeenCalled();
@@ -100,15 +106,15 @@ describe('AccountingOverview', () => {
   });
 
   it('aborts old period requests and rejects an inverted date range', async () => {
-    vi.mocked(apiService.getContracts).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(apiService.getContractStatusSummary).mockImplementation(() => new Promise(() => {}));
     render(<AccountingOverview {...props} canViewContracts />);
-    await waitFor(() => expect(apiService.getContracts).toHaveBeenCalledTimes(1));
-    const signal = vi.mocked(apiService.getContracts).mock.calls[0][1]?.signal;
+    await waitFor(() => expect(apiService.getContractStatusSummary).toHaveBeenCalledTimes(1));
+    const signal = vi.mocked(apiService.getContractStatusSummary).mock.calls[0][1]?.signal;
     fireEvent.change(screen.getByLabelText('Начало периода'), { target: { value: '9999-01-01' } });
 
     expect(screen.getByRole('alert').textContent).toContain('Начало периода должно быть не позже окончания');
     expect(signal?.aborted).toBe(true);
-    expect(apiService.getContracts).toHaveBeenCalledTimes(1);
+    expect(apiService.getContractStatusSummary).toHaveBeenCalledTimes(1);
   });
 
   it('shows the due date, supplier and outstanding amount for the next expense payments', async () => {

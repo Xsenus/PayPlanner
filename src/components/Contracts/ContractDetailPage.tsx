@@ -12,6 +12,7 @@ import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { apiService, type ContractRulesSettingsDto } from '../../services/api';
 import type { Act, Contract, ContractInput, ContractLegalEntity, Invoice, Payment } from '../../types';
 import {
+  DEFAULT_CONTRACT_STATUS_LABELS,
   getContractBillingModeLabel,
   getContractEffectiveAmount,
   getContractExecutionMetrics,
@@ -140,20 +141,6 @@ const formatAmount = (value?: number | null) =>
   typeof value === 'number' ? value.toLocaleString('ru-RU') : '—';
 
 const formatAmountInput = (value?: number | null) => (typeof value === 'number' ? String(value) : '');
-
-const contractStatusLabels: Record<NonNullable<Contract['status']>, string> = {
-  Draft: 'Черновик',
-  NotSigned: 'Не подписан',
-  RequiresClientSignature: 'Требуется подпись клиента',
-  OnApproval: 'На согласовании',
-  Approved: 'Согласован',
-  ApprovalRejected: 'Отказ в согласовании',
-  NeedsCorrection: 'Требует исправления',
-  OnSigning: 'На подписании',
-  Concluded: 'Подписан клиентом',
-  Terminated: 'Расторгнут',
-  Cancelled: 'Аннулирован',
-};
 
 const cancellableContractStatuses: Array<NonNullable<Contract['status']>> = [
   'Draft',
@@ -1209,7 +1196,7 @@ export function ContractDetailPage({
             {contract.title && <p className="mt-1 break-words text-sm text-slate-600">{contract.title}</p>}
           </div>
           <span className="rounded-md bg-slate-100 px-2.5 py-1 text-sm font-medium text-slate-700">
-            {contractStatusLabels[contract.status ?? 'Draft']}
+            {DEFAULT_CONTRACT_STATUS_LABELS[contract.status ?? 'Draft']}
           </span>
         </div>
       </section>

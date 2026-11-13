@@ -25,6 +25,39 @@ namespace PayPlanner.Api.Tests;
 public class ContractsControllerTests
 {
     [Fact]
+    public async Task StatusSummary_UsesContractVisibilityAndInclusiveDateRange()
+    {
+        await using var db = await CreateContextAsync();
+        var (_, viewer) = await CreateHiddenContractDocumentFixtureAsync(db, "status-summary");
+        var client = await CreateClientAsync(db, email: "summary-client@example.test");
+        client.ResponsibleUserId = viewer.Id;
+        var start = new DateTime(2026, 5, 1);
+        var end = new DateTime(2026, 5, 31);
+        Contract MakeContract(string number, DateTime date, string status) => new()
+        {
+            Number = number,
+            Date = date,
+            Status = status,
+            ClientContracts = [new ClientContract { ClientId = client.Id }],
+        };
+        db.Contracts.AddRange(
+            MakeContract("SUMMARY-1", start, ContractStatus.Concluded),
+            MakeContract("SUMMARY-2", end, "concluded"),
+            MakeContract("SUMMARY-3", end, ContractStatus.Terminated),
+            MakeContract("SUMMARY-4", end.AddDays(1), ContractStatus.Draft),
+            MakeContract("SUMMARY-5", start, "legacy-unknown"));
+        await db.SaveChangesAsync();
+
+        var result = await CreateControllerForUser(db, viewer.Id).GetStatusSummary(start, end, CancellationToken.None);
+        var summary = Assert.IsType<ContractStatusSummaryDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(4, summary.Total);
+        Assert.Contains(new ContractStatusCountDto(ContractStatus.Concluded, 2), summary.ByStatus);
+        Assert.Contains(new ContractStatusCountDto(ContractStatus.Terminated, 1), summary.ByStatus);
+        Assert.Contains(new ContractStatusCountDto(null, 1), summary.ByStatus);
+        Assert.Equal(3, summary.ByStatus.Count);
+    }
+
+    [Fact]
     public async Task Attachments_EnforceContractScopeAndExportAndDoNotDuplicateRetriedUpload()
     {
         await using var db = await CreateContextAsync();

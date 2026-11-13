@@ -1,4 +1,18 @@
-import type { Contract, ContractBillingMode } from '../types';
+import type { Contract, ContractBillingMode, ContractStatus } from '../types';
+
+export const DEFAULT_CONTRACT_STATUS_LABELS: Record<ContractStatus, string> = {
+  Draft: 'Черновик',
+  NotSigned: 'Не подписан',
+  RequiresClientSignature: 'Требуется подпись клиента',
+  OnApproval: 'На согласовании',
+  Approved: 'Согласован',
+  ApprovalRejected: 'Отказ в согласовании',
+  NeedsCorrection: 'Требует исправления',
+  OnSigning: 'На подписании',
+  Concluded: 'Подписан клиентом',
+  Terminated: 'Расторгнут',
+  Cancelled: 'Аннулирован',
+};
 
 export type ContractExecutionState = 'actual' | 'pending' | 'in_progress' | 'completed' | 'overrun';
 

@@ -346,6 +346,23 @@ public class ContractsController : ControllerBase
         return Ok(new { items, total, page, pageSize });
     }
 
+    [HttpGet("summary")]
+    public async Task<ActionResult<ContractStatusSummaryDto>> GetStatusSummary(
+        [FromQuery] DateTime? from, [FromQuery] DateTime? to, CancellationToken ct)
+    {
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+
+        var query = ApplyFilters(BuildContractsListCountQuery(visibility), from, to,
+            clientId: null, legalEntityId: null, invoiceId: null, actId: null, paymentId: null, status: null, search: null);
+        var groups = await query.GroupBy(contract => contract.Status)
+            .Select(group => new { Status = group.Key, Count = group.Count() }).ToListAsync(ct);
+        var byStatus = groups.GroupBy(group => ContractStatus.Normalize(group.Status))
+            .Select(group => new ContractStatusCountDto(group.Key, group.Sum(item => item.Count)))
+            .ToArray();
+        return Ok(new ContractStatusSummaryDto(groups.Sum(group => group.Count), byStatus));
+    }
+
     [HttpGet("{id:int}")]
     public async Task<ActionResult<ContractDto>> GetById(int id, CancellationToken ct)
     {

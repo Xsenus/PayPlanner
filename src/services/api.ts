@@ -3815,6 +3815,12 @@ export class ApiService {
     return this.request<PagedResult<Contract>>(`/contracts${q}`, { signal: options?.signal });
   }
 
+  async getContractStatusSummary(params: { from: string; to: string }, options?: Pick<RequestInit, 'signal'>) {
+    return this.request<{ total: number; byStatus: { status: ContractStatus | null; count: number }[] }>(
+      `/contracts/summary${buildQuery(params)}`, options,
+    );
+  }
+
   async getContractAttachments(id: number, page: number, options?: Pick<RequestInit, 'signal'>) {
     return this.request<PagedResult<ContractAttachmentDto>>(`/contracts/${id}/attachments${buildQuery({ page })}`, options);
   }
