@@ -1661,6 +1661,41 @@ describe('ContractDetailPage integration', () => {
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct' });
   });
 
+  it('keeps the closing draft after a conflict and uses the refreshed invoice on retry', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canEdit = true;
+    const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, paid: 600, outstanding: 400,
+      ownershipConfirmed: true, installmentCancellationVersion: 'original', closableDirectOutstanding: 400 };
+    const check = { hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1, invoices: [invoice] };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check).mockResolvedValue({
+      ...check, unpaidInvoiceAmount: 250, invoices: [{ ...invoice, paid: 750, outstanding: 250,
+        closableDirectOutstanding: 250, installmentCancellationVersion: 'fresh' }],
+    });
+    vi.mocked(apiService.cancelInvoice).mockReset().mockRejectedValueOnce(new Error('HTTP 409 - {"message":"Счёт изменился."}'))
+      .mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Закрыть остаток счёта' }));
+    const amountLabel = 'Сумма к закрытию по счёту Д-41';
+    const reasonLabel = 'Причина закрытия остатка';
+    fireEvent.change(dialog.getByLabelText(amountLabel), { target: { value: '300' } });
+    fireEvent.change(dialog.getByLabelText(reasonLabel), { target: { value: 'Согласовано с клиентом' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
+
+    await dialog.findByText(/Введите сумму больше нуля и не больше 250 ₽/);
+    expect(dialog.getByLabelText(amountLabel)).toHaveProperty('value', '300');
+    expect(dialog.getByLabelText(reasonLabel)).toHaveProperty('value', 'Согласовано с клиентом');
+    expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' })).toHaveProperty('disabled', true);
+    expect(apiService.cancelInvoice).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(dialog.getByLabelText(amountLabel), { target: { value: '200' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
+    expect(await dialog.findByText('По счёту Д-41 закрыто 200 ₽ задолженности.')).toBeTruthy();
+    expect(apiService.cancelInvoice).toHaveBeenLastCalledWith(41, 'Согласовано с клиентом', 'Reject', null, null, null, 'DirectInvoiceRemainder',
+      { expectedUnpaidInstallmentAmount: 250, expectedContractId: 77, expectedInstallmentCancellationVersion: 'fresh', installmentAmountToClose: 200 });
+  });
+
   it('requires manual financial terms after an invoice refund or advance', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
