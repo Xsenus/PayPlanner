@@ -5422,7 +5422,9 @@ export class ApiService {
     clientId?: number;
     legalEntityId?: number;
     reminderMinutes?: number[];
-  }) {
+    calendarView?: boolean;
+    assigneeUserIds?: number[];
+  }, options?: Pick<RequestInit, 'signal'>) {
     const q = buildQuery({
       from: params?.from,
       to: params?.to,
@@ -5430,11 +5432,14 @@ export class ApiService {
       clientId: params?.clientId,
       legalEntityId: params?.legalEntityId,
       reminderMinutes: params?.reminderMinutes,
+      calendarView: params?.calendarView,
+      assigneeUserIds: params?.assigneeUserIds,
     });
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/tasks/calendar.ics${q}`, {
       method: 'GET',
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      signal: options?.signal,
     });
 
     if (!response.ok) {

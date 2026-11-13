@@ -569,6 +569,36 @@ describe('TaskJournal', () => {
       expect.objectContaining({ responsibleUserId: 7 }), requestOptions);
   });
 
+  it('exports the selected task calendar and discards the file after switching employees', async () => {
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
+    ];
+    let finishExport!: (result: { blob: Blob; fileName: string }) => void;
+    apiMock.downloadTaskJournalCalendar.mockReturnValueOnce(new Promise(resolve => { finishExport = resolve; }));
+    await renderJournal([], { initialView: 'calendar', assignees, waitForTitle: null });
+    const filter = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(filter).findByText('Офис (отдел)');
+    fireEvent.change(filter, { target: { value: 'department:1' } });
+    const toolbar = within(screen.getByRole('button', { name: 'CSV' }).parentElement!);
+    const exportButton = toolbar.getByRole('button', { name: 'ICS' });
+    fireEvent.click(exportButton);
+    const [departmentParams, request] = apiMock.downloadTaskJournalCalendar.mock.calls[0];
+    expect(departmentParams).toEqual(expect.objectContaining({
+      calendarView: true, assigneeUserIds: [7, 8], from: expect.any(String), to: expect.any(String),
+    }));
+    expect(exportButton).toHaveProperty('disabled', true);
+    fireEvent.change(filter, { target: { value: '8' } });
+    expect(request.signal.aborted).toBe(true);
+    await act(async () => { finishExport({ blob: new Blob(['old']), fileName: 'old.ics' }); });
+    expect(toastMock.success).not.toHaveBeenCalledWith('Календарь задач выгружен в ICS.', 'Календарь задач');
+
+    fireEvent.click(exportButton);
+    expect(apiMock.downloadTaskJournalCalendar).toHaveBeenLastCalledWith(
+      expect.objectContaining({ calendarView: true, assigneeUserIds: [8] }), { signal: expect.any(AbortSignal) });
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Календарь задач выгружен в ICS.', 'Календарь задач'));
+  });
+
   it('links an administrator from task calendar to the exact shared visibility setting', async () => {
     await renderJournal([], { initialView: 'calendar', waitForTitle: null });
     const link = await screen.findByRole('link', { name: 'Выполненные и отменённые задачи в календарях' });

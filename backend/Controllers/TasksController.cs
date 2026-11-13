@@ -1182,7 +1182,9 @@ public class TasksController : ControllerBase
         [FromQuery] int? clientId,
         [FromQuery] int? legalEntityId,
         [FromQuery] string? reminderMinutes,
-        CancellationToken ct)
+        CancellationToken ct,
+        [FromQuery] bool calendarView = false,
+        [FromQuery] int[]? assigneeUserIds = null)
     {
         var access = await GetTaskAccessAsync(ct);
         if (access is null)
@@ -1202,6 +1204,39 @@ public class TasksController : ControllerBase
 
         var query = BuildVisibleTasksQuery(access)
             .AsNoTracking();
+
+        if (assigneeUserIds is { Length: > 0 } && !calendarView)
+        {
+            return BadRequest();
+        }
+
+        if (calendarView)
+        {
+            var calendarAccess = await GetTaskAccessAsync(ct, RolePermissionCatalog.Calendar);
+            if (calendarAccess is null || (!calendarAccess.IsAdmin && calendarAccess.Permission?.CanView != true))
+            {
+                return Forbid();
+            }
+
+            query = query.ApplyTaskVisibility(calendarAccess.Visibility, _db);
+            if (assigneeUserIds is { Length: > 0 })
+            {
+                var selectedIds = assigneeUserIds.Distinct().ToArray();
+                var permittedIds = calendarAccess.Visibility.VisibleUserIds.ToArray();
+                var availableUsers = await _db.Users.AsNoTracking().CountAsync(user =>
+                    selectedIds.Contains(user.Id) && user.IsActive && user.IsApproved
+                    && (calendarAccess.Visibility.SeesAll || permittedIds.Contains(user.Id)), ct);
+                if (availableUsers != selectedIds.Length)
+                {
+                    return Forbid();
+                }
+
+                query = query.Where(task =>
+                    (task.AssigneeUserId.HasValue && selectedIds.Contains(task.AssigneeUserId.Value))
+                    || task.Participants.Any(participant => participant.Role == "assignee"
+                        && participant.UserId.HasValue && selectedIds.Contains(participant.UserId.Value)));
+            }
+        }
 
         if (from.HasValue)
         {
@@ -1255,6 +1290,8 @@ public class TasksController : ControllerBase
                 from,
                 to,
                 clientCaseId,
+                calendarView,
+                assigneeUserIds,
             }));
         await _db.SaveChangesAsync(ct);
 

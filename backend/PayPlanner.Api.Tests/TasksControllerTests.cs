@@ -8689,6 +8689,52 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task ExportCalendar_FiltersSelectedEmployeesWithinCalendarVisibility()
+    {
+        await using var db = await CreateContextAsync();
+        var viewer = await CreateTaskUserAsync(db, "ics-viewer@example.com", "Зритель", canEdit: false,
+            viewScope: DataVisibilityScope.All);
+        viewer.Role!.Permissions.Add(new RolePermission
+        {
+            Section = RolePermissionCatalog.Calendar,
+            CanView = true,
+            ViewScope = DataVisibilityScope.Specific,
+        });
+        var employee = await CreateTaskUserAsync(db, "ics-employee@example.com", "Исполнитель", canEdit: false);
+        var hidden = await CreateTaskUserAsync(db, "ics-hidden@example.com", "Другой исполнитель", canEdit: false);
+        db.RoleCalendarVisibleUsers.Add(new RoleCalendarVisibleUser { RoleId = viewer.Role.Id, UserId = employee.Id });
+
+        var assigned = await CreateTaskAsync(db, viewer.Id, null, employee.Id);
+        assigned.Title = "Выбранный исполнитель ICS";
+        var shared = await CreateTaskAsync(db, viewer.Id, null, hidden.Id);
+        shared.Title = "Соисполнитель ICS";
+        shared.Participants.Add(new TaskJournalParticipant { UserId = employee.Id, Role = "assignee", DisplayName = employee.FullName });
+        var own = await CreateTaskAsync(db, viewer.Id, null, viewer.Id);
+        own.Title = "Личный календарь ICS";
+        var other = await CreateTaskAsync(db, viewer.Id, null, hidden.Id);
+        other.Title = "Скрытый календарь ICS";
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db, new RecordingNotificationService(), viewer);
+        var result = await controller.ExportCalendar(null, null, null, null, null, null, CancellationToken.None,
+            calendarView: true, assigneeUserIds: [employee.Id, employee.Id]);
+        var content = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(result).FileContents);
+        Assert.Contains("SUMMARY:Выбранный исполнитель ICS", content);
+        Assert.Contains("SUMMARY:Соисполнитель ICS", content);
+        Assert.DoesNotContain("SUMMARY:Личный календарь ICS", content);
+        Assert.DoesNotContain("SUMMARY:Скрытый календарь ICS", content);
+
+        var all = await controller.ExportCalendar(null, null, null, null, null, null, CancellationToken.None, calendarView: true);
+        var allContent = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(all).FileContents);
+        Assert.Contains("SUMMARY:Личный календарь ICS", allContent);
+        Assert.DoesNotContain("SUMMARY:Скрытый календарь ICS", allContent);
+
+        var denied = await controller.ExportCalendar(null, null, null, null, null, null, CancellationToken.None,
+            calendarView: true, assigneeUserIds: [employee.Id, hidden.Id]);
+        Assert.IsType<ForbidResult>(denied);
+    }
+
+    [Fact]
     public async Task ExportCalendar_ReturnsForbidWhenTaskExportIsDenied()
     {
         await using var db = await CreateContextAsync();

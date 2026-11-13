@@ -2434,6 +2434,7 @@ describe('apiService case calendar', () => {
     }));
     vi.stubGlobal('fetch', fetchMock);
 
+    const { signal } = new AbortController();
     const result = await apiService.downloadTaskJournalCalendar({
       from: '2026-06-01',
       to: '2026-06-30',
@@ -2441,11 +2442,13 @@ describe('apiService case calendar', () => {
       clientId: 15,
       legalEntityId: 22,
       reminderMinutes: [60, 15],
-    });
+      calendarView: true,
+      assigneeUserIds: [7, 8],
+    }, { signal });
 
     expect(result.fileName).toBe('task-calendar.ics');
     expect(await result.blob.text()).toBe('task-calendar');
-    const [url] = fetchMock.mock.calls[0];
+    const [url, options] = fetchMock.mock.calls[0];
     expect(String(url)).toContain('/tasks/calendar.ics?');
     expect(String(url)).toContain('from=2026-06-01');
     expect(String(url)).toContain('to=2026-06-30');
@@ -2454,6 +2457,9 @@ describe('apiService case calendar', () => {
     expect(String(url)).toContain('legalEntityId=22');
     expect(String(url)).toContain('reminderMinutes=60');
     expect(String(url)).toContain('reminderMinutes=15');
+    expect(new URL(String(url), window.location.origin).searchParams.getAll('assigneeUserIds')).toEqual(['7', '8']);
+    expect(String(url)).toContain('calendarView=true');
+    expect(options?.signal).toBe(signal);
   });
 
   it('downloads case calendar ICS with filters', async () => {

@@ -2638,6 +2638,8 @@ export function TaskJournal({
   const [caseCalendarLoading, setCaseCalendarLoading] = useState(false);
   const [caseCalendarExporting, setCaseCalendarExporting] = useState(false);
   const caseCalendarExportRequest = useRef<AbortController | null>(null);
+  const taskCalendarExportRequest = useRef<AbortController | null>(null);
+  const [taskCalendarExporting, setTaskCalendarExporting] = useState(false);
   const [taskSettings, setTaskSettings] = useState<TaskJournalSettingsDto>(DEFAULT_TASK_JOURNAL_SETTINGS);
   const [taskSettingsReady, setTaskSettingsReady] = useState(false);
   const [taskSettingsLoadError, setTaskSettingsLoadError] = useState(false);
@@ -4315,6 +4317,37 @@ export function TaskJournal({
     return allowedIds ? Array.from(allowedIds).sort((left, right) => left - right) : null;
   }, [calendarSelectionUnresolved, calendarResponsibleUserId, selectedCalendarDepartment, visibleTaskCalendarUserIds]);
   const canLoadCaseCalendar = canViewCases && caseCalendarResponsibleIds?.length !== 0;
+  const taskCalendarAssigneeIds = selectedCalendarDepartment
+    ? Array.from(selectedCalendarDepartment.ids).sort((left, right) => left - right)
+    : selectedCalendarEmployee ? [selectedCalendarEmployee.id] : undefined;
+  const taskCalendarExportRange = calendarLayout
+    ? getCaseCalendarRange(calendarAnchorDate, viewMode === 'timeline' ? 'week' : periodMode)
+    : null;
+  const taskCalendarExportParams = {
+    from: taskCalendarExportRange ? parseDateFilterValue(toLocalDateKey(taskCalendarExportRange.from), 'start')?.toISOString() : undefined,
+    to: taskCalendarExportRange ? parseDateFilterValue(toLocalDateKey(taskCalendarExportRange.to), 'end')?.toISOString() : undefined,
+    clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
+    clientId: contextFilter?.clientId ?? selectedFilterClientId,
+    legalEntityId: contextFilter?.legalEntityId ?? selectedFilterLegalEntityId,
+    reminderMinutes: icsReminderMinutes,
+    calendarView: calendarLayout || undefined,
+    assigneeUserIds: taskCalendarAssigneeIds,
+  };
+  const canExportTaskCalendar = canExportTasks && !calendarSelectionUnresolved && !offlineCalendarSnapshot
+    && (!calendarLayout || isAdminUser || permissions.calendar.canView);
+  const taskCalendarExportScope = JSON.stringify([
+    caseReferenceScope, calendarDepartmentScope, permissions.tasks, permissions.calendar,
+    canExportTaskCalendar, taskCalendarExportParams,
+  ]);
+  useLayoutEffect(() => {
+    return () => {
+      taskCalendarExportRequest.current?.abort();
+      taskCalendarExportRequest.current = null;
+    };
+  }, [taskCalendarExportScope]);
+  useEffect(() => {
+    setTaskCalendarExporting(false);
+  }, [taskCalendarExportScope]);
 
   useEffect(() => {
     setActiveTaskJournalTimeZoneId(effectiveTaskJournalTimeZoneId);
@@ -6259,22 +6292,24 @@ export function TaskJournal({
   };
 
   const handleCalendarExport = async () => {
-    if (!canExportTasks) {
-      toast.error('У роли нет права на выгрузку календаря задач.', 'Календарь задач');
-      return;
-    }
+    if (!canExportTaskCalendar || taskCalendarExportRequest.current) return;
 
+    const controller = new AbortController();
+    taskCalendarExportRequest.current = controller;
+    setTaskCalendarExporting(true);
     try {
-      const response = await apiService.downloadTaskJournalCalendar({
-        clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
-        clientId: contextFilter?.clientId ?? selectedFilterClientId,
-        legalEntityId: contextFilter?.legalEntityId ?? selectedFilterLegalEntityId,
-        reminderMinutes: icsReminderMinutes,
-      });
+      const response = await apiService.downloadTaskJournalCalendar(taskCalendarExportParams, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       downloadBlob(response.fileName, response.blob);
       toast.success('Календарь задач выгружен в ICS.', 'Календарь задач');
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось выгрузить календарь задач.'), 'Календарь задач');
+      if (!controller.signal.aborted)
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось выгрузить календарь задач.'), 'Календарь задач');
+    } finally {
+      if (taskCalendarExportRequest.current === controller) {
+        taskCalendarExportRequest.current = null;
+        setTaskCalendarExporting(false);
+      }
     }
   };
 
@@ -6593,7 +6628,8 @@ export function TaskJournal({
                   <button
                     type="button"
                     onClick={() => void handleCalendarExport()}
-                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                    disabled={!canExportTaskCalendar || taskCalendarExporting}
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                   >
                     <CalendarDays className="h-4 w-4" />
                     ICS
