@@ -101,6 +101,30 @@ public class AccountsControllerTests
     }
 
     [Fact]
+    public async Task GetRegistry_FiltersByDocumentWorkflowBeforeSummaryAndPaging()
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2026, 8, 15);
+        await CreateInvoiceDocumentAsync(db, "A-1", date, 10_000m);
+        await CreateInvoiceDocumentAsync(db, "A-2", date, 20_000m);
+        await CreateInvoiceDocumentAsync(db, "A-3", date, 40_000m);
+        var payments = await db.Payments.ToListAsync();
+        foreach (var payment in payments)
+            payment.InvoiceWorkflowStatus = payment.Account == "A-1" ? InvoiceWorkflowStatus.Draft : InvoiceWorkflowStatus.OnApproval;
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        var result = await controller.GetRegistry(date, date, null, null, PaymentType.Income, "number", "asc",
+            page: 2, pageSize: 1, workflowStatus: " onapproval ");
+        var response = Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(2, response.Total);
+        Assert.Equal(60_000m, response.Summary.Total.Amount);
+        var invoice = Assert.Single(response.Items).Invoice;
+        Assert.Equal("A-3", invoice?.Number);
+        Assert.Equal(InvoiceWorkflowStatus.OnApproval, invoice?.WorkflowStatus);
+    }
+
+    [Fact]
     public async Task GetSuggestions_ReturnsForbidden_ForAuthenticatedUserWithoutAccountsAccess()
     {
         await using var db = await CreateContextAsync();

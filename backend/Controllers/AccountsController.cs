@@ -47,7 +47,8 @@ public class AccountsController : ControllerBase
         [FromQuery] int? invoiceId = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] string? workflowStatus = null)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -56,6 +57,10 @@ public class AccountsController : ControllerBase
         {
             return MissingAccountsVisibilityResult();
         }
+
+        var normalizedWorkflowStatus = InvoiceWorkflowStatus.Normalize(workflowStatus);
+        if (!string.IsNullOrWhiteSpace(workflowStatus) && normalizedWorkflowStatus is null)
+            return BadRequest(new { message = "Неизвестный статус документа." });
 
         if (payablesOnly)
         {
@@ -358,6 +363,8 @@ public class AccountsController : ControllerBase
         var normalizedStatus = NormalizeAccountStatus(status);
         var filteredGroups = groups
             .Where(group => normalizedStatus is null || string.Equals(group.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase))
+            .Where(group => normalizedWorkflowStatus is null
+                || InvoiceWorkflowStatus.Normalize(group.Representative.WorkflowStatus) == normalizedWorkflowStatus)
             .Where(group => !payablesOnly || (group.Type == PaymentType.Expense && group.OutstandingAmount > 0m
                 && group.Status is not "paid" and not "cancelled"))
             .ToList();

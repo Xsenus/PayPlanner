@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiService } from '../services/api';
-import type { AccountRegistryRow, AccountsSummary, ClientRole } from '../types';
+import type { AccountRegistryRow, AccountsSummary, ClientRole, InvoiceWorkflowStatus } from '../types';
 
 type AccountRegistryStatus = AccountRegistryRow['status'];
 type AccountRegistryType = AccountRegistryRow['type'];
@@ -10,6 +10,7 @@ type UseAccountsRegistryParams = {
   from?: string;
   to?: string;
   status?: AccountRegistryStatus | 'all';
+  workflowStatus?: InvoiceWorkflowStatus;
   search?: string;
   type?: AccountRegistryType | 'All';
   clientId?: number;
@@ -47,6 +48,7 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
       from: params.from,
       to: params.to,
       status: params.status && params.status !== 'all' ? params.status : undefined,
+      workflowStatus: params.workflowStatus,
       search: params.search,
       type: params.type && params.type !== 'All' ? params.type : undefined,
       clientId: params.clientId,
@@ -76,6 +78,7 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
       params.status,
       params.to,
       params.type,
+      params.workflowStatus,
     ],
   );
 

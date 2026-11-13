@@ -82,7 +82,7 @@ import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
 interface AccountsProps {
   defaultType?: PaymentKind;
   lockType?: boolean;
-  overviewPeriod?: { from: string; to: string };
+  overviewPeriod?: { from: string; to: string; workflowStatus?: InvoiceWorkflowStatus };
   onBackToAccountingOverview?: () => void;
   routeInvoiceId?: number | null;
   onRouteInvoiceChange?: (invoiceId: number | null) => void;
@@ -603,9 +603,10 @@ export function Accounts({
   );
   const savedPeriod = useMemo(() => safeRead<unknown>(`${storagePrefix}.period`, null), [storagePrefix]);
   const [period, setPeriod] = useState<PeriodFilter>(() => overviewPeriod
-    ? { mode: 'custom', ...overviewPeriod } : normalizeAccountsPeriod(savedPeriod, defaultPeriod));
+    ? { mode: 'custom', from: overviewPeriod.from, to: overviewPeriod.to } : normalizeAccountsPeriod(savedPeriod, defaultPeriod));
   const periodRange = useMemo(() => resolvePeriod(period), [period]);
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>(() => savedViewState?.statusFilter ?? 'all');
+  const [workflowStatusFilter, setWorkflowStatusFilter] = useState<InvoiceWorkflowStatus | undefined>(() => overviewPeriod?.workflowStatus);
   const [typeFilter, setTypeFilter] = useState<FilterType>(() => (
     lockType && defaultType ? defaultType : savedViewState?.typeFilter ?? defaultType ?? 'All'
   ));
@@ -717,6 +718,7 @@ export function Accounts({
     from: periodRange.from || undefined,
     to: periodRange.to || undefined,
     status: statusFilter,
+    workflowStatus: workflowStatusFilter,
     search: debouncedSearch || undefined,
     type: typeFilter,
     clientId: selectedClientIdNumber,
@@ -819,6 +821,7 @@ export function Accounts({
     periodRange.from,
     periodRange.to,
     statusFilter,
+    workflowStatusFilter,
     debouncedSearch,
     typeFilter,
     selectedClientIdNumber,
@@ -1187,6 +1190,9 @@ export function Accounts({
     if (hasCustomStatusFilter) {
       badges.push(`Статус: ${accountStatusLabels[statusFilter]}`);
     }
+    if (workflowStatusFilter) {
+      badges.push(`Статус документа: ${invoiceWorkflowStatusLabels[workflowStatusFilter]}`);
+    }
     if (hasCustomTypeFilter) {
       badges.push(`Тип: ${typeFilterLabels[typeFilter]}`);
     }
@@ -1228,6 +1234,8 @@ export function Accounts({
     search,
     typeFilter,
     typeFilterLabels,
+    invoiceWorkflowStatusLabels,
+    workflowStatusFilter,
   ]);
   const hasActiveFilters = activeFilterBadges.length > 0;
 
@@ -1765,6 +1773,7 @@ export function Accounts({
   const handleResetFilters = () => {
     setPeriod(defaultPeriod);
     setStatusFilter('all');
+    setWorkflowStatusFilter(undefined);
     setTypeFilter(baseTypeFilter);
     setSelectedCounterparty(null);
     setSelectedContractId(null);
@@ -1780,6 +1789,7 @@ export function Accounts({
       setPayablesOnly(true);
       setTypeFilter('Expense');
       setStatusFilter('all');
+      setWorkflowStatusFilter(undefined);
     }
     setPayablesDashboardOpen(true);
   };
@@ -2775,6 +2785,18 @@ export function Accounts({
                     <option value="cancelled">{accountStatusLabels.cancelled}</option>
                   </SystemSelect>
                 </label>
+                {overviewPeriod?.workflowStatus && (
+                  <label className="flex flex-col gap-1 text-sm">
+                    <span className="font-medium text-gray-700">Статус документа</span>
+                    <SystemSelect value={workflowStatusFilter ?? ''} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                      onChange={event => setWorkflowStatusFilter(event.target.value ? event.target.value as InvoiceWorkflowStatus : undefined)}>
+                      <option value="">Все статусы документов</option>
+                      {(Object.keys(invoiceWorkflowStatusLabels) as InvoiceWorkflowStatus[]).map(status => (
+                        <option key={status} value={status}>{invoiceWorkflowStatusLabels[status]}</option>
+                      ))}
+                    </SystemSelect>
+                  </label>
+                )}
                 <div className="sm:col-span-2 lg:col-span-2">
                   <div className="flex flex-col gap-1 text-sm">
                     <span className="flex min-h-7 items-center font-medium text-gray-700">Клиент / поставщик</span>

@@ -817,10 +817,11 @@ describe('Accounts integration', () => {
     window.sessionStorage.setItem(viewKey, storedView);
     const back = vi.fn();
     const { unmount } = render(<Accounts defaultType="Income" lockType
-      overviewPeriod={{ from: '2026-06-01', to: '2026-06-30' }} onBackToAccountingOverview={back} />);
+      overviewPeriod={{ from: '2026-06-01', to: '2026-06-30', workflowStatus: 'OnApproval' }} onBackToAccountingOverview={back} />);
     expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({
-      from: '2026-06-01', to: '2026-06-30', type: 'Income', search: undefined, status: 'all',
+      from: '2026-06-01', to: '2026-06-30', type: 'Income', search: undefined, status: 'all', workflowStatus: 'OnApproval',
     }));
+    expect(screen.getByText('Статус документа: На согласовании')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор бухгалтерии' }));
     expect(back).toHaveBeenCalledOnce();
     expect(window.localStorage.getItem(periodKey)).toBe(storedPeriod);
@@ -828,7 +829,7 @@ describe('Accounts integration', () => {
     unmount();
     render(<Accounts defaultType="Income" lockType />);
     expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({
-      from: '2026-04-10', to: '2026-04-12', type: 'Income', search: 'Другой клиент', status: 'paid',
+      from: '2026-04-10', to: '2026-04-12', type: 'Income', search: 'Другой клиент', status: 'paid', workflowStatus: undefined,
     }));
   });
 

@@ -21,7 +21,7 @@ import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
-import type { AccountingActPeriod, AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
+import type { AccountingActPeriod, AccountingInvoicePeriod, AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
@@ -343,7 +343,7 @@ function AppContent() {
   const [paymentReturnContext, setPaymentReturnContext] = useState<PaymentReturnContext | null>(null);
   const [accountingOverviewView, setAccountingOverviewView] = useState<{ scope: string; view: AccountingOverviewView } | null>(null);
   const [overviewInvoiceJournal, setOverviewInvoiceJournal] = useState<{
-    scope: string; type: 'Income' | 'Expense'; period: { from: string; to: string };
+    scope: string; type: 'Income' | 'Expense'; period: AccountingInvoicePeriod;
   } | null>(null);
   const [overviewActJournal, setOverviewActJournal] = useState<{ scope: string; period: AccountingActPeriod } | null>(null);
   const [overviewMoneyJournal, setOverviewMoneyJournal] = useState<{

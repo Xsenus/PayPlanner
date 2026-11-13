@@ -6,7 +6,7 @@ import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { InvoiceAllocationHistory } from '../Money/InvoiceAllocationHistory';
 import { apiService } from '../../services/api';
-import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
+import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -17,6 +17,7 @@ import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LAB
 
 type Period = { from: string; to: string };
 export type AccountingActPeriod = Period & { workflowStatus?: ActWorkflowStatus };
+export type AccountingInvoicePeriod = Period & { workflowStatus?: InvoiceWorkflowStatus };
 export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
 export type AccountingMoneyPeriod = Period & { expenseSlice?: MoneyExpenseSlice };
 type QuickPeriod = 'today' | 'current_week' | 'current_month';
@@ -43,7 +44,7 @@ type OverviewProps = {
   canViewContracts: boolean;
   canViewTaxRegister: boolean;
   onNavigate: (tab: Tab) => void;
-  onOpenInvoiceJournal?: (type: Invoice['type'], period: Period) => void;
+  onOpenInvoiceJournal?: (type: Invoice['type'], period: AccountingInvoicePeriod) => void;
   onOpenActJournal?: (period: AccountingActPeriod) => void;
   onOpenMoneyJournal?: (tab: AccountingMoneyTab, period: AccountingMoneyPeriod) => void;
   onOpenContracts: (filters: ContractJournalFilters) => void;
@@ -1016,7 +1017,8 @@ export default function AccountingOverview({
                   ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
                 ]} />
-                <WorkflowCounts title="Статусы доходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels} />
+                <WorkflowCounts<InvoiceWorkflowStatus> title="Статусы доходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels}
+                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Income', { from, to, workflowStatus }))} />
                 {open('accountsIncome', 'Открыть доходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Income', { from, to })))}
               </>
             )}</Panel>
@@ -1032,7 +1034,8 @@ export default function AccountingOverview({
                   ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
                 ]} />
-                <WorkflowCounts title="Статусы расходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels} />
+                <WorkflowCounts<InvoiceWorkflowStatus> title="Статусы расходных счетов" rows={summary.byWorkflowStatus} labels={invoiceLabels}
+                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Expense', { from, to, workflowStatus }))} />
                 {open('accountsExpense', 'Открыть расходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Expense', { from, to })))}
               </>
             )}</Panel>

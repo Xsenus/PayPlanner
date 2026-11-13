@@ -734,10 +734,14 @@ describe('AccountingOverview', () => {
       totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
     });
     const onOpenActJournal = vi.fn();
-    render(<AccountingOverview {...props} canViewAccounts canViewActs onOpenActJournal={onOpenActJournal} />);
+    const onOpenInvoiceJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewAccounts canViewActs onOpenActJournal={onOpenActJournal} onOpenInvoiceJournal={onOpenInvoiceJournal} />);
 
     const invoice = within((await screen.findByText('Статусы доходных счетов')).closest('details')!);
-    expect(invoice.getByText('На согласовании').nextElementSibling?.textContent).toBe('2');
+    const status = invoice.getByText('На согласовании');
+    expect(status.closest('dt')?.nextElementSibling?.textContent).toBe('2');
+    fireEvent.click(status);
+    expect(onOpenInvoiceJournal).toHaveBeenLastCalledWith('Income', { from: '2026-11-01', to: '2026-11-13', workflowStatus: 'OnApproval' });
     const act = within((await screen.findByText('Статусы актов')).closest('details')!);
     expect(act.getByText('Подписан клиентом').closest('dt')?.nextElementSibling?.textContent).toBe('3');
     expect(act.getByText('Статус не распознан').nextElementSibling?.textContent).toBe('1');
