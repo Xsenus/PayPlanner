@@ -624,6 +624,35 @@ describe('TaskJournal', () => {
     expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
   });
 
+  it('narrows both sides of reconciliation to one case and rechecks the marked tasks', async () => {
+    const first = createTask({ id: 341, title: 'Работа по первому делу', clientCaseId: 101, clientCaseTitle: 'Первое дело', billingStatus: 'unbilled' });
+    const second = createTask({ ...first, id: 342, title: 'Работа по второму делу', clientCaseId: 102, clientCaseTitle: 'Второе дело' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([first, second], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа по первому делу' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    await waitFor(() => expect(dialog.getByRole('checkbox', { name: /Работа по второму делу/ })).toHaveProperty('disabled', false));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /Работа по второму делу/ }));
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Сверить задачи и счета по делу: Первое дело' }));
+    expect(dialog.getByText('Счета по делу «Первое дело»')).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ caseId: 101, page: 1 }), expect.anything());
+    expect(await dialog.findByText(/Сняты отметки с задач, которых больше нет в сверке: 1/)).toBeTruthy();
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      clientCaseId: 101, taskIds: [341, 342], billingStatus: 'unbilled',
+    }), expect.anything());
+    expect(dialog.queryByRole('checkbox', { name: /Работа по второму делу/ })).toBeNull();
+    expect(dialog.getByRole('checkbox', { name: /Работа по первому делу/ })).toHaveProperty('checked', true);
+
+    const invoiceReads = apiMock.getInvoices.mock.calls.length;
+    fireEvent.click(dialog.getByRole('button', { name: 'Показать задачи всех дел' }));
+    expect(await dialog.findByRole('checkbox', { name: /Работа по второму делу/ })).toHaveProperty('checked', false);
+    expect(dialog.getByText('Счета по делу «Первое дело»')).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
+  });
+
   it('retries the invoice list and detail independently without losing selected work', async () => {
     const task = createTask({ id: 341, title: 'Работа для повторной загрузки', billingStatus: 'unbilled' });
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Completed',

@@ -75,6 +75,7 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
 const initialLinkedTaskPosition = { page: 1, searchInput: '', search: '' };
 type LinkedTaskPosition = typeof initialLinkedTaskPosition;
 const initialInvoiceFilters = { search: '', from: '', to: '' };
+type ReconciliationCase = { id: number; name: string };
 
 function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, onPositionChange }: {
   invoiceId: number; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
@@ -227,7 +228,9 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [taskSearchInput, setTaskSearchInput] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
   const [contractFilter, setContractFilter] = useState<{ id: number; number: string } | null>(null);
-  const [invoiceCaseFilter, setInvoiceCaseFilter] = useState<{ id: number; name: string } | null>(null);
+  const [taskCaseFilter, setTaskCaseFilter] = useState<ReconciliationCase | null>(null);
+  const [invoiceCaseFilter, setInvoiceCaseFilter] = useState<ReconciliationCase | null>(null);
+  const taskCaseId = taskCaseFilter?.id;
   const [showAllOwnerInvoices, setShowAllOwnerInvoices] = useState(false);
   const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
@@ -323,7 +326,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     const controller = new AbortController();
     setTaskError('');
     void apiService.getTaskJournalItems({ clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
-      billingStatus: 'unbilled', billingContractId: contractFilter?.id, page: taskPage, pageSize: taskPageSize,
+      billingStatus: 'unbilled', billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
+      page: taskPage, pageSize: taskPageSize,
       search: taskSearch || undefined }, { signal: controller.signal })
       .then(page => {
         if (controller.signal.aborted) return;
@@ -334,12 +338,13 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         }
         const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
           && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled'
-          && (!contractFilter || task.billingContractId === contractFilter.id));
+          && (!contractFilter || task.billingContractId === contractFilter.id)
+          && (taskCaseId === undefined || task.clientCaseId === taskCaseId));
         setTasks({ items, total: page.total });
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskPage, taskSearch, reload, taskListRetry]);
+  }, [clientId, legalEntityId, contractFilter, taskCaseId, taskPage, taskSearch, reload, taskListRetry]);
 
   useEffect(() => {
     if (!selectionToRefresh) return;
@@ -351,13 +356,15 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         const taskIds = selectionToRefresh.slice(index, index + taskRefreshBatchSize);
         const page = await apiService.getTaskJournalItems({
           clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined, billingStatus: 'unbilled',
-          billingContractId: contractFilter?.id, search: taskSearch || undefined, taskIds, page: 1, pageSize: taskIds.length,
+          billingContractId: contractFilter?.id, clientCaseId: taskCaseId, search: taskSearch || undefined,
+          taskIds, page: 1, pageSize: taskIds.length,
         }, { signal: controller.signal });
         if (controller.signal.aborted) return;
         const requested = new Set(taskIds);
         if (page.total !== page.items.length || !page.items.every(task => requested.delete(task.id)
           && (task.clientId ?? null) === (clientId ?? null) && (task.legalEntityId ?? null) === (legalEntityId ?? null)
-          && task.billingStatus === 'unbilled' && (!contractFilter || task.billingContractId === contractFilter.id))) {
+          && task.billingStatus === 'unbilled' && (!contractFilter || task.billingContractId === contractFilter.id)
+          && (taskCaseId === undefined || task.clientCaseId === taskCaseId))) {
           throw new Error('Получен неполный или неожиданный список выбранных задач.');
         }
         for (const task of page.items) refreshed.set(task.id, task);
@@ -382,7 +389,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
       setSelectionToRefresh(null);
     });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskSearch, selectionToRefresh]);
+  }, [clientId, legalEntityId, contractFilter, taskCaseId, taskSearch, selectionToRefresh]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -453,10 +460,17 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setLinkedTaskPosition(initialLinkedTaskPosition);
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
   };
-  const filterInvoicesByCase = (nextCase: typeof invoiceCaseFilter) => {
+  const filterInvoicesByCase = (nextCase: ReconciliationCase | null) => {
     if (nextCase?.id === invoiceCaseFilter?.id) return;
     changeInvoicePage(1);
     setInvoiceCaseFilter(nextCase);
+  };
+  const filterTasksByCase = (nextCase: ReconciliationCase | null) => {
+    if (taskActionsDisabled || saving.current || bulk.busy || nextCase?.id === taskCaseId) return;
+    changeTaskPage(1);
+    if (selection.size) setSelectionToRefresh([...selection.keys()]);
+    setTaskCaseFilter(nextCase);
+    if (nextCase) filterInvoicesByCase(nextCase);
   };
   const filterByContract = (contract: typeof contractFilter) => {
     if (taskActionsDisabled || saving.current || bulk.busy) return;
@@ -555,6 +569,11 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                   onClick={() => filterByContract(null)}>Все договоры</button>
               </div>
             )}
+            {taskCaseFilter && <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span>Задачи по делу «{taskCaseFilter.name}»</span>
+              <button type="button" className="underline" disabled={taskActionsDisabled || bulk.busy}
+                onClick={() => filterTasksByCase(null)}>Показать задачи всех дел</button>
+            </div>}
             {taskError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
               <p>{taskError}</p>
               <button type="button" disabled={taskActionsDisabled} className="font-medium underline"
@@ -593,6 +612,13 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                         aria-label={`Показать счета по делу: ${groupName}`}
                         onClick={() => filterInvoicesByCase({ id: clientCaseId, name: caseName })}>
                         Счета по делу
+                      </button>
+                    ) : null}
+                    {clientCaseId && clientCaseId !== taskCaseId ? (
+                      <button type="button" className="underline" disabled={taskActionsDisabled || bulk.busy}
+                        aria-label={`Сверить задачи и счета по делу: ${groupName}`}
+                        onClick={() => filterTasksByCase({ id: clientCaseId, name: caseName })}>
+                        Сверить дело
                       </button>
                     ) : null}
                     {group.length > 1 ? <button type="button" className="underline" aria-label={`${allSelected ? 'Снять отметки' : 'Выбрать все задачи'}: ${groupName} на странице`}
