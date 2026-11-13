@@ -7,7 +7,7 @@ const russianPlural = new Intl.PluralRules('ru');
 const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'задача', few: 'задачи' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase }: {
   billingAnalysis: BillingAnalysis;
   billingFilter: BillingFilter;
   responsibleName?: string | null;
@@ -18,6 +18,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, respo
   onBillingFilterClick: (filter: NonNullable<BillingFilter>) => void;
   onCreateInvoice: () => void;
   onReconcile: () => void;
+  onReconcileCase?: () => void;
 }) {
   const unbilledClientTaskCount = billingAnalysis.unbilled;
   const clientCount = billingAnalysis.invoicesToPrepare;
@@ -62,6 +63,12 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, respo
                   Сверка по клиенту
                 </button>
               ) : null}
+              {onReconcileCase && (
+                <button type="button" onClick={onReconcileCase}
+                  className="rounded-xl border border-rose-300 bg-white px-4 py-2.5 text-sm font-semibold text-rose-900">
+                  Сверить дело
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onCreateInvoice}

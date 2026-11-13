@@ -55,6 +55,7 @@ export type BillingReconciliationOwner = {
 
 type Props = {
   owner: BillingReconciliationOwner;
+  initialCase?: ReconciliationCase;
   ownerOptions: LookupSelectOption[];
   onOwnerChange: (value: string) => void;
   initialIds: number[];
@@ -75,7 +76,7 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
 const initialLinkedTaskPosition = { page: 1, searchInput: '', search: '' };
 type LinkedTaskPosition = typeof initialLinkedTaskPosition;
 const initialInvoiceFilters = { search: '', from: '', to: '' };
-type ReconciliationCase = { id: number; name: string };
+export type ReconciliationCase = { id: number; name: string };
 
 function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, onPositionChange }: {
   invoiceId: number; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
@@ -205,7 +206,7 @@ function ReconciliationInvoiceDetails({ invoice, linkedTasks }: {
   );
 }
 
-export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, onOwnerChange, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const active = useRef(false);
@@ -228,8 +229,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [taskSearchInput, setTaskSearchInput] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
   const [contractFilter, setContractFilter] = useState<{ id: number; number: string } | null>(null);
-  const [taskCaseFilter, setTaskCaseFilter] = useState<ReconciliationCase | null>(null);
-  const [invoiceCaseFilter, setInvoiceCaseFilter] = useState<ReconciliationCase | null>(null);
+  const [taskCaseFilter, setTaskCaseFilter] = useState<ReconciliationCase | null>(initialCase ?? null);
+  const [invoiceCaseFilter, setInvoiceCaseFilter] = useState<ReconciliationCase | null>(initialCase ?? null);
   const taskCaseId = taskCaseFilter?.id;
   const [showAllOwnerInvoices, setShowAllOwnerInvoices] = useState(false);
   const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);

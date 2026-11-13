@@ -653,6 +653,33 @@ describe('TaskJournal', () => {
     expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
   });
 
+  it('opens a case directly from marked journal tasks only when they share that case', async () => {
+    const first = createTask({ id: 341, title: 'Работа по первому делу', clientCaseId: 101, clientCaseTitle: 'Первое дело', billingStatus: 'unbilled' });
+    const second = createTask({ ...first, id: 342, title: 'Работа по второму делу', clientCaseId: 102, clientCaseTitle: 'Второе дело' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([first, second], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа по первому делу' }));
+    const secondRow = screen.getByRole('checkbox', { name: 'Выбрать задачу Работа по второму делу' });
+    fireEvent.click(secondRow);
+    expect(screen.queryByRole('button', { name: 'Сверить дело' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Сверка по клиенту' })).toHaveProperty('disabled', false);
+    fireEvent.click(secondRow);
+    fireEvent.click(screen.getByRole('button', { name: 'Сверить дело' }));
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(dialog.getByText('Задачи по делу «Первое дело»')).toBeTruthy();
+    expect(dialog.getByText('Счета по делу «Первое дело»')).toBeTruthy();
+    await dialog.findByText('Выбрано задач: 1');
+    expect(dialog.getByRole('checkbox', { name: /Работа по первому делу/ })).toHaveProperty('checked', true);
+    expect(dialog.queryByRole('checkbox', { name: /Работа по второму делу/ })).toBeNull();
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      clientCaseId: 101, taskIds: [341], billingStatus: 'unbilled',
+    }), expect.anything());
+    expect(apiMock.getInvoices).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ caseId: 101, activeOnly: true, clientId: first.clientId }), expect.anything());
+  });
+
   it('retries the invoice list and detail independently without losing selected work', async () => {
     const task = createTask({ id: 341, title: 'Работа для повторной загрузки', billingStatus: 'unbilled' });
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Completed',
