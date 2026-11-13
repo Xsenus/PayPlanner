@@ -5,6 +5,7 @@ import { fromTimeZoneDateTimeInput, getZonedParts, toTimeZoneDateKey } from '../
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
 import { TaskJournal } from './TaskJournal';
+import type { CaseCalendarEvent } from '../../types';
 
 describe('TaskJournal', () => {
   setupTaskJournalTests();
@@ -524,6 +525,43 @@ describe('TaskJournal', () => {
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
     expect(apiMock.getCaseCalendarEvents.mock.lastCall?.[0]).toEqual(expect.objectContaining({ responsibleUserId: 9 }));
     expect(apiMock.getCaseCalendarEvents.mock.lastCall?.[0]).not.toHaveProperty('responsibleUserIds');
+  });
+
+  it('retries court events for the selected calendar and ignores the previous department response', async () => {
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Юрист', email: 'lawyer@example.com', departmentId: 2, department: 'Юристы' },
+    ];
+    const event: CaseCalendarEvent = {
+      id: 'court:1', kind: 'court', sourceType: 'court', title: 'Заседание юриста',
+      startAt: todayAt(9), endAt: todayAt(10), allDay: false, clientCaseId: 100, caseTitle: 'Дело юриста',
+      responsibleUserId: 8, responsibleName: 'Юрист', status: 'planned', priority: 'normal', isOverdue: false, isWarning: false,
+    };
+    let resolveOld!: (events: CaseCalendarEvent[]) => void;
+    const old = new Promise<CaseCalendarEvent[]>(resolve => { resolveOld = resolve; });
+    const request = apiMock.getCaseCalendarEvents;
+    await renderJournal([createTask()], { initialView: 'calendar', assignees, waitForTitle: null });
+    const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(selector).findByText('Офис (отдел)');
+    await screen.findByText('На выбранный период сроков и судебных событий нет.');
+    request.mockImplementationOnce(() => old).mockRejectedValueOnce(new Error('Ошибка сети')).mockResolvedValueOnce([event]);
+    fireEvent.change(selector, { target: { value: 'department:1' } });
+    const oldSignal = request.mock.lastCall?.[1]?.signal;
+    fireEvent.change(selector, { target: { value: '8' } });
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку событий' });
+    const events = within(screen.getByRole('region', { name: 'Календарь дел' }));
+    const failedParams = request.mock.lastCall?.[0];
+    expect(failedParams).toMatchObject({ responsibleUserId: 8 });
+    expect(oldSignal?.aborted).toBe(true);
+    expect(screen.queryByText('На выбранный период сроков и судебных событий нет.')).toBeNull();
+    expect((events.getByRole('button', { name: 'ICS' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => resolveOld([{ ...event, id: 'court:2', title: 'Заседание отдела' }]));
+    expect(screen.queryByText('Заседание отдела')).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByText('Заседание юриста')).toBeTruthy();
+    expect(request).toHaveBeenLastCalledWith(failedParams, { signal: expect.any(AbortSignal) });
+    expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(failedParams, { signal: expect.any(AbortSignal) });
+    expect((events.getByRole('button', { name: 'ICS' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('restores a selected department in the same browser and ignores it after losing calendar access', async () => {

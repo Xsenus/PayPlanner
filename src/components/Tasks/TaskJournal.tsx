@@ -2661,9 +2661,6 @@ export function TaskJournal({
   }
   const [taskListTotal, setTaskListTotal] = useState(0);
   const [taskListSummary, setTaskListSummary] = useState<TaskJournalListSummary | null>(null);
-  const [caseCalendarEvents, setCaseCalendarEvents] = useState<CaseCalendarEvent[]>([]);
-  const [caseCalendarSummary, setCaseCalendarSummary] = useState<CaseCalendarSummary | null>(null);
-  const [caseCalendarLoading, setCaseCalendarLoading] = useState(false);
   const [caseCalendarExporting, setCaseCalendarExporting] = useState(false);
   const caseCalendarExportRequest = useRef<AbortController | null>(null);
   const taskCalendarExportRequest = useRef<AbortController | null>(null);
@@ -4443,6 +4440,21 @@ export function TaskJournal({
     };
   }, [calendarAnchorDate, caseCalendarResponsibleIds, caseFilter, periodMode, viewMode]);
 
+  const [caseCalendarRetry, setCaseCalendarRetry] = useState(0);
+  const caseCalendarRequest = useMemo(() =>
+    calendarLayout && canLoadCaseCalendar
+      ? { params: buildCaseCalendarParams(), caseReferenceScope, calendarDepartmentScope, caseCalendarRetry }
+      : null,
+  [buildCaseCalendarParams, calendarLayout, canLoadCaseCalendar, caseReferenceScope, calendarDepartmentScope, caseCalendarRetry]);
+  const [caseCalendarResult, setCaseCalendarResult] = useState<{
+    request: NonNullable<typeof caseCalendarRequest>;
+    data: { events: CaseCalendarEvent[]; summary: CaseCalendarSummary | null } | null;
+  } | null>(null);
+  const currentCaseCalendar = caseCalendarResult?.request === caseCalendarRequest ? caseCalendarResult : null;
+  const caseCalendarLoading = caseCalendarRequest !== null && currentCaseCalendar === null;
+  const caseCalendarFailed = currentCaseCalendar !== null && currentCaseCalendar.data === null;
+  const caseCalendarData = currentCaseCalendar?.data;
+
   useLayoutEffect(() => {
     return () => {
       caseCalendarExportRequest.current?.abort();
@@ -4455,36 +4467,23 @@ export function TaskJournal({
   }, [buildCaseCalendarParams, calendarDepartmentScope, caseReferenceScope, canViewCases, canExportCases]);
 
   useEffect(() => {
-    if (viewMode !== 'calendar' && viewMode !== 'timeline') {
-      return;
-    }
-
-    if (!canLoadCaseCalendar) {
-      setCaseCalendarEvents([]);
-      setCaseCalendarSummary(null);
-      setCaseCalendarLoading(false);
-      return;
-    }
-
+    if (!caseCalendarRequest) return;
     const controller = new AbortController();
-    const params = buildCaseCalendarParams();
-    setCaseCalendarEvents([]);
-    setCaseCalendarSummary(null);
-    setCaseCalendarLoading(true);
+    const { params } = caseCalendarRequest;
     void Promise.all([
       apiService.getCaseCalendarEvents(params, { signal: controller.signal }),
       apiService.getCaseCalendarSummary(params, { signal: controller.signal }),
     ]).then(([events, summary]) => {
       if (controller.signal.aborted) return;
-      setCaseCalendarEvents(events.filter((event) => event.kind !== 'task'));
-      setCaseCalendarSummary(summary);
+      setCaseCalendarResult({ request: caseCalendarRequest, data: { events: events.filter(event => event.kind !== 'task'), summary } });
     }).catch(() => {
-      if (!controller.signal.aborted) toast.error('Не удалось загрузить сроки и судебные события.', 'Календарь дел');
-    }).finally(() => {
-      if (!controller.signal.aborted) setCaseCalendarLoading(false);
+      if (!controller.signal.aborted) {
+        setCaseCalendarResult({ request: caseCalendarRequest, data: null });
+        controller.abort();
+      }
     });
     return () => controller.abort();
-  }, [buildCaseCalendarParams, calendarDepartmentScope, caseReferenceScope, canLoadCaseCalendar, toast, viewMode]);
+  }, [caseCalendarRequest]);
 
   const createAutomationTask = useCallback(async (candidate: TaskJournalCaseAutomationCandidate) => {
     if (!canCreateTasks) {
@@ -6393,7 +6392,7 @@ export function TaskJournal({
   };
 
   const handleCaseCalendarExport = async () => {
-    if (caseCalendarExportRequest.current || caseCalendarLoading) return;
+    if (caseCalendarExportRequest.current || caseCalendarLoading || caseCalendarFailed) return;
 
     if (!canExportCases) {
       toast.error('У роли нет права на выгрузку календаря дел.', 'Календарь дел');
@@ -7595,10 +7594,12 @@ export function TaskJournal({
           <>
             {!embedded ? (
             <CaseCalendarEventsPanel
-              events={canLoadCaseCalendar ? caseCalendarEvents : []}
-              summary={canLoadCaseCalendar ? caseCalendarSummary : null}
+              events={caseCalendarData?.events ?? []}
+              summary={caseCalendarData?.summary ?? null}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
+              failed={caseCalendarFailed}
+              onRetry={() => setCaseCalendarRetry(value => value + 1)}
               canExport={canExportCases && canLoadCaseCalendar}
               exporting={caseCalendarExporting}
               reminderPreset={icsReminderPreset}
@@ -7640,10 +7641,12 @@ export function TaskJournal({
           <>
             {!embedded ? (
             <CaseCalendarEventsPanel
-              events={canLoadCaseCalendar ? caseCalendarEvents : []}
-              summary={canLoadCaseCalendar ? caseCalendarSummary : null}
+              events={caseCalendarData?.events ?? []}
+              summary={caseCalendarData?.summary ?? null}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
+              failed={caseCalendarFailed}
+              onRetry={() => setCaseCalendarRetry(value => value + 1)}
               canExport={canExportCases && canLoadCaseCalendar}
               exporting={caseCalendarExporting}
               reminderPreset={icsReminderPreset}
@@ -9843,6 +9846,8 @@ function CaseCalendarEventsPanel({
   summary,
   timeZoneId,
   loading,
+  failed,
+  onRetry,
   canExport,
   exporting,
   reminderPreset,
@@ -9853,6 +9858,8 @@ function CaseCalendarEventsPanel({
   summary: CaseCalendarSummary | null;
   timeZoneId: string;
   loading: boolean;
+  failed: boolean;
+  onRetry: () => void;
   canExport: boolean;
   exporting: boolean;
   reminderPreset: IcsReminderPreset;
@@ -9860,6 +9867,7 @@ function CaseCalendarEventsPanel({
   onExport: () => void;
 }) {
   const visibleEvents = events.slice(0, 12);
+  const headingId = useId();
   const totalEventCount = summary?.totalEventCount ?? events.length;
   const overdueCount = summary?.overdueCount ?? events.filter((event) => event.isOverdue).length;
   const warningCount = summary?.warningCount ?? events.filter((event) => event.isWarning).length;
@@ -9867,14 +9875,14 @@ function CaseCalendarEventsPanel({
   const proceduralDeadlineCount = summary?.proceduralDeadlineCount ?? events.filter((event) => event.kind === 'procedural-deadline').length;
 
   return (
-    <section className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+    <section aria-labelledby={headingId} className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">
             <CalendarClock className="h-4 w-4" />
             Сроки и суд
           </div>
-          <h2 className="mt-1 text-lg font-semibold text-slate-900">Календарь дел</h2>
+          <h2 id={headingId} className="mt-1 text-lg font-semibold text-slate-900">Календарь дел</h2>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
           {canExport ? (
@@ -9895,7 +9903,7 @@ function CaseCalendarEventsPanel({
               <button
                 type="button"
                 onClick={onExport}
-                disabled={exporting || loading}
+                disabled={exporting || loading || failed}
                 className="inline-flex items-center justify-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Download className={`h-3.5 w-3.5 ${exporting ? 'animate-pulse' : ''}`} />
@@ -9903,7 +9911,7 @@ function CaseCalendarEventsPanel({
               </button>
             </>
           ) : null}
-          <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-600">{totalEventCount} событий</span>
+          {!loading && !failed && <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-600">{totalEventCount} событий</span>}
           {proceduralDeadlineCount > 0 ? <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-sky-700">Сроков: {proceduralDeadlineCount}</span> : null}
           {courtEventCount > 0 ? <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-indigo-700">Судов: {courtEventCount}</span> : null}
           {warningCount > 0 ? <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-amber-700">Близко: {warningCount}</span> : null}
@@ -9914,6 +9922,11 @@ function CaseCalendarEventsPanel({
       {loading ? (
         <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
           Загружаем сроки и судебные события...
+        </div>
+      ) : failed ? (
+        <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+          Не удалось загрузить сроки и судебные события.
+          <button type="button" onClick={onRetry} className="font-semibold underline">Повторить загрузку событий</button>
         </div>
       ) : visibleEvents.length === 0 ? (
         <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
