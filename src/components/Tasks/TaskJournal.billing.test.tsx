@@ -404,6 +404,33 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(dialog.queryByText(first.title)).toBeNull());
   });
 
+  it('searches the client queue and selects a contract group without including other contracts', async () => {
+    const first = createTask({ id: 341, title: 'Подготовка заявления', clientCaseTitle: 'Сверяемое дело',
+      billingStatus: 'unbilled', billingContractId: 101, billingContractNumber: 'А-101' });
+    const second = createTask({ ...first, id: 342, title: 'Подача заявления' });
+    const other = createTask({ ...first, id: 343, title: 'Подготовка жалобы', billingContractId: 102, billingContractNumber: 'Б-102' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([first, second, other], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '3 задачи без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Подготовка заявления' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Выбрать все задачи: Сверяемое дело · Договор №А-101 на странице' }));
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    expect((dialog.getByRole('checkbox', { name: /Подготовка жалобы/ }) as HTMLInputElement).checked).toBe(false);
+
+    const search = dialog.getByRole('searchbox', { name: 'Поиск задач клиента' });
+    fireEvent.change(search, { target: { value: '  жалобы  ' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Найти задачи' }));
+    expect(await dialog.findByText('Подготовка жалобы')).toBeTruthy();
+    expect(dialog.queryByText(first.title)).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 0')).toBeTruthy();
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: first.clientId, billingStatus: 'unbilled', page: 1, search: 'жалобы',
+    }), expect.anything());
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
   it('prepares one invoice draft from selected unbilled client tasks', async () => {
     const onCreateInvoiceDraft = vi.fn();
     const unbilledTask = createTask({

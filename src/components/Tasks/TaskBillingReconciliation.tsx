@@ -42,6 +42,8 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
   const [reload, setReload] = useState(0);
   const [search, setSearch] = useState('');
   const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [taskSearchInput, setTaskSearchInput] = useState('');
+  const [taskSearch, setTaskSearch] = useState('');
   const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
@@ -61,9 +63,9 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
   const invoiceCases = new Set([invoice?.clientCaseId, ...(invoice?.clientCaseIds ?? []), ...(invoice?.clientCases ?? []).map(item => item.id)]
     .filter((id): id is number => typeof id === 'number' && id > 0));
   const matchesInvoice = hasCases && (!invoiceCases.size || selected.every(task => invoiceCases.has(task.clientCaseId!)));
-  const pageGroups = new Map<number | null, TaskJournalItem[]>();
+  const pageGroups = new Map<string, TaskJournalItem[]>();
   for (const task of tasks?.items ?? []) {
-    const key = task.clientCaseId ?? null;
+    const key = JSON.stringify([task.clientCaseId ?? null, task.billingContractId ?? null]);
     const group = pageGroups.get(key);
     if (group) group.push(task); else pageGroups.set(key, [task]);
   }
@@ -98,7 +100,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
     const controller = new AbortController();
     setTaskError('');
     void apiService.getTaskJournalItems({ clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
-      billingStatus: 'unbilled', page: taskPage, pageSize: taskPageSize }, { signal: controller.signal })
+      billingStatus: 'unbilled', page: taskPage, pageSize: taskPageSize, search: taskSearch || undefined }, { signal: controller.signal })
       .then(page => {
         if (controller.signal.aborted) return;
         const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
@@ -107,7 +109,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, taskPage, reload]);
+  }, [clientId, legalEntityId, taskPage, taskSearch, reload]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -203,14 +205,29 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
         <div className="grid gap-3 lg:grid-cols-2">
           <section className="space-y-2 rounded-lg border p-3">
             <h3 className="font-semibold">Платные задачи без счёта{tasks ? ` (${tasks.total})` : ''}</h3>
+            <form className="flex gap-2" onSubmit={event => {
+              event.preventDefault();
+              const query = taskSearchInput.trim();
+              if (query === taskSearch) return;
+              changeTaskPage(1);
+              setTaskSearch(query);
+            }}>
+              <input type="search" aria-label="Поиск задач клиента" className="form-input min-w-0 flex-1"
+                placeholder="Название задачи или дела" value={taskSearchInput} disabled={busy}
+                onChange={event => setTaskSearchInput(event.target.value)} />
+              <button type="submit" className="rounded border px-2 text-sm" disabled={busy}>Найти задачи</button>
+            </form>
             {taskError ? <p role="alert" className="text-sm text-rose-700">{taskError}</p> : null}
             {!tasks && !taskError ? <p role="status" className="text-sm">Загружаем задачи…</p> : null}
-            {tasks?.items.length === 0 ? <p className="text-sm">На этой странице задач без счёта нет.</p> : null}
+            {tasks?.items.length === 0 ? <p className="text-sm">{taskSearch && tasks.total === 0
+              ? 'По этому запросу задач без счёта не найдено.' : 'На этой странице задач без счёта нет.'}</p> : null}
             {pageGroups.size ? <div className="max-h-80 space-y-2 overflow-y-auto">
-              {[...pageGroups].map(([caseId, group]) => {
-                const groupName = group[0].clientCaseTitle || (caseId ? `Дело №${caseId}` : 'Без дела');
+              {[...pageGroups].map(([key, group]) => {
+                const { clientCaseId, clientCaseTitle, billingContractId, billingContractNumber } = group[0];
+                const caseName = clientCaseTitle || (clientCaseId ? `Дело №${clientCaseId}` : 'Без дела');
+                const groupName = billingContractId ? `${caseName} · Договор №${billingContractNumber || billingContractId}` : caseName;
                 const allSelected = group.every(task => selectedIds.has(task.id));
-                return <div key={caseId ?? 'no-case'}>
+                return <div key={key}>
                   <div className="flex flex-wrap items-center justify-between gap-1 rounded bg-slate-50 p-2 text-xs">
                     <span className="font-semibold">{groupName}</span>
                     {group.length > 1 ? <button type="button" className="underline" aria-label={`${allSelected ? 'Снять отметки' : 'Выбрать все задачи'}: ${groupName} на странице`}
