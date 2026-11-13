@@ -4308,6 +4308,27 @@ export function TaskJournal({
   const calendarAssignees = useMemo(() => visibleTaskCalendarUserIds
     ? assigneeOptions.filter(assignee => visibleTaskCalendarUserIds.has(assignee.id))
     : assigneeOptions, [assigneeOptions, visibleTaskCalendarUserIds]);
+  const calendarAssigneeLabels = useMemo(() => {
+    const names = calendarAssignees.map(assignee => normalizeDepartmentName(assignee.name));
+    const nameCounts = new Map<string, number>();
+    const departmentCounts = new Map<string, number>();
+    const nameInDepartment = (name: string, department?: string | null) =>
+      JSON.stringify([name, normalizeDepartmentName(department)]);
+    calendarAssignees.forEach((assignee, index) => {
+      const name = names[index];
+      const key = nameInDepartment(name, assignee.department);
+      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+      departmentCounts.set(key, (departmentCounts.get(key) ?? 0) + 1);
+    });
+    return calendarAssignees.map((assignee, index) => {
+      const name = names[index];
+      if (nameCounts.get(name) === 1) return { id: assignee.id, label: assignee.name };
+      const department = assignee.department?.trim();
+      const suffix = department && departmentCounts.get(nameInDepartment(name, department)) === 1
+        ? department : [department, `№${assignee.id}`].filter(Boolean).join(', ');
+      return { id: assignee.id, label: `${assignee.name} (${suffix})` };
+    });
+  }, [calendarAssignees]);
   const calendarDepartments = useMemo(() => {
     const groups = new Map<string, { label: string; ids: Set<number> }>();
     for (const assignee of calendarAssignees) {
@@ -6766,6 +6787,8 @@ export function TaskJournal({
               }}
               className="h-10 min-w-48 rounded-lg border border-slate-200 bg-white px-3 text-sm"
               aria-label="Календарь сотрудника или отдела"
+              searchable
+              searchPlaceholder="Найти сотрудника или отдел"
             >
               <option value="all">Все доступные календари</option>
               {calendarDepartmentUnresolved && requestedCalendarDepartment && !calendarDepartments.has(requestedCalendarDepartment) && (
@@ -6774,12 +6797,20 @@ export function TaskJournal({
               {calendarEmployeeUnresolved && !calendarAssignees.some(assignee => assignee.id === requestedCalendarEmployeeId) && (
                 <option value={assigneeFilter} disabled>Выбранный сотрудник</option>
               )}
-              {canViewEmployeeTaskCalendars && Array.from(calendarDepartments, ([key, group]) => (
-                <option key={key} value={'department:' + key}>{group.label} (отдел)</option>
-              ))}
-              {calendarAssignees.map(assignee => (
-                <option key={assignee.id} value={String(assignee.id)}>{assignee.name}</option>
-              ))}
+              {canViewEmployeeTaskCalendars && calendarDepartments.size > 0 && (
+                <optgroup label="Отделы">
+                  {Array.from(calendarDepartments, ([key, group]) => (
+                    <option key={key} value={'department:' + key}>{group.label} (отдел)</option>
+                  ))}
+                </optgroup>
+              )}
+              {calendarAssigneeLabels.length > 0 && (
+                <optgroup label="Сотрудники">
+                  {calendarAssigneeLabels.map(assignee => (
+                    <option key={assignee.id} value={String(assignee.id)}>{assignee.label}</option>
+                  ))}
+                </optgroup>
+              )}
             </SystemSelect>
           </div>
         )}

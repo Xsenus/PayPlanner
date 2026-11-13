@@ -494,7 +494,7 @@ describe('TaskJournal', () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
       { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
-      { id: 9, name: 'Борис', email: 'boris@example.com', departmentId: 2, department: 'Юристы' },
+      { id: 9, name: 'Анна', email: 'other-anna@example.com', departmentId: 2, department: 'Юристы' },
     ];
     await renderJournal(assignees.map(assignee => createTask({
       id: 100 + assignee.id, title: 'Задача ' + assignee.name, assigneeUserId: assignee.id,
@@ -502,6 +502,8 @@ describe('TaskJournal', () => {
     })), { initialView: 'calendar', assignees, waitForTitle: null });
     const filter = await screen.findByLabelText('Календарь сотрудника или отдела');
     const filtersToggle = screen.getByTestId('task-filters-toggle');
+    expect(within(filter).getByText('Анна (Офис)')).toBeTruthy();
+    expect(within(filter).getByText('Анна (Юристы)')).toBeTruthy();
     expect(filtersToggle.getAttribute('aria-expanded')).toBe('false');
     expect(document.getElementById(filtersToggle.getAttribute('aria-controls')!)?.contains(filter)).toBe(false);
     await screen.findByTestId('task-calendar-task-109');
@@ -514,7 +516,10 @@ describe('TaskJournal', () => {
     expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(
       expect.objectContaining({ responsibleUserIds: [7, 8] }), { signal: expect.any(AbortSignal) });
 
-    fireEvent.change(filter, { target: { value: '9' } });
+    fireEvent.click(screen.getByRole('combobox', { name: /^Календарь сотрудника или отдела/ }));
+    const search = await screen.findByPlaceholderText('Найти сотрудника или отдел');
+    fireEvent.change(search, { target: { value: 'Анна (Юристы)' } });
+    fireEvent.click(within(screen.getByRole('listbox', { name: 'Календарь сотрудника или отдела' })).getByRole('option', { name: 'Анна (Юристы)' }));
     expect(await screen.findByTestId('task-calendar-task-109')).toBeTruthy();
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
     expect(apiMock.getCaseCalendarEvents.mock.lastCall?.[0]).toEqual(expect.objectContaining({ responsibleUserId: 9 }));
