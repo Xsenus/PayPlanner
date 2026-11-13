@@ -9623,6 +9623,13 @@ export class ApiService {
     });
   }
 
+  async getMoneyExpenseCategories(params: { from: string; to: string }, options?: Pick<RequestInit, 'signal'>) {
+    const q = buildQuery(params);
+    return this.request<Array<{ currency: string | null; category: string | null; amount: number }>>(
+      `/money-operations/expense-categories${q}`, { signal: options?.signal, cache: 'no-store' },
+    );
+  }
+
   async getMoneyOperationDailyBalances(params?: {
     from?: string;
     to?: string;

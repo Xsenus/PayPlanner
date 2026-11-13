@@ -185,6 +185,8 @@ public sealed class MoneyOperationsPageResponse : PagedResponse<MoneyOperationLi
     public MoneyOperationsSummaryDto Summary { get; init; } = new();
 }
 
+public sealed record MoneyExpenseCategoryDto(string? Currency, string? Category, decimal Amount);
+
 public sealed class MoneyOperationTransferResponse
 {
     public MoneyOperation SourceOperation { get; init; } = new();

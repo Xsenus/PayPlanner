@@ -641,6 +641,31 @@ public partial class MoneyOperationsController : ControllerBase
         return Ok(summaries);
     }
 
+    [HttpGet("expense-categories")]
+    public async Task<ActionResult<IReadOnlyList<MoneyExpenseCategoryDto>>> GetExpenseCategories(
+        [FromQuery] DateTime from, [FromQuery] DateTime to, CancellationToken ct = default)
+    {
+        var visibility = await ResolveMoneyVisibilityAsync(ct);
+        if (visibility is null) return User.GetUserId().HasValue ? Forbid() : Unauthorized();
+        if (from == default || to == default || from.Date > to.Date)
+            return BadRequest("Укажите корректный период расходов.");
+
+        var endExclusive = to.Date == DateTime.MaxValue.Date ? (DateTime?)null : to.Date.AddDays(1);
+        var rows = await SqliteRetryHelper.ExecuteAsync(
+            token => ApplyMoneyOperationVisibility(BuildMoneyOperationsQuery(from.Date, null, null,
+                    MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, null, null, null, null), visibility)
+                .Where(item => !endExclusive.HasValue || item.Date < endExclusive.Value)
+                .GroupBy(item => new
+                {
+                    Currency = item.Currency == null || item.Currency.Trim() == "" ? null : item.Currency.Trim().ToUpper(),
+                    Category = item.CategoryName == null || item.CategoryName.Trim() == "" ? null : item.CategoryName.Trim(),
+                })
+                .Select(group => new MoneyExpenseCategoryDto(group.Key.Currency, group.Key.Category, group.Sum(item => item.Amount)))
+                .ToListAsync(token), _logger, ct);
+        if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
+        return Ok(rows);
+    }
+
     [HttpGet("daily-balances")]
     public async Task<ActionResult<IReadOnlyList<MoneyOperationDailyBalanceDto>>> GetDailyBalances(
         [FromQuery] DateTime? from,

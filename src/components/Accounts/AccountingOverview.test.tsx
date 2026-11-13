@@ -10,6 +10,7 @@ vi.mock('../../services/api', () => ({
   apiService: {
     getMoneyOperationsPaged: vi.fn(),
     getMoneyOperationDailyBalances: vi.fn(),
+    getMoneyExpenseCategories: vi.fn(),
     getMoneyOperationAccountSummaries: vi.fn(),
     getInvoicesSummary: vi.fn(),
     getInvoiceReceivables: vi.fn(),
@@ -35,6 +36,7 @@ describe('AccountingOverview', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(apiService.getMoneyOperationAccountSummaries).mockResolvedValue([]);
+    vi.mocked(apiService.getMoneyExpenseCategories).mockResolvedValue([]);
     vi.mocked(apiService.getInvoiceReceivables).mockResolvedValue({
       totalOutstanding: 0, invoiceCount: 0, counterpartyCount: 0, debtors: [],
     });
@@ -52,6 +54,7 @@ describe('AccountingOverview', () => {
     expect(screen.getByText('Статус не распознан')).toBeTruthy();
     expect(apiService.getMoneyOperationsPaged).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationDailyBalances).not.toHaveBeenCalled();
+    expect(apiService.getMoneyExpenseCategories).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationAccountSummaries).not.toHaveBeenCalled();
     expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
     expect(apiService.getInvoiceReceivables).not.toHaveBeenCalled();
@@ -145,6 +148,32 @@ describe('AccountingOverview', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Открыть журнал операций' }));
     expect(props.onNavigate).toHaveBeenCalledWith('moneyTotal');
+  });
+
+  it('calculates expense shares within the selected currency and includes uncategorized expenses', async () => {
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currencyStatus: 'empty', incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    vi.mocked(apiService.getMoneyExpenseCategories).mockResolvedValue([
+      { currency: 'RUB', category: 'Аренда', amount: 750 },
+      { currency: 'RUB', category: null, amount: 250 },
+      { currency: 'USD', category: 'Подписки', amount: 5 },
+      { currency: null, category: 'Без валюты', amount: 5000 },
+    ]);
+    render(<AccountingOverview {...props} canViewMoney />);
+    const panel = within(screen.getByRole('heading', { name: 'Структура расходов' }).closest('section')!);
+    expect(await panel.findByText(/^Всего расходов 1 000 ₽$/)).toBeTruthy();
+    expect(within(panel.getByText('Аренда').closest('li')!).getByText(/^750 ₽ · 75 %$/)).toBeTruthy();
+    expect(within(panel.getByText('Без категории').closest('li')!).getByText(/^250 ₽ · 25 %$/)).toBeTruthy();
+    expect(panel.getByText(/без указанной валюты исключены/)).toBeTruthy();
+    fireEvent.change(panel.getByLabelText('Валюта расходов'), { target: { value: 'USD' } });
+    expect(panel.queryByText('Аренда')).toBeNull();
+    expect(within(panel.getByText('Подписки').closest('li')!).getByText(/^5 \$ · 100 %$/)).toBeTruthy();
+    expect(apiService.getMoneyExpenseCategories).toHaveBeenCalledWith(
+      { from: expect.any(String), to: expect.any(String) }, { signal: expect.any(AbortSignal) },
+    );
   });
 
   it('aborts old period requests and rejects an inverted date range', async () => {

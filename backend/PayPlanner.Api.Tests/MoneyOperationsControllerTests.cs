@@ -1597,6 +1597,36 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
     }
 
     [Fact]
+    public async Task GetExpenseCategories_GroupsActualExpensesByCurrencyAndCategoryForSelectedPeriod()
+    {
+        await using var db = await CreateContextAsync();
+        var day = new DateTime(2026, 5, 10);
+        MoneyOperation Operation(decimal amount, string currency, string? category, MoneyOperationDirection direction,
+            MoneyOperationAccountingType accountingType, DateTime date) => new()
+            {
+                Source = MoneyOperationSource.Bank, Direction = direction, AccountingType = accountingType,
+                AccountName = "Расчётный счёт", Amount = amount, Currency = currency, CategoryName = category, Date = date,
+                CreatedAt = DateTime.UtcNow,
+            };
+        db.MoneyOperations.AddRange(
+            Operation(750m, "RUB", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day),
+            Operation(250m, "RUB", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day.AddHours(23)),
+            Operation(30m, "RUB", null, MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day),
+            Operation(50m, "USD", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day),
+            Operation(100m, "RUB", "Аренда", MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact, day),
+            Operation(300m, "RUB", "Аренда", MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, day.AddDays(-1)));
+        await db.SaveChangesAsync();
+
+        var controller = await CreateAuthorizedJournalControllerAsync(db);
+        var result = await controller.GetExpenseCategories(day, day);
+        var rows = Assert.IsAssignableFrom<IReadOnlyList<MoneyExpenseCategoryDto>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(3, rows.Count);
+        Assert.Contains(new MoneyExpenseCategoryDto("RUB", "Аренда", 1000m), rows);
+        Assert.Contains(new MoneyExpenseCategoryDto("RUB", null, 30m), rows);
+        Assert.Contains(new MoneyExpenseCategoryDto("USD", "Аренда", 50m), rows);
+    }
+
+    [Fact]
     public async Task GetDailyBalances_ReturnsOpeningAndClosingByAccountDay()
     {
         await using var db = await CreateContextAsync();

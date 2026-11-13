@@ -60,6 +60,8 @@ function useOverviewData<K, T>(
 const loadMoney = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getMoneyOperationsPaged({ from, to, accountingType: 'Fact', pageSize: 5 }, { signal });
 const loadMovements = (period: Period, signal: AbortSignal) => apiService.getMoneyOperationDailyBalances(period, { signal });
+const loadExpenseCategories = ({ from, to }: Period, signal: AbortSignal) =>
+  apiService.getMoneyExpenseCategories({ from, to }, { signal });
 const loadAccountBalances = (period: Period, signal: AbortSignal) =>
   apiService.getMoneyOperationAccountSummaries({ from: period.from, to: period.to }, { signal });
 const loadIncomeInvoices = (period: Period, signal: AbortSignal) =>
@@ -257,6 +259,54 @@ function SupplierDebts({ suppliers }: { suppliers: PayablesSupplierGroup[] }) {
   );
 }
 
+function ExpenseCategories({ rows }: { rows: Awaited<ReturnType<typeof loadExpenseCategories>> }) {
+  const [selected, setSelected] = useState('');
+  const currencies = [...new Set(rows.flatMap(row => row.currency && /^[A-Z]{3}$/.test(row.currency) ? [row.currency] : []))].sort();
+  const currency = currencies.includes(selected) ? selected : currencies[0];
+  const categories = rows.filter(row => row.currency === currency && row.amount > 0)
+    .sort((left, right) => right.amount - left.amount || (left.category ?? '').localeCompare(right.category ?? '', 'ru'));
+  const total = categories.reduce((sum, row) => sum + row.amount, 0);
+  const shown = categories.slice(0, 6);
+  const other = categories.slice(6).reduce((sum, row) => sum + row.amount, 0);
+  const groups = [...shown.map(row => ({ label: row.category ?? 'Без категории', amount: row.amount })),
+    ...(other > 0 ? [{ label: 'Остальные категории', amount: other }] : [])];
+  const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
+
+  return (
+    <>
+      {currencies.length > 1 && (
+        <label className="mb-2 flex items-center gap-2 text-sm">
+          Валюта расходов
+          <select className="rounded border border-slate-300 px-2 py-1" value={currency} onChange={event => setSelected(event.target.value)}>
+            {currencies.map(code => <option key={code}>{code}</option>)}
+          </select>
+        </label>
+      )}
+      {rows.some(row => !row.currency || !/^[A-Z]{3}$/.test(row.currency)) && (
+        <p className="mb-2 text-sm text-amber-800">Расходы без указанной валюты исключены из расчёта долей.</p>
+      )}
+      {total === 0 ? <p className="text-sm text-slate-600">Нет расходов с указанной валютой за выбранный период.</p> : (
+        <>
+          <p className="mb-2 text-sm font-medium text-slate-900">Всего расходов {money(total, currency)}</p>
+          <ul className="space-y-2 text-sm">
+            {groups.map(({ label, amount }, index) => (
+              <li key={index}>
+                <div className="mb-1 flex flex-wrap justify-between gap-x-2">
+                  <span className="min-w-0 break-words">{label}</span>
+                  <span className="tabular-nums">{money(amount, currency)} · {percent.format(amount / total)}</span>
+                </div>
+                <div aria-hidden="true" className="h-1.5 overflow-hidden rounded bg-slate-100">
+                  <div className="h-full rounded bg-indigo-600" style={{ width: `${amount / total * 100}%` }} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </>
+  );
+}
+
 function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
   const [selectedCurrency, setSelectedCurrency] = useState('');
   const byCurrency = useMemo(() => {
@@ -344,6 +394,7 @@ export default function AccountingOverview({
   const validPeriod = Boolean(from && to && from <= to);
   const moneyResult = useOverviewData(canViewMoney && validPeriod, period, loadMoney);
   const movements = useOverviewData(canViewMoney && validPeriod, period, loadMovements);
+  const expenseCategories = useOverviewData(canViewMoney && validPeriod, period, loadExpenseCategories);
   const accountBalances = useOverviewData(canViewMoney && validPeriod, period, loadAccountBalances);
   const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
@@ -400,6 +451,7 @@ export default function AccountingOverview({
             {rows => <BalancesBySource rows={rows} onNavigate={onNavigate} />}
           </Panel>
           <Panel title="Движение денег по дням" result={movements}>{rows => <Movements rows={rows} />}</Panel>
+          <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows} />}</Panel>
           <Panel title="Последние операции" result={moneyResult}>{({ items }) => (
             <>
               <RecentOperations rows={items} />
