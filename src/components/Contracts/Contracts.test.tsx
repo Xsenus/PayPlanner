@@ -253,6 +253,22 @@ describe('Contracts', () => {
     expect(open).toHaveBeenCalledWith(17, expect.objectContaining({ page: 2, counterpartyRole: 'Unspecified' }));
   });
 
+  it('opens contracts without a role across all dates and preserves that selection when opening a contract', async () => {
+    const open = vi.fn();
+    render(<Contracts initialFilters={{ counterpartyRole: 'Unspecified' }}
+      onBackToAccountingOverview={() => undefined} onOpenContract={open} />);
+
+    fireEvent.click(await screen.findByText('DOG-17'));
+    expect(screen.getByLabelText('Роль контрагента')).toHaveProperty('value', 'Unspecified');
+    expect(screen.getByLabelText('С даты')).toHaveProperty('value', '');
+    expect(screen.getByLabelText('По дату')).toHaveProperty('value', '');
+    expect(apiService.getContracts).toHaveBeenCalledWith(
+      expect.objectContaining({ from: undefined, to: undefined, dateBasis: undefined, counterpartyRole: 'Unspecified', page: 1 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(open).toHaveBeenCalledWith(17, expect.objectContaining({ from: '', to: '', counterpartyRole: 'Unspecified' }));
+  });
+
   it('shows and sorts by the event date supplied by the overview and can switch to contract dates', async () => {
     const filters = { from: '2026-06-01', to: '2026-06-30', dateBasis: 'terminated' } as const;
     vi.mocked(apiService.getContracts).mockResolvedValue({

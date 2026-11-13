@@ -95,6 +95,9 @@ describe('AccountingOverview', () => {
     expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...period, status: 'Concluded' });
     fireEvent.click(screen.getByRole('button', { name: 'Открыть договоры' }));
     expect(props.onOpenContracts).toHaveBeenLastCalledWith(period);
+    fireEvent.click(screen.getByRole('button', { name: 'Договоры без указанной роли за всё время' }));
+    expect(props.onOpenContracts).toHaveBeenLastCalledWith({ counterpartyRole: 'Unspecified' });
+    expect(apiService.getContractStatusSummary).toHaveBeenCalledTimes(1);
   });
 
   it('shows confirmed balances by source and currency even when the journal totals are mixed', async () => {

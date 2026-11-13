@@ -1209,7 +1209,15 @@ export default function AccountingOverview({
           )}</Panel>
         )}
         {canViewContracts && validPeriod && (
-          <Panel title="Договоры за период" result={contracts}>{summary => (
+          <Panel title="Договоры за период" result={contracts}
+            footer={(
+              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
+                <button type="button" className="text-sm font-medium text-indigo-700 hover:underline"
+                  onClick={() => onOpenContracts({ from, to })}>Открыть договоры</button>
+                <button type="button" className="text-sm font-medium text-indigo-700 hover:underline"
+                  onClick={() => onOpenContracts({ counterpartyRole: 'Unspecified' })}>Договоры без указанной роли за всё время</button>
+              </div>
+            )}>{summary => (
             <>
               <Metrics rows={[[ 'Всего договоров', summary.total ]]} />
               {(summary.signedInPeriod || summary.terminatedInPeriod) && (
@@ -1277,8 +1285,6 @@ export default function AccountingOverview({
                   })}
                 </dl>
               )}
-              <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline"
-                onClick={() => onOpenContracts({ from, to })}>Открыть договоры</button>
             </>
           )}</Panel>
         )}
