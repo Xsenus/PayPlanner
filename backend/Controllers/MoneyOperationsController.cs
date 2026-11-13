@@ -120,10 +120,9 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var query = ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
+                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
                     visibility);
                 var rows = await query
-                    .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
@@ -172,12 +171,11 @@ public partial class MoneyOperationsController : ControllerBase
                 ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
                 : null;
             var query = ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
-                    visibility)
-                .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value);
+                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
+                    visibility);
             var openingQuery = from.HasValue && from.Value.Date > DateTime.MinValue.Date
                 ? ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact, moneyAccountId, accountName, categoryName, search),
+                    BuildMoneyOperationsQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
                     visibility)
                 : null;
             if (!supportsCurrencyContract &&
@@ -375,9 +373,8 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
                         visibility)
-                    .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
@@ -425,9 +422,8 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
                         visibility)
-                    .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
@@ -472,9 +468,8 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
                         visibility)
-                    .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
@@ -519,9 +514,8 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, linkedInvoiceId),
                         visibility)
-                    .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
@@ -832,14 +826,16 @@ public partial class MoneyOperationsController : ControllerBase
         CancellationToken cancellationToken)
         => CreateMoneyJournalQuery().BuildDailyBalanceRowsAsync(from, to, source, accountName, visibility, cancellationToken);
 
-    private MoneyJournalQuery CreateMoneyJournalQuery()
+    private MoneyJournalQuery CreateMoneyJournalQuery(int? requestedInvoiceId = null)
         => new(_db, new MoneyJournalQuerySources(
             ScopeCompanyMoneyOperations(_db.MoneyOperations.AsNoTracking()),
             ScopeCompanyPaymentOperations(_db.Payments.AsNoTracking()),
             ReadableMoneyInvoiceOperations(),
             moneyAccess?.Visibility.SeesAll != true,
             ReadableMoneyContracts(),
-            ReadableMoneyActs()));
+            ReadableMoneyActs(),
+            requestedInvoiceId.HasValue ? ReadableMoneyInvoiceOperations(requestedInvoiceId) : null,
+            requestedInvoiceId));
 
     private IQueryable<MoneyOperationQueryRow> BuildMoneyOperationsQuery(
         DateTime? from,
@@ -850,8 +846,9 @@ public partial class MoneyOperationsController : ControllerBase
         int? moneyAccountId,
         string? accountName,
         string? categoryName,
-        string? search)
-        => CreateMoneyJournalQuery().Build(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search);
+        string? search,
+        int? requestedInvoiceId = null)
+        => CreateMoneyJournalQuery(requestedInvoiceId).Build(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search);
 
 
 

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Invoices;
@@ -10,16 +11,24 @@ public partial class MoneyOperationsController
     private sealed record MoneyInvoiceAccess(SectionAccessContext Section, int CompanyId);
     private SectionAccessContext? moneyInvoiceReadAccess;
 
-    private IQueryable<MoneyOperation> ReadableMoneyInvoiceOperations()
+    private IQueryable<MoneyOperation> ReadableMoneyInvoiceOperations(int? invoiceId = null)
     {
         var operations = _db.MoneyOperations.AsNoTracking();
         if (moneyInvoiceReadAccess is null || moneyAccess is null) return operations.Where(_ => false);
         var headers = InvoicePaymentAccess.ScopeHeaders(_db, moneyInvoiceReadAccess);
         var accounts = CompanyMoneyAccounts(moneyAccess, forNewOperations: false);
+        if (invoiceId.HasValue)
+        {
+            var visiblePayments = _db.Payments.AsNoTracking().ApplyPaymentVisibility(moneyInvoiceReadAccess.Visibility);
+            operations = operations.Where(operation => !_db.MoneyOperationInvoiceAllocations.Any(row =>
+                row.MoneyOperationId == operation.Id && row.InvoiceId == invoiceId
+                && !visiblePayments.Any(payment => payment.Id == row.PaymentId && payment.InvoiceId == row.InvoiceId
+                    && payment.SellerCompanyId == row.CompanyId)));
+        }
         return operations.Where(operation => operation.LinkedInvoiceId.HasValue && operation.MoneyAccountId.HasValue
             && (operation.Direction == MoneyOperationDirection.Income || operation.Direction == MoneyOperationDirection.Expense)
             && accounts.Any(account => account.Id == operation.MoneyAccountId && account.CompanyId.HasValue
-                && headers.Any(header => header.InvoiceId == operation.LinkedInvoiceId && header.SellerCompanyId == account.CompanyId
+                && headers.Any(header => header.InvoiceId == (invoiceId ?? operation.LinkedInvoiceId) && header.SellerCompanyId == account.CompanyId
                     && header.Type == (operation.Direction == MoneyOperationDirection.Expense ? PaymentType.Expense : PaymentType.Income))));
     }
 

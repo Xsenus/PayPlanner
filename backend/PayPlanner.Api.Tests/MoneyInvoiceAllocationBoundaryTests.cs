@@ -206,6 +206,11 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
     public async Task DistributionRouteReplaysSavedSharesAndChecksEveryInvoice()
     {
         await using var db = await SqliteTestContextFactory.CreateAsync();
+        await VerifyDistributionRouteAsync(db);
+    }
+
+    internal static async Task VerifyDistributionRouteAsync(PaymentContext db)
+    {
         var f = await SeedAsync(db, amount: 100m);
         var second = await InvoiceReconciliationBoundaryTests.AddGraphAsync(db, f.Payment);
         var otherPayments = await db.Payments.Where(payment => payment.InvoiceId == second.InvoiceId).ToArrayAsync();
@@ -254,11 +259,34 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         Assert.Equal(new[] { f.Payment.InvoiceId, second.InvoiceId }, history.Items.Select(item => item.InvoiceId));
         Assert.Equal(new[] { 40m, 60m }, history.Items.Select(item => item.Amount));
 
+        async Task<MoneyOperationsPageResponse> Journal(int? invoiceId = null)
+        {
+            var controller = Controller(db, f.Payment.ActorId);
+            var response = await controller.GetPaged(null, null, null, null, null, linkedInvoiceId: invoiceId);
+            return Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        }
+
+        var totalJournal = await Journal();
+        var firstJournal = await Journal(f.Payment.InvoiceId);
+        var secondJournal = await Journal(second.InvoiceId);
+        var movement = Assert.Single(totalJournal.Items);
+        Assert.Equal(f.OperationId, movement.Id);
+        Assert.Equal(100m, movement.Amount);
+        Assert.Equal(100m, totalJournal.Summary.Income);
+        Assert.Equal(40m, Assert.Single(firstJournal.Items).Amount);
+        var secondMovement = Assert.Single(secondJournal.Items);
+        Assert.Equal(f.OperationId, secondMovement.Id);
+        Assert.Equal(second.InvoiceId, secondMovement.LinkedInvoiceId);
+        Assert.Equal(60m, secondMovement.Amount);
+        Assert.Equal(60m, secondJournal.Summary.Income);
+
         accounts = await db.RolePermissions.SingleAsync(row => row.Section == "accounts");
         accounts.ViewScope = "own";
         await db.SaveChangesAsync();
         Assert.IsType<ForbidResult>(await Submit(request));
         Assert.IsType<NotFoundResult>(await Controller(db, f.Payment.ActorId).GetInvoiceAllocations(f.OperationId, default));
+        Assert.Empty((await Journal(second.InvoiceId)).Items);
+        Assert.Equal(40m, Assert.Single((await Journal(f.Payment.InvoiceId)).Items).Amount);
     }
 
     [Fact]

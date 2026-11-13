@@ -15,7 +15,9 @@ internal sealed record MoneyJournalQuerySources(
     IQueryable<MoneyOperation> ReadableInvoiceOperations,
     bool PreserveInheritedVisibility,
     IQueryable<Contract>? ReadableContracts = null,
-    IQueryable<Act>? ReadableActs = null);
+    IQueryable<Act>? ReadableActs = null,
+    IQueryable<MoneyOperation>? ReadableRequestedInvoiceOperations = null,
+    int? RequestedInvoiceId = null);
 
 internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySources sources)
 {
@@ -220,6 +222,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 Status = act.Status,
             };
         var preserveInheritedMoneyVisibility = _sources.PreserveInheritedVisibility;
+        var requestedInvoiceId = _sources.RequestedInvoiceId;
+        var allocations = _db.MoneyOperationInvoiceAllocations.AsNoTracking();
         var filteredCustomOperations = ApplyMoneyOperationFilters(
                 _sources.CustomOperations,
                 from,
@@ -233,10 +237,25 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 search,
                 readableInvoiceOperations,
                 contractReferences);
+        if (requestedInvoiceId.HasValue && _sources.ReadableRequestedInvoiceOperations is { } requestedOperations)
+        {
+            filteredCustomOperations = filteredCustomOperations.Where(operation =>
+                requestedOperations.Any(readable => readable.Id == operation.Id)
+                && (operation.LinkedInvoiceId == requestedInvoiceId || allocations.Any(row =>
+                    row.MoneyOperationId == operation.Id && row.InvoiceId == requestedInvoiceId
+                    && row.CompanyId == operation.MoneyAccount!.CompanyId)));
+        }
         var customOperations =
             from operation in filteredCustomOperations
             join readable in readableInvoiceOperations on operation.Id equals readable.Id into invoiceReferences
             from readable in invoiceReferences.DefaultIfEmpty()
+            let visibleInvoiceId = requestedInvoiceId ?? readable.LinkedInvoiceId
+            let allocatedKopecks = requestedInvoiceId.HasValue && allocations.Any(row =>
+                    row.MoneyOperationId == operation.Id && row.InvoiceId != operation.LinkedInvoiceId
+                    && row.CompanyId == operation.MoneyAccount!.CompanyId)
+                ? allocations.Where(row => row.MoneyOperationId == operation.Id && row.InvoiceId == requestedInvoiceId
+                    && row.CompanyId == operation.MoneyAccount!.CompanyId).Sum(row => (long?)row.AmountInKopecks)
+                : null
             select new MoneyOperationQueryRow
             {
                 Id = operation.Id,
@@ -286,48 +305,54 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                     .FirstOrDefault(),
                 IncomeTypeId = operation.IncomeTypeId,
                 CategoryName = operation.IncomeType != null ? operation.IncomeType.Name : operation.CategoryName,
-                Amount = operation.Amount,
-                VatRate = operation.VatRate,
-                VatAmount = operation.VatAmount,
+                Amount = allocatedKopecks > 0 ? (decimal)allocatedKopecks.Value / 100m : operation.Amount,
+                VatRate = allocatedKopecks > 0 ? null : operation.VatRate,
+                VatAmount = allocatedKopecks > 0 ? null : operation.VatAmount,
                 Currency = operation.Currency,
                 PaymentOrderNumber = operation.PaymentOrderNumber,
                 Date = operation.Date,
                 RecognitionDate = operation.RecognitionDate,
                 IsAdvancePayment = operation.IsAdvancePayment,
                 Purpose = operation.Purpose,
-                PaidInvoiceNumber = operation.PaidInvoiceNumber,
-                PaidAmount = operation.PaidAmount,
+                PaidInvoiceNumber = allocatedKopecks > 0
+                    ? _db.Invoices.Where(invoice => invoice.Id == requestedInvoiceId).Select(invoice => invoice.Number).FirstOrDefault()
+                    : operation.PaidInvoiceNumber,
+                PaidAmount = allocatedKopecks > 0 ? (decimal)allocatedKopecks.Value / 100m : operation.PaidAmount,
                 ProjectName = operation.ProjectName,
                 DirectionName = operation.DirectionName,
                 SalesPointName = operation.SalesPointName,
                 PaymentPriority = operation.PaymentPriority,
-                PaidAccountName = operation.PaidAccountName,
-                LinkedInvoiceId = readable.LinkedInvoiceId,
-                IsInvoiceLinkProtected = operation.LinkedInvoiceId.HasValue && !readable.LinkedInvoiceId.HasValue,
-                LinkedInvoiceNumber = readable.LinkedInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Number : null,
-                LinkedInvoiceDate = readable.LinkedInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Date : null,
+                PaidAccountName = allocatedKopecks > 0 ? null : operation.PaidAccountName,
+                LinkedInvoiceId = visibleInvoiceId,
+                IsInvoiceLinkProtected = operation.LinkedInvoiceId.HasValue && !visibleInvoiceId.HasValue,
+                LinkedInvoiceNumber = requestedInvoiceId.HasValue
+                    ? _db.Invoices.Where(invoice => invoice.Id == visibleInvoiceId).Select(invoice => invoice.Number).FirstOrDefault()
+                    : readable.LinkedInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Number : null,
+                LinkedInvoiceDate = requestedInvoiceId.HasValue
+                    ? _db.Invoices.Where(invoice => invoice.Id == visibleInvoiceId).Select(invoice => (DateTime?)invoice.Date).FirstOrDefault()
+                    : readable.LinkedInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Date : null,
                 LinkedContractId = contractReferences
-                    .Where(reference => reference.Kind == DocumentKind.Invoice && readable.LinkedInvoiceId.HasValue
-                        && reference.InvoiceId == readable.LinkedInvoiceId && operation.MoneyAccount != null
+                    .Where(reference => reference.Kind == DocumentKind.Invoice && visibleInvoiceId.HasValue
+                        && reference.InvoiceId == visibleInvoiceId && operation.MoneyAccount != null
                         && reference.CompanyId == operation.MoneyAccount.CompanyId)
                     .OrderBy(reference => reference.PaymentId).Select(reference => reference.ContractId).FirstOrDefault(),
                 LinkedContractNumber = contractReferences
-                    .Where(reference => reference.Kind == DocumentKind.Invoice && readable.LinkedInvoiceId.HasValue
-                        && reference.InvoiceId == readable.LinkedInvoiceId && operation.MoneyAccount != null
+                    .Where(reference => reference.Kind == DocumentKind.Invoice && visibleInvoiceId.HasValue
+                        && reference.InvoiceId == visibleInvoiceId && operation.MoneyAccount != null
                         && reference.CompanyId == operation.MoneyAccount.CompanyId)
                     .OrderBy(reference => reference.PaymentId).Select(reference => reference.Number).FirstOrDefault(),
                 LinkedActId = actReferences
-                    .Where(reference => readable.LinkedInvoiceId.HasValue && reference.InvoiceId == readable.LinkedInvoiceId
+                    .Where(reference => visibleInvoiceId.HasValue && reference.InvoiceId == visibleInvoiceId
                         && operation.MoneyAccount != null && reference.CompanyId == operation.MoneyAccount.CompanyId)
                     .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
                     .ThenByDescending(reference => reference.ActId).Select(reference => reference.ActId).FirstOrDefault(),
                 LinkedActNumber = actReferences
-                    .Where(reference => readable.LinkedInvoiceId.HasValue && reference.InvoiceId == readable.LinkedInvoiceId
+                    .Where(reference => visibleInvoiceId.HasValue && reference.InvoiceId == visibleInvoiceId
                         && operation.MoneyAccount != null && reference.CompanyId == operation.MoneyAccount.CompanyId)
                     .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
                     .ThenByDescending(reference => reference.ActId).Select(reference => reference.Number).FirstOrDefault(),
                 LinkedActDate = actReferences
-                    .Where(reference => readable.LinkedInvoiceId.HasValue && reference.InvoiceId == readable.LinkedInvoiceId
+                    .Where(reference => visibleInvoiceId.HasValue && reference.InvoiceId == visibleInvoiceId
                         && operation.MoneyAccount != null && reference.CompanyId == operation.MoneyAccount.CompanyId)
                     .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
                     .ThenByDescending(reference => reference.ActId).Select(reference => (DateTime?)reference.Date).FirstOrDefault(),
@@ -534,6 +559,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
             });
 
         var combinedQuery = customOperations.Concat(paymentOperations);
+        if (requestedInvoiceId.HasValue)
+            combinedQuery = combinedQuery.Where(row => row.LinkedInvoiceId == requestedInvoiceId);
 
         return combinedQuery;
     }

@@ -63,6 +63,14 @@ public sealed class MoneyInvoiceAllocationPostgresTests(PostgreSqlModelTemplate 
         await MoneyOperationInvoiceAllocationService.ApplyAsync(stale, operation, f.Payment.InvoiceId); await transaction.CommitAsync(); stale.ChangeTracker.Clear(); var payments = await stale.Payments.ToArrayAsync(); Assert.All(payments, p => Assert.Equal(50m, p.PaidAmount)); Assert.All(payments, p => Assert.Contains("Later synthetic receipt note", p.SystemNotes));
     }
     [Fact]
+    public async Task DistributionJournalShowsEachShareAndKeepsTheWholeMovementOnce()
+    {
+        await using var database = await template.CreateDatabaseAsync();
+        await using var db = Open(database.ConnectionString);
+        await MoneyInvoiceAllocationBoundaryTests.VerifyDistributionRouteAsync(db);
+    }
+
+    [Fact]
     public async Task DistributionRollsBackAcrossBothInvoicesWhenRemainderChanges()
     {
         await using var database = await template.CreateDatabaseAsync();
