@@ -4209,6 +4209,54 @@ describe('CaseDetailPage', () => {
     expect(screen.getByText('Сообщение добавлено в переписку по делу.')).toBeTruthy();
   });
 
+  it('retries a failed case conversation read and searches the messages by text, author and attachment', async () => {
+    vi.mocked(apiService.getCaseConversation)
+      .mockRejectedValueOnce(new Error('Связь с сервером прервана.'))
+      .mockResolvedValueOnce([
+        { id: 1, clientCaseId: 15, text: 'Проверить сроки.', authorName: 'Мария', kind: 'message' },
+        {
+          id: 2, clientCaseId: 15, text: 'Документы готовы.', authorName: 'Иван', kind: 'message',
+          attachments: [{ documentId: 19, fileName: 'Заявление.pdf', contentType: 'application/pdf', sizeBytes: 100 }],
+        },
+      ]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    expect((await screen.findByText('Связь с сервером прервана.')).closest('[role="alert"]')).toBeTruthy();
+    expect(screen.queryByText('Внутренней переписки по делу пока нет.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку переписки' }));
+    expect(await screen.findByText('Документы готовы.')).toBeTruthy();
+    const search = screen.getByRole('searchbox', { name: 'Поиск по переписке дела' });
+    for (const value of ['ДОКУМЕНТЫ', 'Иван', 'заявление.pdf']) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByText('Документы готовы.')).toBeTruthy();
+      expect(screen.queryByText('Проверить сроки.')).toBeNull();
+    }
+    fireEvent.change(search, { target: { value: 'нет совпадений' } });
+    expect(screen.getByText('Сообщения по запросу не найдены.').getAttribute('role')).toBe('status');
+    fireEvent.change(search, { target: { value: '' } });
+    expect(screen.getByText('Проверить сроки.')).toBeTruthy();
+    expect(apiService.getCaseConversation).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a sent message when an older case conversation read finishes later', async () => {
+    let finishRead!: (entries: Awaited<ReturnType<typeof apiService.getCaseConversation>>) => void;
+    vi.mocked(apiService.getCaseConversation).mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+    vi.mocked(apiService.addCaseConversationEntry).mockResolvedValueOnce([
+      { id: 2, clientCaseId: 15, text: 'Новое сообщение.', kind: 'message' },
+    ]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    await waitFor(() => expect(apiService.getCaseConversation).toHaveBeenCalledOnce());
+    fireEvent.change(screen.getByLabelText('Сообщение во внутреннюю переписку дела'), { target: { value: 'Новое сообщение.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+    expect(await screen.findByText('Новое сообщение.')).toBeTruthy();
+    await act(async () => finishRead([{ id: 1, clientCaseId: 15, text: 'Устаревший ответ.', kind: 'message' }]));
+    expect(screen.getByText('Новое сообщение.')).toBeTruthy();
+    expect(screen.queryByText('Устаревший ответ.')).toBeNull();
+  });
+
   it('adds files to internal case conversation messages', async () => {
     const file = new File(['scan body'], 'scan.pdf', { type: 'application/pdf' });
     vi.mocked(apiService.addCaseConversationEntry).mockResolvedValueOnce([

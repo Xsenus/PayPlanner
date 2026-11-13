@@ -1673,6 +1673,9 @@ function CaseDetailScreen({
   const [courtSyncLogsError, setCourtSyncLogsError] = useState<string | null>(null);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [conversationLoading, setConversationLoading] = useState(false);
+  const [conversationLoadError, setConversationLoadError] = useState<string | null>(null);
+  const [conversationReadAttempt, setConversationReadAttempt] = useState(0);
+  const conversationReadSequence = useRef(0);
   const [financeLoading, setFinanceLoading] = useState(false);
   const [workOrderLoading, setWorkOrderLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -2711,14 +2714,19 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
+    const sequence = ++conversationReadSequence.current;
+    const isReadCurrent = () => sequence === conversationReadSequence.current && !readController.signal.aborted && owner.isCurrent();
     setConversationLoading(true);
+    setConversationLoadError(null);
     apiService.getCaseConversation(caseId, { signal: readController.signal })
       .then((items) => {
         if (isReadCurrent()) setConversation(items ?? []);
       })
-      .catch(() => {
-        if (isReadCurrent()) setConversation([]);
+      .catch((error) => {
+        if (isReadCurrent()) {
+          setConversation([]);
+          setConversationLoadError(extractDisplayErrorMessage(error, 'Не удалось загрузить переписку по делу.'));
+        }
       })
       .finally(() => {
         if (isReadCurrent()) setConversationLoading(false);
@@ -2727,7 +2735,7 @@ function CaseDetailScreen({
     return () => {
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken]);
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, conversationReadAttempt]);
 
   useEffect(() => {
     if (!caseItem) return;
@@ -3315,19 +3323,26 @@ function CaseDetailScreen({
       return;
     }
 
+    const operation = beginCaseOperation('case:conversation-send');
+    if (!operation) return;
     setAddingConversationEntry(true);
     setError(null);
     setNotice(null);
     try {
       const items = await apiService.addCaseConversationEntry(caseItem.id, conversationFiles.length > 0 ? { text, files: conversationFiles } : { text });
+      if (!operation.isCurrent()) return;
+      ++conversationReadSequence.current;
+      setConversationLoading(false);
+      setConversationLoadError(null);
       setConversation(items ?? []);
       setConversationDraft('');
       setConversationFiles([]);
       setNotice('Сообщение добавлено в переписку по делу.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось добавить сообщение в переписку по делу.');
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось добавить сообщение в переписку по делу.'));
     } finally {
-      setAddingConversationEntry(false);
+      if (operation.isCurrent()) setAddingConversationEntry(false);
+      operation.finish();
     }
   };
 
@@ -5413,6 +5428,7 @@ function CaseDetailScreen({
                   <textarea
                     aria-label="Сообщение во внутреннюю переписку дела"
                     value={conversationDraft}
+                    disabled={addingConversationEntry}
                     onChange={(event) => setConversationDraft(event.target.value)}
                     maxLength={2000}
                     rows={4}
@@ -5436,6 +5452,7 @@ function CaseDetailScreen({
                       aria-label="Файлы к сообщению"
                       type="file"
                       multiple
+                      disabled={addingConversationEntry}
                       className="sr-only"
                       onChange={(event) => setConversationFiles(Array.from(event.target.files ?? []))}
                     />
@@ -5447,6 +5464,7 @@ function CaseDetailScreen({
                     {conversationFiles.length > 0 ? (
                       <button
                         type="button"
+                        disabled={addingConversationEntry}
                         onClick={() => setConversationFiles([])}
                         className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-500 hover:bg-slate-50">
                         <X className="h-4 w-4" /> Очистить
@@ -5469,6 +5487,13 @@ function CaseDetailScreen({
               )}
               {conversationLoading ? (
                 <LoadingBlock label="Загрузка переписки по делу..." />
+              ) : conversationLoadError ? (
+                <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                  <p>{conversationLoadError}</p>
+                  <button type="button" className="mt-2 font-semibold underline" onClick={() => setConversationReadAttempt((attempt) => attempt + 1)}>
+                    Повторить загрузку переписки
+                  </button>
+                </div>
               ) : conversation.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Внутренней переписки по делу пока нет.</div>
               ) : (
@@ -5914,16 +5939,31 @@ function ConversationTimeline({
   downloadingDocumentId?: number | null;
   onDownload: (attachment: ClientCaseConversationAttachment) => void;
 }) {
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLocaleLowerCase('ru');
+  const filteredEntries = useMemo(() => query ? entries.filter((entry) =>
+    [entry.text, entry.authorName, ...(entry.attachments ?? []).map((attachment) => attachment.fileName)]
+      .some((value) => value?.toLocaleLowerCase('ru').includes(query))) : entries, [entries, query]);
+
   return (
     <section className="rounded-xl border border-slate-200 p-4">
-      <div className="mb-4 flex items-center justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Лента переписки</h2>
         <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">
-          {formatRussianCount(entries.length, ['сообщение', 'сообщения', 'сообщений'])}
+          {formatRussianCount(filteredEntries.length, ['сообщение', 'сообщения', 'сообщений'])}
         </span>
       </div>
+      <input
+        type="search"
+        aria-label="Поиск по переписке дела"
+        placeholder="Текст, автор или имя файла"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+        className="mb-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+      />
+      {filteredEntries.length === 0 ? <p role="status" className="text-sm text-slate-500">Сообщения по запросу не найдены.</p> : null}
       <div className="space-y-3">
-        {entries.map((entry) => (
+        {filteredEntries.map((entry) => (
           <article key={entry.id} className="rounded-xl border border-slate-100 bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
