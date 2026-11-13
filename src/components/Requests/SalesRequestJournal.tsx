@@ -8,13 +8,12 @@ import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 const pageSize = 50;
 const initialFilters = { requestNumber: '', kind: '', from: '', to: '' };
 
-export function SalesRequestJournal({ labels, statusName, userName, onOpenRequest, contactPeriod, onClearContactPeriod }: {
+export function SalesRequestJournal({ labels, statusName, userName, onOpenRequest, contactReport }: {
   labels: Record<string, string>;
   statusName: (id: number) => string;
   userName: (id: number) => string;
   onOpenRequest: (id: number) => void;
-  contactPeriod?: { from: string; to: string };
-  onClearContactPeriod: () => void;
+  contactReport?: { from: string; to: string; onReturn: () => void; onClear: () => void };
 }) {
   const [filters, setFilters] = useState(initialFilters);
   const [query, setQuery] = useState({ ...initialFilters, page: 1 });
@@ -24,14 +23,16 @@ export function SalesRequestJournal({ labels, statusName, userName, onOpenReques
   const requestNumber = filters.requestNumber.trim();
   const invalidRequestNumber = requestNumber !== ''
     && (!/^\d+$/.test(requestNumber) || Number(requestNumber) < 1 || Number(requestNumber) > 2_147_483_647);
+  const requestCreatedFrom = contactReport?.from;
+  const requestCreatedTo = contactReport?.to;
 
   useEffect(() => {
     const controller = new AbortController();
     void apiService.getSalesRequestJournal({
       requestId: query.requestNumber ? Number(query.requestNumber) : undefined,
-      kind: contactPeriod ? 'ClientContactRecorded' : query.kind || undefined,
+      kind: requestCreatedFrom ? 'ClientContactRecorded' : query.kind || undefined,
       from: query.from || undefined, to: query.to || undefined, page: query.page, pageSize,
-      ...(contactPeriod && { requestCreatedFrom: contactPeriod.from, requestCreatedTo: contactPeriod.to }),
+      ...(requestCreatedFrom && { requestCreatedFrom, requestCreatedTo }),
     }, controller.signal).then(data => {
       if (controller.signal.aborted) return;
       const lastPage = Math.max(1, Math.ceil(data.total / data.pageSize));
@@ -44,16 +45,17 @@ export function SalesRequestJournal({ labels, statusName, userName, onOpenReques
       if (!controller.signal.aborted) setResult({ query, error: extractDisplayErrorMessage(error, 'Не удалось загрузить журнал заявок.') });
     });
     return () => controller.abort();
-  }, [contactPeriod, query]);
+  }, [query, requestCreatedFrom, requestCreatedTo]);
 
   const data = current?.data;
   const journalTimeZone = data?.timeZoneId ?? 'UTC';
   const pages = data ? Math.ceil(data.total / data.pageSize) : 0;
 
   return <section aria-label="Журнал заявок" className="space-y-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
-    {contactPeriod && <div className="flex flex-wrap items-center gap-2">
-      <p>Контакты по заявкам, созданным с {contactPeriod.from.split('-').reverse().join('.')} по {contactPeriod.to.split('-').reverse().join('.')} (UTC).</p>
-      <button type="button" className="text-blue-700 underline" onClick={onClearContactPeriod}>Открыть общий журнал</button>
+    {contactReport && <div className="flex flex-wrap items-center gap-2">
+      <p>Контакты по заявкам, созданным с {contactReport.from.split('-').reverse().join('.')} по {contactReport.to.split('-').reverse().join('.')} (UTC).</p>
+      <button type="button" className="text-blue-700 underline" onClick={contactReport.onReturn}>Вернуться к отчёту</button>
+      <button type="button" className="text-blue-700 underline" onClick={contactReport.onClear}>Открыть общий журнал</button>
     </div>}
     <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
       event.preventDefault();
@@ -64,7 +66,7 @@ export function SalesRequestJournal({ labels, statusName, userName, onOpenReques
           onChange={event => setFilters(previous => ({ ...previous, requestNumber: event.target.value }))}
           className="w-32 rounded border border-slate-300 px-2 py-1" />
       </label>
-      {!contactPeriod && <label className="grid gap-1">Событие
+      {!contactReport && <label className="grid gap-1">Событие
         <select value={filters.kind} onChange={event => setFilters(previous => ({ ...previous, kind: event.target.value }))}
           className="rounded border border-slate-300 px-2 py-1">
           <option value="">Все события</option>

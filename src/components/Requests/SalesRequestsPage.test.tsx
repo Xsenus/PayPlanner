@@ -558,7 +558,13 @@ describe('SalesRequestsPage', () => {
       kind: 'ClientContactRecorded', requestCreatedFrom: '2026-10-15', requestCreatedTo: '2026-10-31', page: 1,
       from: undefined, to: undefined,
     }), expect.any(AbortSignal));
-    await userEvent.click(journal.getByRole('button', { name: 'Открыть общий журнал' }));
+    await userEvent.click(journal.getByRole('button', { name: 'Вернуться к отчёту' }));
+    expect(await screen.findByRole('heading', { name: 'Заявки, созданные с 15.10.2026 по 31.10.2026' })).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>('Начало периода').value).toBe('2026-10-15');
+    expect(screen.getByLabelText<HTMLInputElement>('Конец периода').value).toBe('2026-10-31');
+    expect(getReport).toHaveBeenLastCalledWith('2026-10-15', '2026-10-31', expect.any(AbortSignal));
+    await userEvent.click(screen.getByRole('button', { name: 'Открыть записи о контактах' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Открыть общий журнал' }));
     expect(getJournal).toHaveBeenLastCalledWith({
       requestId: undefined, kind: undefined, from: undefined, to: undefined, page: 1, pageSize: 50,
     }, expect.any(AbortSignal));

@@ -25,11 +25,12 @@ function currentMonth(): Period {
   return { from: `${to.slice(0, 7)}-01`, to };
 }
 
-export function SalesRequestReportPanel({ sourceLabels, onShowContacts }: {
+export function SalesRequestReportPanel({ sourceLabels, initialPeriod, onShowContacts }: {
   sourceLabels: Record<SalesRequestSource, string>;
+  initialPeriod?: Period;
   onShowContacts: (period: Period) => void;
 }) {
-  const [period, setPeriod] = useState(currentMonth);
+  const [period, setPeriod] = useState(() => initialPeriod ?? currentMonth());
   const [query, setQuery] = useState(period);
   const [result, setResult] = useState<{ query: Period; data?: SalesRequestReport; error?: string }>();
   const duration = Date.parse(period.to) - Date.parse(period.from);

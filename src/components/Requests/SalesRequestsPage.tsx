@@ -591,13 +591,18 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           });
         }} /> : null}
       {analyticsPanel === 'report' && allowAnalytics && <SalesRequestReportPanel key={currentUserId ?? 'anonymous'}
-        sourceLabels={SOURCE_LABELS} onShowContacts={period => {
+        sourceLabels={SOURCE_LABELS} initialPeriod={contactPeriod} onShowContacts={period => {
           setJournalContactPeriod({ actorId: currentUserId, ...period });
           setAnalyticsPanel('journal');
         }} />}
       {analyticsPanel === 'journal' && allowAnalytics && <SalesRequestJournal
         key={`${currentUserId}:${contactPeriod?.from ?? ''}:${contactPeriod?.to ?? ''}`}
-        contactPeriod={contactPeriod} onClearContactPeriod={() => setJournalContactPeriod(undefined)}
+        contactReport={contactPeriod && {
+          from: contactPeriod.from,
+          to: contactPeriod.to,
+          onReturn: () => setAnalyticsPanel('report'),
+          onClear: () => setJournalContactPeriod(undefined),
+        }}
         labels={EVENT_LABELS} statusName={id => statusById.get(id)?.title ?? `№${id}`}
         userName={userName} onOpenRequest={id => void openDetail(id)} />}
 
