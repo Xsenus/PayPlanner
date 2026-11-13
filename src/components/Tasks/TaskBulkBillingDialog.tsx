@@ -5,6 +5,13 @@ import type { TaskBillingBulkItemResult } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_REASONS, billingPreview, billingSummary, getBillingPreviewReason, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
+const PREVIEW_GROUPS = [
+  ['eligible', 'Предварительно подходят'],
+  ['protected', 'На проверку счёта или выплаты'],
+  ['other', 'Пропуск по условиям'],
+] as const;
+type PreviewGroup = typeof PREVIEW_GROUPS[number][0];
+
 export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, refreshedTaskIds, excludedRetryIds, onRetrySelection, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   internalOnly?: boolean;
@@ -18,6 +25,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const container = useRef<HTMLDivElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
   const [showOnlyUnresolved, setShowOnlyUnresolved] = useState(false);
+  const [previewFilter, setPreviewFilter] = useState<{ snapshot: BillingSnapshot; group: PreviewGroup } | null>(null);
   const byId = new Map(outcomes.map((item) => [item.id, item]));
   const tasks = snapshot?.tasks ?? [];
   const unresolved = tasks.filter((task) => {
@@ -25,16 +33,23 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     return outcome !== 'updated' && outcome !== 'unchanged';
   });
   const isFiltered = outcomes.length > 0 && unresolved.length < tasks.length && showOnlyUnresolved;
-  const visibleTasks = isFiltered ? unresolved : tasks;
   const previewContractMode = policyReady && allowContracts ? contractMode : 'retainContractTasks';
   const title = internalOnly ? 'Отметить задачи как внутренние' : 'Массовая смена учёта задач';
   const hasCompletedTasks = Boolean(snapshot?.tasks.some(task => task.status === 'done'));
   const hasContractTasks = Boolean(snapshot?.tasks.some(task => task.billingContractId != null || task.billingMode));
-  const previewReasons = !attempted ? tasks.map(task =>
-    getBillingPreviewReason(task, target, includeCompleted, previewContractMode)) : [];
-  const eligibleCount = previewReasons.filter(reason => reason === null).length;
-  const protectedCount = previewReasons.filter(reason => reason === 'invoiced' || reason === 'contractorPaymentProtected').length;
-  const otherCount = previewReasons.length - eligibleCount - protectedCount;
+  const showPreview = !attempted && scopeCurrent && snapshot !== null;
+  const previewGroups: Record<PreviewGroup, typeof tasks> = { eligible: [], protected: [], other: [] };
+  if (showPreview) {
+    for (const task of tasks) {
+      const reason = getBillingPreviewReason(task, target, includeCompleted, previewContractMode);
+      if (reason === null) previewGroups.eligible.push(task);
+      else if (reason === 'invoiced' || reason === 'contractorPaymentProtected') previewGroups.protected.push(task);
+      else previewGroups.other.push(task);
+    }
+  }
+  const selectedPreviewGroup = showPreview && previewFilter?.snapshot === snapshot ? previewFilter.group : null;
+  const visibleTasks = selectedPreviewGroup ? previewGroups[selectedPreviewGroup] : isFiltered ? unresolved : tasks;
+  const protectedPreviewIds = new Set(previewGroups.protected.map(task => task.id));
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
   return <div className="fixed inset-0 z-[2300] flex items-center justify-center bg-slate-950/50 p-3">
     <div ref={container} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation(); onKeyDown(event); }}
@@ -52,13 +67,25 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {hasContractTasks && policyReady && contractMode !== 'allowFutureClassification' ? (
           <p className="text-xs text-slate-600">Изменение договорных задач отключено в настройках.</p>
         ) : null}
-        {!attempted && scopeCurrent ? (
+        {showPreview ? (
           <section aria-label="Предварительная оценка смены учёта" className="rounded border border-slate-200 bg-slate-50 p-2 text-sm">
             <dl className="grid gap-1 sm:grid-cols-3">
-              <div><dt>Предварительно подходят</dt><dd className="font-semibold">{eligibleCount}</dd></div>
-              <div><dt>На проверку счёта или выплаты</dt><dd className="font-semibold">{protectedCount}</dd></div>
-              <div><dt>Пропуск по условиям</dt><dd className="font-semibold">{otherCount}</dd></div>
+              {PREVIEW_GROUPS.map(([group, label]) => (
+                <div key={group}>
+                  <dt>{label}</dt>
+                  <dd>
+                    <button type="button" aria-label={`${label}: ${previewGroups[group].length}`}
+                      aria-pressed={selectedPreviewGroup === group}
+                      onClick={() => setPreviewFilter(selectedPreviewGroup === group ? null : { snapshot, group })}
+                      className="min-w-8 rounded border border-slate-300 px-2 py-0.5 font-semibold text-blue-700 aria-pressed:border-blue-600 aria-pressed:bg-blue-100">
+                      {previewGroups[group].length}
+                    </button>
+                  </dd>
+                </div>
+              ))}
             </dl>
+            {selectedPreviewGroup && <button type="button" onClick={() => setPreviewFilter(null)}
+              className="mt-1 text-blue-700 underline">Показать все выбранные задачи</button>}
             <p className="mt-1 text-xs text-slate-600">Перед сохранением сервер проверит каждую задачу. Меняется только дальнейший учёт.</p>
           </section>
         ) : null}
@@ -98,11 +125,16 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
                   {canOpenLinkedInvoice ? 'Открыть связанный счёт в новой вкладке' : 'Проверить связанный счёт в задаче'}
                 </a>
               ) : null}
+              {protectedPreviewIds.has(task.id) ? (
+                <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer"
+                  className="mt-1 inline-block text-sm font-medium text-blue-700 underline">Открыть задачу в новой вкладке</a>
+              ) : null}
               {readErrors[task.id] ? <div className="text-xs text-amber-800">Обновление перед повтором: {readErrors[task.id]}</div> : null}
             </li>;
           })}
         </ul>
         {isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
+        {selectedPreviewGroup && !visibleTasks.length ? <p className="text-sm text-slate-600">В этой группе нет задач.</p> : null}
       </> : null}
       {error ? <p role="alert" className="text-sm text-rose-700">{error}</p> : null}
       <div className="flex flex-wrap justify-end gap-2">
