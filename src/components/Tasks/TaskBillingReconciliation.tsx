@@ -50,13 +50,15 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
-function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
+const initialLinkedTaskPosition = { page: 1, searchInput: '', search: '' };
+type LinkedTaskPosition = typeof initialLinkedTaskPosition;
+
+function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, onPositionChange }: {
   invoiceId: number; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
+  position: LinkedTaskPosition; onPositionChange: React.Dispatch<React.SetStateAction<LinkedTaskPosition>>;
 }) {
-  const [page, setPage] = useState(1);
+  const { page, searchInput, search } = position;
   const [retry, setRetry] = useState(0);
-  const [searchInput, setSearchInput] = useState('');
-  const [search, setSearch] = useState('');
   const [result, setResult] = useState<{ page: number; items: TaskJournalItem[]; total: number } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -69,7 +71,7 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
         if (controller.signal.aborted) return;
         const lastPage = Math.max(1, Math.ceil(data.total / invoicePageSize));
         if (page > lastPage) {
-          setPage(lastPage);
+          onPositionChange(previous => ({ ...previous, page: lastPage }));
           return;
         }
         if (data.items.some(task => task.billingInvoiceId !== invoiceId)) throw new Error('Не удалось подтвердить связь задач со счётом.');
@@ -77,18 +79,18 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
       })
       .catch(reason => { if (!controller.signal.aborted) setError(extractDisplayErrorMessage(reason, 'Не удалось загрузить связанные задачи.')); });
     return () => controller.abort();
-  }, [expanded, invoiceId, page, retry, search]);
+  }, [expanded, invoiceId, onPositionChange, page, retry, search]);
 
   const current = result?.page === page ? result : null;
   const changePage = (nextPage: number) => {
     setResult(null);
-    setPage(nextPage);
+    onPositionChange(previous => ({ ...previous, page: nextPage }));
   };
   const changeSearch = (value: string) => {
     if (value === search) return;
     setError('');
-    changePage(1);
-    setSearch(value);
+    setResult(null);
+    onPositionChange(previous => ({ ...previous, search: value, page: 1 }));
   };
   return <details open={expanded} onToggle={event => {
     const open = event.currentTarget.open;
@@ -104,11 +106,15 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
         changeSearch(searchInput.trim());
       }}>
         <input type="search" aria-label="Поиск задач в счёте" placeholder="Название задачи или дела"
-          className="form-input min-w-0 flex-1" value={searchInput} onChange={event => setSearchInput(event.target.value)} />
+          className="form-input min-w-0 flex-1" value={searchInput} onChange={event => {
+            const value = event.target.value;
+            onPositionChange(previous => ({ ...previous, searchInput: value }));
+          }} />
         <button type="submit" className="rounded border px-2">Найти в счёте</button>
         {search && <button type="button" className="underline" onClick={() => {
-          setSearchInput('');
-          changeSearch('');
+          setError('');
+          setResult(null);
+          onPositionChange(() => initialLinkedTaskPosition);
         }}>Сбросить поиск задач в счёте</button>}
       </form>
       {error ? <div role="alert" className="space-y-1 text-rose-700">
@@ -136,8 +142,8 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange }: {
   </details>;
 }
 
-function ReconciliationInvoiceDetails({ invoice, linkedTasksExpanded, onLinkedTasksExpandedChange }: {
-  invoice: Invoice; linkedTasksExpanded: boolean; onLinkedTasksExpandedChange: (expanded: boolean) => void;
+function ReconciliationInvoiceDetails({ invoice, linkedTasks }: {
+  invoice: Invoice; linkedTasks: React.ReactNode;
 }) {
   const cases = [...new Set([
     ...(invoice.clientCases ?? []).map(item => item.title || `Дело №${item.id}`),
@@ -173,7 +179,7 @@ function ReconciliationInvoiceDetails({ invoice, linkedTasksExpanded, onLinkedTa
           ))}
         </ol>
       ) : !invoice.description?.trim() && <p>У счёта нет описания или позиций.</p>}
-      <LinkedInvoiceTasks invoiceId={invoice.id} expanded={linkedTasksExpanded} onExpandedChange={onLinkedTasksExpandedChange} />
+      {linkedTasks}
     </div>
   );
 }
@@ -189,6 +195,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [invoicePage, setInvoicePage] = useState(1);
   const [invoiceId, setInvoiceId] = useState<number | null>(null);
   const [linkedTasksExpanded, setLinkedTasksExpanded] = useState(false);
+  const [linkedTaskPosition, setLinkedTaskPosition] = useState(initialLinkedTaskPosition);
   const [reload, setReload] = useState(0);
   const [taskListRetry, setTaskListRetry] = useState(0);
   const [invoiceListRetry, setInvoiceListRetry] = useState(0);
@@ -356,6 +363,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         const lastPage = Math.max(1, Math.ceil(page.total / invoicePageSize));
         if (invoicePage > lastPage) {
           setLinkedTasksExpanded(false);
+          setLinkedTaskPosition(initialLinkedTaskPosition);
           setInvoice(null);
           setInvoiceId(null);
           setInvoicePage(lastPage);
@@ -404,6 +412,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   };
   const changeInvoicePage = (page: number) => {
     setLinkedTasksExpanded(false);
+    setLinkedTaskPosition(initialLinkedTaskPosition);
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
   };
   const filterByContract = (contract: typeof contractFilter) => {
@@ -593,6 +602,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                 const nextId = event.target.value ? Number(event.target.value) : null;
                 if (nextId === invoiceId) return;
                 setLinkedTasksExpanded(false);
+                setLinkedTaskPosition(initialLinkedTaskPosition);
                 setInvoice(null);
                 setInvoiceId(nextId);
               }}>
@@ -611,7 +621,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
             </div> : null}
             {invoiceId && !invoice && !detailError ? <p role="status" className="text-sm">Загружаем состав счёта…</p> : null}
             {invoice && invoiceReady ? <ReconciliationInvoiceDetails key={`${invoice.id}:${reload}`} invoice={invoice}
-              linkedTasksExpanded={linkedTasksExpanded} onLinkedTasksExpandedChange={setLinkedTasksExpanded} /> : null}
+              linkedTasks={<LinkedInvoiceTasks invoiceId={invoice.id} expanded={linkedTasksExpanded}
+                onExpandedChange={setLinkedTasksExpanded} position={linkedTaskPosition} onPositionChange={setLinkedTaskPosition} />} /> : null}
             {invoice && invoices && !invoiceReady ? <p role="status" className="text-sm">Счёт больше не доступен в этом списке. Выберите другой счёт.</p> : null}
           </section>
         </div>

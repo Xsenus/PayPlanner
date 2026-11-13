@@ -533,11 +533,19 @@ describe('TaskJournal', () => {
     fireEvent.click(linkButton);
     await waitFor(() => expect((linkButton as HTMLButtonElement).disabled).toBe(false));
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    fireEvent.change(linkedSearch, { target: { value: 'Подача заявления' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Найти в счёте' }));
+    expect(await dialog.findByText('По этому запросу в счёте ничего не найдено.')).toBeTruthy();
     fireEvent.click(linkButton);
     expect(await dialog.findByText('К счёту №SYNTHETIC-987 привязано задач: 2.')).toBeTruthy();
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(987, invoice.billingReconciliationUpdatedAt, {
       341: first.updatedAt, 342: null,
     });
+    expect(await dialog.findByText('Найдено связанных задач: 1')).toBeTruthy();
+    expect(dialog.getByRole('searchbox', { name: 'Поиск задач в счёте' })).toHaveProperty('value', 'Подача заявления');
+    expect(dialog.getByRole('link', { name: `№${second.id} ${second.title}` }).getAttribute('href')).toBe('/tasks/342');
+    expect(dialog.queryByRole('link', { name: /Ранее привязанная работа/ })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Сбросить поиск задач в счёте' }));
     expect(await dialog.findByText('Доступно связанных задач: 3')).toBeTruthy();
     expect(dialog.getByRole('link', { name: `№${first.id} ${first.title}` }).getAttribute('href')).toBe('/tasks/341');
     expect(dialog.getByRole('link', { name: `№${second.id} ${second.title}` }).getAttribute('href')).toBe('/tasks/342');
