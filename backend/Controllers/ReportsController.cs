@@ -6173,6 +6173,13 @@ public class ReportsController : ControllerBase
         int? contractId,
         int? incomeTypeId,
         DataVisibilityAccess paymentsVisibility)
+        => ProjectMoneyReportOperations(
+            BuildFactOperations(from, to, source, accountName, counterpartyName, clientId, incomeTypeId),
+            caseId, contractId, paymentsVisibility);
+
+    private IQueryable<MoneyOperation> BuildFactOperations(
+        DateTime? from, DateTime? to, MoneyOperationSource? source, string? accountName,
+        string? counterpartyName, int? clientId, int? incomeTypeId)
     {
         var query = _db.MoneyOperations
             .AsNoTracking()
@@ -6226,7 +6233,7 @@ public class ReportsController : ControllerBase
             query = query.Where(item => item.IncomeTypeId == targetIncomeTypeId);
         }
 
-        return ProjectMoneyReportOperations(query, caseId, contractId, paymentsVisibility);
+        return query;
     }
 
     private async Task<CashFlowForecastReportDto> BuildCashFlowForecastReportAsync(
@@ -7696,7 +7703,16 @@ public class ReportsController : ControllerBase
         DataVisibilityAccess paymentsVisibility,
         CancellationToken ct)
     {
-        var rows = await BuildFactQuery(from, to, source, accountName, counterpartyName, clientId, caseId, contractId, incomeTypeId, paymentsVisibility)
+        var invoiceAccess = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true);
+        await using var snapshot = _db.Database.CurrentTransaction is null
+            ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
+            : null;
+        var operations = BuildFactOperations(from, to, source, accountName, counterpartyName, clientId, incomeTypeId);
+        var allocations = _db.MoneyOperationInvoiceAllocations.AsNoTracking();
+        var splitOperations = operations.Where(operation => operation.MatchStatus == MoneyOperationMatchStatus.Matched
+            && allocations.Any(row => row.MoneyOperationId == operation.Id && row.InvoiceId != operation.LinkedInvoiceId));
+        var rows = await ProjectMoneyReportOperations(operations.Where(operation =>
+                !splitOperations.Any(split => split.Id == operation.Id)), caseId, contractId, paymentsVisibility)
             .GroupBy(item => new
             {
                 item.PaidInvoiceNumber,
@@ -7712,6 +7728,48 @@ public class ReportsController : ControllerBase
                 FirstOperationId = group.Min(item => item.Id),
             })
             .ToListAsync(ct);
+
+        if (invoiceAccess?.Permission?.CanView == true)
+        {
+            var headers = InvoicePaymentAccess.ScopeHeaders(_db, invoiceAccess);
+            var visiblePayments = _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentsVisibility);
+            var shares =
+                from operation in BankStatementImportAccess.ScopeMoneyOperations(_db, splitOperations, moneyReportAccess)
+                join allocation in allocations on operation.Id equals allocation.MoneyOperationId
+                join invoice in _db.Invoices.AsNoTracking() on allocation.InvoiceId equals invoice.Id
+                where allocation.CompanyId == operation.MoneyAccount!.CompanyId
+                    && headers.Any(header => header.InvoiceId == invoice.Id && header.SellerCompanyId == allocation.CompanyId
+                        && header.Type == (operation.Direction == MoneyOperationDirection.Income ? PaymentType.Income : PaymentType.Expense))
+                    && visiblePayments.Any(payment => payment.Id == allocation.PaymentId && payment.InvoiceId == invoice.Id
+                        && payment.SellerCompanyId == allocation.CompanyId)
+                    && (!(caseId > 0) || visiblePayments.Any(payment => payment.InvoiceId == invoice.Id
+                        && payment.SellerCompanyId == allocation.CompanyId && (payment.ClientCaseId == caseId
+                            || payment.InvoiceClientCases.Any(link => link.ClientCaseId == caseId))))
+                    && (!(contractId > 0) || visiblePayments.Any(payment => payment.InvoiceId == invoice.Id
+                        && payment.SellerCompanyId == allocation.CompanyId && (payment.ContractId == contractId
+                            || _db.ContractPayments.Any(link => link.ContractId == contractId && link.PaymentId == payment.Id)
+                            || _db.ContractInvoices.Any(link => link.ContractId == contractId && link.InvoiceId == payment.Id))))
+                group allocation by new { invoice.Number, operation.Direction } into group
+                select new
+                {
+                    group.Key.Number,
+                    group.Key.Direction,
+                    Kopecks = group.Sum(row => row.AmountInKopecks),
+                    Count = group.Select(row => row.MoneyOperationId).Distinct().Count(),
+                    FirstOperationId = group.Min(row => row.MoneyOperationId),
+                };
+            var allocatedRows = await shares.ToListAsync(ct);
+            rows.AddRange(allocatedRows.Select(row => new PaidInvoiceQueryRow
+            {
+                PaidInvoiceNumber = row.Number,
+                Direction = row.Direction,
+                Amount = row.Kopecks / 100m,
+                PaidAmount = row.Kopecks / 100m,
+                Count = row.Count,
+                FirstOperationId = row.FirstOperationId,
+            }));
+        }
+        if (snapshot is not null) await snapshot.CommitAsync(ct);
 
         var incomeTotal = rows
             .Where(item => item.Direction == MoneyOperationDirection.Income)

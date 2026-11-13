@@ -320,6 +320,33 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         var planFact = await Reports().PlanFact(date, date, null, null, null, null, clientCase.Id, contract.Id, null, default);
         Assert.Equal(60m, Assert.IsType<PlanFactReportDto>(Assert.IsType<OkObjectResult>(planFact.Result).Value).FactIncome);
 
+        async Task<PaidInvoiceReportDto> PaidInvoices(int? caseId = null, int? contractId = null)
+        {
+            var response = await Reports().PaidInvoices(date, date, null, null, null, null, caseId, contractId, null, default);
+            return Assert.IsType<PaidInvoiceReportDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        }
+
+        var firstNumber = await db.Invoices.Where(row => row.Id == f.Payment.InvoiceId).Select(row => row.Number).SingleAsync();
+        var secondNumber = await db.Invoices.Where(row => row.Id == second.InvoiceId).Select(row => row.Number).SingleAsync();
+        var paidInvoices = await PaidInvoices();
+        Assert.Equal(100m, paidInvoices.IncomeTotal);
+        Assert.Equal(100m, paidInvoices.PaidAmountTotal);
+        Assert.Collection(paidInvoices.Invoices,
+            item =>
+            {
+                Assert.Equal(secondNumber, item.PaidInvoiceNumber);
+                Assert.Equal(60m, item.PaidAmountTotal);
+                Assert.Equal(1, item.IncomeCount);
+            },
+            item =>
+            {
+                Assert.Equal(firstNumber, item.PaidInvoiceNumber);
+                Assert.Equal(40m, item.PaidAmountTotal);
+                Assert.Equal(1, item.IncomeCount);
+            });
+        Assert.Equal(60m, (await PaidInvoices(clientCase.Id, contract.Id)).PaidAmountTotal);
+        Assert.Empty((await PaidInvoices(firstCase.Id, contract.Id)).Invoices);
+
         async Task<(int Invoices, int Acts, int Contracts)> DocumentCounts(
             MoneyOperationSource? source, string? accountName = null, string? counterpartyName = null)
         {
@@ -354,6 +381,9 @@ public sealed class MoneyInvoiceAllocationBoundaryTests
         Assert.IsType<NotFoundResult>(await Controller(db, f.Payment.ActorId).GetInvoiceAllocations(f.OperationId, default));
         Assert.Empty((await Journal(second.InvoiceId)).Items);
         Assert.Equal(40m, Assert.Single((await Journal(f.Payment.InvoiceId)).Items).Amount);
+        var visiblePaidInvoices = await PaidInvoices();
+        Assert.Equal(40m, visiblePaidInvoices.IncomeTotal);
+        Assert.Equal(firstNumber, Assert.Single(visiblePaidInvoices.Invoices).PaidInvoiceNumber);
     }
 
     [Fact]
