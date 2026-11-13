@@ -1984,14 +1984,21 @@ function MoneyOperationModal({
     && (initialData.direction === 'Income' || initialData.direction === 'Expense') && !invoiceMatchingLocked);
   const hasDraftEdits = openedForm.current !== null && JSON.stringify(form) !== JSON.stringify(openedForm.current);
   const distributionActive = distribution !== null;
-  const distributionAmounts = distribution?.map(row => Number(row.amount.trim().replace(',', '.'))) ?? [];
-  const distributedCents = distributionAmounts.reduce((sum, amount) => sum + (exactMoneyCents(amount) ?? 0n), 0n);
+  const distributionPreview = distribution?.map(row => {
+    const text = row.amount.trim();
+    const amount = Number(text.replace(',', '.'));
+    const cents = /^\d+(?:[,.]\d{1,2})?$/.test(text) && amount > 0 ? exactMoneyCents(amount) : null;
+    const outstanding = exactMoneyCents(row.candidate.outstandingAmount);
+    const remainder = cents !== null && outstanding !== null ? outstanding - cents : null;
+    return { amount, cents, remainder, invalid: text !== '' && cents === null };
+  }) ?? [];
+  const distributedCents = distributionPreview.reduce((sum, row) => sum + (row.cents ?? 0n), 0n);
+  const hasInvalidDistributionAmount = distributionPreview.some(row => row.invalid);
   const operationCents = exactMoneyCents(initialData?.amount ?? 0);
   const distributionValid = canDistribute && !hasDraftEdits && distribution != null && distribution.length >= 2
     && operationCents === distributedCents && distribution.every((row, index) => {
-      const amount = distributionAmounts[index];
-      return !row.needsReview && /^\d+(?:[,.]\d{1,2})?$/.test(row.amount.trim())
-        && exactMoneyCents(amount) !== null && amount > 0 && amount <= row.candidate.outstandingAmount;
+      const { remainder } = distributionPreview[index];
+      return !row.needsReview && remainder !== null && remainder >= 0n;
     });
   const needsInvoicePreview = Boolean(initialData && form.linkedInvoiceId != null
     && form.linkedInvoiceId !== initialData.linkedInvoiceId && !selectedInvoiceCandidate);
@@ -2204,7 +2211,7 @@ function MoneyOperationModal({
       try {
         await onSave({ ...form, invoiceDistribution: distribution.map((row, index) => ({
           invoiceId: row.candidate.invoiceId,
-          amount: distributionAmounts[index],
+          amount: distributionPreview[index].amount,
           expectedOutstanding: row.candidate.outstandingAmount,
         })) });
       } catch (err) {
@@ -2647,27 +2654,47 @@ function MoneyOperationModal({
                 {distribution && (
                   <section aria-label="Распределение по счетам" className="mt-3 space-y-2 rounded-lg border border-blue-100 bg-white p-3 text-sm">
                     <p>Выберите от 2 до {MAX_INVOICES_PER_DISTRIBUTION} счетов и укажите сумму для каждого.</p>
-                    {distribution.map((row, index) => (
-                      <div key={row.candidate.invoiceId} className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-2">
-                        <label className="flex flex-col gap-1">
-                          Сумма для счёта {row.candidate.invoiceNumber}
-                          <input inputMode="decimal" value={row.amount} maxLength={22}
-                            aria-invalid={distributionAmounts[index] > row.candidate.outstandingAmount}
-                            onChange={event => setDistribution(rows => rows?.map((item, i) => i === index
-                              ? { ...item, amount: event.target.value } : item) ?? null)}
-                            className="w-36 rounded-lg border border-slate-200 px-3 py-2" />
-                        </label>
-                        <span className="text-slate-600">Доступно {formatMoney(row.candidate.outstandingAmount)} ₽</span>
-                        {distributionAmounts[index] > row.candidate.outstandingAmount && (
-                          <span className="text-red-700">Сумма выше остатка счёта.</span>
-                        )}
-                        {row.needsReview && <span className="text-amber-800">Найдите и выберите счёт ещё раз.</span>}
-                        <button type="button" aria-label={`Убрать счёт ${row.candidate.invoiceNumber}`}
-                          onClick={() => setDistribution(rows => rows?.filter(item => item.candidate.invoiceId !== row.candidate.invoiceId) ?? null)}
-                          className="rounded-lg border border-slate-200 px-3 py-2">Убрать</button>
-                      </div>
-                    ))}
-                    {operationCents !== null && (
+                    {distribution.map((row, index) => {
+                      const preview = distributionPreview[index];
+                      const aboveOutstanding = preview.remainder !== null && preview.remainder < 0n;
+                      const descriptionId = `${dateHelpId}-distribution-${row.candidate.invoiceId}`;
+                      let feedback = null;
+                      if (row.needsReview) {
+                        feedback = <p className="text-amber-800">Найдите и выберите счёт ещё раз.</p>;
+                      } else if (preview.invalid) {
+                        feedback = <p className="text-red-700">Введите сумму больше нуля с точностью до копейки.</p>;
+                      } else if (aboveOutstanding) {
+                        feedback = <p className="text-red-700">Сумма выше остатка счёта.</p>;
+                      } else if (preview.remainder !== null) {
+                        feedback = <p className="font-medium text-slate-800">
+                          {preview.remainder === 0n ? 'Счёт будет полностью оплачен'
+                            : `Останется к оплате ${formatMoney(Number(preview.remainder) / 100)} ₽`}
+                        </p>;
+                      }
+                      return (
+                        <div key={row.candidate.invoiceId} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 pt-2">
+                          <label className="flex flex-col gap-1">
+                            Сумма для счёта {row.candidate.invoiceNumber}
+                            <input inputMode="decimal" value={row.amount} maxLength={22}
+                              aria-invalid={preview.invalid || aboveOutstanding}
+                              aria-describedby={descriptionId}
+                              onChange={event => setDistribution(rows => rows?.map((item, i) => i === index
+                                ? { ...item, amount: event.target.value } : item) ?? null)}
+                              className="w-36 rounded-lg border border-slate-200 px-3 py-2" />
+                          </label>
+                          <div id={descriptionId} className="space-y-1 text-slate-600">
+                            <p>Остаток по счёту {formatMoney(row.candidate.outstandingAmount)} ₽</p>
+                            {feedback}
+                          </div>
+                          <button type="button" aria-label={`Убрать счёт ${row.candidate.invoiceNumber}`}
+                            onClick={() => setDistribution(rows => rows?.filter(item => item.candidate.invoiceId !== row.candidate.invoiceId) ?? null)}
+                            className="rounded-lg border border-slate-200 px-3 py-2">Убрать</button>
+                        </div>
+                      );
+                    })}
+                    {hasInvalidDistributionAmount ? (
+                      <p role="status" className="font-medium text-red-700">Исправьте суммы, чтобы увидеть итог распределения.</p>
+                    ) : operationCents !== null && (
                       <p role="status" className="font-medium">
                         {distributedCents > operationCents ? 'Сверх суммы операции' : 'Осталось распределить'}
                         {' '}{formatMoney(Number(distributedCents > operationCents
