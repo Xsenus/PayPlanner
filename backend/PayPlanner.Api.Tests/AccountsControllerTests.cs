@@ -921,6 +921,30 @@ public class AccountsControllerTests
     }
 
     [Fact]
+    public async Task GetPayablesDashboard_PagesSupplierGroupsWithTheSameTotals()
+    {
+        await using var db = await CreateContextAsync();
+        var due = DateTime.UtcNow.Date.AddDays(3);
+        for (var index = 1; index <= 6; index++)
+        {
+            var payment = CreatePayment(due, index * 100m, $"Upcoming payment {index}");
+            payment.Type = PaymentType.Expense;
+            payment.CounterpartyName = $"Supplier {index}";
+            db.Payments.Add(payment);
+        }
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        var result = await controller.GetPayablesDashboard(null, null, null, supplierPage: 99);
+        var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(2, dashboard.SupplierPage);
+        Assert.Equal(6, dashboard.SupplierGroupCount);
+        Assert.Equal(6, dashboard.PaymentCount);
+        Assert.Equal(2100m, dashboard.TotalOutstanding);
+        Assert.Equal("Supplier 1", Assert.Single(dashboard.Suppliers).SupplierName);
+    }
+
+    [Fact]
     public async Task GetPayablesDashboard_UsesProfileTimeZoneForTodayBucket()
     {
         await using var db = await CreateContextAsync();

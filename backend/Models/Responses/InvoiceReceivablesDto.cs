@@ -1,7 +1,10 @@
 namespace PayPlanner.Api.Models.Responses;
 
 public sealed record InvoiceReceivablesDto(
-    decimal TotalOutstanding, int InvoiceCount, int CounterpartyCount, IReadOnlyList<InvoiceDebtorDto> Debtors);
+    decimal TotalOutstanding, int InvoiceCount, int CounterpartyCount, IReadOnlyList<InvoiceDebtorDto> Debtors)
+{
+    public int DebtorPage { get; init; } = 1;
+}
 
 public sealed record InvoiceDebtorDto(string Name, decimal Outstanding, int InvoiceCount)
 {

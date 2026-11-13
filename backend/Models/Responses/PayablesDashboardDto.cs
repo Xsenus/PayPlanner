@@ -14,6 +14,8 @@ public class PayablesDashboardDto
     public IReadOnlyList<UpcomingPayableDto> UpcomingPayments { get; set; } = [];
 
     public int SupplierCount { get; set; }
+    public int? SupplierPage { get; set; }
+    public int SupplierGroupCount { get; set; }
 
     public int PaymentCount { get; set; }
 

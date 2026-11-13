@@ -4731,11 +4731,13 @@ export class ApiService {
     return this.request<InvoiceSummary>(`/invoices/summary${q}`, { signal: options?.signal });
   }
 
-  async getInvoiceReceivables(options?: Pick<RequestInit, 'signal'>) {
+  async getInvoiceReceivables(options?: Pick<RequestInit, 'signal'> & { debtorPage?: number }) {
+    const query = buildQuery({ debtorPage: options?.debtorPage });
     return this.request<{
       totalOutstanding: number;
       invoiceCount: number;
       counterpartyCount: number;
+      debtorPage?: number;
       debtors: Array<{
         groupKey?: string | null;
         name: string;
@@ -4743,7 +4745,7 @@ export class ApiService {
         invoiceCount: number;
         invoices?: Array<{ id: number; number: string; date: string; outstandingAmount: number }>;
       }>;
-    }>('/invoices/receivables', { signal: options?.signal, cache: 'no-store' });
+    }>(`/invoices/receivables${query}`, { signal: options?.signal, cache: 'no-store' });
   }
 
   async getInvoiceNumberingSettings() {
@@ -4920,6 +4922,7 @@ export class ApiService {
 
   async getPayablesDashboard(params?: {
     upcomingPage?: number;
+    supplierPage?: number;
     from?: string;
     to?: string;
     search?: string;

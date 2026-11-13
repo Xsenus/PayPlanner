@@ -557,7 +557,8 @@ public class AccountsController : ControllerBase
         [FromQuery] string? clientRole = null,
         [FromQuery] bool includeOutstandingPayments = false,
         CancellationToken ct = default,
-        [FromQuery] int upcomingPage = 1)
+        [FromQuery] int upcomingPage = 1,
+        [FromQuery] int? supplierPage = null)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null)
@@ -710,14 +711,25 @@ public class AccountsController : ControllerBase
                 .OrderByDescending(group => group.OverdueOutstanding > 0m)
                 .ThenBy(group => group.NearestDueDate ?? DateTime.MaxValue)
                 .ThenByDescending(group => group.TotalOutstanding)
+                .ThenBy(group => group.SupplierName, StringComparer.Ordinal)
+                .ThenBy(group => group.SupplierId)
                 .ToList(),
         };
+
+        const int supplierPageSize = 5;
+        response.SupplierGroupCount = response.Suppliers.Count;
+        if (supplierPage.HasValue)
+        {
+            var page = Math.Clamp(supplierPage.Value, 1, Math.Max(1, (int)Math.Ceiling(response.Suppliers.Count / (double)supplierPageSize)));
+            response.SupplierPage = page;
+            response.Suppliers = response.Suppliers.Skip((page - 1) * supplierPageSize).Take(supplierPageSize).ToList();
+        }
 
         if (includeOutstandingPayments
             && await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct) is { } paymentVisibility)
         {
             var paymentsBySupplier = rows.ToLookup(row => (row.SupplierId, row.SupplierName));
-            var candidates = response.Suppliers.Take(5).Select(supplier => new
+            var candidates = response.Suppliers.Take(supplierPageSize).Select(supplier => new
             {
                 Supplier = supplier,
                 Rows = paymentsBySupplier[(supplier.SupplierId, supplier.SupplierName)]

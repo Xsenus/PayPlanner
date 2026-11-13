@@ -27,6 +27,8 @@ export type AccountingOverviewView = {
   expenseCurrency?: string;
   expandedExpenseCategories?: boolean;
   upcomingPaymentPage?: number;
+  supplierPage?: number;
+  debtorPage?: number;
 };
 const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
 type OverviewProps = {
@@ -100,13 +102,17 @@ const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
   apiService.getInvoicesSummary({ ...period, type: 'Expense' }, { signal });
 const recentInvoiceLimit = 5;
 const upcomingPaymentPageSize = 5;
+const debtPageSize = 5;
 const loadRecentInvoices = ({ from, to, type }: Period & { type: Invoice['type'] }, signal: AbortSignal) =>
   apiService.getInvoices({ from, to, type, page: 1, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc' }, { signal });
 const loadPayables = ({ includeOutstandingPayments }: { includeOutstandingPayments: boolean }, signal: AbortSignal) =>
   apiService.getPayablesDashboard(includeOutstandingPayments ? { includeOutstandingPayments: true } : undefined, { signal });
 const loadUpcomingPaymentsPage = ({ page }: { page: number }, signal: AbortSignal) =>
   apiService.getPayablesDashboard({ upcomingPage: page }, { signal });
-const loadReceivables = (_period: Period, signal: AbortSignal) => apiService.getInvoiceReceivables({ signal });
+const loadSupplierPage = ({ page, includeOutstandingPayments }: { page: number; includeOutstandingPayments: boolean }, signal: AbortSignal) =>
+  apiService.getPayablesDashboard({ supplierPage: page, ...(includeOutstandingPayments && { includeOutstandingPayments: true }) }, { signal });
+const loadReceivables = ({ page }: { page: number }, signal: AbortSignal) =>
+  apiService.getInvoiceReceivables(page === 1 ? { signal } : { signal, debtorPage: page });
 const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSummary(period, { signal });
 const loadContracts = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getContractStatusSummary({ from, to }, { signal });
@@ -461,15 +467,34 @@ function DebtDocuments({ label, rows, total, onOpen, expanded, onToggle }: {
   );
 }
 
-function SupplierDebts({ suppliers, onOpenPayment, expandedGroups, onToggle }: {
+function DebtPagination({ label, page, displayedPage, total, onPageChange }: {
+  label: string;
+  page: number;
+  displayedPage?: number | null;
+  total: number;
+  onPageChange: (page: number) => void;
+}) {
+  const current = displayedPage ?? page;
+  if (page <= 1 && current * debtPageSize >= total) return null;
+  return <nav aria-label={label} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+    <button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={page <= 1}
+      onClick={() => onPageChange(Math.max(1, current - 1))}>Предыдущая страница</button>
+    <span>Страница {current}</span>
+    <button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={current * debtPageSize >= total}
+      onClick={() => onPageChange(current + 1)}>Следующая страница</button>
+  </nav>;
+}
+
+function SupplierDebts({ suppliers, total, onOpenPayment, expandedGroups, onToggle }: {
   suppliers: PayablesSupplierGroup[];
+  total: number;
   onOpenPayment?: OverviewProps['onOpenPayment'];
   expandedGroups: string[];
   onToggle: (groupKey: string) => void;
 }) {
   if (!suppliers.length) return <p className="text-sm text-slate-600">Открытых долгов перед поставщиками нет.</p>;
 
-  const rows = suppliers.slice(0, 5);
+  const rows = suppliers.slice(0, debtPageSize);
   return (
     <>
       <ul className="divide-y divide-slate-100 text-sm">
@@ -496,7 +521,7 @@ function SupplierDebts({ suppliers, onOpenPayment, expandedGroups, onToggle }: {
           );
         })}
       </ul>
-      {suppliers.length > rows.length && <p className="mt-2 text-xs text-slate-600">Показано {rows.length} из {suppliers.length} позиций.</p>}
+      {total > rows.length && <p className="mt-2 text-xs text-slate-600">Показано {rows.length} из {total} позиций.</p>}
     </>
   );
 }
@@ -726,7 +751,15 @@ export default function AccountingOverview({
   const hasMoreUpcomingPayments = upcomingResult && 'data' in upcomingResult
     && upcomingResult.data.upcomingPaymentPage != null
     && displayedUpcomingPage * upcomingPaymentPageSize < (upcomingResult.data.upcomingPaymentCount ?? 0);
-  const receivables = useOverviewData(canViewAccounts, currentSnapshot, loadReceivables);
+  const supplierPage = currentView.supplierPage ?? 1;
+  const supplierSnapshot = useMemo(() => ({ ...payablesSnapshot, page: supplierPage }), [payablesSnapshot, supplierPage]);
+  const suppliers = useOverviewData(canViewAccounts && supplierPage > 1, supplierSnapshot, loadSupplierPage);
+  const supplierResult = supplierPage === 1 ? payables : suppliers;
+  const supplierSummary = supplierResult && 'data' in supplierResult ? supplierResult.data : null;
+  const debtorPage = currentView.debtorPage ?? 1;
+  const debtorSnapshot = useMemo(() => ({ ...currentSnapshot, page: debtorPage }), [currentSnapshot, debtorPage]);
+  const receivables = useOverviewData(canViewAccounts, debtorSnapshot, loadReceivables);
+  const debtorSummary = receivables && 'data' in receivables ? receivables.data : null;
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
   const statusSettings = useDocumentStatusSettings({ enabled: (canViewContracts || canViewAccounts || canViewActs) && validPeriod });
@@ -928,21 +961,30 @@ export default function AccountingOverview({
           )}</Panel>
         )}
         {canViewAccounts && (
-          <Panel title="Мы должны" result={payables}>{summary => (
+          <Panel title="Мы должны" result={supplierResult} footer={
+            <DebtPagination label="Страницы поставщиков" page={supplierPage} displayedPage={supplierSummary?.supplierPage}
+              total={supplierSummary?.supplierGroupCount ?? 0}
+              onPageChange={page => setView({ supplierPage: page })} />
+          }>{summary => (
             <>
               <p className="mb-3 text-sm text-slate-600">Задолженность на сегодня по всем доступным расходным платежам.</p>
               <Metrics rows={[
                 ['Всего к оплате', money(summary.totalOutstanding, 'RUB')],
                 ['Просрочено', money(summary.overdueOutstanding, 'RUB')],
               ]} />
-              <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} onOpenPayment={onOpenPayment}
+              <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} total={summary.supplierGroupCount ?? summary.suppliers.length}
+                onOpenPayment={onOpenPayment}
                 expandedGroups={expandedDebtDocuments?.Expense ?? []} onToggle={ids => toggleDebtDocuments('Expense', ids)} /></div>
               {open('accountsExpense', 'Перейти к расходным счетам')}
             </>
           )}</Panel>
         )}
         {canViewAccounts && (
-          <Panel title="Нам должны" result={receivables}>{summary => (
+          <Panel title="Нам должны" result={receivables} footer={
+            <DebtPagination label="Страницы должников" page={debtorPage} displayedPage={debtorSummary?.debtorPage}
+              total={debtorSummary?.debtorPage == null ? 0 : debtorSummary.counterpartyCount}
+              onPageChange={page => setView({ debtorPage: page })} />
+          }>{summary => (
             <>
               <p className="mb-3 text-sm text-slate-600">Текущий остаток по доступным доходным счетам с датой до сегодня включительно.</p>
               <Metrics rows={[

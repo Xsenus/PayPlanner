@@ -57,6 +57,29 @@ public class InvoicesControllerCoverageTests
     }
 
     [Fact]
+    public async Task GetReceivables_PagesDebtorsWithoutChangingTotals()
+    {
+        await using var db = await CreateContextAsync();
+        var date = DateTime.UtcNow.Date.AddDays(-3);
+        var smallestInvoice = 0;
+        for (var index = 1; index <= 6; index++)
+        {
+            var client = await CreateClientAsync(db, $"Клиент {index}");
+            var invoice = await CreateInvoicePaymentAsync(db, $"DEBT-PAGE-{index}", client, date,
+                index * 100m, PaymentStatus.Pending, PaymentType.Income);
+            if (index == 1) smallestInvoice = invoice;
+        }
+        var controller = CreateController(db, isAdmin: true, userId: null);
+        var result = await controller.GetReceivables(default, debtorPage: 99);
+        var debt = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(2, debt.DebtorPage);
+        Assert.Equal(6, debt.CounterpartyCount);
+        Assert.Equal(6, debt.InvoiceCount);
+        Assert.Equal(2100m, debt.TotalOutstanding);
+        Assert.Equal(smallestInvoice, Assert.Single(Assert.Single(debt.Debtors).Invoices).Id);
+    }
+
+    [Fact]
     public async Task GetReceivables_OnlyIncludesInvoicesVisibleToCurrentUser()
     {
         await using var db = await CreateContextAsync();

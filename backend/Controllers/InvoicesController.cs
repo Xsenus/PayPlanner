@@ -540,7 +540,7 @@ public class InvoicesController : ControllerBase
             && InvoiceWorkflowStatus.Normalize(item.WorkflowStatus) != InvoiceWorkflowStatus.Cancelled;
 
     [HttpGet("receivables")]
-    public async Task<ActionResult<InvoiceReceivablesDto>> GetReceivables(CancellationToken ct)
+    public async Task<ActionResult<InvoiceReceivablesDto>> GetReceivables(CancellationToken ct, [FromQuery] int debtorPage = 1)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null) return MissingAccountsVisibilityResult();
@@ -575,15 +575,19 @@ public class InvoicesController : ControllerBase
             .ToList();
 
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
+        const int pageSize = 5;
+        debtorPage = Math.Clamp(debtorPage, 1, Math.Max(1, (int)Math.Ceiling(debts.Count / (double)pageSize)));
         return Ok(new InvoiceReceivablesDto(debts.Sum(debtor => debtor.Summary.Outstanding), debts.Sum(debtor => debtor.Summary.InvoiceCount),
             debts.Count, debts.OrderByDescending(debtor => debtor.Summary.Outstanding)
-                .ThenBy(debtor => debtor.Summary.Name, StringComparer.Ordinal).Take(5)
+                .ThenBy(debtor => debtor.Summary.Name, StringComparer.Ordinal)
+                .ThenBy(debtor => debtor.Summary.GroupKey, StringComparer.Ordinal)
+                .Skip((debtorPage - 1) * pageSize).Take(pageSize)
                 .Select(debtor => debtor.Summary with
                 {
                     Invoices = debtor.Invoices.OrderByDescending(invoice => invoice.OutstandingAmount).ThenBy(invoice => invoice.Id)
                         .Take(5).Select(invoice => new ReceivableInvoiceDto(invoice.Id, invoice.Number,
                             DateOnly.FromDateTime(invoice.Date), invoice.OutstandingAmount)).ToList(),
-                }).ToList()));
+                }).ToList()) { DebtorPage = debtorPage });
     }
 
     [HttpGet("{id:int}")]

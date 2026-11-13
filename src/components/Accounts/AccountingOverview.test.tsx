@@ -474,7 +474,7 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
       totalOutstanding: 7500, overdueOutstanding: 1250, upcomingOutstanding: 0,
-      supplierCount: 6, paymentCount: 6, dueBuckets: [], upcomingPayments: [],
+      supplierCount: 6, supplierGroupCount: 6, paymentCount: 6, dueBuckets: [], upcomingPayments: [],
       suppliers: Array.from({ length: 6 }, (_, index) => ({
         supplierId: index + 1, supplierName: `Поставщик ${index + 1}`, totalOutstanding: 1250,
         overdueOutstanding: index === 0 ? 1250 : 0, paymentCount: 1, caseCount: 0,
@@ -490,6 +490,15 @@ describe('AccountingOverview', () => {
     expect(panel.getByText('Показано 5 из 6 позиций.')).toBeTruthy();
     expect(apiService.getPayablesDashboard).toHaveBeenCalledOnce();
     expect(apiService.getPayablesDashboard).toHaveBeenCalledWith(undefined, { signal: expect.any(AbortSignal) });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValueOnce({
+      totalOutstanding: 7500, overdueOutstanding: 1250, upcomingOutstanding: 0,
+      supplierCount: 6, supplierGroupCount: 6, supplierPage: 2, paymentCount: 6, dueBuckets: [],
+      suppliers: [{ supplierId: 6, supplierName: 'Поставщик 6', totalOutstanding: 1250, overdueOutstanding: 0, paymentCount: 1, caseCount: 0 }],
+    });
+    fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+    expect(await panel.findByText('Поставщик 6')).toBeTruthy();
+    expect(panel.getByText(/^7 500 ₽$/)).toBeTruthy();
+    expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({ supplierPage: 2 }, { signal: expect.any(AbortSignal) });
     fireEvent.click(panel.getByRole('button', { name: 'Перейти к расходным счетам' }));
     expect(props.onNavigate).toHaveBeenCalledWith('accountsExpense');
   });
@@ -501,7 +510,7 @@ describe('AccountingOverview', () => {
       totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
     });
     vi.mocked(apiService.getInvoiceReceivables).mockResolvedValue({
-      totalOutstanding: 5200, invoiceCount: 4, counterpartyCount: 3,
+      totalOutstanding: 5200, invoiceCount: 7, counterpartyCount: 6, debtorPage: 1,
       debtors: [{ name: 'Клиент по договору', outstanding: 1400, invoiceCount: 2,
         invoices: [{ id: 71, number: 'Д-71', date: '2026-11-01', outstandingAmount: 900 }] }],
     });
@@ -510,12 +519,20 @@ describe('AccountingOverview', () => {
     expect(await panel.findByText(/^5 200 ₽$/)).toBeTruthy();
     expect(panel.getByText('Клиент по договору')).toBeTruthy();
     expect(panel.getByText(/^1 400 ₽$/)).toBeTruthy();
-    expect(panel.getByText('Показано 1 из 3 позиций.')).toBeTruthy();
+    expect(panel.getByText('Показано 1 из 6 позиций.')).toBeTruthy();
     fireEvent.click(panel.getByText('Счета с остатком'));
     fireEvent.click(panel.getByRole('button', { name: 'Счёт № Д-71' }));
     expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(71, 'Income');
     expect(panel.getByText('Показано 1 из 2.')).toBeTruthy();
     expect(apiService.getInvoiceReceivables).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
+    vi.mocked(apiService.getInvoiceReceivables).mockResolvedValueOnce({
+      totalOutstanding: 5200, invoiceCount: 7, counterpartyCount: 6, debtorPage: 2,
+      debtors: [{ name: 'Клиент на второй странице', outstanding: 400, invoiceCount: 1 }],
+    });
+    fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+    expect(await panel.findByText('Клиент на второй странице')).toBeTruthy();
+    expect(panel.getByText(/^5 200 ₽$/)).toBeTruthy();
+    expect(apiService.getInvoiceReceivables).toHaveBeenLastCalledWith({ debtorPage: 2, signal: expect.any(AbortSignal) });
     fireEvent.click(panel.getByRole('button', { name: 'Перейти к доходным счетам' }));
     expect(props.onNavigate).toHaveBeenCalledWith('accountsIncome');
   });
