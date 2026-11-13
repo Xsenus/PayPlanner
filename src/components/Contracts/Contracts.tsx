@@ -19,6 +19,7 @@ import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
 import { useTranslation } from '../../hooks/useTranslation';
+import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useContracts, type ContractsSortKey } from '../../hooks/useContracts';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
@@ -26,6 +27,7 @@ import { apiService } from '../../services/api';
 import type { Client, Contract, ContractStatus } from '../../types';
 import { DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractInvoicingMetrics, type ContractActivityDate, type ContractJournalFilters } from '../../utils/contracts';
 import { toRuDate, toDateInputValue } from '../../utils/dateUtils';
+import { formatDateInTimeZone } from '../../utils/timeZoneDate';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
@@ -90,6 +92,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
   const toast = useToast();
   const { confirm } = useDialog();
   const { t } = useTranslation();
+  const timeZone = useUserTimeZone();
   const documentStatusSettings = useDocumentStatusSettings({ enabled: permissions.canView, ownerScope: JSON.stringify([user?.id, user?.role?.id, permissions]) });
 
   const [from, setFrom] = useState(initialFilters?.from ?? '');
@@ -98,7 +101,8 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
   const [clientFilter, setClientFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | ContractStatus>(initialFilters?.status ?? 'all');
   const [search, setSearch] = useState('');
-  const [sortState, setSortState] = useState<SortState>({ key: 'date', direction: 'desc' });
+  const [sortState, setSortState] = useState<SortState>(() => ({ key: initialFilters?.dateBasis ? 'activityDate' : 'date', direction: 'desc' }));
+  const activityLabel = dateBasis === 'signed' ? 'Дата подписания' : 'Дата расторжения';
   const [page, setPage] = useState(1);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
@@ -192,8 +196,9 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
   );
 
   const visibleColumnsOrdered = useMemo(
-    () => orderedVisibleColumns.map((key) => columnsByKey[key]).filter(Boolean),
-    [columnsByKey, orderedVisibleColumns],
+    () => orderedVisibleColumns.filter(key => dateBasis !== 'terminated' || key !== 'terminationDate')
+      .map(key => columnsByKey[key]).filter(Boolean),
+    [columnsByKey, dateBasis, orderedVisibleColumns],
   );
 
   const contractStatusLabels = useMemo(
@@ -254,14 +259,19 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
       if (prev.key === key) {
         return { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' };
       }
-      return { key, direction: key === 'date' || key === 'createdAt' ? 'desc' : 'asc' };
+      return { key, direction: key === 'date' || key === 'createdAt' || key === 'activityDate' ? 'desc' : 'asc' };
     });
+  };
+
+  const changeDateBasis = (value?: ContractActivityDate) => {
+    setDateBasis(value);
+    setSortState({ key: value ? 'activityDate' : 'date', direction: 'desc' });
   };
 
   const handleResetFilters = () => {
     setFrom('');
     setTo('');
-    setDateBasis(undefined);
+    changeDateBasis();
     setClientFilter('all');
     setStatusFilter('all');
     setSearch('');
@@ -549,7 +559,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
               Отбор по дате
               <select value={dateBasis ?? ''} onChange={event => {
                 const value = event.target.value;
-                setDateBasis(value === 'signed' || value === 'terminated' ? value : undefined);
+                changeDateBasis(value === 'signed' || value === 'terminated' ? value : undefined);
               }} className="rounded-lg border border-gray-300 px-3 py-2 text-sm">
                 <option value="">Дата договора</option>
                 <option value="signed">Дата подписания</option>
@@ -657,16 +667,22 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
           <div className="overflow-x-auto">
             <table
               className="w-full min-w-[1180px] table-fixed"
-              style={{ width: getTableWidth(120, 1180), minWidth: '100%' }}
+              style={{ width: getTableWidth(dateBasis ? 300 : 120, 1180), minWidth: '100%' }}
             >
               <colgroup>
-                {orderedVisibleColumns.map((columnKey) => (
-                  <col key={columnKey} style={{ width: getColumnWidth(columnKey) }} />
+                {dateBasis && <col style={{ width: 180 }} />}
+                {visibleColumnsOrdered.map(({ key }) => (
+                  <col key={key} style={{ width: getColumnWidth(key) }} />
                 ))}
                 <col style={{ width: 120 }} />
               </colgroup>
               <thead className="border-b border-slate-200 bg-slate-50">
                 <tr>
+                  {dateBasis && <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700"
+                    aria-sort={sortState.key === 'activityDate' ? (sortState.direction === 'asc' ? 'ascending' : 'descending') : undefined}>
+                    <button type="button" className="inline-flex items-center gap-2 text-left hover:text-blue-700"
+                      onClick={() => handleSort('activityDate')}>{activityLabel}{renderSortIcon('activityDate')}</button>
+                  </th>}
                   {visibleColumnsOrdered.map((column) => (
                     <th
                       key={column.key}
@@ -735,7 +751,7 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={visibleColumnsOrdered.length + 1} className="px-4 py-12 text-center text-slate-500">
+                    <td colSpan={visibleColumnsOrdered.length + (dateBasis ? 2 : 1)} className="px-4 py-12 text-center text-slate-500">
                       <div className="inline-flex items-center gap-2">
                         <Loader2 className="h-4 w-4 animate-spin" />
                         {t('loading') ?? 'Загрузка...'}
@@ -744,13 +760,13 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
                   </tr>
                 ) : error ? (
                   <tr>
-                    <td colSpan={visibleColumnsOrdered.length + 1} className="px-4 py-12 text-center text-rose-600">
+                    <td colSpan={visibleColumnsOrdered.length + (dateBasis ? 2 : 1)} className="px-4 py-12 text-center text-rose-600">
                       {error}
                     </td>
                   </tr>
                 ) : contracts.length === 0 ? (
                   <tr>
-                    <td colSpan={visibleColumnsOrdered.length + 1} className="px-4 py-12 text-center text-slate-500">
+                    <td colSpan={visibleColumnsOrdered.length + (dateBasis ? 2 : 1)} className="px-4 py-12 text-center text-slate-500">
                       {t('contractsEmptyTitle') ?? 'Договоры отсутствуют'}
                     </td>
                   </tr>
@@ -761,6 +777,11 @@ export function Contracts({ initialFilters, onOpenContract, onOpenClient }: Cont
                       className="cursor-pointer transition-colors hover:bg-slate-50"
                       onClick={() => onOpenContract?.(contract.id)}
                     >
+                      {dateBasis && <td className="whitespace-nowrap px-4 py-4 align-top text-sm tabular-nums text-slate-700">
+                        {dateBasis === 'signed'
+                          ? (contract.concludedAt && formatDateInTimeZone(contract.concludedAt, timeZone)) || '—'
+                          : formatDate(contract.terminationDate)}
+                      </td>}
                       {visibleColumnsOrdered.map((column) => (
                         <td
                           key={column.key}

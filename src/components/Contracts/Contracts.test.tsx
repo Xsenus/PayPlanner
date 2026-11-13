@@ -208,19 +208,28 @@ describe('Contracts', () => {
     expect(vi.mocked(apiService.getContracts).mock.calls.every(([request]) => request?.status === 'Concluded')).toBe(true);
   });
 
-  it('filters by the event date supplied by the overview and can switch to contract dates', async () => {
+  it('shows and sorts by the event date supplied by the overview and can switch to contract dates', async () => {
     const filters = { from: '2026-06-01', to: '2026-06-30', dateBasis: 'terminated' } as const;
+    vi.mocked(apiService.getContracts).mockResolvedValue({
+      items: [{ ...concludedContract, status: 'Terminated', terminationDate: '2026-06-27' }], total: 1, page: 1, pageSize: 20,
+    });
     render(<Contracts initialFilters={filters} />);
     expect(await screen.findByText('DOG-17')).toBeTruthy();
     const dateBasis = screen.getByLabelText('Отбор по дате');
     expect(dateBasis).toHaveProperty('value', 'terminated');
     expect(apiService.getContracts).toHaveBeenLastCalledWith(
-      expect.objectContaining({ ...filters, status: undefined, page: 1 }),
+      expect.objectContaining({ ...filters, status: undefined, page: 1, sortBy: 'activityDate', sortDir: 'desc' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(screen.getByRole('cell', { name: '27.06.2026' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Дата расторжения' }));
+    expect(apiService.getContracts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...filters, sortBy: 'activityDate', sortDir: 'asc' }),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     fireEvent.change(dateBasis, { target: { value: '' } });
     await waitFor(() => expect(apiService.getContracts).toHaveBeenLastCalledWith(
-      expect.objectContaining({ from: filters.from, to: filters.to, dateBasis: undefined }),
+      expect.objectContaining({ from: filters.from, to: filters.to, dateBasis: undefined, sortBy: 'date' }),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     ));
   });

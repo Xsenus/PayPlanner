@@ -345,7 +345,7 @@ public class ContractsController : ControllerBase
             source = ApplyActivityPeriod(source, dateBasis, from, to, timeZone);
             from = to = null;
         }
-        var query = ApplySort(ApplyFilters(source, from, to, clientId, legalEntityId, invoiceId, actId, paymentId, normalizedStatus, search), sortBy, sortDir);
+        var query = ApplySort(ApplyFilters(source, from, to, clientId, legalEntityId, invoiceId, actId, paymentId, normalizedStatus, search), sortBy, sortDir, dateBasis);
         var total = await query.CountAsync(ct);
         var items = await query
             .AsSplitQuery()
@@ -3225,11 +3225,17 @@ public class ContractsController : ControllerBase
         return query;
     }
 
-    private static IQueryable<Contract> ApplySort(IQueryable<Contract> query, string? sortBy, string? sortDir)
+    private static IQueryable<Contract> ApplySort(IQueryable<Contract> query, string? sortBy, string? sortDir, string? dateBasis)
     {
         var descending = string.Equals(sortDir, "desc", StringComparison.OrdinalIgnoreCase);
         return sortBy?.ToLowerInvariant() switch
         {
+            "activitydate" when dateBasis == "signed" => descending
+                ? query.OrderByDescending(c => c.ConcludedAt).ThenByDescending(c => c.Id)
+                : query.OrderBy(c => c.ConcludedAt).ThenBy(c => c.Id),
+            "activitydate" when dateBasis == "terminated" => descending
+                ? query.OrderByDescending(c => c.TerminationDate).ThenByDescending(c => c.Id)
+                : query.OrderBy(c => c.TerminationDate).ThenBy(c => c.Id),
             "number" => descending ? query.OrderByDescending(c => c.Number) : query.OrderBy(c => c.Number),
             "amount" => descending ? query.OrderByDescending(c => c.Amount) : query.OrderBy(c => c.Amount),
             "createdat" => descending ? query.OrderByDescending(c => c.CreatedAt) : query.OrderBy(c => c.CreatedAt),

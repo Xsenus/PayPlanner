@@ -2863,7 +2863,7 @@ type InvoicesSortKey =
   | 'responsible'
   | 'createdAt';
 
-type ContractsSortKey = 'date' | 'number' | 'amount' | 'createdAt';
+type ContractsSortKey = 'date' | 'number' | 'amount' | 'createdAt' | 'activityDate';
 
 function buildQuery(params: Record<string, string | number | boolean | ReadonlyArray<string | number | boolean> | undefined | null>) {
   const q = new URLSearchParams();

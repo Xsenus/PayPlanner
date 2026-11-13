@@ -85,6 +85,27 @@ public class ContractsControllerTests
     }
 
     [Fact]
+    public async Task Get_OrdersContractActivityByEventDateAndIdBeforePaging()
+    {
+        await using var db = await CreateContextAsync();
+        var day = new DateTime(2026, 6, 10);
+        var first = new Contract { Number = "ACTIVITY-FIRST", Date = day.AddDays(-1), TerminationDate = day };
+        var second = new Contract { Number = "ACTIVITY-SECOND", Date = day.AddDays(-2), TerminationDate = day };
+        var later = new Contract { Number = "ACTIVITY-LATER", Date = day.AddDays(-3), TerminationDate = day.AddDays(1) };
+        db.Contracts.Add(first);
+        await db.SaveChangesAsync();
+        db.Contracts.AddRange(second, later);
+        await db.SaveChangesAsync();
+
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var result = await controller.Get(day, day.AddDays(1), null, null, "activityDate", "desc",
+            page: 2, pageSize: 1, dateBasis: "terminated");
+        var payload = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(result).Value);
+        Assert.Equal(3, payload.GetProperty("total").GetInt32());
+        Assert.Equal(second.Id, Assert.Single(payload.GetProperty("items").EnumerateArray()).GetProperty("Id").GetInt32());
+    }
+
+    [Fact]
     public async Task Attachments_EnforceContractScopeAndExportAndDoNotDuplicateRetriedUpload()
     {
         await using var db = await CreateContextAsync();

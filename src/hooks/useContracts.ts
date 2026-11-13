@@ -6,7 +6,7 @@ import type { Contract, ContractInput, ContractStatus } from '../types';
 import { extractDisplayErrorMessage } from '../utils/errorUtils';
 import type { ContractActivityDate } from '../utils/contracts';
 
-export type ContractsSortKey = 'date' | 'number' | 'amount' | 'createdAt';
+export type ContractsSortKey = 'date' | 'number' | 'amount' | 'createdAt' | 'activityDate';
 
 export interface ContractsFilters {
   from?: string;
