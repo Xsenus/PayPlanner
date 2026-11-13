@@ -1892,6 +1892,7 @@ public partial class TasksControllerTests : IDisposable
     {
         await using var db = await CreateContextAsync();
         var admin = await CreateAdminUserAsync(db, "server-summary@example.com", "Администратор сводки");
+        var client = await CreateClientAsync(db, "Клиент для сводки по оплате задач");
         var now = DateTime.UtcNow;
         var todayFrom = now.AddHours(-1);
         var todayTo = now.AddHours(1);
@@ -1906,6 +1907,7 @@ public partial class TasksControllerTests : IDisposable
         db.Payments.Add(invoice);
         await db.SaveChangesAsync();
         var activeToday = await CreateTaskAsync(db, admin.Id, null, admin.Id);
+        activeToday.ClientId = client.Id;
         activeToday.DueAt = now.AddMinutes(30);
         activeToday.ClientBillingClassification = TaskClientBillingClassification.Billable;
         activeToday.BillingModeSnapshot = ContractBillingMode.Actual;
@@ -1960,7 +1962,9 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal(4, summary.Today);
         Assert.Equal(1, summary.HighPriority);
         Assert.Equal(2, summary.Unbilled);
-        Assert.Equal(1, summary.InvoicesToPrepare);
+        Assert.Equal(2, summary.InvoicesToPrepare);
+        Assert.Equal(1, summary.UnbilledClientCount);
+        Assert.Equal(1, summary.UnbilledWithoutClient);
         Assert.Equal(1, summary.Fixed);
         Assert.Equal(2, summary.Invoiced);
         Assert.Equal(2, summary.NonBillable);

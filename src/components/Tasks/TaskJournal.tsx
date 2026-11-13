@@ -5148,7 +5148,8 @@ export function TaskJournal({
     if (viewMode === 'list' && taskListSummary) {
       return {
         unbilled: taskListSummary.unbilled ?? 0,
-        invoicesToPrepare: taskListSummary.invoicesToPrepare ?? 0,
+        clientCount: taskListSummary.unbilledClientCount,
+        withoutClient: taskListSummary.unbilledWithoutClient,
         fixed: taskListSummary.fixed ?? 0,
         invoiced: taskListSummary.invoiced ?? 0,
         nonBillable: taskListSummary.nonBillable ?? 0,
@@ -5158,12 +5159,16 @@ export function TaskJournal({
 
     const activeTasks = tasks.filter((task) => task.status !== 'done' && task.status !== 'cancelled');
     const unbilledTasks = tasks.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'unbilled');
-    const invoiceOwners = new Set(unbilledTasks.map((task) => (
-      task.clientId ? `client:${task.clientId}` : task.legalEntityId ? `legal:${task.legalEntityId}` : `task:${task.id}`
-    )));
+    const invoiceOwners = new Set<string>();
+    let withoutClient = 0;
+    for (const { clientId, legalEntityId } of unbilledTasks) {
+      if (clientId == null && legalEntityId == null) withoutClient += 1;
+      else invoiceOwners.add(`${clientId ?? ''}:${legalEntityId ?? ''}`);
+    }
     return {
       unbilled: unbilledTasks.length,
-      invoicesToPrepare: invoiceOwners.size,
+      clientCount: invoiceOwners.size,
+      withoutClient,
       fixed: activeTasks.filter((task) => task.billingStatus === 'fixed').length,
       invoiced: tasks.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'invoiced').length,
       nonBillable: tasks.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'internal').length,

@@ -2256,6 +2256,8 @@ export interface TaskJournalListSummary {
   highPriority: number;
   unbilled: number;
   invoicesToPrepare?: number;
+  unbilledClientCount?: number;
+  unbilledWithoutClient?: number;
   fixed?: number;
   invoiced?: number;
   nonBillable?: number;

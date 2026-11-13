@@ -2,9 +2,10 @@ import { WalletCards } from 'lucide-react';
 import type { TaskJournalListParams } from '../../services/api';
 
 type BillingFilter = TaskJournalListParams['billingStatus'];
-type BillingAnalysis = { unbilled: number; invoicesToPrepare: number; fixed: number; nonBillable: number; invoiced: number; unclassified: number };
+type BillingAnalysis = { unbilled: number; clientCount?: number; withoutClient?: number; fixed: number; nonBillable: number; invoiced: number; unclassified: number };
 const russianPlural = new Intl.PluralRules('ru');
 const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'задача', few: 'задачи' };
+const clientNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'клиент', few: 'клиента' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
 
 export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase }: {
@@ -21,7 +22,14 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, respo
   onReconcileCase?: () => void;
 }) {
   const unbilledClientTaskCount = billingAnalysis.unbilled;
-  const clientCount = billingAnalysis.invoicesToPrepare;
+  const { clientCount, withoutClient } = billingAnalysis;
+  const counterLabel = [`${formatTaskCount(unbilledClientTaskCount)} без счёта`];
+  if (clientCount !== undefined && withoutClient !== undefined && clientCount > 0) {
+    const plural = russianPlural.select(clientCount);
+    if (withoutClient > 0) counterLabel.push(`${clientCount} ${clientNouns[plural] ?? 'клиентов'}`);
+    else counterLabel[0] += ` у ${clientCount} ${plural === 'one' ? 'клиента' : 'клиентов'}`;
+  }
+  if (withoutClient !== undefined && withoutClient > 0) counterLabel.push(`${formatTaskCount(withoutClient)} без клиента`);
   return (
           <section className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-gradient-to-r from-rose-50 to-amber-50 p-3" data-testid="task-unbilled-reminder">
             <div className="flex items-center gap-3">
@@ -29,7 +37,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, respo
               <div>
                 <div className="font-semibold text-rose-950">Анализ оплаты задач</div>
                 <div className="mt-1 flex flex-wrap gap-2 text-xs font-bold">
-                  <button type="button" aria-pressed={billingFilter === 'unbilled'} onClick={() => onBillingFilterClick('unbilled')} title="Показать платные задачи без счёта, включая выполненные" className={`rounded-lg border px-3 py-1.5 shadow-sm transition hover:-translate-y-0.5 hover:shadow ${billingFilter === 'unbilled' ? 'border-rose-700 bg-rose-700 text-white ring-2 ring-rose-200' : 'border-rose-300 bg-rose-100 text-rose-900 hover:bg-rose-200'}`}>{formatTaskCount(unbilledClientTaskCount)} без счёта у {clientCount} {russianPlural.select(clientCount) === 'one' ? 'клиента' : 'клиентов'}</button>
+                  <button type="button" aria-pressed={billingFilter === 'unbilled'} onClick={() => onBillingFilterClick('unbilled')} title="Показать платные задачи без счёта, включая выполненные" className={`rounded-lg border px-3 py-1.5 shadow-sm transition hover:-translate-y-0.5 hover:shadow ${billingFilter === 'unbilled' ? 'border-rose-700 bg-rose-700 text-white ring-2 ring-rose-200' : 'border-rose-300 bg-rose-100 text-rose-900 hover:bg-rose-200'}`}>{counterLabel.join(' · ')}</button>
                   <button type="button" aria-pressed={billingFilter === 'fixed'} onClick={() => onBillingFilterClick('fixed')} className={`rounded-lg border px-3 py-1.5 shadow-sm transition hover:-translate-y-0.5 ${billingFilter === 'fixed' ? 'border-violet-700 bg-violet-700 text-white ring-2 ring-violet-200' : 'border-violet-300 bg-violet-100 text-violet-900 hover:bg-violet-200'}`}>По фиксированному договору: {billingAnalysis.fixed}</button>
                   <button type="button" aria-pressed={billingFilter === 'internal'} onClick={() => onBillingFilterClick('internal')} className={`rounded-lg border px-3 py-1.5 shadow-sm transition hover:-translate-y-0.5 ${billingFilter === 'internal' ? 'border-slate-700 bg-slate-700 text-white ring-2 ring-slate-200' : 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'}`}>Неоплачиваемые: {billingAnalysis.nonBillable}</button>
                   <button type="button" aria-pressed={billingFilter === 'invoiced'} onClick={() => onBillingFilterClick('invoiced')} className={`rounded-lg border px-3 py-1.5 shadow-sm transition hover:-translate-y-0.5 ${billingFilter === 'invoiced' ? 'border-emerald-700 bg-emerald-700 text-white ring-2 ring-emerald-200' : 'border-emerald-300 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'}`}>Уже включены в счёт: {billingAnalysis.invoiced}</button>

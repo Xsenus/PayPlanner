@@ -337,7 +337,7 @@ describe('TaskJournal', () => {
     expect(window.localStorage.getItem('pp.task_journal.filters.v1.billing.user:7')).toBeTruthy();
   });
 
-  it('shows unbilled work and distinct clients in one filter', async () => {
+  it('shows unbilled work, distinct clients and unassigned tasks in one filter', async () => {
     await renderJournal([
       createTask({ id: 301, clientId: 10, billingStatus: 'unbilled' }),
       createTask({ id: 302, clientId: 10, billingStatus: 'unbilled' }),
@@ -346,15 +346,15 @@ describe('TaskJournal', () => {
       createTask({ id: 305, billingStatus: 'internal' }),
       createTask({ id: 306, billingStatus: 'invoiced' }),
       createTask({ id: 307, billingStatus: 'legacy' }),
+      createTask({ id: 308, clientId: null, legalEntityId: null, billingStatus: 'unbilled' }),
     ], { billingAnalysisMode: true });
 
     const analysis = await screen.findByTestId('task-unbilled-reminder');
-    expect(within(analysis).getByText('3 задачи без счёта у 2 клиентов')).toBeTruthy();
     expect(within(analysis).getByText('По фиксированному договору: 1')).toBeTruthy();
     expect(within(analysis).getByText('Неоплачиваемые: 1')).toBeTruthy();
     expect(within(analysis).getByText('Уже включены в счёт: 1')).toBeTruthy();
     expect(within(analysis).getByText('Нужно распределить: 1')).toBeTruthy();
-    fireEvent.click(within(analysis).getByRole('button', { name: '3 задачи без счёта у 2 клиентов' }));
+    fireEvent.click(within(analysis).getByRole('button', { name: '4 задачи без счёта · 2 клиента · 1 задача без клиента' }));
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
       expect.objectContaining({ billingStatus: 'unbilled', sortBy: 'counterparty', sortDir: 'asc' }),
       expect.anything(),

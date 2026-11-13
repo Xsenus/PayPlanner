@@ -907,6 +907,7 @@ public class TasksController : ControllerBase
             .GroupBy(task => new { task.ClientId, task.LegalEntityId })
             .Select(group => new
             {
+                HasOwner = group.Key.ClientId.HasValue || group.Key.LegalEntityId.HasValue,
                 Unbilled = group.Count(task => task.ClientBillingClassification == TaskClientBillingClassification.Billable && !task.BillingInvoiceId.HasValue),
                 Invoiced = group.Count(task => task.ClientBillingClassification == TaskClientBillingClassification.Billable && task.BillingInvoiceId.HasValue),
                 NonBillable = group.Count(task => task.ClientBillingClassification == TaskClientBillingClassification.Internal),
@@ -923,6 +924,8 @@ public class TasksController : ControllerBase
             HighPriority = aggregate?.HighPriority ?? 0,
             Unbilled = billingOwnerCounts.Sum(group => group.Unbilled),
             InvoicesToPrepare = billingOwnerCounts.Count(group => group.Unbilled > 0),
+            UnbilledClientCount = billingOwnerCounts.Count(group => group.HasOwner && group.Unbilled > 0),
+            UnbilledWithoutClient = billingOwnerCounts.Where(group => !group.HasOwner).Sum(group => group.Unbilled),
             Fixed = aggregate?.Fixed ?? 0,
             Invoiced = billingOwnerCounts.Sum(group => group.Invoiced),
             NonBillable = billingOwnerCounts.Sum(group => group.NonBillable),

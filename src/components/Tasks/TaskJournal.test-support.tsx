@@ -426,7 +426,10 @@ async function renderJournal(
       today: filtered.filter((task) => task.status !== 'done' && task.status !== 'cancelled' && toTimeZoneDateKey(task.dueAt) === toTimeZoneDateKey(new Date())).length,
       highPriority: filtered.filter((task) => task.status !== 'done' && task.status !== 'cancelled' && (task.priority === 'high' || task.priority === 'urgent')).length,
       unbilled: unbilled.length,
-      invoicesToPrepare: new Set(unbilled.map((task) => task.clientId ? `client:${task.clientId}` : task.legalEntityId ? `legal:${task.legalEntityId}` : `task:${task.id}`)).size,
+      unbilledClientCount: new Set(unbilled
+        .filter(task => task.clientId != null || task.legalEntityId != null)
+        .map(task => `${task.clientId ?? ''}:${task.legalEntityId ?? ''}`)).size,
+      unbilledWithoutClient: unbilled.filter(task => task.clientId == null && task.legalEntityId == null).length,
       fixed: active.filter((task) => task.billingStatus === 'fixed').length,
       invoiced: billingFiltered.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'invoiced').length,
       nonBillable: billingFiltered.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'internal').length,

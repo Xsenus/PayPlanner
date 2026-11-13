@@ -384,6 +384,8 @@ public class TaskJournalListSummaryDto
     public int HighPriority { get; set; }
     public int Unbilled { get; set; }
     public int InvoicesToPrepare { get; set; }
+    public int UnbilledClientCount { get; set; }
+    public int UnbilledWithoutClient { get; set; }
     public int Fixed { get; set; }
     public int Invoiced { get; set; }
     public int NonBillable { get; set; }
