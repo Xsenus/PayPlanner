@@ -24,6 +24,7 @@ export type AccountingOverviewView = {
   annualMovements: boolean;
   expandedInvoices: Partial<Record<Invoice['type'], boolean>>;
   invoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
+  operationPage?: Period & { page: number };
   expandedDebtDocuments?: Partial<Record<Invoice['type'], string[]>>;
   expenseCurrency?: string;
   expandedExpenseCategories?: boolean;
@@ -91,8 +92,11 @@ function useOverviewData<K, T>(
   return enabled && result?.key === key ? result : null;
 }
 
-const loadMoney = ({ from, to }: Period, signal: AbortSignal) =>
-  apiService.getMoneyOperationsPaged({ from, to, accountingType: 'Fact', pageSize: 5 }, { signal });
+const operationPageSize = 5;
+const loadMoney = ({ from, to, page }: Period & { page?: number }, signal: AbortSignal) =>
+  apiService.getMoneyOperationsPaged({
+    from, to, accountingType: 'Fact', pageSize: operationPageSize, ...(page !== undefined && { page }),
+  }, { signal });
 const loadMovements = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getMoneyOperationDailyBalances({ from, to }, { signal });
 const loadExpenseCategories = ({ from, to }: Period, signal: AbortSignal) =>
@@ -800,6 +804,8 @@ export default function AccountingOverview({
     } });
   };
   const [refreshCount, setRefreshCount] = useState(0);
+  const [moneyRetry, setMoneyRetry] = useState(0);
+  const [operationsRetry, setOperationsRetry] = useState(0);
   const [payablesRetry, setPayablesRetry] = useState(0);
   const [upcomingPaymentsRetry, setUpcomingPaymentsRetry] = useState(0);
   const [taxCompaniesRetry, setTaxCompaniesRetry] = useState(0);
@@ -818,9 +824,14 @@ export default function AccountingOverview({
   const invoicePages = savedInvoicePages?.from === from && savedInvoicePages.to === to ? savedInvoicePages.pages : undefined;
   const setInvoicePage = (type: Invoice['type'], page: number) =>
     setView({ invoicePages: { from, to, pages: { ...invoicePages, [type]: page } } });
+  const savedOperationPage = currentView.operationPage;
+  const operationPage = savedOperationPage?.from === from && savedOperationPage.to === to ? savedOperationPage.page : 1;
   const selectPeriod = (selection: NonNullable<AccountingOverviewView['selection']>) =>
-    setView({ selection, invoicePages: undefined });
+    setView({ selection, invoicePages: undefined, operationPage: undefined });
   const period = useMemo(() => ({ from, to, refreshCount }), [from, to, refreshCount]);
+  const moneySnapshot = useMemo(() => ({ ...period, moneyRetry }), [period, moneyRetry]);
+  const operationsSnapshot = useMemo(() => ({ ...period, page: operationPage, operationsRetry }),
+    [period, operationPage, operationsRetry]);
   const annualMovementPeriod = useMemo(
     () => ({ from: monthOffset(today, -11), to: today, refreshCount }),
     [today, refreshCount],
@@ -831,7 +842,10 @@ export default function AccountingOverview({
   const payablesSnapshot = useMemo(() => ({ ...currentSnapshot, includeOutstandingPayments, payablesRetry }),
     [currentSnapshot, includeOutstandingPayments, payablesRetry]);
   const validPeriod = Boolean(from && to && from <= to);
-  const moneyResult = useOverviewData(canViewMoney && validPeriod, period, loadMoney);
+  const moneyResult = useOverviewData(canViewMoney && validPeriod, moneySnapshot, loadMoney);
+  const operations = useOverviewData(canViewMoney && validPeriod && operationPage > 1, operationsSnapshot, loadMoney);
+  const operationResult = operationPage === 1 ? moneyResult : operations;
+  const operationData = operationResult && 'data' in operationResult ? operationResult.data : null;
   const movements = useOverviewData(canViewMoney && validPeriod, movementPeriod, loadMovements);
   const expenseCategories = useOverviewData(canViewMoney && validPeriod, period, loadExpenseCategories);
   const accountBalances = useOverviewData(canViewMoney && validPeriod, period, loadAccountBalances);
@@ -950,11 +964,22 @@ export default function AccountingOverview({
             onCurrencyChange={expenseCurrency => setView({ expenseCurrency, expandedExpenseCategories: false })}
             onExpandedChange={expandedExpenseCategories => setView({ expandedExpenseCategories })}
             onOpen={onOpenMoneyJournal && (expenseSlice => onOpenMoneyJournal('moneyTotal', { from, to, expenseSlice }))} />}</Panel>
-          <Panel title="Последние операции" result={moneyResult}>{({ items }) => (
+          <Panel title="Последние операции" result={operationResult} footer={
             <>
-              <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
+              {operationResult && 'error' in operationResult && <button type="button"
+                className="mt-2 text-sm font-medium text-indigo-700 underline"
+                onClick={() => (operationPage === 1 ? setMoneyRetry : setOperationsRetry)(value => value + 1)}>
+                Повторить загрузку операций
+              </button>}
+              <OverviewPagination label="Страницы последних операций" page={operationPage} displayedPage={operationData?.page}
+                total={operationData?.total ?? 0} pageSize={operationData?.pageSize ?? operationPageSize}
+                onPageChange={page => setView({ operationPage: { from, to, page } })} />
               {open('moneyTotal', 'Открыть журнал операций', () => openMoney('moneyTotal'))}
             </>
+          }>{({ items }) => (
+            operationPage > 1 && items.length === 0
+              ? <p className="text-sm text-slate-600">На этой странице операций нет.</p>
+              : <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
           )}</Panel>
         </div>
       )}

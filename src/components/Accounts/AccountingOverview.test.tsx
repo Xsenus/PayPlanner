@@ -219,6 +219,59 @@ describe('AccountingOverview', () => {
     expect(props.onNavigate).toHaveBeenCalledWith('moneyTotal');
   });
 
+  it('pages recent operations without replacing totals and restores the page after opening a payment', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    let failNextPage = true;
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async query => {
+      const page = query?.page ?? 1;
+      if (page === 2 && failNextPage) {
+        failNextPage = false;
+        throw new Error('Операции временно недоступны.');
+      }
+      return {
+        items: [{
+          id: page === 1 ? 15 : -22, relatedPaymentId: page === 2 ? 22 : undefined, isReadonly: page === 2,
+          source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 900,
+          currency: 'RUB', date: '2026-11-12', isAdvancePayment: false, createdAt: '2026-11-12',
+          purpose: page === 1 ? 'Новая операция' : 'Исходный платёж',
+        }],
+        total: 6, page, pageSize: 5,
+        summary: { startBalance: 200, endBalance: page === 1 ? 1100 : 2200, income: page === 1 ? 900 : 2000,
+          expense: 0, incomeCount: 6, expenseCount: 0, bySource: [] },
+      };
+    });
+    const openPayment = vi.fn();
+    function OverviewRoute() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [opened, setOpened] = useState(false);
+      return opened ? <button type="button" onClick={() => setOpened(false)}>Вернуться в обзор</button>
+        : <AccountingOverview {...props} canViewMoney view={view} onViewChange={setView}
+          onOpenPayment={(id, type) => { openPayment(id, type); setOpened(true); }} />;
+    }
+    render(<OverviewRoute />);
+    const totals = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    await screen.findByRole('button', { name: 'Новая операция' });
+    const balances = totals.getAllByRole('definition').map(value => value.textContent);
+    expect(balances.length).toBeGreaterThan(0);
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Страницы последних операций' }))
+      .getByRole('button', { name: 'Следующая страница' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку операций' }));
+    const payment = await screen.findByRole('button', { name: 'Исходный платёж' });
+    expect(totals.getAllByRole('definition').map(value => value.textContent)).toEqual(balances);
+    expect(vi.mocked(apiService.getMoneyOperationsPaged).mock.calls.map(([query]) => query?.page ?? 1)).toEqual([1, 2, 2]);
+    fireEvent.click(payment);
+    expect(openPayment).toHaveBeenCalledWith(22, 'Income');
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    await screen.findByRole('button', { name: 'Исходный платёж' });
+    fireEvent.change(screen.getByLabelText('Конец периода'), { target: { value: '2026-11-12' } });
+    await screen.findByRole('button', { name: 'Новая операция' });
+    expect(vi.mocked(apiService.getMoneyOperationsPaged).mock.calls.map(([query]) => [query?.page ?? 1, query?.to])).toEqual([
+      [1, '2026-11-13'], [2, '2026-11-13'], [2, '2026-11-13'],
+      [1, '2026-11-13'], [2, '2026-11-13'], [1, '2026-11-12'],
+    ]);
+  });
+
   it.each([false, true])('opens the current operation and source payment with invoice protection %s', async (protectedInvoice) => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
