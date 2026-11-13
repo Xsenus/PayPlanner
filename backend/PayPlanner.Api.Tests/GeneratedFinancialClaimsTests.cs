@@ -1,11 +1,16 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Requests;
+using PayPlanner.Api.Models.Responses;
+using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Storage;
 using Xunit;
 
@@ -154,6 +159,55 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
         var prefix = kind switch { GeneratedFinancialDocumentKind.Invoice => "WO", GeneratedFinancialDocumentKind.Act => "WO-ACT", _ => "WO-CONTRACT" };
         Assert.Equal($"{prefix}-{f.Case.Id}-42", await claims.NextNumberAsync(kind, f.Case.Id, 42, date, null, default));
         Assert.Empty(await f.Db.GeneratedFinancialNumberClaims.ToArrayAsync()); await tx.RollbackAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkOrderInvoiceNumbersReserveTheWholeDocumentYearFrom2027(bool postgres)
+    {
+        await using var f = await CreateFixtureAsync(postgres, 2);
+        var december = new DateTime(2026, 12, 31);
+        var january = new DateTime(2027, 1, 1);
+        f.Db.Invoices.AddRange(new Invoice { Number = "CLAIM", Date = december },
+            new Invoice { Number = "  claim-2  ", Date = january });
+        await f.Db.SaveChangesAsync();
+        var orderId = await f.Db.ClientCaseWorkOrders.Select(order => order.Id).SingleAsync();
+        var result = await new GeneratedFinancialDocumentRegistry(f.Db).CaptureAsync(f.Case.Id, orderId,
+            f.User.Id, f.User.FullName, Guid.NewGuid(), GeneratedFinancialDocumentKind.Invoice, new string('a', 64),
+            (c, o, identity, _) =>
+            {
+                var capture = FinancialCapture(c, o, identity, GeneratedFinancialDocumentKind.Invoice, f.User.Id, f.User.FullName);
+                return Task.FromResult(capture with
+                {
+                    Domain = capture.Domain with { Number = "claim", Date = january, DueDate = january }
+                });
+            }, default);
+        Assert.Equal("recorded", result.Status);
+
+        var invoices = new InvoicesController(f.Db, null!, new FormRequirementsService(f.Db))
+        {
+            ControllerContext = f.Controller().ControllerContext,
+        };
+        var request = new UpsertInvoiceRequest
+        {
+            Number = " CLAIM ", Date = january.AddMonths(1), Amount = 100m, ClientId = f.Case.ClientId,
+            Type = PaymentType.Income, Status = PaymentStatus.Pending,
+        };
+        Assert.IsType<BadRequestObjectResult>((await invoices.Create(request, default)).Result);
+        request.Number = "";
+        request.AssignNumberOnSave = true;
+        var created = Assert.IsType<CreatedResult>((await invoices.Create(request, default)).Result);
+        Assert.Equal("1", Assert.IsType<InvoiceDto>(created.Value).Number);
+
+        await using var tx = await f.Db.Database.BeginTransactionAsync();
+        var claims = new GeneratedFinancialClaims(f.Db);
+        Assert.Equal("CLAIM-2", await claims.NextNumberAsync(GeneratedFinancialDocumentKind.Invoice, f.Case.Id, orderId,
+            december, "CLAIM", default));
+        Assert.Equal("CLAIM-3", await claims.NextNumberAsync(GeneratedFinancialDocumentKind.Invoice, f.Case.Id, orderId,
+            january.AddMonths(1), "CLAIM", default));
+        Assert.Equal("CLAIM", await claims.NextNumberAsync(GeneratedFinancialDocumentKind.Invoice, f.Case.Id, orderId,
+            january.AddYears(1), "CLAIM", default));
     }
 
     [Theory]

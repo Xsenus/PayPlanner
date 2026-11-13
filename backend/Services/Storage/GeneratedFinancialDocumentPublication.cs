@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Storage;
 
@@ -83,10 +84,17 @@ public sealed class GeneratedFinancialDocumentPublication(PaymentContext db,
             "contract" => GeneratedFinancialDocumentKind.Contract,
             _ => throw new InvalidOperationException("Unsupported financial proof kind.")
         };
-        await new GeneratedFinancialClaims(db).LockNumberScopeAsync(kind, ct);
+        var claims = new GeneratedFinancialClaims(db);
+        await claims.LockNumberScopeAsync(kind, ct);
         var domain = await sources.ReadDomainAsync(generation, ct)
             ?? throw new InvalidOperationException("Financial publication lost its number or services.");
         var attempt = await db.GeneratedFinancialDocumentAttempts.SingleAsync(a => a.Id == proof.AttemptId, ct);
+        if (kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(domain.Date.Year))
+        {
+            await InvoiceNumberYear.LockAsync(db, domain.Date.Year, ct);
+            if (!await claims.CanPublishAsync(attempt, domain, ct))
+                throw new InvalidOperationException("Financial publication lost its number or services.");
+        }
         if (attempt.PublishedDocumentId.HasValue || document.UploadedByName != domain.ActorName)
             throw new InvalidOperationException("Financial publication cannot replace an accepted winner or author.");
         var operationKey = StorageObjectService.GetCommitOperationKey($"case-document:{source.CaseId}:{source.ActorId}:{source.UploadKey:N}");

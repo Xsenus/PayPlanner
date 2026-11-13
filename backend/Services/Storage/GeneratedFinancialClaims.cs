@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Storage;
 
@@ -28,6 +29,8 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
         DateTime date, string? requestedNumber, CancellationToken ct)
     {
         await LockNumberScopeAsync(kind, ct);
+        if (kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(date.Year))
+            await InvoiceNumberYear.LockAsync(db, date.Year, ct);
         if (kind == GeneratedFinancialDocumentKind.Act && UsesAnnualActNumbers(date) && string.IsNullOrWhiteSpace(requestedNumber))
             return await NextAnnualActNumberAsync(date, ct);
 
@@ -45,9 +48,10 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
             var candidates = Enumerable.Range(0, (int)Math.Min(128, int.MaxValue - first + 1))
                 .Select(offset => Candidate(basis, first + offset)).ToArray();
             var ledger = await LedgerNumbersAsync(kind, date, candidates, ct);
-            var pending = await NumberClaims(kind, date).Where(c => candidates.Contains(c.Number))
-                .Select(c => c.Number).ToArrayAsync(ct);
-            var occupied = ledger.Concat(pending).ToHashSet(StringComparer.Ordinal);
+            var pending = await MatchingNumberClaims(kind, date, candidates).Select(c => c.Number).ToArrayAsync(ct);
+            var occupied = kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(date.Year)
+                ? ledger.Concat(pending).Select(number => number.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                : ledger.Concat(pending).ToHashSet(StringComparer.Ordinal);
             var available = candidates.FirstOrDefault(n => !occupied.Contains(n));
             if (available is not null) return available;
         }
@@ -80,9 +84,11 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
     {
         RequireTransaction();
         if (domain.Number.Length is < 1 or > 120) return false;
+        if (domain.Kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(domain.Date.Year))
+            await InvoiceNumberYear.LockAsync(db, domain.Date.Year, ct);
         var dateKey = DateKey(domain.Date); var kind = KindName(domain.Kind);
         if ((await LedgerNumbersAsync(domain.Kind, domain.Date, [domain.Number], ct)).Length != 0
-            || await NumberClaims(domain.Kind, domain.Date).AnyAsync(c => c.Number == domain.Number, ct)) return false;
+            || await MatchingNumberClaims(domain.Kind, domain.Date, [domain.Number]).AnyAsync(ct)) return false;
         var sourceKeys = domain.Lines.Select(l => SourceKey(domain.WorkOrderId, l.WorkOrderItemId)).ToArray();
         if (domain.Kind == GeneratedFinancialDocumentKind.Act && (await UsedActSourceKeysAsync(sourceKeys, ct)).Length != 0) return false;
         // A completed or explicitly retired attempt keeps its frozen evidence.
@@ -142,6 +148,8 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
 
     private IQueryable<GeneratedFinancialNumberClaim> NumberClaims(GeneratedFinancialDocumentKind kind, DateTime date)
     {
+        if (kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(date.Year))
+            return InvoiceNumberYear.PendingWorkOrderNumbers(db, date.Year);
         var name = KindName(kind);
         var claims = LiveNumberClaims().Where(claim => claim.Kind == name);
         var day = DateKey(date);
@@ -149,6 +157,16 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
             return claims.Where(claim => claim.DateKey == day);
         var yearPrefix = date.ToString("yyyy-", CultureInfo.InvariantCulture);
         return claims.Where(claim => claim.DateKey.StartsWith(yearPrefix));
+    }
+
+    private IQueryable<GeneratedFinancialNumberClaim> MatchingNumberClaims(
+        GeneratedFinancialDocumentKind kind, DateTime date, string[] candidates)
+    {
+        var claims = NumberClaims(kind, date);
+        if (kind != GeneratedFinancialDocumentKind.Invoice || !InvoiceNumberYear.IncludesWorkOrders(date.Year))
+            return claims.Where(claim => candidates.Contains(claim.Number));
+        var normalized = candidates.Select(number => number.Trim().ToLowerInvariant()).ToArray();
+        return claims.Where(claim => candidates.Contains(claim.Number.Trim()) || normalized.Contains(claim.Number.Trim().ToLower()));
     }
 
     private IQueryable<Act> AnnualActs(DateTime date)
@@ -163,13 +181,26 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
     private Task<string[]> LedgerNumbersAsync(GeneratedFinancialDocumentKind kind, DateTime date, string[] candidates, CancellationToken ct)
         => kind switch
         {
-            GeneratedFinancialDocumentKind.Invoice => db.Invoices.AsNoTracking().Where(i => i.Date.Date == date.Date && candidates.Contains(i.Number)).Select(i => i.Number).ToArrayAsync(ct),
+            GeneratedFinancialDocumentKind.Invoice => InvoiceLedgerNumbers(date, candidates, ct),
             GeneratedFinancialDocumentKind.Act => (UsesAnnualActNumbers(date) ? AnnualActs(date)
                 : db.Acts.AsNoTracking().Where(act => act.Date.Date == date.Date))
                 .Where(act => candidates.Contains(act.Number)).Select(act => act.Number).ToArrayAsync(ct),
             GeneratedFinancialDocumentKind.Contract => db.Contracts.AsNoTracking().Where(i => i.Date.Date == date.Date && candidates.Contains(i.Number)).Select(i => i.Number).ToArrayAsync(ct),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
+
+    private Task<string[]> InvoiceLedgerNumbers(DateTime date, string[] candidates, CancellationToken ct)
+    {
+        var invoices = db.Invoices.AsNoTracking();
+        if (!InvoiceNumberYear.IncludesWorkOrders(date.Year))
+            return invoices.Where(invoice => invoice.Date.Date == date.Date && candidates.Contains(invoice.Number))
+                .Select(invoice => invoice.Number).ToArrayAsync(ct);
+
+        var normalized = candidates.Select(number => number.Trim().ToLowerInvariant()).ToArray();
+        return InvoiceNumberYear.InYear(invoices, date.Year)
+            .Where(invoice => candidates.Contains(invoice.Number.Trim()) || normalized.Contains(invoice.Number.Trim().ToLower()))
+            .Select(invoice => invoice.Number).ToArrayAsync(ct);
+    }
     private void RequireTransaction()
     { if (db.Database.CurrentTransaction is null) throw new InvalidOperationException("Financial claims require their capture/publication transaction."); }
     internal static string DateKey(DateTime date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);

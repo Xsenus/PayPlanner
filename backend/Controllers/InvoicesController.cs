@@ -1732,7 +1732,7 @@ public class InvoicesController : ControllerBase
             if (await ReplayInvoiceCreateAsync(lockedActorId, lockedRequestId, payloadIdentity, ct) is { } committed)
                 return committed;
         }
-        await LockInvoiceJournalNumberYearAsync(invoiceDate.Year, ct);
+        await InvoiceNumberYear.LockAsync(_db, invoiceDate.Year, ct);
         if (number is null)
         {
             var (startNumber, allocationStrategy) = await GetInvoiceNumberingSettingsAsync(GetUserId(User), ct);
@@ -2043,7 +2043,7 @@ public class InvoicesController : ControllerBase
         }
 
         await using var updateTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await LockInvoiceJournalNumberYearAsync(invoiceDate.Year, ct);
+        await InvoiceNumberYear.LockAsync(_db, invoiceDate.Year, ct);
         var (resolvedNumber, numberError) = await ResolveInvoiceNumberForSaveAsync(number, invoiceDate, id, request.AllowDuplicateNumberOnImport, ct);
         if (numberError is not null) return numberError;
         number = resolvedNumber;
@@ -6806,13 +6806,11 @@ public class InvoicesController : ControllerBase
 
     private async Task<int> GetNextInvoiceNumberAsync(DateTime targetDate, int startNumber, string allocationStrategy, CancellationToken ct)
     {
-        var yearStart = new DateTime(targetDate.Year, 1, 1);
-        var yearEnd = yearStart.AddYears(1);
-
-        var numbers = await BuildActiveInvoiceEntitiesQuery()
-            .Where(x => x.Date >= yearStart && x.Date < yearEnd)
-            .Select(x => x.Number)
-            .ToListAsync(ct);
+        var numbers = await InvoiceNumberYear.InYear(BuildActiveInvoiceEntitiesQuery(), targetDate.Year)
+            .Select(x => x.Number).ToListAsync(ct);
+        if (InvoiceNumberYear.IncludesWorkOrders(targetDate.Year))
+            numbers.AddRange(await InvoiceNumberYear.PendingWorkOrderNumbers(_db, targetDate.Year)
+                .Select(claim => claim.Number).ToListAsync(ct));
 
         var usedNumbers = numbers
             .Select(value => int.TryParse(value.Trim(), out var parsed) ? parsed : (int?)null)
@@ -6838,14 +6836,6 @@ public class InvoicesController : ControllerBase
 
         var max = usedNumbers.Count > 0 ? usedNumbers.Max() : startNumber - 1;
         return max == int.MaxValue ? 0 : Math.Max(startNumber, max + 1);
-    }
-
-    private async Task LockInvoiceJournalNumberYearAsync(int year, CancellationToken ct)
-    {
-        // PostgreSQL serializes journal writes targeting the same year until commit.
-        // SQLite already takes the write lock when this transaction begins.
-        if (_db.Database.IsNpgsql())
-            await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831036, {year})", ct);
     }
 
     private async Task<(string Number, ActionResult? Error)> ResolveInvoiceNumberForSaveAsync(
@@ -6890,14 +6880,13 @@ public class InvoicesController : ControllerBase
 
     private async Task<HashSet<string>> LoadReservedInvoiceNumberLookupAsync(DateTime accountDate, int? excludeId, CancellationToken ct)
     {
-        var yearStart = new DateTime(accountDate.Year, 1, 1);
-        var yearEnd = yearStart.AddYears(1);
-
-        var numbers = await BuildActiveInvoiceEntitiesQuery()
-            .Where(x => x.Date >= yearStart && x.Date < yearEnd)
+        var numbers = await InvoiceNumberYear.InYear(BuildActiveInvoiceEntitiesQuery(), accountDate.Year)
             .Where(x => excludeId == null || !x.Payments.Any(p => p.Id == excludeId.Value))
             .Select(x => x.Number)
             .ToListAsync(ct);
+        if (InvoiceNumberYear.IncludesWorkOrders(accountDate.Year))
+            numbers.AddRange(await InvoiceNumberYear.PendingWorkOrderNumbers(_db, accountDate.Year)
+                .Select(claim => claim.Number).ToListAsync(ct));
 
         return numbers
             .Select(BuildInvoiceNumberLookupKey)
@@ -6912,14 +6901,15 @@ public class InvoicesController : ControllerBase
 
     private async Task<ActionResult?> EnsureInvoiceNumberIsUniqueAsync(string number, DateTime accountDate, int? excludeId, CancellationToken ct)
     {
-        var yearStart = new DateTime(accountDate.Year, 1, 1);
-        var yearEnd = yearStart.AddYears(1);
-        var normalized = number.Trim();
+        var trimmed = number.Trim();
+        var normalized = trimmed.ToLowerInvariant();
 
-        var duplicateExists = await BuildActiveInvoiceEntitiesQuery()
-            .Where(x => x.Date >= yearStart && x.Date < yearEnd)
+        var duplicateExists = await InvoiceNumberYear.InYear(BuildActiveInvoiceEntitiesQuery(), accountDate.Year)
             .Where(x => excludeId == null || !x.Payments.Any(p => p.Id == excludeId.Value))
-            .AnyAsync(x => x.Number.Trim().ToLower() == normalized.ToLower(), ct);
+            .AnyAsync(x => x.Number.Trim() == trimmed || x.Number.Trim().ToLower() == normalized, ct);
+        if (!duplicateExists && InvoiceNumberYear.IncludesWorkOrders(accountDate.Year))
+            duplicateExists = await InvoiceNumberYear.PendingWorkOrderNumbers(_db, accountDate.Year)
+                .AnyAsync(claim => claim.Number.Trim() == trimmed || claim.Number.Trim().ToLower() == normalized, ct);
 
         if (!duplicateExists)
         {
