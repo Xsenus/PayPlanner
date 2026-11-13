@@ -55,7 +55,13 @@ function ReconciliationInvoiceDetails({ invoice }: { invoice: Invoice }) {
   ])];
   return (
     <div className="max-h-72 space-y-2 overflow-y-auto rounded bg-slate-50 p-2 text-sm">
-      <p className="font-medium">Состав счёта №{invoice.number} от {toRuDate(invoice.date)}</p>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="font-medium">Состав счёта №{invoice.number} от {toRuDate(invoice.date)}</p>
+        <a href={`/invoices/${invoice.id}`} target="_blank" rel="noopener noreferrer"
+          className="font-medium text-indigo-700 underline hover:text-indigo-900">
+          Открыть счёт в новой вкладке
+        </a>
+      </div>
       <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
         <div><dt>Сумма счёта</dt><dd className="font-medium">{amountFormatter.format(invoice.amount)}</dd></div>
         <div><dt>Статус оплаты</dt><dd className="font-medium">{paymentStatusLabels[invoice.status]}</dd></div>

@@ -462,6 +462,10 @@ describe('TaskJournal', () => {
     fireEvent.click(await screen.findByRole('option', { name: /SYNTHETIC-987/ }));
     expect(await dialog.findByText(/Подготовка и подача заявления/)).toBeTruthy();
     expect(dialog.getByText('Состав счёта №SYNTHETIC-987 от 30.10.2026')).toBeTruthy();
+    const invoiceLink = dialog.getByRole('link', { name: 'Открыть счёт в новой вкладке' });
+    expect(invoiceLink.getAttribute('href')).toBe('/invoices/987');
+    expect(invoiceLink.getAttribute('target')).toBe('_blank');
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
     expect(dialog.getByText('Частично оплачен')).toBeTruthy();
     expect(dialog.getByText('Оплачено').nextElementSibling?.textContent).toMatch(/250,00\s*₽/);
     expect(dialog.getByText('Остаток к оплате').nextElementSibling?.textContent).toMatch(/750,00\s*₽/);
