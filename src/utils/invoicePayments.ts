@@ -3,6 +3,7 @@ import { toDateInputValue } from './dateUtils';
 
 export const INSTALLMENT_PAYMENT_MARKER = '[pp:installment-payment]';
 export const CANCELLED_INSTALLMENT_REMAINDER_MARKER = '[pp:cancelled-installment-remainder]';
+export const DIRECT_INVOICE_REMAINDER_MARKER = '[pp:direct-invoice-remainder]';
 export const PARTIAL_REMAINDER_PAYMENT_MARKER = '[pp:partial-remainder]';
 export const PARTIAL_REMAINDER_SOURCE_MARKER = '[pp:partial-remainder-source]';
 
@@ -99,6 +100,9 @@ export function isCancelledInstallmentRemainder(payment: Pick<Payment, 'status' 
   return payment.status === 'Cancelled' && Boolean(payment.systemNotes?.includes(CANCELLED_INSTALLMENT_REMAINDER_MARKER));
 }
 
+export function isDirectInvoiceRemainder(payment: Pick<Payment, 'status' | 'systemNotes'>): boolean {
+  return payment.status === 'Cancelled' && Boolean(payment.systemNotes?.includes(DIRECT_INVOICE_REMAINDER_MARKER));
+}
 export function isTransferredRemainderPayment(payment: Pick<Payment, 'systemNotes'>): boolean {
   return Boolean(payment.systemNotes?.includes(PARTIAL_REMAINDER_PAYMENT_MARKER));
 }
@@ -190,6 +194,7 @@ export function isInvoiceManagedPayment(
   return (
     (payment.documentKind === 'Invoice' && Boolean(payment.invoiceId && payment.invoiceId > 0))
     || isGeneratedInstallmentPayment(payment)
+    || Boolean(payment.systemNotes?.includes(DIRECT_INVOICE_REMAINDER_MARKER))
     || isGeneratedInvoiceRemainderPayment(payment)
   );
 }
@@ -316,6 +321,10 @@ function isConvertedLegacyInstallmentAggregate(payments: Payment[]): boolean {
 }
 
 export function getStatusSourcePaymentsForInvoice(payments: Payment[]): Payment[] {
+  if (payments.some(isDirectInvoiceRemainder)) {
+    const invoice = getRepresentativeInvoicePayment(payments);
+    return invoice ? [invoice] : payments.filter(payment => !isDirectInvoiceRemainder(payment));
+  }
   const activePayments = payments.filter((payment) => payment.status !== 'Cancelled');
   const statusCandidates = activePayments.length > 0 ? activePayments : payments;
   const representativeInvoice = getRepresentativeInvoicePayment(statusCandidates);

@@ -8,6 +8,10 @@ public static class InvoiceManagedPaymentRules
 {
     public const string InstallmentPaymentMarker = "[pp:installment-payment]";
     public const string CancelledInstallmentRemainderMarker = "[pp:cancelled-installment-remainder]";
+    public const string DirectInvoiceRemainderMarker = "[pp:direct-invoice-remainder]";
+    internal static bool IsDirectInvoiceRemainder(Payment payment)
+        => payment.Status == PaymentStatus.Cancelled
+            && payment.SystemNotes?.Contains(DirectInvoiceRemainderMarker, StringComparison.Ordinal) == true;
 
     internal static bool IsCancelledInstallmentRemainder(Payment payment)
         => payment.SystemNotes?.Contains(CancelledInstallmentRemainderMarker, StringComparison.Ordinal) == true;
@@ -50,6 +54,13 @@ public static class InvoiceManagedPaymentRules
         => payment.PaidAmount > 0m && payment.PaidAmount == InvoicePaymentStateService.ResolvePaidAmount(payment)
             && (payment.PaidDate.HasValue || payment.LastPaymentDate.HasValue);
 
+    internal static bool CanCloseDirectInvoiceRemainder(Payment invoice)
+        => invoice.DocumentKind == DocumentKind.Invoice && invoice.InvoiceId is > 0
+            && invoice.Status == PaymentStatus.Processing
+            && invoice.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled
+            && CanClosePartiallyPaidInstallment(invoice)
+            && InvoicePaymentStateService.ResolveOutstandingAmount(invoice) > 0m;
+
     internal static string GetInstallmentCancellationVersion(Payment invoice, IEnumerable<Payment> installments)
         => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -57,6 +68,9 @@ public static class InvoiceManagedPaymentRules
             invoice.InvoiceId,
             invoice.Amount,
             invoice.PaidAmount,
+            invoice.PaidDate,
+            invoice.LastPaymentDate,
+            DueDate = DateOnly.FromDateTime(InvoicePaymentStateService.EffectivePlannedDate(invoice)),
             invoice.Status,
             invoice.InvoiceWorkflowStatus,
             Schedule = installments.OrderBy(payment => payment.Id).Select(payment => new
@@ -83,7 +97,8 @@ public static class InvoiceManagedPaymentRules
     {
         return IsLinkedRepresentativeInvoicePayment(payment)
                || IsGeneratedInstallmentPayment(payment)
-               || IsGeneratedInvoiceRemainderPayment(payment);
+               || IsGeneratedInvoiceRemainderPayment(payment)
+               || IsDirectInvoiceRemainder(payment);
     }
 
     private static bool IsLinkedRepresentativeInvoicePayment(Payment payment)
@@ -101,6 +116,7 @@ public static class InvoiceManagedPaymentRules
         {
             return false;
         }
+        if (snapshot.Any(IsDirectInvoiceRemainder)) return false;
 
         if (IsConvertedLegacyInstallmentAggregate(snapshot))
         {

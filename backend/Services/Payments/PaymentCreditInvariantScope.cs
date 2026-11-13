@@ -35,6 +35,9 @@ internal sealed class PaymentCreditInvariantScope : IDisposable
                         && root.Status != PaymentStatus.Cancelled && root.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled))
                 || db.ClientBalanceTransactions.Any(item => item.Type == ClientBalanceTransactionType.AdvanceFromCancelledInvoice
                     && (item.PaymentId == payment.Id || payment.InvoiceId.HasValue && item.InvoiceId == payment.InvoiceId))
+                || (payment.InvoiceId.HasValue && db.Payments.Any(item => item.InvoiceId == payment.InvoiceId
+                    && item.Status == PaymentStatus.Cancelled && item.SystemNotes != null
+                    && item.SystemNotes.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker)))
                 || (payment.InvoiceId.HasValue && db.MoneyOperations.Any(item => item.LinkedInvoiceId == payment.InvoiceId
                     && item.Direction == MoneyOperationDirection.Expense && item.MatchComment == ClientBalanceService.CancelledInvoiceRefundComment))));
 

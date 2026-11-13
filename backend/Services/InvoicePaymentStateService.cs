@@ -190,6 +190,8 @@ public static class InvoicePaymentStateService
 
         var representative = payments.FirstOrDefault(payment => payment.Id == representativePaymentId);
         if (representative?.Status == PaymentStatus.Cancelled) return [representative];
+        if (representative is not null && payments.Any(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder))
+            return [representative];
 
         var ordered = payments
             .OrderBy(EffectivePlannedDate)

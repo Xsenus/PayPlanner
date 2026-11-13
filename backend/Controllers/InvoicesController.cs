@@ -1049,6 +1049,8 @@ public class InvoicesController : ControllerBase
             .Include(p => p.Client)
             .Include(p => p.LegalEntity)
             .Include(p => p.PaymentSource)
+            .Include(p => p.Responsibles)
+            .Include(p => p.InvoiceClientCases)
             .FirstOrDefaultAsync(p => p.Id == id, ct);
         if (payment is null)
         {
@@ -1073,9 +1075,10 @@ public class InvoicesController : ControllerBase
         var hasExpectedSchedule = request.ExpectedUnpaidInstallmentAmount.HasValue || request.ExpectedContractId.HasValue
             || request.ExpectedInstallmentCancellationVersion is not null;
         var closeRemainders = request.CancellationScope == InvoiceCancellationScope.InstallmentRemainders;
+        var closeDirect = request.CancellationScope == InvoiceCancellationScope.DirectInvoiceRemainder;
         if (hasExpectedSchedule && request.CancellationScope == InvoiceCancellationScope.All)
             return BadRequest("Проверка суммы взносов доступна только при отмене неоплаченной части графика.");
-        if (closeRemainders && (request.ExpectedContractId is not > 0 || request.ExpectedUnpaidInstallmentAmount is not > 0
+        if ((closeRemainders || closeDirect) && (request.ExpectedContractId is not > 0 || request.ExpectedUnpaidInstallmentAmount is not > 0
             || string.IsNullOrWhiteSpace(request.ExpectedInstallmentCancellationVersion)
             || request.ReceivedMoneyAction != InvoiceCancellationMoneyAction.Reject))
             return BadRequest("Подтвердите актуальный график и сумму закрываемого остатка в карточке договора.");
@@ -1105,6 +1108,8 @@ public class InvoicesController : ControllerBase
             return Conflict(new { message = ExistingCancellationCompensationMessage });
 
         var relatedPayments = await LoadInvoiceCancellationPaymentsAsync(invoiceEntityId.Value, payment.Id, ct);
+        if (relatedPayments.Any(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder))
+            return Conflict(new { message = "Неоплаченный остаток счёта уже закрыт. Обновите расчёт." });
         var generatedPayments = relatedPayments.Where(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment).ToList();
         if (request.ExpectedInstallmentCancellationVersion is { } expectedVersion
             && !string.Equals(expectedVersion, InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, generatedPayments), StringComparison.Ordinal))
@@ -1116,7 +1121,7 @@ public class InvoicesController : ControllerBase
             && await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility)
                 .CountAsync(item => item.InvoiceId == invoiceEntityId && item.Id != payment.Id, ct) != relatedPayments.Count)
             return Forbid();
-        if (closeRemainders)
+        if (closeRemainders || closeDirect)
         {
             if (!await _db.HasUserSectionPermissionAsync(User, RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct))
                 return Forbid();
@@ -1141,22 +1146,30 @@ public class InvoicesController : ControllerBase
         if (request.CancellationScope != InvoiceCancellationScope.All)
         {
             using var remainingCredit = new PaymentCreditInvariantScope(_db);
-            var unpaidInstallmentCancelError = CancelUnpaidGeneratedInstallmentPayments(
-                payment,
-                generatedPayments,
-                reason,
-                now,
-                invoiceTimeZone,
-                request.ExpectedUnpaidInstallmentAmount,
-                closeRemainders);
-            if (unpaidInstallmentCancelError is not null)
+            if (closeDirect)
             {
-                return unpaidInstallmentCancelError;
-            }
+                var remainder = InvoicePaymentStateService.ResolveOutstandingAmount(payment);
+                if (relatedPayments.Count != 0 || !InvoiceManagedPaymentRules.CanCloseDirectInvoiceRemainder(payment)
+                    || remainder != request.ExpectedUnpaidInstallmentAmount)
+                    return Conflict(new { message = "Оплата или остаток счёта изменились. Обновите расчёт." });
 
+                // The invoice remains the sole payment source for the received amount.
+                var cancelled = CreateInvoiceRemainderHistoryPayment(payment, remainder, PaymentStatus.Cancelled, now);
+                cancelled.Description = "Отменённый остаток счёта";
+                cancelled.SystemNotes = InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker;
+                PaymentDomainService.AppendSystemNote(cancelled, $"Остаток счёта отменён. Причина: {reason}", now, actor, invoiceTimeZone);
+                PaymentDomainService.AppendSystemNote(payment, $"Закрыт остаток счёта на {remainder:N2}. Причина: {reason}", now, actor, invoiceTimeZone);
+                _db.Payments.Add(cancelled);
+            }
+            else if (CancelUnpaidGeneratedInstallmentPayments(payment, generatedPayments, reason, now, invoiceTimeZone,
+                request.ExpectedUnpaidInstallmentAmount, closeRemainders) is { } cancellationError)
+                return cancellationError;
+
+            var action = closeDirect ? "закрыт неоплаченный остаток" : closeRemainders
+                ? "закрыты неоплаченные остатки графика рассрочки" : "отменены только неоплаченные платежи графика рассрочки";
             await AppendInvoiceCancellationCaseEventsAsync(
                 payment,
-                $"По счёту {BuildInvoicePaymentReference(payment)} {(closeRemainders ? "закрыты неоплаченные остатки графика рассрочки" : "отменены только неоплаченные платежи графика рассрочки")}. Оплаченная часть сохранена. Причина: {reason}. Инициатор: {actor}.",
+                $"По счёту {BuildInvoicePaymentReference(payment)} {action}. Оплаченная часть сохранена. Причина: {reason}. Инициатор: {actor}.",
                 now,
                 invoiceTimeZone,
                 ct);
@@ -1899,6 +1912,10 @@ public class InvoicesController : ControllerBase
         if (existingInvoiceEntityId.HasValue && existingInvoiceEntityId.Value > 0)
         {
             await LockInvoiceAggregateAsync(existingInvoiceEntityId.Value, ct);
+            if (await _db.Payments.AsNoTracking().AnyAsync(item => item.InvoiceId == existingInvoiceEntityId
+                && item.Status == PaymentStatus.Cancelled && item.SystemNotes != null
+                && item.SystemNotes.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker), ct))
+                return Conflict(new { message = "По счёту закрыт неоплаченный остаток. Изменение счёта требует сверки." });
         }
         else
         {
@@ -4826,7 +4843,6 @@ public class InvoicesController : ControllerBase
         dto.IsPaid = payment.IsPaid;
         dto.PaidDate = PaymentDomainService.NormalizeLocalDate(payment.PaidDate);
         dto.PaidAmount = ResolvePaidAmount(payment);
-        dto.OutstandingAmount = ResolveOutstandingAmount(payment);
     }
 
     private async Task<InvoiceDto> SaveAndReloadInvoiceAsync(Payment payment, CancellationToken ct)
@@ -5148,6 +5164,8 @@ public class InvoicesController : ControllerBase
                     item.Status,
                     sourceOutstandingAmount,
                     relatedPayments.Any(payment => payment.Status == PaymentStatus.Cancelled));
+                item.OutstandingAmount = Math.Max(0m, item.OutstandingAmount
+                    - relatedPayments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(payment => payment.Amount));
             }
         }
     }
@@ -5238,7 +5256,8 @@ public class InvoicesController : ControllerBase
                 && payment.Id != invoicePayment.Id)
             .ToListAsync(ct);
 
-        if (ShouldReplaceInstallmentPlan(request) && existingPaymentRows.Any(InvoiceManagedPaymentRules.IsCancelledInstallmentRemainder))
+        if (ShouldReplaceInstallmentPlan(request) && existingPaymentRows.Any(payment =>
+            InvoiceManagedPaymentRules.IsCancelledInstallmentRemainder(payment) || InvoiceManagedPaymentRules.IsDirectInvoiceRemainder(payment)))
             return BadRequest("График с отменённым остатком нельзя пересоздать.");
 
         var existingInstallmentPayments = existingPaymentRows
@@ -5479,7 +5498,8 @@ public class InvoicesController : ControllerBase
             .ToListAsync(ct);
         var hasGeneratedInstallments = siblingPayments.Any(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment);
         var linkedPayments = siblingPayments
-            .Where(payment => !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment))
+            .Where(payment => !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment)
+                && !InvoiceManagedPaymentRules.IsDirectInvoiceRemainder(payment))
             .ToList();
 
         foreach (var linkedPayment in linkedPayments)
@@ -5554,6 +5574,28 @@ public class InvoicesController : ControllerBase
             .OrderBy(payment => payment.Date)
             .ThenBy(payment => payment.Id)
             .ToListAsync(ct);
+
+    private static Payment CreateInvoiceRemainderHistoryPayment(Payment source, decimal amount, PaymentStatus status, DateTime now)
+    {
+        var history = new Payment
+        {
+            InvoiceId = source.InvoiceId,
+            SellerCompanyId = source.SellerCompanyId,
+            SellerBranchId = source.SellerBranchId,
+            DocumentKind = DocumentKind.Payment,
+            Amount = amount,
+            Status = status,
+            Date = source.Date,
+            PlannedDate = source.PlannedDate,
+            CreatedAt = now,
+            IsNotForAccounting = source.IsNotForAccounting,
+        };
+        SyncPaymentBindingsFromInvoice(history, source);
+        SyncPaymentResponsibles(history, source.Responsibles.Select(link => link.UserId).ToArray());
+        SyncInvoiceClientCasesFromInvoice(history, source);
+        history.ClientCaseId = source.ClientCaseId;
+        return history;
+    }
 
     private ActionResult? CancelUnpaidGeneratedInstallmentPayments(
         Payment invoicePayment,

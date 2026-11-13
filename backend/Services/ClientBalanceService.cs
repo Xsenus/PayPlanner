@@ -165,6 +165,11 @@ public static class ClientBalanceService
 
         if (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
             return (false, "Нельзя зачесть баланс в аннулированный платёж или счёт.", 0m);
+        if (payment.DocumentKind == DocumentKind.Invoice && payment.InvoiceId is int invoiceId
+            && await db.Payments.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId
+                && item.Status == PaymentStatus.Cancelled && item.SystemNotes != null
+                && item.SystemNotes.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker), ct))
+            return (false, "Неоплаченный остаток счёта закрыт. Зачёт недоступен.", 0m);
 
         PaymentDomainService.Normalize(payment);
         var outstanding = NormalizeAmount(payment.Amount - payment.PaidAmount);

@@ -2230,13 +2230,15 @@ public class ContractsController : ControllerBase
             {
                 var (paid, outstanding, confirmed) = GetTerminationInvoiceAmounts(payment, contract.Id, now);
                 var (cancellable, closable) = confirmed && outstanding > 0m ? GetCancellableInstallmentAmounts(payment) : (0m, 0m);
+                var direct = confirmed && payment.Invoice?.Payments.Count == 1
+                    && InvoiceManagedPaymentRules.CanCloseDirectInvoiceRemainder(payment) ? outstanding : 0m;
                 return new ContractTerminationInvoiceDto(payment.Id, payment.Invoice?.Number ?? payment.Account,
                     payment.Type.ToString(), payment.Amount, paid, outstanding, confirmed, cancellable,
                     confirmed ? GetTerminationInstallments(payment) : [],
-                    (cancellable > 0m || closable > 0m) && payment.Invoice is not null
+                    (cancellable > 0m || closable > 0m || direct > 0m) && payment.Invoice is not null
                         ? InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, payment.Invoice.Payments
                             .Where(item => item.Id != payment.Id && InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)))
-                        : null, closable);
+                        : null, closable, direct);
             })
             .ToList();
         var unpaidInvoices = invoices.Where(invoice => invoice.Outstanding > 0m).ToList();
@@ -2326,8 +2328,10 @@ public class ContractsController : ControllerBase
         paid = sources.Any(payment => payment.Id == invoice.Id) ? Math.Max(paid, cancelledPaid) : paid + cancelledPaid;
         var outstanding = sources.Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
         var status = InvoicePaymentStateService.DeriveInvoiceStatus(sources, invoice.Amount, invoice.Status, invoice.Date, now);
-        return (paid, InvoicePaymentStateService.ResolveEffectiveOutstandingAmount(invoice.Amount, paid, status,
-            outstanding, payments.Any(payment => payment.Status == PaymentStatus.Cancelled)), true);
+        var effectiveOutstanding = InvoicePaymentStateService.ResolveEffectiveOutstandingAmount(invoice.Amount, paid, status,
+            outstanding, payments.Any(payment => payment.Status == PaymentStatus.Cancelled));
+        return (paid, Math.Max(0m, effectiveOutstanding
+            - payments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(payment => payment.Amount)), true);
     }
 
     private static List<Payment> GetContractInvoicePayments(Contract contract)

@@ -68,6 +68,7 @@ import { DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS, getDocumentStatusLabels } from 
 import {
   filterRepresentativeInvoiceWhenInstallmentsExist,
   getStatusSourcePaymentsForInvoice,
+  isDirectInvoiceRemainder,
   isGeneratedInstallmentPayment,
   isInvoiceManagedPayment,
 } from '../../utils/invoicePayments';
@@ -859,8 +860,11 @@ function buildInvoiceStatusSnapshot(
   const sourceOutstandingAmount = sourcePayments.reduce((sum, payment) => sum + resolveOutstandingAmount(payment), 0);
   const hasCancelledRelatedPayments = payments.some((payment) => payment.status === 'Cancelled');
   const amountBasedOutstandingAmount = Math.max(totalAmount - paidAmount, 0);
+  const directRemainder = payments.filter(isDirectInvoiceRemainder).reduce((sum, payment) => sum + payment.amount, 0);
   const outstandingAmount = status === 'Completed' || status === 'Cancelled'
     ? 0
+    : directRemainder > 0
+      ? Math.max(0, Math.round((totalAmount - paidAmount - directRemainder) * 100) / 100)
     : hasCancelledRelatedPayments && sourceOutstandingAmount <= 0
       ? 0
       : sourceOutstandingAmount > 0

@@ -3939,6 +3939,7 @@ export interface ContractTerminationCheck {
     cancellableInstallmentAmount?: number;
     installmentCancellationVersion?: string | null;
     closableInstallmentOutstanding?: number;
+    closableDirectOutstanding?: number;
     installments?: {
       id: number;
       dueDate: string;

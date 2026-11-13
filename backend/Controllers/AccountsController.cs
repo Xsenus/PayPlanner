@@ -335,6 +335,17 @@ public class AccountsController : ControllerBase
                 statusSourcePayments.Select(CreateStatusSourcePayment),
                 group.Representative.Status,
                 group.Representative.PaidAmount);
+            var closedDirect = groupPayments.Where(item => item.Status == PaymentStatus.Cancelled
+                && item.SystemNotes?.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker, StringComparison.Ordinal) == true).ToList();
+            if (closedDirect.Count > 0)
+            {
+                group.PaidAmount = ResolvePaidAmount(group.Representative.Amount, group.Representative.PaidAmount, group.Representative.Status);
+                group.OutstandingAmount = Math.Max(0m, ResolveOutstandingAmount(group.Representative.Amount,
+                    group.Representative.PaidAmount, group.Representative.Status) - closedDirect.Sum(item => item.Amount));
+                group.Status = DeriveAccountStatus(
+                    [new StatusSourcePayment { Status = group.Representative.Status, PaidAmount = group.PaidAmount }],
+                    group.Representative.Status);
+            }
             if (group.Status == "paid" && group.PaidAmount < group.TotalAmount
                 && groupPayments.Any(item => item.Status == PaymentStatus.Cancelled && item.HasInstallmentMarker))
             {
@@ -561,6 +572,9 @@ public class AccountsController : ControllerBase
             .Where(payment => payment.Type == PaymentType.Expense)
             .Where(payment => payment.Status != PaymentStatus.Completed && payment.Status != PaymentStatus.Cancelled)
             .Where(payment => payment.Amount > payment.PaidAmount)
+            .Where(payment => payment.DocumentKind != DocumentKind.Invoice || payment.InvoiceId == null
+                || !_db.Payments.Any(child => child.InvoiceId == payment.InvoiceId && child.Status == PaymentStatus.Cancelled
+                    && child.SystemNotes != null && child.SystemNotes.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker)))
             .ExcludeInstallmentParentInvoices(_db, excludeInstallmentParents: true);
 
         var parsedClientIds = ParseClientIds(clientIds);
