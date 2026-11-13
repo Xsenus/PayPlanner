@@ -4896,6 +4896,7 @@ export class ApiService {
       status?: 'created' | 'paid' | 'partial' | 'overdue' | 'cancelled';
       workflowStatus?: InvoiceWorkflowStatus;
       summaryOnly?: boolean;
+      workflowCountsOnly?: boolean;
       search?: string;
       type?: 'Income' | 'Expense';
       clientId?: number;

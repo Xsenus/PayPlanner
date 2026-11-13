@@ -250,7 +250,7 @@ function WorkflowCounts<T extends string>({ title, rows, labels, onOpen, onToggl
 }
 
 const loadInvoiceWorkflowCounts = ({ from, to, type }: Period & { type: Invoice['type'] }, signal: AbortSignal) =>
-  apiService.getAccountsRegistry({ from, to, type, summaryOnly: true, pageSize: 1 }, { signal });
+  apiService.getAccountsRegistry({ from, to, type, workflowCountsOnly: true, pageSize: 1 }, { signal });
 
 function InvoiceWorkflowCounts({ type, period, labels, onOpen }: {
   type: Invoice['type'];

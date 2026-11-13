@@ -49,7 +49,8 @@ public class AccountsController : ControllerBase
         [FromQuery] int pageSize = 20,
         CancellationToken ct = default,
         [FromQuery] string? workflowStatus = null,
-        [FromQuery] bool summaryOnly = false)
+        [FromQuery] bool summaryOnly = false,
+        [FromQuery] bool workflowCountsOnly = false)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -62,6 +63,7 @@ public class AccountsController : ControllerBase
         var normalizedWorkflowStatus = InvoiceWorkflowStatus.Normalize(workflowStatus);
         if (!string.IsNullOrWhiteSpace(workflowStatus) && normalizedWorkflowStatus is null)
             return BadRequest(new { message = "Неизвестный статус документа." });
+        var normalizedStatus = NormalizeAccountStatus(status);
 
         if (payablesOnly)
         {
@@ -89,6 +91,33 @@ public class AccountsController : ControllerBase
                         .Select(target => target.InvoiceId)
                         .FirstOrDefault()));
         }
+        if (workflowCountsOnly && !summaryOnly && normalizedStatus is null && !payablesOnly)
+        {
+            var candidates = await candidateQuery.Select(payment => new AccountInvoiceCandidate
+            {
+                Id = payment.Id,
+                InvoiceEntityId = payment.InvoiceId,
+                Number = payment.Invoice != null ? payment.Invoice.Number : (payment.Account ?? string.Empty),
+                Date = payment.Invoice != null ? payment.Invoice.Date : (payment.AccountDate ?? payment.Date),
+                ClientId = payment.ClientId,
+                LegalEntityId = payment.LegalEntityId,
+                ClientCaseId = payment.ClientCaseId,
+                Type = payment.Type,
+                Amount = payment.Amount,
+                Status = payment.Status,
+                WorkflowStatus = payment.InvoiceWorkflowStatus,
+                DocumentKind = payment.DocumentKind,
+            }).ToListAsync(ct);
+            var counts = CountWorkflowStatuses(GroupRegistryCandidates(candidates).Select(SelectRegistryRepresentative), normalizedWorkflowStatus);
+            return Ok(new AccountsPageResponse
+            {
+                Total = counts.Sum(item => item.Count),
+                Page = 1,
+                PageSize = pageSize,
+                ByWorkflowStatus = counts,
+            });
+        }
+
         var candidateItems = await candidateQuery
             .Select(payment => new AccountInvoiceCandidate
             {
@@ -181,12 +210,11 @@ public class AccountsController : ControllerBase
                 Page = 1,
                 PageSize = pageSize,
                 Summary = new AccountsSummaryDto(),
-                ByWorkflowStatus = summaryOnly ? [] : null,
+                ByWorkflowStatus = summaryOnly || workflowCountsOnly ? [] : null,
             });
         }
 
-        var groups = candidateItems
-            .GroupBy(item => BuildGroupKey(item.InvoiceEntityId, item.Number, item.Date, item.ClientId, item.LegalEntityId, item.ClientCaseId, item.Type, item.Id))
+        var groups = GroupRegistryCandidates(candidateItems)
             .Select(group =>
             {
                 var orderedGroup = group
@@ -195,14 +223,7 @@ public class AccountsController : ControllerBase
                     .ThenByDescending(item => item.Id)
                     .ToList();
 
-                var editorPaymentId = group
-                    .OrderByDescending(item => item.DocumentKind == DocumentKind.Invoice)
-                    .ThenBy(item => item.Status == PaymentStatus.Cancelled)
-                    .ThenByDescending(item => item.Amount)
-                    .ThenBy(item => item.Id)
-                    .Select(item => item.Id)
-                    .FirstOrDefault();
-                var representative = orderedGroup.FirstOrDefault(item => item.Id == editorPaymentId) ?? orderedGroup[0];
+                var representative = SelectRegistryRepresentative(group);
                 var invoiceEntityId = orderedGroup
                     .Select(item => item.InvoiceEntityId)
                     .FirstOrDefault(value => value.HasValue && value.Value > 0);
@@ -211,7 +232,7 @@ public class AccountsController : ControllerBase
                 {
                     GroupKey = group.Key,
                     Representative = representative,
-                    EditorPaymentId = editorPaymentId > 0 ? editorPaymentId : representative.Id,
+                    EditorPaymentId = representative.Id,
                     InvoiceEntityId = invoiceEntityId,
                     LegacyGroupKey = BuildLegacyGroupKey(representative.Number, representative.Date, representative.ClientId, representative.LegalEntityId, representative.ClientCaseId, representative.Type),
                     FallbackAmount = representative.Amount,
@@ -362,7 +383,6 @@ public class AccountsController : ControllerBase
                 || (statusSourcePayments.Count == 0 && group.Representative.Status == PaymentStatus.Overdue);
         }
 
-        var normalizedStatus = NormalizeAccountStatus(status);
         var filteredGroups = groups
             .Where(group => normalizedStatus is null || string.Equals(group.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase))
             .Where(group => normalizedWorkflowStatus is null
@@ -372,7 +392,7 @@ public class AccountsController : ControllerBase
             .ToList();
 
         var summary = BuildSummary(filteredGroups);
-        if (summaryOnly)
+        if (summaryOnly || workflowCountsOnly)
         {
             return Ok(new AccountsPageResponse
             {
@@ -380,9 +400,7 @@ public class AccountsController : ControllerBase
                 Page = 1,
                 PageSize = pageSize,
                 Summary = summary,
-                ByWorkflowStatus = filteredGroups
-                    .GroupBy(group => InvoiceWorkflowStatus.Normalize(group.Representative.WorkflowStatus))
-                    .Select(group => new DocumentWorkflowStatusCountDto(group.Key, group.Count())).ToList(),
+                ByWorkflowStatus = CountWorkflowStatuses(filteredGroups.Select(group => group.Representative)),
             });
         }
         var orderedGroups = ApplyRegistrySort(filteredGroups, sortBy, sortDir).ToList();
@@ -1162,6 +1180,25 @@ public class AccountsController : ControllerBase
 
         return value[index..];
     }
+
+    private static IEnumerable<IGrouping<string, AccountInvoiceCandidate>> GroupRegistryCandidates(IEnumerable<AccountInvoiceCandidate> candidates)
+        => candidates.GroupBy(item => BuildGroupKey(item.InvoiceEntityId, item.Number, item.Date, item.ClientId,
+            item.LegalEntityId, item.ClientCaseId, item.Type, item.Id));
+
+    private static AccountInvoiceCandidate SelectRegistryRepresentative(IEnumerable<AccountInvoiceCandidate> group)
+        => group.OrderByDescending(item => item.DocumentKind == DocumentKind.Invoice)
+            .ThenBy(item => item.Status == PaymentStatus.Cancelled)
+            .ThenByDescending(item => item.Amount)
+            .ThenBy(item => item.Id)
+            .First();
+
+    private static List<DocumentWorkflowStatusCountDto> CountWorkflowStatuses(
+        IEnumerable<AccountInvoiceCandidate> representatives, string? workflowStatus = null)
+        => representatives.Select(item => InvoiceWorkflowStatus.Normalize(item.WorkflowStatus))
+            .Where(status => workflowStatus is null || status == workflowStatus)
+            .GroupBy(status => status)
+            .Select(group => new DocumentWorkflowStatusCountDto(group.Key, group.Count()))
+            .ToList();
 
     private static AccountsSummaryDto BuildSummary(IEnumerable<WorkingAccountGroup> groups)
     {

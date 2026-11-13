@@ -135,6 +135,20 @@ public class AccountsControllerTests
         Assert.Equal(3, overview.Total);
         Assert.Equal(response.Total, Assert.Single(overview.ByWorkflowStatus!, row => row.Status == InvoiceWorkflowStatus.OnApproval).Count);
         Assert.Equal(1, Assert.Single(overview.ByWorkflowStatus!, row => row.Status == InvoiceWorkflowStatus.Draft).Count);
+
+        var counts = await controller.GetRegistry(date, date, null, null, PaymentType.Income, null, null, workflowCountsOnly: true);
+        var countsPage = Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>(counts.Result).Value);
+        Assert.Empty(countsPage.Items);
+        Assert.Equal(overview.Total, countsPage.Total);
+        Assert.Equal(overview.ByWorkflowStatus!.OrderBy(row => row.Status).ToArray(),
+            countsPage.ByWorkflowStatus!.OrderBy(row => row.Status).ToArray());
+
+        var selectedCounts = await controller.GetRegistry(date, date, null, null, PaymentType.Income, null, null,
+            workflowStatus: InvoiceWorkflowStatus.OnApproval, workflowCountsOnly: true);
+        var selectedPage = Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>(selectedCounts.Result).Value);
+        Assert.Equal(response.Total, selectedPage.Total);
+        Assert.Equal(new DocumentWorkflowStatusCountDto(InvoiceWorkflowStatus.OnApproval, response.Total),
+            Assert.Single(selectedPage.ByWorkflowStatus!));
     }
 
     [Fact]

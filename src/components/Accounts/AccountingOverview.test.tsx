@@ -751,7 +751,7 @@ describe('AccountingOverview', () => {
     const status = await invoice.findByText('На согласовании');
     expect(status.closest('dt')?.nextElementSibling?.textContent).toBe('2');
     expect(apiService.getAccountsRegistry).toHaveBeenCalledWith(
-      { from: '2026-11-01', to: '2026-11-13', type: 'Income', summaryOnly: true, pageSize: 1 },
+      { from: '2026-11-01', to: '2026-11-13', type: 'Income', workflowCountsOnly: true, pageSize: 1 },
       { signal: expect.any(AbortSignal) },
     );
     fireEvent.click(status);
