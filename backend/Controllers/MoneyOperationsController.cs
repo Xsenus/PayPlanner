@@ -992,6 +992,14 @@ public partial class MoneyOperationsController : ControllerBase
         search = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
         if (search is { Length: > 200 } || search?.Contains('\0') == true)
             return BadRequest("Поиск счетов ограничен 200 символами и не должен содержать нулевой символ.");
+        int? exactInvoiceId = null;
+        if (search?.StartsWith("id:", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            if (!int.TryParse(search.AsSpan(3).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var invoiceId)
+                || invoiceId <= 0)
+                return BadRequest("Укажите положительный ID счёта.");
+            exactInvoiceId = invoiceId;
+        }
 
         var operation = await _db.MoneyOperations
             .AsNoTracking()
@@ -1044,6 +1052,8 @@ public partial class MoneyOperationsController : ControllerBase
                 payment.Status != PaymentStatus.Cancelled &&
                 payment.InvoiceId.HasValue)
             ;
+        if (exactInvoiceId.HasValue)
+            invoiceQuery = invoiceQuery.Where(payment => payment.InvoiceId == exactInvoiceId.Value);
 
         var candidates = new List<MoneyOperationInvoiceCandidateDto>();
         var lastPaymentId = 0;
@@ -1056,7 +1066,7 @@ public partial class MoneyOperationsController : ControllerBase
 
             // Advance the bounded header cursor before filtering. Load payment
             // aggregates only for matching headers, not every searched invoice.
-            if (search is not null)
+            if (search is not null && !exactInvoiceId.HasValue)
             {
                 invoicePayments = invoicePayments.Where(payment =>
                     (payment.Invoice?.Number ?? payment.Account ?? payment.LegacyAccountNumber)?.Contains(search, StringComparison.OrdinalIgnoreCase) == true
@@ -1102,7 +1112,8 @@ public partial class MoneyOperationsController : ControllerBase
                     outstandingAmount -= relatedPayments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(item => item.Amount);
                     var score = 0;
                     var reasons = new List<string>();
-                    if (search is not null) reasons.Add("найден по поисковому запросу");
+                    if (exactInvoiceId.HasValue) reasons.Add("найден по ID");
+                    else if (search is not null) reasons.Add("найден по поисковому запросу");
 
                     if (purposeTokens.Count > 0 && invoiceNumberTokens.Any(purposeTokens.Contains))
                     {

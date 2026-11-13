@@ -260,6 +260,15 @@ public class MoneyInvoiceCandidateSearchTests
         Assert.IsType<BadRequestObjectResult>((await Controller().SearchInvoiceCandidates(operationId, default, "bad\0query")).Result);
         MoneyOperationInvoiceCandidatePageDto Page(ActionResult<MoneyOperationInvoiceCandidatePageDto> response)
             => Assert.IsType<MoneyOperationInvoiceCandidatePageDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        recorder.Commands.Clear();
+        var byId = Page(await Controller().GetInvoiceCandidatePage(operationId, default, search: $"id:{target.InvoiceId}"));
+        Assert.False(byId.HasMore);
+        Assert.Equal(target.InvoiceId, Assert.Single(byId.Items).InvoiceId);
+        Assert.Single(recorder.Commands.Where(command => command.Contains("invoice-candidate-payment-aggregate", StringComparison.Ordinal)));
+        foreach (var unavailable in new[] { foreignHeader, hiddenHeader, headers[120], headers[141] })
+            Assert.Empty(Page(await Controller().GetInvoiceCandidatePage(operationId, default, search: $"id:{unavailable.InvoiceId}")).Items);
+        foreach (var invalid in new[] { "id:", "id:0", "id:-5", "id:2147483648" })
+            Assert.IsType<BadRequestObjectResult>((await Controller().GetInvoiceCandidatePage(operationId, default, search: invalid)).Result);
         var first = Page(await Controller().GetInvoiceCandidatePage(operationId, default));
         Assert.True(first.HasMore);
         Assert.Null(first.Search);

@@ -2812,7 +2812,7 @@ describe('MoneyOperations integration', () => {
     await screen.findByText('Обновлённое назначение');
   }, 15000);
 
-  it('links a bank operation to an invoice from the edit form', async () => {
+  it('previews an invoice found by ID before linking it to a bank operation', async () => {
     const user = userEvent.setup();
     operations = [
       createOperation({
@@ -2827,14 +2827,33 @@ describe('MoneyOperations integration', () => {
       }),
     ];
 
+    getMoneyOperationInvoiceCandidatesMock.mockImplementation(async (_id, search) => search === 'id:33' ? [{
+      invoiceId: 33, paymentId: 330, invoiceNumber: 'А-120', amount: 2500, paidAmount: 0,
+      outstandingAmount: 2500, status: 'Pending', score: 20,
+    }] : []);
     render(<MoneyOperations source="Bank" />);
 
     await screen.findByText('Клиент по выписке');
 
     await user.click(screen.getByRole('button', { name: 'Уточнить' }));
+    await user.type(screen.getByLabelText('ID счёта'), '0');
+    expect(screen.getByRole('button', { name: 'Найти по ID' })).toHaveProperty('disabled', true);
+    expect(getLastButton('Сохранить')).toHaveProperty('disabled', true);
+    await user.clear(screen.getByLabelText('ID счёта'));
+    await user.type(screen.getByLabelText('ID счёта'), '99');
+    await user.click(screen.getByRole('button', { name: 'Найти по ID' }));
+    await screen.findByText(/По запросу счета не найдены/);
+    expect(getLastButton('Сохранить')).toHaveProperty('disabled', true);
     await user.clear(screen.getByLabelText('ID счёта'));
     await user.type(screen.getByLabelText('ID счёта'), '33');
     await user.type(screen.getByLabelText('Комментарий сверки'), 'Оплата по выписке');
+    expect(getLastButton('Сохранить')).toHaveProperty('disabled', true);
+    await user.click(await screen.findByRole('button', { name: 'Найти по ID' }));
+    const candidate = await screen.findByRole('button', { name: /Счёт А-120/ });
+    expect(candidate.textContent).toMatch(/Остаток после привязки 1\s000,00 ₽/);
+    expect(candidate.getAttribute('aria-pressed')).toBe('false');
+    expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+    await user.click(candidate);
     await user.click(getLastButton('Сохранить'));
 
     await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1));
@@ -2842,6 +2861,7 @@ describe('MoneyOperations integration', () => {
       7,
       expect.objectContaining({
         linkedInvoiceId: 33,
+        expectedInvoiceOutstanding: 2500,
         matchStatus: 'Matched',
         matchComment: 'Оплата по выписке',
       }),

@@ -1789,6 +1789,10 @@ function MoneyOperationModal({
   const operationCurrency = form.currency?.trim().toUpperCase() || null;
   const invoiceCurrencyConfirmed = operationCurrency === 'RUB';
   const invoiceMatchingLocked = financialFieldsLocked || !invoiceCurrencyConfirmed;
+  const needsInvoicePreview = Boolean(initialData && form.linkedInvoiceId != null
+    && form.linkedInvoiceId !== initialData.linkedInvoiceId && !selectedInvoiceCandidate);
+  const validInvoiceId = Number.isInteger(form.linkedInvoiceId) && (form.linkedInvoiceId ?? 0) > 0
+    && (form.linkedInvoiceId ?? 0) <= 2147483647;
   const transferTargetAccounts = useMemo(
     () => activeMoneyAccounts.filter((account) => account.id !== form.moneyAccountId),
     [activeMoneyAccounts, form.moneyAccountId],
@@ -1987,7 +1991,7 @@ function MoneyOperationModal({
   };
 
   const handleSubmit = async () => {
-    if (selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation) return;
+    if (needsInvoicePreview || selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation) return;
     setError(null);
     if (historicalReadOnly) {
       setError('Историческая операция доступна только для просмотра. Её счёт и принадлежность сохраняются.');
@@ -2347,12 +2351,12 @@ function MoneyOperationModal({
                       min={1}
                       value={form.linkedInvoiceId ?? ''}
                       onChange={(event) => {
-                        const invoiceId = event.target.value ? Number(event.target.value) : null;
+                        const invoiceId = event.target.value === '' ? null : Number(event.target.value);
                         setSelectedInvoiceCandidate(null);
                         setForm(prev => ({ ...prev, linkedInvoiceId: invoiceId,
-                          matchStatus: invoiceId ? 'Matched' : prev.matchStatus === 'Matched' ? 'None' : prev.matchStatus }));
+                          matchStatus: invoiceId && !initialData ? 'Matched' : prev.matchStatus === 'Matched' ? 'None' : prev.matchStatus }));
                       }}
-                      disabled={invoiceMatchingLocked}
+                      disabled={invoiceMatchingLocked || Boolean(initialData && !invoiceCandidatesMatchContext)}
                       className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none"
                       placeholder="Например 33"
                     />
@@ -2382,13 +2386,29 @@ function MoneyOperationModal({
                       className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none">
                       <option value="None">Не сверено</option>
                       <option value="ClarificationRequired">Уточнить</option>
-                      <option value="Matched" disabled={!form.linkedInvoiceId || !invoiceCurrencyConfirmed}>
+                      <option value="Matched" disabled={!form.linkedInvoiceId || !invoiceCurrencyConfirmed || needsInvoicePreview}>
                         Сверено
                       </option>
                       <option value="Ignored">Не учитывать</option>
                     </SystemSelect>
                   </label>
                 </div>
+                {needsInvoicePreview && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-blue-800">
+                    <button type="button" disabled={invoiceMatchingLocked || invoiceCandidatesLoading || !validInvoiceId}
+                      onClick={() => {
+                        const query = `id:${form.linkedInvoiceId}`;
+                        setInvoiceCandidateSearch(query);
+                        searchInvoiceCandidates(query);
+                      }}
+                      className="rounded-lg border border-blue-200 bg-white px-3 py-2 disabled:opacity-50">
+                      Найти по ID
+                    </button>
+                    <span>{validInvoiceId
+                      ? 'Найдите счёт и выберите его в списке, чтобы проверить остаток перед сохранением.'
+                      : 'Укажите положительный целый ID счёта.'}</span>
+                  </div>
+                )}
                 {form.linkedInvoiceNumber && (
                   <p className="mt-2 text-xs text-blue-700">
                     Сейчас привязано: счёт {form.linkedInvoiceNumber}
@@ -2453,11 +2473,12 @@ function MoneyOperationModal({
                   )}
                   {invoiceCurrencyConfirmed && invoiceCandidatesMatchContext && !invoiceCandidatesLoading && !invoiceCandidatesError && invoiceCandidates.length === 0 && (
                     <p className="rounded-lg border border-dashed border-blue-200 bg-white/70 px-3 py-2 text-xs text-blue-700">
-                      {appliedInvoiceCandidateSearch ? 'По запросу счета не найдены. Уточните поиск или укажите ID вручную.' : 'Подходящих счетов не найдено. Можно указать ID вручную.'}
+                      {appliedInvoiceCandidateSearch ? 'По запросу счета не найдены.' : 'Подходящих счетов не найдено.'}
+                      {' '}{initialData ? 'Можно найти счёт по ID.' : 'Можно указать ID вручную.'}
                     </p>
                   )}
                   {invoiceCandidatesMatchContext && invoiceCandidates.map((candidate) => {
-                    const isSelected = form.linkedInvoiceId === candidate.invoiceId
+                    const isSelected = form.linkedInvoiceId === candidate.invoiceId && !needsInvoicePreview
                       && (!selectedInvoiceCandidate || !invoiceSelectionNeedsConfirmation
                         && selectedInvoiceCandidate.outstandingAmount === candidate.outstandingAmount);
                     const operationCents = Math.round(form.amount * 100);
@@ -2541,7 +2562,7 @@ function MoneyOperationModal({
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isSaving || historicalReadOnly || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation)}
+            disabled={isSaving || historicalReadOnly || needsInvoicePreview || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation)}
             className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
             {isSaving ? 'Сохранение...' : 'Сохранить'}
           </button>
