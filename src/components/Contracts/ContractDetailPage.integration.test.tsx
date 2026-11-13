@@ -121,6 +121,7 @@ vi.mock('../../services/api', () => ({
     getInvoices: vi.fn(),
     getInvoicesSummary: vi.fn(),
     getActs: vi.fn(),
+    getActsSummary: vi.fn(),
     getPaymentsV2: vi.fn(),
     getTaskJournalItems: vi.fn(),
     getObjectAuditHistory: vi.fn(),
@@ -206,6 +207,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getInvoices).mockReset();
     vi.mocked(apiService.getInvoicesSummary).mockReset();
     vi.mocked(apiService.getActs).mockReset();
+    vi.mocked(apiService.getActsSummary).mockReset();
     vi.mocked(apiService.getPaymentsV2).mockReset();
     vi.mocked(apiService.getTaskJournalItems).mockReset();
     vi.mocked(apiService.getObjectAuditHistory).mockReset().mockResolvedValue([]);
@@ -243,6 +245,9 @@ describe('ContractDetailPage integration', () => {
       pageSize: 25,
     });
     const emptyBucket = { amount: 0, count: 0 };
+    vi.mocked(apiService.getActsSummary).mockResolvedValue({
+      created: emptyBucket, transferred: emptyBucket, signed: emptyBucket, terminated: emptyBucket, totalAmount: 0, totalCount: 0,
+    });
     const emptySettlement = { paid: 0, outstanding: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
       total: emptyBucket, pending: emptyBucket, paid: emptyBucket, overdue: emptyBucket,
@@ -494,6 +499,7 @@ describe('ContractDetailPage integration', () => {
     expect(screen.queryByRole('button', { name: 'Задачи' })).toBeNull();
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getActs).not.toHaveBeenCalled();
+    expect(apiService.getActsSummary).not.toHaveBeenCalled();
     expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
     expect(apiService.getTaskJournalItems).not.toHaveBeenCalled();
   });
@@ -683,9 +689,12 @@ describe('ContractDetailPage integration', () => {
     const baseline = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockClear();
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
-      ...baseline, incomeSettlement: { paid: 250, outstanding: 0, count: 1 },
-      expenseSettlement: { paid: 50, outstanding: 75, count: 1 },
+      ...baseline, incomeSettlement: { paid: 250, outstanding: 0, count: 1, lastPaymentDate: '2026-11-04' },
+      expenseSettlement: { paid: 50, outstanding: 75, count: 1, lastPaymentDate: '2026-11-05' },
     });
+    const acts = await apiService.getActsSummary();
+    vi.mocked(apiService.getActsSummary).mockClear();
+    vi.mocked(apiService.getActsSummary).mockResolvedValue({ ...acts, lastSignedAt: '2026-11-06T07:00:00Z' });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const overview = await screen.findByRole('region', { name: 'Обзор договора' });
     expect(screen.getByRole('button', { name: 'Обзор' }).getAttribute('aria-current')).toBe('true');
@@ -695,6 +704,10 @@ describe('ContractDetailPage integration', () => {
     expect((await balances.findByText('Получено')).nextElementSibling?.textContent).toBe('250 ₽');
     expect(balances.getByText('Осталось получить').nextElementSibling?.textContent).toBe('0 ₽');
     expect(balances.getByText('Осталось оплатить').nextElementSibling?.textContent).toBe('75 ₽');
+    expect(balances.getByText('Последнее поступление').nextElementSibling?.textContent).toBe('04.11.2026');
+    expect(balances.getByText('Последняя оплата').nextElementSibling?.textContent).toBe('05.11.2026');
+    expect((await within(overview).findByText('Последнее подписание акта')).querySelector('time')?.textContent).toBe('06.11.2026');
+    expect(apiService.getActsSummary).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
     expect(apiService.getInvoicesSummary).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getPaymentsV2).not.toHaveBeenCalled();

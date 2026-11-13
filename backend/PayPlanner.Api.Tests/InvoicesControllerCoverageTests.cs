@@ -150,6 +150,7 @@ public class InvoicesControllerCoverageTests
         db.Contracts.Add(contract);
         var contractInvoices = await db.Payments.Where(payment => payment.Id == invoiceId || payment.Id == expenseId).ToListAsync();
         foreach (var payment in contractInvoices) payment.Contract = contract;
+        contractInvoices.Single(payment => payment.Id == expenseId).LastPaymentDate = today.AddDays(6);
         await db.SaveChangesAsync();
 
         var controller = CreateController(db, isAdmin: true, userId: null);
@@ -178,8 +179,8 @@ public class InvoicesControllerCoverageTests
 
         var contractAction = await controller.GetSummary(null, null, null, null, contractId: contract.Id);
         var contractSummary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(contractAction.Result).Value);
-        Assert.Equal(new InvoiceSettlementSummaryDto(42_000m, 13_500m, 1), contractSummary.IncomeSettlement);
-        Assert.Equal(new InvoiceSettlementSummaryDto(250m, 750m, 1), contractSummary.ExpenseSettlement);
+        Assert.Equal(new InvoiceSettlementSummaryDto(42_000m, 13_500m, 1, today.AddDays(5)), contractSummary.IncomeSettlement);
+        Assert.Equal(new InvoiceSettlementSummaryDto(250m, 750m, 1, today.AddDays(6)), contractSummary.ExpenseSettlement);
     }
 
     [Fact]

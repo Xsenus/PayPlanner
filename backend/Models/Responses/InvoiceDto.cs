@@ -22,6 +22,7 @@ public class InvoiceDto
     public string? CancelledReason { get; set; }
     public bool IsPaid { get; set; }
     public DateTime? PaidDate { get; set; }
+    internal DateTime? SettlementLastPaymentDate { get; set; }
     public int? ClientId { get; set; }
     public int? LegalEntityId { get; set; }
     public int? ExpenseClientId { get; set; }

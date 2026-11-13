@@ -2114,10 +2114,15 @@ public class ActsControllerTests
                 new InvoiceLineItem { Name = "Услуга", Quantity = 1m, Unit = "усл.", Price = 6_000m, SortOrder = 0 },
             ]);
 
-        var manualAct = await CreateManualActAsync(db, client.Id, "ACT-CMAN", 2_000m, ActStatus.Created);
-        await CreateManualActAsync(db, client.Id, "ACT-CAN", 5_000m, ActStatus.Created, canonicalInvoice.Id);
-        await CreateManualActAsync(db, client.Id, "ACT-LEG", 6_000m, ActStatus.Created, legacyInvoice.Id);
-        await CreateManualActAsync(db, client.Id, "ACT-OUT", 7_000m, ActStatus.Created);
+        var signedAt = new DateTime(2026, 4, 28, 10, 0, 0, DateTimeKind.Utc);
+        var manualAct = await CreateManualActAsync(db, client.Id, "ACT-CMAN", 2_000m, ActStatus.Signed);
+        manualAct.SignedAt = signedAt.AddDays(-1);
+        var canonicalAct = await CreateManualActAsync(db, client.Id, "ACT-CAN", 5_000m, ActStatus.Signed, canonicalInvoice.Id);
+        canonicalAct.SignedAt = signedAt;
+        var legacyAct = await CreateManualActAsync(db, client.Id, "ACT-LEG", 6_000m, ActStatus.Terminated, legacyInvoice.Id);
+        legacyAct.SignedAt = signedAt.AddDays(1);
+        var unrelatedAct = await CreateManualActAsync(db, client.Id, "ACT-OUT", 7_000m, ActStatus.Signed);
+        unrelatedAct.SignedAt = signedAt.AddDays(2);
 
         db.ContractActs.Add(new ContractAct
         {
@@ -2132,6 +2137,9 @@ public class ActsControllerTests
         await db.SaveChangesAsync();
 
         var controller = new ActsController(db, new NoopFormRequirementsService());
+        var summary = Assert.IsType<OkObjectResult>(await controller.GetSummary(null, null, null, null, null, contract.Id, null));
+        Assert.NotNull(summary.Value);
+        Assert.Equal(signedAt, Assert.IsType<DateTime>(summary.Value.GetType().GetProperty("lastSignedAt")?.GetValue(summary.Value)));
 
         var action = await controller.Get(
             null,

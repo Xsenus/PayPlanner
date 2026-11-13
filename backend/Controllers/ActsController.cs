@@ -1010,6 +1010,7 @@ public class ActsController : ControllerBase
                 g.Key.WorkflowStatus,
                 Amount = g.Sum(x => x.Amount),
                 Count = g.Count(),
+                LastSignedAt = g.Max(x => x.SignedAt),
             })
             .ToListAsync(ct);
 
@@ -1047,6 +1048,10 @@ public class ActsController : ControllerBase
             terminated = new { amount = terminatedAmount, count = terminatedCount },
             totalAmount = groups.Sum(g => g.Amount),
             totalCount = groups.Sum(g => g.Count),
+            lastSignedAt = contractId.HasValue
+                ? ActDomainService.NormalizeUtcInstant(groups.Where(group => group.Status == ActStatus.Signed
+                    && ActWorkflowStatus.Normalize(group.WorkflowStatus) != ActWorkflowStatus.Cancelled).Max(group => group.LastSignedAt))
+                : null,
             byWorkflowStatus = groups.GroupBy(group => ActWorkflowStatus.Normalize(group.WorkflowStatus))
                 .Select(group => new DocumentWorkflowStatusCountDto(group.Key, group.Sum(row => row.Count))).ToList(),
         };

@@ -3854,6 +3854,7 @@ export interface ActsSummary {
   terminated: ActSummaryBucket;
   totalAmount: number;
   totalCount: number;
+  lastSignedAt?: string | null;
   byWorkflowStatus?: DocumentWorkflowStatusCount<ActWorkflowStatus>[];
 }
 
@@ -4373,6 +4374,7 @@ export interface InvoiceSettlementSummary {
   paid: number;
   outstanding: number;
   count: number;
+  lastPaymentDate?: string | null;
 }
 
 export interface AccountsSummaryBucket {

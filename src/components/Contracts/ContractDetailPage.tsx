@@ -244,6 +244,20 @@ export function ContractDetailPage({
   const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
   const showSettlement = activeTab === 'overview' && !editMode && canViewInvoices && contract?.id === contractId;
   const settlementResult = showSettlement && settlement?.key === settlementKey ? settlement.result : null;
+  const [signedActs, setSignedActs] = useState<{ key: string; date: string | null; failed?: boolean } | null>(null);
+  const signedActsKey = JSON.stringify([detailScope, rolePermissions.acts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
+  const showSignedActs = activeTab === 'overview' && !editMode && canViewActs && contract?.id === contractId;
+  const signedActsResult = showSignedActs && signedActs?.key === signedActsKey ? signedActs : null;
+  useEffect(() => {
+    if (!showSignedActs) return;
+    const controller = new AbortController();
+    void apiService.getActsSummary({ contractId }, { signal: controller.signal }).then(response => {
+      if (!controller.signal.aborted) setSignedActs({ key: signedActsKey, date: response.lastSignedAt ?? null });
+    }).catch(() => {
+      if (!controller.signal.aborted) setSignedActs({ key: signedActsKey, date: null, failed: true });
+    });
+    return () => controller.abort();
+  }, [contractId, showSignedActs, signedActsKey]);
   useEffect(() => {
     if (!showSettlement) return;
     const controller = new AbortController();
@@ -1564,6 +1578,12 @@ export function ContractDetailPage({
             <div className="text-xs uppercase tracking-wide text-slate-500">Сумма актов</div>
             <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.actAmountTotal)}</div>
             <div className="mt-1 text-xs text-slate-500">Ручные акты и акты по счетам договора</div>
+            {signedActsResult?.date && <p className="mt-1 text-sm">Последнее подписание акта <time dateTime={signedActsResult.date}>{formatDate(signedActsResult.date)}</time></p>}
+            {signedActsResult?.failed && (
+              <p className="mt-1 text-sm text-rose-700">Не удалось загрузить дату подписания акта.{' '}
+                <button type="button" onClick={() => setSettlementRevision(value => value + 1)} className="underline">Повторить</button>
+              </p>
+            )}
             {!editMode && canViewActs && (
               <button type="button" onClick={() => openFinancialList('acts')}
                 className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть акты договора</button>
@@ -1629,6 +1649,12 @@ export function ContractDetailPage({
                         <dl className="mt-1 space-y-1 text-sm">
                           <div className="flex justify-between gap-2"><dt>{paidLabel}</dt><dd>{formatAmount(totals.paid)} ₽</dd></div>
                           <div className="flex justify-between gap-2"><dt>{remainderLabel}</dt><dd>{formatAmount(totals.outstanding)} ₽</dd></div>
+                          {totals.lastPaymentDate && (
+                            <div className="flex justify-between gap-2">
+                              <dt>{type === 'Income' ? 'Последнее поступление' : 'Последняя оплата'}</dt>
+                              <dd><time dateTime={totals.lastPaymentDate}>{formatDate(totals.lastPaymentDate)}</time></dd>
+                            </div>
+                          )}
                         </dl>
                         {totals.outstanding > 0 && (
                           <button type="button" onClick={() => openFinancialList('invoices', type)}

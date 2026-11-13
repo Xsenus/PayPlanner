@@ -493,7 +493,8 @@ public class InvoicesController : ControllerBase
             ? totalItems.Where(IsActiveForContractSettlement)
                 .GroupBy(item => item.Type)
                 .ToDictionary(group => group.Key, group => new InvoiceSettlementSummaryDto(
-                    group.Sum(item => item.PaidAmount), group.Sum(item => item.OutstandingAmount), group.Count()))
+                    group.Sum(item => item.PaidAmount), group.Sum(item => item.OutstandingAmount), group.Count(),
+                    group.Where(item => item.PaidAmount > 0m).Max(item => item.SettlementLastPaymentDate)))
             : null;
         var summary = new InvoiceSummaryDto
         {
@@ -4693,6 +4694,7 @@ public class InvoicesController : ControllerBase
         CancelledReason = x.Payment.InvoiceCancelledReason,
         IsPaid = x.Payment.IsPaid,
         PaidDate = x.Payment.PaidDate,
+        LastPaymentDate = x.Payment.LastPaymentDate,
         ClientId = x.Payment.ClientId,
         LegalEntityId = x.Payment.LegalEntityId,
         ExpenseClientId = x.Payment.ExpenseClientId,
@@ -4794,6 +4796,7 @@ public class InvoicesController : ControllerBase
             CancelledReason = raw.CancelledReason,
             IsPaid = raw.IsPaid,
             PaidDate = PaymentDomainService.NormalizeLocalDate(raw.PaidDate),
+            SettlementLastPaymentDate = PaymentDomainService.NormalizeLocalDate(raw.LastPaymentDate ?? raw.PaidDate),
             ClientId = raw.ClientId,
             LegalEntityId = raw.LegalEntityId,
             ExpenseClientId = raw.ExpenseClientId,
@@ -5168,6 +5171,9 @@ public class InvoicesController : ControllerBase
                 item.DueDate = statusSourcePayments
                     .Select(InvoicePaymentStateService.EffectivePlannedDate)
                     .Max();
+                item.SettlementLastPaymentDate = PaymentDomainService.NormalizeLocalDate(statusSourcePayments
+                    .Where(payment => InvoicePaymentStateService.ResolvePaidAmount(payment) > 0m)
+                    .Max(payment => payment.LastPaymentDate ?? payment.PaidDate));
 
                 var paidDates = statusSourcePayments
                     .Where(payment => payment.PaidDate.HasValue)
@@ -7792,6 +7798,7 @@ public class InvoicesController : ControllerBase
         public string? CancelledReason { get; init; }
         public bool IsPaid { get; init; }
         public DateTime? PaidDate { get; init; }
+        public DateTime? LastPaymentDate { get; init; }
         public int? ClientId { get; init; }
         public int? LegalEntityId { get; init; }
         public int? ExpenseClientId { get; init; }
