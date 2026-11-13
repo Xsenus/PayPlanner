@@ -429,8 +429,13 @@ describe('AccountingOverview', () => {
   it('restores the page of upcoming payments after returning from a payment', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    let rejectNextPage = true;
     vi.mocked(apiService.getPayablesDashboard).mockImplementation(async params => {
       const page = params?.upcomingPage ?? 1;
+      if (page === 2 && rejectNextPage) {
+        rejectNextPage = false;
+        throw new Error('Платежи временно недоступны');
+      }
       return {
         totalOutstanding: 6000, overdueOutstanding: 0, upcomingOutstanding: 6000,
         supplierCount: 6, paymentCount: 6, dueBuckets: [], suppliers: [],
@@ -447,7 +452,13 @@ describe('AccountingOverview', () => {
     }
     render(<Harness />);
     fireEvent.click(await screen.findByRole('button', { name: 'Следующие платежи' }));
+    const debt = within(screen.getByRole('heading', { name: 'Мы должны' }).closest('section')!);
+    expect(debt.getByText('Всего к оплате')).toBeTruthy();
+    expect(screen.getByText('Страница 2')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку ближайших платежей' }));
     expect(await screen.findByText('Последний поставщик')).toBeTruthy();
+    expect(vi.mocked(apiService.getPayablesDashboard).mock.calls.map(([params]) => params?.upcomingPage ?? 1))
+      .toEqual([1, 2, 2]);
     expect(screen.getByRole('button', { name: 'Следующие платежи' })).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('button', { name: 'Открыть платёж №75 · Последний поставщик' }));
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться из платежа 75' }));

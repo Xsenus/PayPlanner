@@ -684,6 +684,8 @@ export default function AccountingOverview({
     } });
   };
   const [refreshCount, setRefreshCount] = useState(0);
+  const [payablesRetry, setPayablesRetry] = useState(0);
+  const [upcomingPaymentsRetry, setUpcomingPaymentsRetry] = useState(0);
   const [taxCompaniesRetry, setTaxCompaniesRetry] = useState(0);
   const [year, month, day] = today.split('-').map(Number);
   const profileDate = new Date(year, month - 1, day, 12);
@@ -704,8 +706,8 @@ export default function AccountingOverview({
   const movementPeriod = annualMovements ? annualMovementPeriod : period;
   const currentSnapshot = useMemo(() => ({ from: today, to: today, refreshCount }), [today, refreshCount]);
   const includeOutstandingPayments = onOpenPayment !== undefined;
-  const payablesSnapshot = useMemo(() => ({ ...currentSnapshot, includeOutstandingPayments }),
-    [currentSnapshot, includeOutstandingPayments]);
+  const payablesSnapshot = useMemo(() => ({ ...currentSnapshot, includeOutstandingPayments, payablesRetry }),
+    [currentSnapshot, includeOutstandingPayments, payablesRetry]);
   const validPeriod = Boolean(from && to && from <= to);
   const moneyResult = useOverviewData(canViewMoney && validPeriod, period, loadMoney);
   const movements = useOverviewData(canViewMoney && validPeriod, movementPeriod, loadMovements);
@@ -715,8 +717,8 @@ export default function AccountingOverview({
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
   const payables = useOverviewData(canViewAccounts, payablesSnapshot, loadPayables);
   const upcomingPaymentPage = currentView.upcomingPaymentPage ?? 1;
-  const upcomingPaymentSnapshot = useMemo(() => ({ ...currentSnapshot, page: upcomingPaymentPage }),
-    [currentSnapshot, upcomingPaymentPage]);
+  const upcomingPaymentSnapshot = useMemo(() => ({ ...currentSnapshot, page: upcomingPaymentPage, upcomingPaymentsRetry }),
+    [currentSnapshot, upcomingPaymentPage, upcomingPaymentsRetry]);
   const upcomingPayments = useOverviewData(canViewAccounts && upcomingPaymentPage > 1, upcomingPaymentSnapshot, loadUpcomingPaymentsPage);
   const upcomingResult = upcomingPaymentPage === 1 ? payables : upcomingPayments;
   const displayedUpcomingPage = upcomingResult && 'data' in upcomingResult
@@ -863,7 +865,15 @@ export default function AccountingOverview({
         )}
         {canViewAccounts && (
           <Panel title="Предстоящие расходные платежи" result={upcomingResult} footer={
-            (upcomingPaymentPage > 1 || hasMoreUpcomingPayments) ? (
+            <>
+            {upcomingResult && 'error' in upcomingResult && (
+              <button type="button" className="mt-2 text-sm font-medium text-blue-700 underline"
+                onClick={() => {
+                  if (upcomingPaymentPage === 1) setPayablesRetry(value => value + 1);
+                  else setUpcomingPaymentsRetry(value => value + 1);
+                }}>Повторить загрузку ближайших платежей</button>
+            )}
+            {(upcomingPaymentPage > 1 || hasMoreUpcomingPayments) && (
               <nav aria-label="Страницы ближайших платежей" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                 <button type="button" disabled={upcomingPaymentPage <= 1} className="rounded border px-2 py-1 disabled:opacity-50"
                   onClick={() => setView({ upcomingPaymentPage: Math.max(1, displayedUpcomingPage - 1) })}>
@@ -873,7 +883,8 @@ export default function AccountingOverview({
                 <button type="button" disabled={!hasMoreUpcomingPayments} className="rounded border px-2 py-1 disabled:opacity-50"
                   onClick={() => setView({ upcomingPaymentPage: displayedUpcomingPage + 1 })}>Следующие платежи</button>
               </nav>
-            ) : undefined
+            )}
+            </>
           }>{summary => (
             <>
               <Metrics rows={[
