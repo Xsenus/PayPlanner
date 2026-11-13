@@ -136,6 +136,12 @@ vi.mock('../../services/api', () => ({
 
 import { apiService } from '../../services/api';
 
+async function openContractDocuments() {
+  const tab = await screen.findByRole('button', { name: 'Документы' });
+  if (tab.getAttribute('aria-current') !== 'true') fireEvent.click(tab);
+  return within(await screen.findByRole('region', { name: 'Документы договора' }));
+}
+
 const contractFixture = {
   id: 77,
   number: 'CTR-77',
@@ -627,7 +633,7 @@ describe('ContractDetailPage integration', () => {
       const pdf = configureDocumentDeliveryTestApi('contract', 77, 10);
       vi.mocked(apiService.downloadContractDocument).mockResolvedValueOnce(pdf);
       render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      fireEvent.click(await screen.findByRole('button', { name: channel }));
+      fireEvent.click((await openContractDocuments()).getByRole('button', { name: channel }));
       expect(apiService.downloadContractDocument).not.toHaveBeenCalled();
       if (channel === 'Мессенджер') {
         await screen.findAllByText(/Получатель PDF/);
@@ -652,7 +658,7 @@ describe('ContractDetailPage integration', () => {
       Object.assign(authState.user.role, { name: 'admin' });
       vi.mocked(apiService.getContract).mockImplementation(async id => ({ ...contractFixture, id, number: String(id) }));
       const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      fireEvent.click(await screen.findByRole('button', { name: channel }));
+      fireEvent.click((await openContractDocuments()).getByRole('button', { name: channel }));
       const title = channel === 'Мессенджер' ? 'Отправка документа в мессенджер' : 'Электронная подпись';
       expect(await screen.findByLabelText(title)).toBeTruthy(); changeOwner(change);
       if (change === 'admin') Object.assign(authState.user.role, { name: 'employee' });
@@ -678,7 +684,7 @@ describe('ContractDetailPage integration', () => {
       const pending = deferred<string | null>(); dialogPromptMock.mockReturnValueOnce(pending.promise);
       vi.mocked(apiService.getContract).mockImplementation(async id => ({ ...contractFixture, id, number: String(id) }));
       const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Email' }));
+      fireEvent.click((await openContractDocuments()).getByRole('button', { name: 'Email' }));
       expect(dialogPromptMock).toHaveBeenCalledOnce(); changeOwner(change);
       if (change === 'unmount') view.unmount(); else view.rerender(<ContractDetailPage contractId={change === 'document' ? 78 : 77} onBack={vi.fn()} />);
       await act(async () => pending.resolve('client@example.test'));
@@ -689,7 +695,7 @@ describe('ContractDetailPage integration', () => {
       const send = vi.mocked(action.startsWith('email') ? apiService.sendContractByEmail : apiService.uploadContractDocumentToYandexDisk);
       send.mockReturnValueOnce(pending.promise);
       const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      fireEvent.click(await screen.findByRole('button', { name: action.startsWith('email') ? 'Email' : 'Я.Диск' }));
+      fireEvent.click((await openContractDocuments()).getByRole('button', { name: action.startsWith('email') ? 'Email' : 'Я.Диск' }));
       await waitFor(() => expect(send).toHaveBeenCalledOnce()); rolePermissionsResult.contracts.viewScope = 'own';
       view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
       await act(async () => { if (action.endsWith('error')) pending.reject(new Error('stale delivery failure')); else pending.resolve({ path: '/old' } as never); });
@@ -701,14 +707,14 @@ describe('ContractDetailPage integration', () => {
       if (denied === 'disk-view') rolePermissionsResult.yandexDisk.canView = false;
       if (denied === 'disk-create') rolePermissionsResult.yandexDisk.canCreate = false;
       render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      const button = await screen.findByRole('button', { name: 'Я.Диск' });
+      const button = (await openContractDocuments()).getByRole('button', { name: 'Я.Диск' });
       expect((button as HTMLButtonElement).disabled).toBe(true); fireEvent.click(button);
       expect(apiService.uploadContractDocumentToYandexDisk).not.toHaveBeenCalled();
     });
     it('sends only the current contract and serializes email with disk delivery', async () => {
       const pending = deferred<string | null>(); dialogPromptMock.mockReturnValueOnce(pending.promise);
       render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Email' }));
+      fireEvent.click((await openContractDocuments()).getByRole('button', { name: 'Email' }));
       const disk = screen.getByRole('button', { name: 'Я.Диск' });
       expect((disk as HTMLButtonElement).disabled).toBe(true); fireEvent.click(disk);
       await act(async () => pending.resolve('client@example.test'));
@@ -718,7 +724,7 @@ describe('ContractDetailPage integration', () => {
     });
     it('uploads the current contract to disk with permitted access and saved image defaults', async () => {
       render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-      fireEvent.click(await screen.findByRole('button', { name: 'Я.Диск' }));
+      fireEvent.click((await openContractDocuments()).getByRole('button', { name: 'Я.Диск' }));
       await waitFor(() => expect(deliveryToastSuccess).toHaveBeenCalledOnce());
       expect(apiService.uploadContractDocumentToYandexDisk).toHaveBeenCalledExactlyOnceWith(77, 'pdf');
       expect(deliveryToastError).not.toHaveBeenCalled();
@@ -740,7 +746,7 @@ describe('ContractDetailPage integration', () => {
       expect(apiService.getContract).toHaveBeenCalledWith(77);
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Word' }));
+    fireEvent.click((await openContractDocuments()).getByRole('button', { name: 'Word' }));
     expect(apiService.downloadContractDocument).not.toHaveBeenCalled();
     await waitFor(() => expect((within(screen.getByRole('dialog', { name: 'Изображения в документе' })).getByRole('button', { name: 'Скачать Word' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Изображения в документе' })).getByRole('button', { name: 'Скачать Word' }));
@@ -786,7 +792,7 @@ describe('ContractDetailPage integration', () => {
       const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {}); const back = vi.fn();
       try {
         const view = render(<ContractDetailPage contractId={77} onBack={back} />);
-        const button = await screen.findByRole('button', { name: 'Соглашение PDF' }); fireEvent.click(button); fireEvent.click(button);
+        const button = (await openContractDocuments()).getByRole('button', { name: 'Соглашение PDF' }); fireEvent.click(button); fireEvent.click(button);
         expect(apiService.downloadContractTerminationAgreement).toHaveBeenCalledExactlyOnceWith(77, 'pdf');
         if (change === 'login') session.replace();
         if (change === 'back') { fireEvent.click(screen.getByRole('button', { name: 'Назад' })); expect(back).toHaveBeenCalledOnce(); }
@@ -803,7 +809,7 @@ describe('ContractDetailPage integration', () => {
       if (denied === 'export') rolePermissionsResult.contracts.canExport = false; else rolePermissionsResult.contracts.canView = false;
       render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
       if (denied === 'export') {
-        const button = await screen.findByRole('button', { name: 'Соглашение PDF' }); expect((button as HTMLButtonElement).disabled).toBe(true); fireEvent.click(button);
+        const button = (await openContractDocuments()).getByRole('button', { name: 'Соглашение PDF' }); expect((button as HTMLButtonElement).disabled).toBe(true); fireEvent.click(button);
       } else await screen.findByText('Нет доступа к договору.');
       expect(apiService.downloadContractTerminationAgreement).not.toHaveBeenCalled();
     });
@@ -814,8 +820,8 @@ describe('ContractDetailPage integration', () => {
       vi.mocked(apiService.downloadContractTerminationAgreement).mockReturnValueOnce(new Promise(resolve => { first = resolve; })).mockReturnValueOnce(new Promise(resolve => { second = resolve; }));
       const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
       try {
-        const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />); fireEvent.click(await screen.findByRole('button', { name: 'Соглашение PDF' }));
-        view.rerender(<ContractDetailPage contractId={78} onBack={vi.fn()} />); const button = await screen.findByRole('button', { name: 'Соглашение PDF' }); fireEvent.click(button);
+        const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />); fireEvent.click((await openContractDocuments()).getByRole('button', { name: 'Соглашение PDF' }));
+        view.rerender(<ContractDetailPage contractId={78} onBack={vi.fn()} />); const button = (await openContractDocuments()).getByRole('button', { name: 'Соглашение PDF' }); fireEvent.click(button);
         expect(apiService.downloadContractTerminationAgreement).toHaveBeenCalledTimes(2);
         await act(async () => first(new Blob(['old agreement']))); expect((button as HTMLButtonElement).disabled).toBe(true); expect(click).not.toHaveBeenCalled();
         await act(async () => second(new Blob(['current agreement']))); expect(click).toHaveBeenCalledOnce(); expect(deliveryToastSuccess).toHaveBeenCalledOnce();
@@ -826,7 +832,7 @@ describe('ContractDetailPage integration', () => {
     it('copy session expansion downloads the current termination PDF with permitted access', async () => {
       const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
       try {
-        render(<ContractDetailPage contractId={77} onBack={vi.fn()} />); fireEvent.click(await screen.findByRole('button', { name: 'Соглашение PDF' }));
+        render(<ContractDetailPage contractId={77} onBack={vi.fn()} />); fireEvent.click((await openContractDocuments()).getByRole('button', { name: 'Соглашение PDF' }));
         await waitFor(() => expect(click).toHaveBeenCalledOnce()); expect(apiService.downloadContractTerminationAgreement).toHaveBeenCalledExactlyOnceWith(77, 'pdf');
         expect(deliveryToastSuccess).toHaveBeenCalledOnce(); expect(deliveryToastError).not.toHaveBeenCalled();
       } finally { click.mockRestore(); }
@@ -887,7 +893,7 @@ describe('ContractDetailPage integration', () => {
       await waitFor(() => expect((dialog.getByRole('button', { name: format === 'print' ? 'Печатать' : `Скачать ${format === 'word' ? 'Word' : 'PDF'}` }) as HTMLButtonElement).disabled).toBe(false));
       return dialog;
     };
-    const ready = async () => screen.findByRole('button', { name: 'Word' });
+    const ready = openContractDocuments;
 
     it.each(['print', 'word', 'pdf'] as const)('starts the contract document copy with its saved defaults for %s', async format => {
       vi.mocked(apiService.getDocumentImagePrintDefaults).mockResolvedValueOnce({ includeLogo: true, includeSeal: true, includeSignature: false });
@@ -1113,7 +1119,10 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
-  it('offers a termination agreement document for terminated contracts', async () => {
+  it.each([
+    ['Соглашение PDF', 'pdf'],
+    ['Соглашение Word', 'word'],
+  ])('offers %s after termination', async (label, format) => {
     vi.mocked(apiService.getContract).mockResolvedValue({
       ...contractFixture,
       status: 'Terminated',
@@ -1128,10 +1137,10 @@ describe('ContractDetailPage integration', () => {
       />,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Соглашение PDF' }));
+    fireEvent.click((await openContractDocuments()).getByRole('button', { name: label }));
 
     await waitFor(() => {
-      expect(apiService.downloadContractTerminationAgreement).toHaveBeenCalledWith(77, 'pdf');
+      expect(apiService.downloadContractTerminationAgreement).toHaveBeenCalledWith(77, format);
     });
   });
 

@@ -43,7 +43,7 @@ interface Props {
   onOpenTask?: (taskId: number) => void;
 }
 
-type Tab = 'clients' | 'invoices' | 'acts' | 'money' | 'tasks' | 'history';
+type Tab = 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'history';
 
 type ClientTableColumnKey = 'name' | 'company' | 'comment';
 type InvoiceTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'status';
@@ -115,6 +115,7 @@ const tabLabels: Record<Tab, string> = {
   invoices: 'Счета',
   acts: 'Акты',
   money: 'Деньги',
+  documents: 'Документы',
   tasks: 'Задачи',
   history: 'История',
 };
@@ -1097,7 +1098,7 @@ export function ContractDetailPage({
   } as Contract);
   const isTerminated = contract?.status === 'Terminated';
   const isCancelled = contract?.status === 'Cancelled';
-  const canCreateTerminationAgreement = Boolean(isTerminated && contract?.terminationDate && contract?.terminationTerms);
+  const canCreateTerminationAgreement = Boolean(isTerminated && contract?.terminationDate && contract?.terminationTerms?.trim());
   const workflowDisabled = workflowSaving || editMode || isTerminated || isCancelled;
   const notSignedDisabled = workflowDisabled || contract?.status === 'NotSigned';
   const terminateDisabled = !canEditContract || workflowDisabled;
@@ -1130,84 +1131,6 @@ export function ContractDetailPage({
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void openContractDocumentPreview()}
-            disabled={documentSaving || !canView || !canExport || contract.id !== contractId}
-            className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
-          >
-            {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
-            Печать
-          </button>
-          <button
-            type="button"
-            onClick={() => void downloadContractDocument('word')}
-            disabled={documentSaving || !canView || !canExport || contract.id !== contractId}
-            className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
-          >
-            {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-            Word
-          </button>
-          <button
-            type="button"
-            onClick={() => void downloadContractDocument('pdf')}
-            disabled={documentSaving || !canView || !canExport || contract.id !== contractId}
-            className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
-          >
-            {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-            PDF
-          </button>
-          {canCreateTerminationAgreement && (
-            <button
-              type="button"
-              onClick={() => void downloadTerminationAgreement('pdf')}
-              disabled={documentActionBusy || !canView || !canExport || contract.id !== contractId}
-              className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60"
-            >
-              {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-              Соглашение PDF
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void sendContractByEmail()}
-            disabled={documentActionBusy || !canView || !canExport}
-            className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
-          >
-            {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-            Email
-          </button>
-          {isAdmin && contract.clients.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => { if (canView && canExport && delivery.capture()) setMessengerDeliveryOpen(delivery.scope); }}
-              disabled={documentActionBusy}
-              className="inline-flex items-center gap-2 rounded border border-violet-200 px-3 py-2 text-sm text-violet-700 disabled:opacity-60"
-            >
-              <Send className="h-4 w-4" />
-              Мессенджер
-            </button>
-          ) : null}
-          {isAdmin && contract.clients.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => { if (canView && canExport && delivery.capture()) setElectronicSignatureOpen(delivery.scope); }}
-              disabled={documentActionBusy}
-              className="inline-flex items-center gap-2 rounded border border-blue-200 px-3 py-2 text-sm text-blue-700 disabled:opacity-60"
-            >
-              <FileText className="h-4 w-4" />
-              Э-подпись
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => void uploadContractToYandexDisk()}
-            disabled={documentActionBusy || !canSendToDisk}
-            className="inline-flex items-center gap-2 rounded border border-sky-200 px-3 py-2 text-sm text-sky-700 disabled:opacity-60"
-          >
-            {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}
-            Я.Диск
-          </button>
           {canEditContract && <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -2392,6 +2315,115 @@ export function ContractDetailPage({
             onPageSizeChange={setPaymentPageSize}
           />
         </div>
+      )}
+
+      {activeTab === 'documents' && (
+        <section aria-labelledby="contract-documents-heading" className="space-y-3 rounded border bg-white p-3">
+          <h2 id="contract-documents-heading" className="font-semibold">Документы договора</h2>
+          {!canExport && <p className="text-sm text-slate-600">Для печати, скачивания и отправки требуется право на экспорт договоров.</p>}
+          <div>
+            <h3 className="mb-2 text-sm font-medium">Договор</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void openContractDocumentPreview()}
+                disabled={documentSaving || !canView || !canExport || contract.id !== contractId}
+                className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
+              >
+                {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
+                Печать
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadContractDocument('word')}
+                disabled={documentSaving || !canView || !canExport || contract.id !== contractId}
+                className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
+              >
+                {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                Word
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadContractDocument('pdf')}
+                disabled={documentSaving || !canView || !canExport || contract.id !== contractId}
+                className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
+              >
+                {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                PDF
+              </button>
+            </div>
+          </div>
+          <div className="border-t border-slate-100 pt-3">
+            <h3 className="mb-2 text-sm font-medium">Отправка и подпись</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void sendContractByEmail()}
+                disabled={documentActionBusy || !canView || !canExport}
+                className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60"
+              >
+                {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+                Email
+              </button>
+              {isAdmin && contract.clients.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => { if (canView && canExport && delivery.capture()) setMessengerDeliveryOpen(delivery.scope); }}
+                  disabled={documentActionBusy || !canExport}
+                  className="inline-flex items-center gap-2 rounded border border-violet-200 px-3 py-2 text-sm text-violet-700 disabled:opacity-60"
+                >
+                  <Send className="h-4 w-4" />
+                  Мессенджер
+                </button>
+              ) : null}
+              {isAdmin && contract.clients.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => { if (canView && canExport && delivery.capture()) setElectronicSignatureOpen(delivery.scope); }}
+                  disabled={documentActionBusy || !canExport}
+                  className="inline-flex items-center gap-2 rounded border border-blue-200 px-3 py-2 text-sm text-blue-700 disabled:opacity-60"
+                >
+                  <FileText className="h-4 w-4" />
+                  Э-подпись
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void uploadContractToYandexDisk()}
+                disabled={documentActionBusy || !canSendToDisk}
+                className="inline-flex items-center gap-2 rounded border border-sky-200 px-3 py-2 text-sm text-sky-700 disabled:opacity-60"
+              >
+                {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}
+                Я.Диск
+              </button>
+            </div>
+          </div>
+          {canCreateTerminationAgreement && (
+            <div className="border-t border-slate-100 pt-3">
+              <h3 className="mb-2 text-sm font-medium">Соглашение о расторжении</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void downloadTerminationAgreement('pdf')}
+                  disabled={documentActionBusy || !canView || !canExport || contract.id !== contractId}
+                  className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60"
+                >
+                  {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+                  Соглашение PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void downloadTerminationAgreement('word')}
+                  disabled={documentActionBusy || !canView || !canExport || contract.id !== contractId}
+                  className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60"
+                >
+                  {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+                  Соглашение Word
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
       {activeTab === 'tasks' && canViewTasks && (
