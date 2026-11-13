@@ -4059,6 +4059,7 @@ public class InvoicesController : ControllerBase
             query = query.Where(x =>
                 ((x.Payment.Invoice != null && x.Payment.Invoice.Number.ToLower().Contains(term)) || (x.Payment.Account != null && x.Payment.Account.ToLower().Contains(term))) ||
                 (x.Payment.Description != null && x.Payment.Description.ToLower().Contains(term)) ||
+                x.Payment.InvoiceLineItems.Any(item => item.Name.ToLower().Contains(term)) ||
                 (x.Payment.Notes != null && x.Payment.Notes.ToLower().Contains(term)) ||
                 (x.Payment.CounterpartyName != null && x.Payment.CounterpartyName.ToLower().Contains(term)) ||
                 (x.Payment.Client != null && x.Payment.Client.Name != null && x.Payment.Client.Name.ToLower().Contains(term)) ||

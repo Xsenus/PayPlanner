@@ -599,8 +599,8 @@ describe('TaskJournal', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     await dialog.findByText('Выбрано задач: 1');
     const find = dialog.getByRole('button', { name: /^Найти$/ });
-    fireEvent.change(dialog.getByRole('textbox', { name: 'Поиск счетов по номеру или описанию' }),
-      { target: { value: '  Состав старого  ' } });
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Поиск счетов по номеру, описанию или позиции' }),
+      { target: { value: '  подготовка жалобы  ' } });
     fireEvent.change(dialog.getByLabelText('Дата счёта с'), { target: { value: '2026-11-01' } });
     fireEvent.change(dialog.getByLabelText('Дата счёта по'), { target: { value: '2026-10-31' } });
     expect(find).toHaveProperty('disabled', true);
@@ -613,7 +613,7 @@ describe('TaskJournal', () => {
     const picker = dialog.getByRole('combobox', { name: /^Счёт для сверки/ });
     await waitFor(() => expect(picker).toHaveProperty('disabled', false));
     expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
-      search: 'Состав старого', from: '2026-10-01', to: '2026-10-31', status: 'Completed',
+      search: 'подготовка жалобы', from: '2026-10-01', to: '2026-10-31', status: 'Completed',
       sortBy: 'date', sortDir: 'desc', page: 1, activeOnly: true,
     }), expect.anything());
     const taskReads = apiMock.getTaskJournalItems.mock.calls.length;

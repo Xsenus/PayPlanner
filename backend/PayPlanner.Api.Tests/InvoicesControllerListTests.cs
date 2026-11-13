@@ -59,6 +59,7 @@ public partial class InvoicesControllerListTests
     [InlineData("client", false)]
     [InlineData("number", true)]
     [InlineData("client", true)]
+    [InlineData("line", true)]
     public async Task Get_SearchKeepsDistinctInvoiceIds_WithSameNumberAndHidesUnrelatedOrArchivedDocuments(string by, bool restricted)
     {
         await using var db = await CreateContextAsync();
@@ -79,6 +80,12 @@ public partial class InvoicesControllerListTests
         var archived = await CreateInvoiceDocumentAsync(db, "SAME-109", new DateTime(2026, 6, 9), 300m);
         archived.ClientId = client.Id;
         db.Entry(archived).Property<bool>("IsDeleted").CurrentValue = true;
+        db.InvoiceLineItems.AddRange(
+            CreateInvoiceLineItem(first, "Expert Review"),
+            CreateInvoiceLineItem(first, "Expert Review Appendix"),
+            CreateInvoiceLineItem(second, "Expert Review"),
+            CreateInvoiceLineItem(foreign, "Expert Review"),
+            CreateInvoiceLineItem(archived, "Expert Review"));
         await db.SaveChangesAsync();
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, user.Id.ToString())], "Fixture"));
         var controller = CreateController(db);
@@ -103,9 +110,27 @@ public partial class InvoicesControllerListTests
                 null, null, null, "SAME-109", null, null, null)).Result).Value);
             Assert.DoesNotContain(visible.Items, row => row.Invoice!.Id == foreign.Id);
         }
-        var list = ExtractInvoiceItems(Assert.IsType<OkObjectResult>(await controller.Get(null, null, null,
-            client.Id, null, null, null, null, search, null, null, null, page: 1, pageSize: 20, ct: CancellationToken.None)));
-        Assert.Equal(new[] { first.Id, second.Id }, list.Select(row => row.Id).Order().ToArray());
+        if (by == "line")
+        {
+            async Task<OkObjectResult> GetPage(int page, bool activeOnly) =>
+                Assert.IsType<OkObjectResult>(await controller.Get(null, null, null,
+                    null, null, null, null, null, "expert review", PaymentType.Income, "date", "asc",
+                    page: page, pageSize: 1, ct: CancellationToken.None, activeOnly: activeOnly));
+
+            foreach (var activeOnly in new[] { false, true })
+            {
+                var firstPage = await GetPage(1, activeOnly);
+                Assert.Equal(2, Assert.IsType<int>(firstPage.Value!.GetType().GetProperty("total")!.GetValue(firstPage.Value)));
+                Assert.Equal(first.Id, Assert.Single(ExtractInvoiceItems(firstPage)).Id);
+                Assert.Equal(second.Id, Assert.Single(ExtractInvoiceItems(await GetPage(2, activeOnly))).Id);
+            }
+        }
+        else
+        {
+            var list = ExtractInvoiceItems(Assert.IsType<OkObjectResult>(await controller.Get(null, null, null,
+                client.Id, null, null, null, null, search, null, null, null, page: 1, pageSize: 20, ct: CancellationToken.None)));
+            Assert.Equal(new[] { first.Id, second.Id }, list.Select(row => row.Id).Order().ToArray());
+        }
         Assert.Equal(4, await db.Invoices.IgnoreQueryFilters().CountAsync());
     }
 

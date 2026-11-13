@@ -698,7 +698,8 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
               setInvoiceFilters(filters);
             }}>
               <div className="flex gap-2">
-                <input aria-label="Поиск счетов по номеру или описанию" className="form-input min-w-0 flex-1" placeholder="Номер или описание счёта"
+                <input aria-label="Поиск счетов по номеру, описанию или позиции" className="form-input min-w-0 flex-1"
+                  placeholder="Номер, описание или позиция"
                   value={invoiceFilterInput.search} disabled={busy} onChange={event => {
                     const search = event.target.value;
                     setInvoiceFilterInput(previous => ({ ...previous, search }));
