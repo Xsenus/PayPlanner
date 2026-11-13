@@ -113,9 +113,13 @@ const debtPageSize = 5;
 const loadRecentInvoices = ({ from, to, type, page }: Period & { type: Invoice['type']; page: number }, signal: AbortSignal) =>
   apiService.getInvoices({ from, to, type, page, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc' }, { signal });
 const loadPayables = ({ includeOutstandingPayments }: { includeOutstandingPayments: boolean }, signal: AbortSignal) =>
-  apiService.getPayablesDashboard(includeOutstandingPayments ? { includeOutstandingPayments: true } : undefined, { signal });
-const loadUpcomingPaymentsPage = ({ page }: { page: number }, signal: AbortSignal) =>
-  apiService.getPayablesDashboard({ upcomingPage: page }, { signal });
+  apiService.getPayablesDashboard(includeOutstandingPayments
+    ? { includeOutstandingPayments: true, includeUpcomingPaymentAccess: true } : undefined, { signal });
+const loadUpcomingPaymentsPage = ({ page, includeOutstandingPayments }: {
+  page: number; includeOutstandingPayments: boolean;
+}, signal: AbortSignal) => apiService.getPayablesDashboard({
+  upcomingPage: page, ...(includeOutstandingPayments && { includeUpcomingPaymentAccess: true }),
+}, { signal });
 const loadSupplierPage = ({ page, includeOutstandingPayments, documents }: {
   page: number; includeOutstandingPayments: boolean; documents?: SupplierDocumentSelection & { page: number };
 }, signal: AbortSignal) => apiService.getPayablesDashboard({
@@ -859,8 +863,10 @@ export default function AccountingOverview({
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
   const payables = useOverviewData(canViewAccounts, payablesSnapshot, loadPayables);
   const upcomingPaymentPage = currentView.upcomingPaymentPage ?? 1;
-  const upcomingPaymentSnapshot = useMemo(() => ({ ...currentSnapshot, page: upcomingPaymentPage, upcomingPaymentsRetry }),
-    [currentSnapshot, upcomingPaymentPage, upcomingPaymentsRetry]);
+  const upcomingPaymentSnapshot = useMemo(
+    () => ({ ...currentSnapshot, page: upcomingPaymentPage, upcomingPaymentsRetry, includeOutstandingPayments }),
+    [currentSnapshot, upcomingPaymentPage, upcomingPaymentsRetry, includeOutstandingPayments],
+  );
   const upcomingPayments = useOverviewData(canViewAccounts && upcomingPaymentPage > 1, upcomingPaymentSnapshot, loadUpcomingPaymentsPage);
   const upcomingResult = upcomingPaymentPage === 1 ? payables : upcomingPayments;
   const displayedUpcomingPage = upcomingResult && 'data' in upcomingResult
@@ -1069,7 +1075,7 @@ export default function AccountingOverview({
                           </div>
                           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                             <span className="whitespace-nowrap font-medium tabular-nums">{money(payment.outstandingAmount, 'RUB')}</span>
-                            {onOpenPayment && Number.isSafeInteger(payment.id) && payment.id > 0 && (
+                            {onOpenPayment && payment.canOpenPayment === true && Number.isSafeInteger(payment.id) && payment.id > 0 && (
                               <button type="button"
                                 aria-label={`Открыть платёж №${payment.id} · ${payment.supplierName}`}
                                 className="text-sm font-medium text-blue-700 hover:underline"

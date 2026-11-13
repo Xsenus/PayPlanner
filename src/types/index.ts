@@ -4455,6 +4455,7 @@ export interface PayablesSupplierGroup {
 
 export interface UpcomingPayable {
   id: number;
+  canOpenPayment?: boolean;
   supplierName: string;
   accountNumber?: string | null;
   dueDate: string;

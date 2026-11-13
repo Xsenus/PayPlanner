@@ -562,7 +562,8 @@ public class AccountsController : ControllerBase
         [FromQuery] int? documentSupplierId = null,
         [FromQuery] string? documentSupplierName = null,
         [FromQuery] int documentPage = 1,
-        [FromQuery] string? documentSupplierGroup = null)
+        [FromQuery] string? documentSupplierGroup = null,
+        [FromQuery] bool includeUpcomingPaymentAccess = false)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null)
@@ -750,20 +751,28 @@ public class AccountsController : ControllerBase
             response.Suppliers = response.Suppliers.Skip((page - 1) * supplierPageSize).Take(supplierPageSize).ToList();
         }
 
-        if (includeOutstandingPayments
+        if ((includeOutstandingPayments || includeUpcomingPaymentAccess)
             && await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct) is { } paymentVisibility)
         {
-            var paymentsBySupplier = rows.ToLookup(row => row.SupplierKey);
-            var candidates = response.Suppliers.Take(supplierPageSize).Select(supplier => new
+            var paymentsBySupplier = includeOutstandingPayments ? rows.ToLookup(row => row.SupplierKey) : null;
+            var candidates = response.Suppliers.Take(includeOutstandingPayments ? supplierPageSize : 0).Select(supplier => new
             {
                 Supplier = supplier,
-                Rows = paymentsBySupplier[supplier.GroupKey!].ToArray(),
+                Rows = paymentsBySupplier![supplier.GroupKey!].ToArray(),
             }).ToArray();
-            var candidateIds = candidates.SelectMany(group => group.Rows).Select(row => row.Id).ToArray();
+            var upcomingIds = includeUpcomingPaymentAccess
+                ? response.UpcomingPayments.Select(row => row.Id) : Enumerable.Empty<int>();
+            var candidateIds = candidates.SelectMany(group => group.Rows).Select(row => row.Id).Union(upcomingIds).ToArray();
             if (candidateIds.Length > 0)
             {
-                var allowedIds = (await _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentVisibility)
-                    .Where(payment => candidateIds.Contains(payment.Id)).Select(payment => payment.Id).ToListAsync(ct)).ToHashSet();
+                var allowedIds = paymentVisibility.SeesAll ? candidateIds.ToHashSet()
+                    : (await _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentVisibility)
+                        .Where(payment => candidateIds.Contains(payment.Id)).Select(payment => payment.Id).ToListAsync(ct)).ToHashSet();
+                if (includeUpcomingPaymentAccess)
+                {
+                    response.UpcomingPayments = response.UpcomingPayments
+                        .Select(row => row with { CanOpenPayment = allowedIds.Contains(row.Id) }).ToList();
+                }
                 foreach (var candidate in candidates)
                 {
                     var allowed = candidate.Rows.Where(row => allowedIds.Contains(row.Id)).ToArray();

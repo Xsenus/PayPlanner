@@ -24,7 +24,10 @@ public class PayablesDashboardDto
     public List<PayablesSupplierGroupDto> Suppliers { get; set; } = new();
 }
 
-public sealed record UpcomingPayableDto(int Id, string SupplierName, string? AccountNumber, DateOnly DueDate, decimal OutstandingAmount);
+public sealed record UpcomingPayableDto(int Id, string SupplierName, string? AccountNumber, DateOnly DueDate, decimal OutstandingAmount)
+{
+    public bool CanOpenPayment { get; init; }
+}
 
 public class PayablesDueBucketDto
 {

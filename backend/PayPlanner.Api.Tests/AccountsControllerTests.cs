@@ -884,10 +884,41 @@ public class AccountsControllerTests
         });
         await db.SaveChangesAsync();
         SetControllerUser(controller, restricted);
-        var restrictedResult = await controller.GetPayablesDashboard(null, null, null, includeOutstandingPayments: true);
+        var restrictedResult = await controller.GetPayablesDashboard(null, null, null,
+            includeOutstandingPayments: true, includeUpcomingPaymentAccess: true);
         var restrictedDashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(restrictedResult.Result).Value);
         Assert.Equal(dashboard.TotalOutstanding, restrictedDashboard.TotalOutstanding);
         Assert.All(restrictedDashboard.Suppliers, group => Assert.Empty(group.OutstandingPayments));
+        Assert.False(Assert.Single(restrictedDashboard.UpcomingPayments).CanOpenPayment);
+    }
+
+    [Fact]
+    public async Task GetPayablesDashboard_MarksOnlyUpcomingPaymentsVisibleInThePaymentSection()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserWithoutAccountsAccessAsync(db);
+        db.RolePermissions.AddRange(
+            new RolePermission { RoleId = user.RoleId, Section = RolePermissionCatalog.Accounts, CanView = true, ViewScope = DataVisibilityScope.All },
+            new RolePermission { RoleId = user.RoleId, Section = RolePermissionCatalog.Payments, CanView = true, ViewScope = DataVisibilityScope.Own });
+        var ownSupplier = new Client { Name = "Assigned supplier", ResponsibleUserId = user.Id };
+        var due = DateTime.UtcNow.Date.AddDays(2);
+        var visible = CreatePayment(due, 100m, "Visible upcoming payment");
+        visible.Type = PaymentType.Expense;
+        visible.Client = ownSupplier;
+        var hidden = CreatePayment(due, 200m, "Upcoming payment outside payment visibility");
+        hidden.Type = PaymentType.Expense;
+        db.Payments.AddRange(visible, hidden);
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        SetControllerUser(controller, user);
+        var result = await controller.GetPayablesDashboard(null, null, null, includeUpcomingPaymentAccess: true);
+        var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(300m, dashboard.UpcomingOutstanding);
+        Assert.Equal(2, dashboard.UpcomingPaymentCount);
+        Assert.True(Assert.Single(dashboard.UpcomingPayments, row => row.Id == visible.Id).CanOpenPayment);
+        Assert.False(Assert.Single(dashboard.UpcomingPayments, row => row.Id == hidden.Id).CanOpenPayment);
+        Assert.All(dashboard.Suppliers, group => Assert.Empty(group.OutstandingPayments));
     }
 
     [Fact]

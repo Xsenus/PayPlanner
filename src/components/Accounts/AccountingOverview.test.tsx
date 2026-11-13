@@ -451,18 +451,18 @@ describe('AccountingOverview', () => {
     await screen.findByText('Открытых долгов по счетам нет.');
   });
 
-  it.each([false, true])('shows the next expense payment and opens it only with payment access (%s)', async (canOpenPayment) => {
+  it.each([[false, true], [true, false], [true, undefined], [true, true]])('requires a payment handler (%s) and confirmed access (%s)', async (hasHandler, canOpenPayment) => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
       totalOutstanding: 10_000, overdueOutstanding: 3000, upcomingOutstanding: 7000,
       supplierCount: 2, paymentCount: 8, dueBuckets: [], suppliers: [], upcomingPaymentCount: 6,
       upcomingPayments: [
-        { id: 77, supplierName: 'Поставщик услуг', accountNumber: 'А-52', dueDate: '2026-11-18', outstandingAmount: 1250 },
+        { id: 77, supplierName: 'Поставщик услуг', accountNumber: 'А-52', dueDate: '2026-11-18', outstandingAmount: 1250, canOpenPayment },
       ],
     });
     const onOpenPayment = vi.fn();
-    render(<AccountingOverview {...props} canViewAccounts onOpenPayment={canOpenPayment ? onOpenPayment : undefined} />);
+    render(<AccountingOverview {...props} canViewAccounts onOpenPayment={hasHandler ? onOpenPayment : undefined} />);
 
     const row = within((await screen.findByText('Поставщик услуг')).closest('li')!);
     expect(row.getByText('18.11.2026')).toBeTruthy();
@@ -470,7 +470,7 @@ describe('AccountingOverview', () => {
     expect(row.getByText(/^1 250 ₽$/)).toBeTruthy();
     expect(screen.getByText('Показано 1 из 6 платежей.')).toBeTruthy();
     const action = row.queryByRole('button', { name: 'Открыть платёж №77 · Поставщик услуг' });
-    if (canOpenPayment) {
+    if (hasHandler && canOpenPayment) {
       fireEvent.click(action!);
       expect(onOpenPayment).toHaveBeenCalledExactlyOnceWith(77, 'Expense');
       expect(props.onOpenInvoice).not.toHaveBeenCalled();
@@ -494,7 +494,7 @@ describe('AccountingOverview', () => {
         supplierCount: 6, paymentCount: 6, dueBuckets: [], suppliers: [],
         upcomingPaymentPage: page, upcomingPaymentCount: 6,
         upcomingPayments: [{ id: page === 1 ? 70 : 75, supplierName: page === 1 ? 'Первый поставщик' : 'Последний поставщик',
-          accountNumber: null, dueDate: '2026-11-18', outstandingAmount: 1000 }],
+          accountNumber: null, dueDate: '2026-11-18', outstandingAmount: 1000, canOpenPayment: true }],
       };
     });
     function Harness() {
@@ -519,7 +519,7 @@ describe('AccountingOverview', () => {
     expect(screen.getByText('Страница 2')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Предыдущие платежи' }));
     expect(await screen.findByText('Первый поставщик')).toBeTruthy();
-    expect(apiService.getPayablesDashboard).toHaveBeenCalledWith({ upcomingPage: 2 }, expect.anything());
+    expect(apiService.getPayablesDashboard).toHaveBeenCalledWith({ upcomingPage: 2, includeUpcomingPaymentAccess: true }, expect.anything());
   });
 
   it('shows supplier debt on the current date without loading a second payables report', async () => {
@@ -607,7 +607,8 @@ describe('AccountingOverview', () => {
     fireEvent.click(await panel.findByText('Платежи поставщику'));
     fireEvent.click(panel.getByRole('button', { name: 'Платёж по счёту № Р-78' }));
     expect(onOpenPayment).toHaveBeenCalledExactlyOnceWith(78, 'Expense');
-    expect(apiService.getPayablesDashboard).toHaveBeenCalledWith({ includeOutstandingPayments: true }, { signal: expect.any(AbortSignal) });
+    expect(apiService.getPayablesDashboard).toHaveBeenCalledWith(
+      { includeOutstandingPayments: true, includeUpcomingPaymentAccess: true }, { signal: expect.any(AbortSignal) });
     rerender(<AccountingOverview {...props} canViewAccounts />);
     expect(panel.queryByText('Платежи поставщику')).toBeNull();
     expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith(undefined, { signal: expect.any(AbortSignal) });

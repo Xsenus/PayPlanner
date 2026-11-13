@@ -4923,6 +4923,7 @@ export class ApiService {
 
   async getPayablesDashboard(params?: {
     upcomingPage?: number;
+    includeUpcomingPaymentAccess?: boolean;
     supplierPage?: number;
     documentSupplierId?: number;
     documentSupplierName?: string;
