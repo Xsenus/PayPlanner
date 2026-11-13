@@ -749,8 +749,12 @@ describe('InvoiceModal integration', () => {
       seedReferenceServices(); const current = props(); const view = render(<InvoiceModal {...current} />); await screen.findByLabelText('Номер счёта');
       fireEvent.click(screen.getByRole('button', { name: 'Наименование услуги' }));
       act(() => referenceLookupSpy.mock.lastCall![0].onSelect('1'));
+      const serviceName = 'Услуга по договору\nДополнительное уточнение';
+      fireEvent.change(screen.getByLabelText('Наименование в счёте'), { target: { value: serviceName } });
+      fireEvent.click(screen.getByRole('button', { name: 'Применить наименование' }));
       fireEvent.submit(document.getElementById('invoice-edit-form')!); await waitFor(() => expect(current.onSubmit).toHaveBeenCalledOnce());
       const saved = current.onSubmit.mock.lastCall![0] as InvoiceInput;
+      expect(saved.lineItems).toEqual([expect.objectContaining({ serviceId: 1, name: serviceName, price: 9999 })]);
       view.rerender(<InvoiceModal {...current} invoice={{ ...current.invoice, ...saved } as Invoice} />);
       expect(screen.queryByText('Счёт изменился после начала редактирования. Ваши правки сохранены в форме.')).toBeNull();
       expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', false);
@@ -845,8 +849,8 @@ describe('InvoiceModal integration', () => {
     const props = referenceProps(); render(<InvoiceModal {...props} />); await act(async () => {});
     fireEvent.change(screen.getByLabelText('Цена'), { target: { value: '1234,56' } }); fireEvent.change(screen.getByLabelText('Единица измерения'), { target: { value: 'час' } });
     const before = (screen.getByLabelText('Цена') as HTMLInputElement).value;
-    fireEvent.click(screen.getByRole('button', { name: 'Наименование услуги' })); fireEvent.change(screen.getByPlaceholderText('Поиск наименования'), { target: { value: 'Ручное наименование' } });
-    fireEvent.click(screen.getByRole('button', { name: /Использовать: Ручное наименование/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Наименование услуги' })); fireEvent.change(screen.getByLabelText('Наименование в счёте'), { target: { value: 'Ручное наименование' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Применить наименование' }));
     expect(screen.getByLabelText('Цена')).toHaveProperty('value', before); expect(screen.getByLabelText('Единица измерения')).toHaveProperty('value', 'час');
     expect(screen.getByRole('button', { name: 'Наименование услуги' }).textContent).toContain('Ручное наименование'); expect(props.onSubmit).not.toHaveBeenCalled();
   });
@@ -2544,24 +2548,24 @@ describe('InvoiceModal integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Наименование услуги' }));
     expect(screen.getByText('Выбор наименования услуги')).toBeTruthy();
     expect(screen.getByText('Категория услуги')).toBeTruthy();
-    expect(screen.getByText('Категория сохраняется у позиции счёта и сразу фильтрует подходящие шаблоны услуги.')).toBeTruthy();
     fireEvent.change(screen.getByTestId('invoice-line-item-lookup-filter-select'), { target: { value: '2' } });
-    await waitFor(() => {
-      expect(screen.getByText(/Категория: Гражданские дела\./i)).toBeTruthy();
-    });
+    expect(screen.queryByRole('button', { name: /Экспертиза/i })).toBeNull();
 
     fireEvent.change(screen.getByPlaceholderText('Поиск наименования'), { target: { value: 'Составл' } });
     fireEvent.click(screen.getByRole('button', { name: /Составление иска/i }));
+    expect(screen.getByLabelText('Наименование в счёте')).toHaveProperty('value', 'Составление иска');
+    fireEvent.change(screen.getByLabelText('Наименование в счёте'), { target: { value: 'Составление иска по договору' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Применить наименование' }));
 
     await waitFor(() => {
       expect((screen.getByLabelText('Единица измерения') as HTMLInputElement).value).toBe('усл.ед.');
       expect((screen.getByLabelText('Цена') as HTMLInputElement).value).toBe('15 000,00');
-      expect(screen.getByRole('button', { name: 'Наименование услуги' }).textContent).toContain('Составление иска');
+      expect(screen.getByRole('button', { name: 'Наименование услуги' }).textContent).toContain('Составление иска по договору');
       expect(screen.getByRole('button', { name: 'Наименование услуги' }).textContent).not.toContain('Гражданские дела');
     });
   });
 
-  it('allows saving a custom service name from the search dialog', async () => {
+  it('allows entering a multiline service name without copying search text into the invoice', async () => {
     render(
       <InvoiceModal
         open
@@ -2579,14 +2583,18 @@ describe('InvoiceModal integration', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Наименование услуги' }));
     fireEvent.change(screen.getByPlaceholderText('Поиск наименования'), {
-      target: { value: 'Нестандартная услуга' },
+      target: { value: 'Поисковый запрос' },
     });
-
-    fireEvent.click(screen.getByRole('button', { name: /Использовать:\s*Нестандартная услуга/i }));
+    const nameField = screen.getByLabelText('Наименование в счёте');
+    expect(nameField).toHaveProperty('value', '');
+    fireEvent.change(nameField, { target: { value: 'Нестандартная услуга\nС уточнением' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Применить наименование' }));
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Наименование услуги' }).textContent).toContain('Нестандартная услуга');
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Наименование услуги' }));
+    expect(screen.getByLabelText('Наименование в счёте')).toHaveProperty('value', 'Нестандартная услуга\nС уточнением');
   });
   it('lets the user reopen a selected service and append custom text without losing the template fields', async () => {
     const serviceName = 'Claim drafting';
@@ -2617,6 +2625,7 @@ describe('InvoiceModal integration', () => {
 
     fireEvent.click((await screen.findAllByTestId('invoice-line-item-service-trigger'))[0]);
     fireEvent.click(screen.getByTestId('invoice-line-item-lookup-option-1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Применить наименование' }));
 
     await waitFor(() => {
       expect(screen.getAllByTestId('invoice-line-item-service-trigger')[0].textContent).toContain(serviceName);
@@ -2624,23 +2633,32 @@ describe('InvoiceModal integration', () => {
       expect((screen.getAllByTestId('invoice-line-item-price-input')[0] as HTMLInputElement).value).toBe('15 000,00');
     });
 
+    fireEvent.change(screen.getByLabelText('Цена'), { target: { value: '1234,56' } });
+    fireEvent.blur(screen.getByLabelText('Цена'));
     fireEvent.click(screen.getAllByTestId('invoice-line-item-service-trigger')[0]);
 
-    const nameSearchInput = screen.getByTestId('invoice-line-item-lookup-query-input') as HTMLInputElement;
+    const nameField = screen.getByLabelText('Наименование в счёте') as HTMLTextAreaElement;
     const categoryFilterSelect = screen.getByTestId('invoice-line-item-lookup-filter-select') as HTMLSelectElement;
-    expect(nameSearchInput.value).toBe(serviceName);
+    expect(nameField.value).toBe(serviceName);
+    expect(screen.getByLabelText('Поиск наименования')).toHaveProperty('value', '');
     expect(categoryFilterSelect.value).toBe('1');
 
-    fireEvent.change(nameSearchInput, {
+    fireEvent.change(nameField, {
       target: { value: customServiceName },
     });
-    fireEvent.click(screen.getByTestId('invoice-line-item-lookup-custom-action'));
+    fireEvent.click(screen.getByRole('button', { name: 'Применить наименование' }));
 
     await waitFor(() => {
       expect(screen.getAllByTestId('invoice-line-item-service-trigger')[0].textContent).toContain(customServiceName);
       expect((screen.getAllByTestId('invoice-line-item-unit-input')[0] as HTMLInputElement).value).toBe('svc');
-      expect((screen.getAllByTestId('invoice-line-item-price-input')[0] as HTMLInputElement).value).toBe('15 000,00');
+      expect((screen.getAllByTestId('invoice-line-item-price-input')[0] as HTMLInputElement).value).toBe('1 234,56');
     });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Наименование услуги' }));
+    const dialog = screen.getByRole('dialog', { name: 'Выбор наименования услуги' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Очистить наименование' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отмена' }));
+    expect(screen.getByRole('button', { name: 'Наименование услуги' }).textContent).toContain(customServiceName);
   });
 
   it('opens a related payment preview from the page sidebar', async () => {

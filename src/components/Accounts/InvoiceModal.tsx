@@ -997,6 +997,7 @@ export function InvoiceModal({
   const roundLineAmounts = useMemo(() => lineItems.some((item) => Boolean(item.vatRate)), [lineItems]);
   const [lineItemLookupState, setLineItemLookupState] = useState<LineItemLookupState>(null);
   const [lineItemLookupQuery, setLineItemLookupQuery] = useState('');
+  const [lineItemLookupDraft, setLineItemLookupDraft] = useState({ name: '', categoryId: '', templateId: '', clearService: false });
   const [localError, setLocalError] = useState<string | null>(null);
   const [sellerSelection, setSellerSelection] = useState<{ companyId: number | null; branchId: number | null }>({ companyId: null, branchId: null });
   const [clientPickerOpen, setClientPickerOpen] = useState(false);
@@ -1133,7 +1134,7 @@ export function InvoiceModal({
   currentLineItemLookup.current = lineItemLookupState;
   const isCurrentLineItemLookup = () => Boolean(lineItemLookupState && currentLineItemLookup.current === lineItemLookupState
     && lineItemLookupState.ownerScope === referenceScope && referenceView.current.scope === referenceScope && open && capturePrintOwner() && captureReferenceOwner());
-  useEffect(() => { setLineItemLookupState(null); setLineItemLookupQuery(''); }, [referenceScope]);
+  useEffect(() => { setLineItemLookupState(null); setLineItemLookupQuery(''); }, [open, referenceScope]);
   const referenceRetry = useRef<{ scope: string } | null>(null);
   const retryReferences = async () => {
     if (!open || referenceView.current.scope !== referenceScope || !captureReferenceOwner() || !capturePrintOwner()
@@ -1196,8 +1197,8 @@ export function InvoiceModal({
       return [];
     }
 
-    const source = activeLineItemLookup.serviceCategoryId
-      ? servicesByCategoryId.get(activeLineItemLookup.serviceCategoryId) ?? []
+    const source = lineItemLookupDraft.categoryId
+      ? servicesByCategoryId.get(lineItemLookupDraft.categoryId) ?? []
       : sortedServices;
 
     return source.map((service) => {
@@ -1224,7 +1225,7 @@ export function InvoiceModal({
         ],
       };
     });
-  }, [activeLineItemLookup, serviceCategoryById, servicesByCategoryId, sortedServices]);
+  }, [activeLineItemLookup, lineItemLookupDraft.categoryId, serviceCategoryById, servicesByCategoryId, sortedServices]);
 
   const getServiceTemplateById = useCallback((serviceId: string | null | undefined) => {
     if (!serviceId) return null;
@@ -1248,11 +1249,9 @@ export function InvoiceModal({
 
   const resolveLineItemTemplate = useCallback((
     item: Pick<LineItem, 'name' | 'serviceCategoryId' | 'serviceId'>,
-    nameOverride?: string,
-    serviceCategoryIdOverride?: string,
   ) => {
-    const effectiveName = nameOverride ?? item.name;
-    const effectiveCategoryId = serviceCategoryIdOverride ?? item.serviceCategoryId;
+    const effectiveName = item.name;
+    const effectiveCategoryId = item.serviceCategoryId;
     const selectedTemplate = getServiceTemplateById(item.serviceId);
     const selectedTemplateMatchesCategory = !effectiveCategoryId
       || String(selectedTemplate?.categoryId ?? '') === effectiveCategoryId;
@@ -1283,30 +1282,17 @@ export function InvoiceModal({
     updateLineItem(id, { price: formatted || formatMoneyDisplayValue(0) });
   };
 
-  const handleLineItemCategoryChange = (id: string, serviceCategoryId: string) => {
+  const handleLineItemCategoryChange = (serviceCategoryId: string) => {
     if (!isCurrentLineItemLookup() || !canUseCurrentReferences() || (serviceCategoryId && !sortedServiceCategories.some(category => String(category.id) === serviceCategoryId))) return;
-    const currentLineItem = lineItems.find((item) => item.id === id);
-    const template = currentLineItem ? resolveLineItemTemplate(currentLineItem, currentLineItem.name, serviceCategoryId) : null;
-    const patch: Partial<LineItem> = {
-      serviceCategoryId,
-      serviceId: template ? String(template.id) : '',
-    };
-
-    if (template?.unit?.trim()) {
-      patch.unit = template.unit.trim();
-    }
-
-    if (template?.defaultPrice !== undefined && template?.defaultPrice !== null) {
-      patch.price = formatMoneyDisplayValue(template.defaultPrice);
-    }
-
-    updateLineItem(id, patch);
+    setLineItemLookupDraft((draft) => ({ ...draft, categoryId: serviceCategoryId }));
   };
 
   const openLineItemLookup = (lineItemId: string) => {
     if (!canChangeCurrentInvoiceItems()) return;
     const currentLineItem = lineItems.find((item) => item.id === lineItemId);
-    setLineItemLookupQuery(currentLineItem?.name ?? '');
+    if (!currentLineItem) return;
+    setLineItemLookupQuery('');
+    setLineItemLookupDraft({ name: currentLineItem.name, categoryId: currentLineItem.serviceCategoryId, templateId: '', clearService: false });
     setLineItemLookupState({ lineItemId, ownerScope: referenceScope });
   };
 
@@ -1318,78 +1304,29 @@ export function InvoiceModal({
 
   const handleLineItemServiceSelect = (serviceId: string) => {
     if (!isCurrentLineItemLookup() || !canUseCurrentReferences()) return;
-    const currentLineItemId = lineItemLookupState?.lineItemId;
-    if (!currentLineItemId) {
-      return;
-    }
-
     const selectedService = sortedServices.find((service) => String(service.id) === serviceId);
     if (!selectedService) {
       return;
     }
 
-    const patch: Partial<LineItem> = {
-      name: selectedService.name,
-      serviceCategoryId: selectedService.categoryId ? String(selectedService.categoryId) : '',
-      serviceId: String(selectedService.id),
-    };
-
-    if (selectedService.unit?.trim()) {
-      patch.unit = selectedService.unit.trim();
-    }
-
-    if (selectedService.defaultPrice !== undefined && selectedService.defaultPrice !== null) {
-      patch.price = formatMoneyDisplayValue(selectedService.defaultPrice);
-    }
-
-    updateLineItem(currentLineItemId, patch);
-    closeLineItemLookup();
+    setLineItemLookupDraft((draft) => ({ ...draft, name: selectedService.name, templateId: serviceId, clearService: false }));
   };
 
-  const applyCustomLineItemServiceName = () => {
-    if (!isCurrentLineItemLookup() || !canChangeCurrentInvoiceItems()) return;
-    const currentLineItemId = lineItemLookupState?.lineItemId;
-    const trimmedQuery = lineItemLookupQuery.trim();
-    if (!currentLineItemId || !trimmedQuery) {
-      return;
+  const applyLineItemServiceName = () => {
+    if (!isCurrentLineItemLookup() || !canChangeCurrentInvoiceItems() || !activeLineItemLookup) return;
+    const { templateId, clearService } = lineItemLookupDraft;
+    const name = lineItemLookupDraft.name.trim();
+    const patch: Partial<LineItem> = { name };
+    if (!name || clearService) patch.serviceId = '';
+    if (name && templateId && templateId !== activeLineItemLookup.serviceId) {
+      const template = canUseCurrentReferences() ? getServiceTemplateById(templateId) : null;
+      if (!template) return;
+      patch.serviceId = templateId;
+      patch.serviceCategoryId = template.categoryId ? String(template.categoryId) : '';
+      if (template.unit?.trim()) patch.unit = template.unit.trim();
+      if (template.defaultPrice != null) patch.price = formatMoneyDisplayValue(template.defaultPrice);
     }
-
-    const currentLineItem = lineItems.find((item) => item.id === currentLineItemId);
-    if (!currentLineItem) {
-      return;
-    }
-
-    const currentCatalogue = canUseCurrentReferences();
-    const template = currentCatalogue ? resolveLineItemTemplate(currentLineItem, trimmedQuery) : null;
-    const patch: Partial<LineItem> = {
-      name: trimmedQuery,
-      serviceId: template ? String(template.id) : currentCatalogue ? '' : currentLineItem.serviceId,
-    };
-
-    if (template?.categoryId) {
-      patch.serviceCategoryId = String(template.categoryId);
-    }
-
-    if (template?.unit?.trim()) {
-      patch.unit = template.unit.trim();
-    }
-
-    if (template?.defaultPrice !== undefined && template?.defaultPrice !== null) {
-      patch.price = formatMoneyDisplayValue(template.defaultPrice);
-    }
-
-    updateLineItem(currentLineItemId, patch);
-    closeLineItemLookup();
-  };
-
-  const clearLineItemServiceName = () => {
-    if (!isCurrentLineItemLookup() || !canChangeCurrentInvoiceItems()) return;
-    const currentLineItemId = lineItemLookupState?.lineItemId;
-    if (!currentLineItemId) {
-      return;
-    }
-
-    updateLineItem(currentLineItemId, { name: '', serviceId: '' });
+    updateLineItem(activeLineItemLookup.id, patch);
     closeLineItemLookup();
   };
 
@@ -4129,19 +4066,6 @@ export function InvoiceModal({
       </div>
     </section>
   );
-  const lineItemLookupQueryTrimmed = lineItemLookupQuery.trim();
-  const activeLineItemCategoryLabel = activeLineItemLookup?.serviceCategoryId
-    ? serviceCategoryById.get(Number(activeLineItemLookup.serviceCategoryId)) ?? `Выбранная категория #${activeLineItemLookup.serviceCategoryId}`
-    : 'Все категории';
-  const activeLineItemSelectedServiceId = activeLineItemLookup
-    ? String(resolveLineItemTemplate(activeLineItemLookup)?.id ?? '')
-    : '';
-  const canApplyCustomServiceName = Boolean(lineItemLookupState)
-    && Boolean(lineItemLookupQueryTrimmed)
-    && !lineItemServiceLookupOptions.some(
-      (option) => normalizeLookupName(option.label) === normalizeLookupName(lineItemLookupQueryTrimmed),
-    );
-
   if (!open) return null;
 
   const content = (
@@ -5770,42 +5694,38 @@ export function InvoiceModal({
       )}
 
       <InvoiceLineItemLookupDialog
-        open={!!lineItemLookupState && lineItemLookupState.ownerScope === referenceScope && canEditInvoiceItems && !pageViewMode}
+        open={Boolean(activeLineItemLookup) && canEditInvoiceItems && !pageViewMode && !submitting && !invoiceWriteBusy}
         title="Выбор наименования услуги"
-        description={
-          activeLineItemCategoryLabel === 'Все категории'
-            ? 'Выберите категорию и подходящую услугу из справочника или введите своё наименование вручную.'
-            : `Категория: ${activeLineItemCategoryLabel}. Можно выбрать из найденных услуг или ввести своё наименование.`
-        }
         query={lineItemLookupQuery}
-        value={activeLineItemSelectedServiceId}
+        name={lineItemLookupDraft.name}
+        value={lineItemLookupDraft.templateId || (lineItemLookupDraft.clearService ? '' : activeLineItemLookup?.serviceId)}
         options={lineItemServiceLookupOptions}
         searchPlaceholder="Поиск наименования"
         maxWidthClassName="max-w-4xl"
         filterLabel="Категория услуги"
-        filterValue={activeLineItemLookup?.serviceCategoryId ?? ''}
+        filterValue={lineItemLookupDraft.categoryId}
         filterOptions={lineItemCategoryFilterOptions}
         filterAllLabel="Все категории"
-        filterHelperText="Категория сохраняется у позиции счёта и сразу фильтрует подходящие шаблоны услуги."
-        clearActionLabel="Очистить наименование"
-        clearActionDescription="Оставить позицию без выбранного шаблона услуги."
-        customActionLabel={canApplyCustomServiceName ? `Использовать: ${lineItemLookupQueryTrimmed}` : undefined}
-        customActionDescription={canApplyCustomServiceName ? 'Сохранить введённый текст как наименование позиции.' : undefined}
+        applyDisabled={Boolean(lineItemLookupDraft.name.trim() && lineItemLookupDraft.templateId
+          && lineItemLookupDraft.templateId !== activeLineItemLookup?.serviceId
+          && !getServiceTemplateById(lineItemLookupDraft.templateId))}
         noOptionsText="Подходящие услуги не найдены"
         loading={referencesLoading}
         error={referencesError ? extractDisplayErrorMessage(new Error(referencesError), 'Не удалось загрузить услуги.') : null}
         onRetry={() => { void retryReferences(); }}
-        onQueryChange={(value) => { if (isCurrentLineItemLookup()) setLineItemLookupQuery(value); }}
+        onQueryChange={(value) => { if (isCurrentLineItemLookup() && canChangeCurrentInvoiceItems()) setLineItemLookupQuery(value); }}
         onClose={closeLineItemLookup}
         onSelect={handleLineItemServiceSelect}
-        onClear={clearLineItemServiceName}
-        onSelectCustomQuery={canApplyCustomServiceName ? applyCustomLineItemServiceName : undefined}
-        onFilterChange={(value) => {
-          if (!lineItemLookupState?.lineItemId) {
-            return;
-          }
-          handleLineItemCategoryChange(lineItemLookupState.lineItemId, value);
+        onNameChange={(name) => {
+          if (isCurrentLineItemLookup() && canChangeCurrentInvoiceItems()) setLineItemLookupDraft((draft) => ({ ...draft, name }));
         }}
+        onClear={() => {
+          if (isCurrentLineItemLookup() && canChangeCurrentInvoiceItems()) {
+            setLineItemLookupDraft((draft) => ({ ...draft, name: '', templateId: '', clearService: true }));
+          }
+        }}
+        onApply={applyLineItemServiceName}
+        onFilterChange={handleLineItemCategoryChange}
       />
 
       <CounterpartyPickerModal

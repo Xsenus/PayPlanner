@@ -1,7 +1,8 @@
 import { SystemSelect } from '../ui/SystemSelect';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { useId, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 
 export interface InvoiceLineItemLookupOption {
   value: string;
@@ -18,8 +19,8 @@ export interface InvoiceLineItemLookupFilterOption {
 interface InvoiceLineItemLookupDialogProps {
   open: boolean;
   title: string;
-  description?: string;
   query: string;
+  name: string;
   value?: string;
   options: InvoiceLineItemLookupOption[];
   searchPlaceholder: string;
@@ -28,20 +29,17 @@ interface InvoiceLineItemLookupDialogProps {
   error?: string | null;
   onRetry?: () => void;
   maxWidthClassName?: string;
-  clearActionLabel?: string;
-  clearActionDescription?: string;
-  customActionLabel?: string;
-  customActionDescription?: string;
+  applyDisabled?: boolean;
   filterLabel?: string;
   filterValue?: string;
   filterOptions?: InvoiceLineItemLookupFilterOption[];
   filterAllLabel?: string;
-  filterHelperText?: string;
   onQueryChange: (value: string) => void;
   onClose: () => void;
   onSelect: (value: string) => void;
-  onClear?: () => void;
-  onSelectCustomQuery?: () => void;
+  onNameChange: (value: string) => void;
+  onClear: () => void;
+  onApply: () => void;
   onFilterChange?: (value: string) => void;
 }
 
@@ -52,8 +50,8 @@ function normalizeLookupQuery(value: string): string {
 export function InvoiceLineItemLookupDialog({
   open,
   title,
-  description,
   query,
+  name,
   value,
   options,
   searchPlaceholder,
@@ -62,38 +60,23 @@ export function InvoiceLineItemLookupDialog({
   error,
   onRetry,
   maxWidthClassName = 'max-w-3xl',
-  clearActionLabel,
-  clearActionDescription,
-  customActionLabel,
-  customActionDescription,
+  applyDisabled,
   filterLabel,
   filterValue = '',
   filterOptions,
   filterAllLabel = 'Все категории',
-  filterHelperText,
   onQueryChange,
   onClose,
   onSelect,
+  onNameChange,
   onClear,
-  onSelectCustomQuery,
+  onApply,
   onFilterChange,
 }: InvoiceLineItemLookupDialogProps) {
-  useEffect(() => {
-    if (!open) {
-      return undefined;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open, onClose]);
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const nameFieldRef = useRef<HTMLTextAreaElement>(null);
+  const trapDialogKeys = useModalFocusTrap(dialogRef, open, onClose, nameFieldRef);
 
   const filteredOptions = useMemo(() => {
     const normalizedQuery = normalizeLookupQuery(query);
@@ -122,13 +105,12 @@ export function InvoiceLineItemLookupDialog({
         }
       }}
     >
-      <div className={`w-full overflow-hidden rounded-[28px] bg-white shadow-2xl ${maxWidthClassName}`}>
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-5">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={(event) => {
+        if (!event.defaultPrevented) trapDialogKeys(event);
+      }} className={`flex max-h-[calc(100dvh-2rem)] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ${maxWidthClassName}`}>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
           <div className="min-w-0">
-            <h2 className="truncate text-xl font-semibold text-slate-900">{title}</h2>
-            {description ? (
-              <p className="mt-1 text-sm text-slate-500">{description}</p>
-            ) : null}
+            <h2 id={titleId} className="text-lg font-semibold text-slate-900">{title}</h2>
           </div>
           <button
             type="button"
@@ -140,7 +122,20 @@ export function InvoiceLineItemLookupDialog({
           </button>
         </div>
 
-        <div className="space-y-4 px-6 py-5">
+        <div className="min-h-0 space-y-3 overflow-y-auto px-4 py-3">
+          <label className="block space-y-1 text-sm font-medium text-slate-700">
+            <span>Наименование в счёте</span>
+            <textarea
+              ref={nameFieldRef}
+              value={name}
+              onChange={(event) => onNameChange(event.target.value)}
+              rows={4}
+              className="block w-full resize-y rounded-lg border border-slate-300 px-3 py-2 font-normal focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+            />
+          </label>
+          <button type="button" onClick={onClear} disabled={!name && !value} className="rounded text-sm text-slate-600 underline hover:text-slate-900 disabled:opacity-50">
+            Очистить наименование
+          </button>
           {loading ? <p className="text-xs text-slate-500">Загрузка справочника услуг...</p> : null}
           {error ? <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{error}
             {onRetry ? <button type="button" onClick={onRetry} disabled={loading} className="ml-2 underline">Повторить загрузку услуг</button> : null}
@@ -168,9 +163,6 @@ export function InvoiceLineItemLookupDialog({
                     <ChevronDown className="pointer-events-none absolute right-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   </div>
                 </label>
-                {filterHelperText ? (
-                  <p className="max-w-md text-xs leading-5 text-slate-500">{filterHelperText}</p>
-                ) : null}
               </div>
             </div>
           ) : null}
@@ -182,7 +174,7 @@ export function InvoiceLineItemLookupDialog({
               value={query}
               onChange={(event) => onQueryChange(event.target.value)}
               placeholder={searchPlaceholder}
-              autoFocus
+              aria-label={searchPlaceholder}
               data-testid="invoice-line-item-lookup-query-input"
               className="w-full rounded-2xl border border-slate-300 bg-slate-50 py-3 pl-10 pr-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
             />
@@ -193,47 +185,7 @@ export function InvoiceLineItemLookupDialog({
             {query.trim() ? ` из ${options.length}` : ''}
           </div>
 
-          <div className="max-h-[56vh] space-y-3 overflow-y-auto pr-1">
-            {onClear && clearActionLabel ? (
-              <button
-                type="button"
-                onClick={onClear}
-                className="flex w-full items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-left transition hover:border-blue-200 hover:bg-slate-50"
-              >
-                <div className="min-w-0">
-                  <div className="font-medium text-slate-900">{clearActionLabel}</div>
-                  {clearActionDescription ? (
-                    <div className="mt-1 text-sm text-slate-500">{clearActionDescription}</div>
-                  ) : null}
-                </div>
-                {!value ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-blue-100 px-3 py-1 text-sm text-blue-700">
-                    <Check className="h-4 w-4" />
-                    Выбрано
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
-
-            {onSelectCustomQuery && customActionLabel ? (
-              <button
-                type="button"
-                onClick={onSelectCustomQuery}
-                data-testid="invoice-line-item-lookup-custom-action"
-                className="flex w-full items-center justify-between gap-4 rounded-2xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-left transition hover:bg-blue-50"
-              >
-                <div className="min-w-0">
-                  <div className="font-medium text-slate-900">{customActionLabel}</div>
-                  {customActionDescription ? (
-                    <div className="mt-1 text-sm text-slate-500">{customActionDescription}</div>
-                  ) : null}
-                </div>
-                <span className="inline-flex shrink-0 rounded-full bg-white px-3 py-1 text-sm text-blue-700">
-                  Применить
-                </span>
-              </button>
-            ) : null}
-
+          <div className="space-y-2">
             {filteredOptions.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-200 px-4 py-10 text-center text-sm text-slate-500">
                 {noOptionsText}
@@ -256,7 +208,7 @@ export function InvoiceLineItemLookupDialog({
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="truncate font-medium text-slate-900">{option.label}</div>
+                      <div className="whitespace-pre-wrap break-words font-medium text-slate-900">{option.label}</div>
                       {option.description ? (
                         <div className="mt-1 text-sm text-slate-500">{option.description}</div>
                       ) : null}
@@ -278,13 +230,16 @@ export function InvoiceLineItemLookupDialog({
           </div>
         </div>
 
-        <div className="flex items-center justify-end border-t border-slate-200 px-6 py-4">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-4 py-3">
           <button
             type="button"
             onClick={onClose}
             className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50"
           >
-            Закрыть
+            Отмена
+          </button>
+          <button type="button" onClick={onApply} disabled={applyDisabled} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50">
+            Применить наименование
           </button>
         </div>
       </div>
