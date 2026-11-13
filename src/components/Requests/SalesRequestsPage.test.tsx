@@ -426,6 +426,7 @@ describe('SalesRequestsPage', () => {
       ...emptyReport, total: 4, succeeded: 2, failed: 1, inProgress: 1, conversionPercent: 50,
       bySource: [{ source: 'Call', total: 4, succeeded: 2, conversionPercent: 50 }],
       lossByStage: [{ stage: 'Консультация', count: 1, lostAmount: 1200 }],
+      successCycle: { averageMinutes: 1565, measuredCount: 2 },
       byCloser: [
         { userId: 1, name: 'Аня', succeeded: 1, failed: 0 },
         { userId: 27, succeeded: 1, failed: 0 },
@@ -438,6 +439,10 @@ describe('SalesRequestsPage', () => {
     expect(await screen.findByRole('heading', { name: 'Заявки, созданные с 15.10.2026 по 31.10.2026' })).toBeTruthy();
     expect(within(screen.getByRole('table', { name: 'Источники заявок' })).getByRole('row', { name: 'Звонок 4 2 50%' })).toBeTruthy();
     expect(within(screen.getByRole('table', { name: 'Закрытие без результата по этапам' })).getByRole('rowheader', { name: 'Консультация' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Среднее время от создания до закрытия' })).toBeTruthy();
+    expect(screen.getByText('1 дн. 2 ч 5 мин')).toBeTruthy();
+    expect(screen.getByText('(заявок: 2)')).toBeTruthy();
+    expect(screen.getByText('Нет данных')).toBeTruthy();
     const closers = within(screen.getByRole('table', { name: 'Кто закрыл заявки' }));
     expect(closers.getByRole('row', { name: 'Аня 1 1 0' })).toBeTruthy();
     expect(closers.getByRole('row', { name: 'Сотрудник №27 1 1 0' })).toBeTruthy();

@@ -1043,6 +1043,12 @@ public class SalesRequestTests
         secondLoss.ClosedByUserId = f.Admin.Id;
         foreign.ClosedByUserId = f.Admin.Id;
         open.ClosedByUserId = f.Admin.Id;
+        won.ClosedAt = start.AddMinutes(90);
+        lost.ClosedAt = start.AddMinutes(30);
+        secondLoss.ClosedAt = secondLoss.CreatedAt.AddMinutes(210);
+        missingHistory.ClosedAt = start.AddMinutes(-1);
+        open.ClosedAt = start.AddMinutes(1);
+        foreign.ClosedAt = start.AddMinutes(600);
         db.SalesRequests.AddRange(lost, secondLoss, missingHistory, won, open, before, after, foreign);
         await db.SaveChangesAsync();
 
@@ -1080,6 +1086,12 @@ public class SalesRequestTests
             row => Assert.Equal(new SalesRequestCloserReport(f.Manager.Id, f.Manager.FullName, 1, 1), row),
             row => Assert.Equal(new SalesRequestCloserReport(f.Admin.Id, f.Admin.FullName, 0, 1), row),
             row => Assert.Equal(new SalesRequestCloserReport(null, null, 0, 1), row));
+        var successCycle = Assert.IsType<SalesRequestCycleReport>(report.SuccessCycle);
+        Assert.Equal(1, successCycle.MeasuredCount);
+        Assert.Equal(90d, successCycle.AverageMinutes, 5);
+        var failureCycle = Assert.IsType<SalesRequestCycleReport>(report.FailureCycle);
+        Assert.Equal(2, failureCycle.MeasuredCount);
+        Assert.Equal(120d, failureCycle.AverageMinutes, 5);
     }
 
     [Theory]

@@ -10,6 +10,16 @@ type Period = { from: string; to: string };
 const formatAmount = (amount: number) => amount.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
 const formatDay = (day: string) => day.split('-').reverse().join('.');
 
+function formatCycle(minutes: number) {
+  const rounded = Math.round(minutes);
+  if (rounded === 0 && minutes > 0) return 'Меньше минуты';
+  const days = Math.floor(rounded / 1440);
+  const hours = Math.floor(rounded / 60) % 24;
+  const remainder = rounded % 60;
+  return [days ? `${days} дн.` : '', hours ? `${hours} ч` : '', remainder || rounded === 0 ? `${remainder} мин` : '']
+    .filter(Boolean).join(' ');
+}
+
 function currentMonth(): Period {
   const to = todayYMD();
   return { from: `${to.slice(0, 7)}-01`, to };
@@ -71,6 +81,18 @@ export function SalesRequestReportPanel({ sourceLabels }: { sourceLabels: Record
           <div><dt>Сумма заявок без результата</dt><dd>{formatAmount(report.lostAmount)}</dd></div>
         </dl>
         {report.total === 0 && <p>За выбранный период заявок нет.</p>}
+        {(report.successCycle || report.failureCycle) && <div>
+          <h3 className="font-semibold">Среднее время от создания до закрытия</h3>
+          <dl className="grid grid-cols-2 gap-2">
+            {[
+              { label: 'С результатом', cycle: report.successCycle },
+              { label: 'Без результата', cycle: report.failureCycle },
+            ].map(({ label, cycle }) => <div key={label}>
+              <dt>{label}</dt>
+              <dd>{cycle ? <>{formatCycle(cycle.averageMinutes)} <span className="text-slate-500">(заявок: {cycle.measuredCount})</span></> : 'Нет данных'}</dd>
+            </div>)}
+          </dl>
+        </div>}
         {report.bySource.length > 0 && <div className="overflow-x-auto">
           <table className="w-full text-left">
             <caption className="text-left font-semibold">Источники заявок</caption>

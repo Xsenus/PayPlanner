@@ -45,13 +45,17 @@ public sealed record SalesRequestReport(
     int Total, int Succeeded, int Failed, int InProgress, decimal ConversionPercent, decimal WonAmount, decimal LostAmount,
     IReadOnlyList<SalesRequestSourceReport> BySource,
     IReadOnlyList<SalesRequestStageLoss> LossByStage,
-    IReadOnlyList<SalesRequestCloserReport> ByCloser);
+    IReadOnlyList<SalesRequestCloserReport> ByCloser,
+    SalesRequestCycleReport? SuccessCycle,
+    SalesRequestCycleReport? FailureCycle);
 
 public sealed record SalesRequestSourceReport(string Source, int Total, int Succeeded, decimal ConversionPercent);
 
 public sealed record SalesRequestStageLoss(string Stage, int Count, decimal LostAmount);
 
 public sealed record SalesRequestCloserReport(int? UserId, string? Name, int Succeeded, int Failed);
+
+public sealed record SalesRequestCycleReport(int MeasuredCount, double AverageMinutes);
 
 public interface ISalesRequestService
 {
@@ -982,6 +986,18 @@ public sealed class SalesRequestService : ISalesRequestService
             query = query.Where(item => visibleResponsibleUserIds.Contains(item.ResponsibleUserId) || visibleResponsibleUserIds.Contains(item.CreatedByUserId));
         }
 
+        var cycleDurations = _db.Database.IsNpgsql()
+            ? _db.Database.SqlQueryRaw<SalesRequestCycleDuration>("""
+                SELECT "Id", CAST(EXTRACT(EPOCH FROM ("ClosedAt" - "CreatedAt")) / 60 AS double precision) AS "Minutes"
+                FROM "SalesRequests"
+                WHERE "ClosedAt" >= "CreatedAt"
+                """)
+            : _db.Database.SqlQueryRaw<SalesRequestCycleDuration>("""
+                SELECT "Id", (julianday("ClosedAt") - julianday("CreatedAt")) * 1440 AS "Minutes"
+                FROM "SalesRequests"
+                WHERE "ClosedAt" >= "CreatedAt"
+                """);
+
         var requestsByStage =
             from item in query
             let lastStageId = item.FinalKind == SalesRequestFinalKinds.Failure
@@ -992,6 +1008,8 @@ public sealed class SalesRequestService : ISalesRequestService
                 : null
             join status in _db.SalesRequestStatuses on lastStageId equals (int?)status.Id into matchingStatuses
             from status in matchingStatuses.DefaultIfEmpty()
+            join duration in cycleDurations on item.Id equals duration.Id into matchingDurations
+            from duration in matchingDurations.DefaultIfEmpty()
             select new
             {
                 item.Source,
@@ -1001,6 +1019,7 @@ public sealed class SalesRequestService : ISalesRequestService
                 ClosedByUserId = item.FinalKind == SalesRequestFinalKinds.Success || item.FinalKind == SalesRequestFinalKinds.Failure
                     ? item.ClosedByUserId
                     : null,
+                CycleMinutes = duration.Minutes,
             };
 
         var buckets = await requestsByStage
@@ -1013,6 +1032,8 @@ public sealed class SalesRequestService : ISalesRequestService
                 group.Key.ClosedByUserId,
                 Count = group.Count(),
                 Amount = group.Sum(item => item.Amount) ?? 0m,
+                MeasuredCount = group.Count(item => item.CycleMinutes != null),
+                TotalMinutes = group.Sum(item => item.CycleMinutes) ?? 0d,
             })
             .ToListAsync(ct);
 
@@ -1064,8 +1085,19 @@ public sealed class SalesRequestService : ISalesRequestService
             losses.Sum(item => item.Amount),
             bySource,
             lossByStage,
-            byCloser);
+            byCloser,
+            SummarizeCycle(wins.Sum(item => item.MeasuredCount), wins.Sum(item => item.TotalMinutes)),
+            SummarizeCycle(losses.Sum(item => item.MeasuredCount), losses.Sum(item => item.TotalMinutes)));
     }
+
+    private sealed class SalesRequestCycleDuration
+    {
+        public int Id { get; set; }
+        public double? Minutes { get; set; }
+    }
+
+    private static SalesRequestCycleReport? SummarizeCycle(int count, double totalMinutes)
+        => count == 0 ? null : new(count, totalMinutes / count);
 
     private async Task<SalesRequestResult<Client>> ResolveClientAsync(SalesRequestCreateInput input, int userId, CancellationToken ct)
     {
