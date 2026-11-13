@@ -12,6 +12,12 @@ import { DEFAULT_CONTRACT_STATUS_LABELS, type ContractJournalFilters } from '../
 import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 
 type Period = { from: string; to: string };
+export type AccountingOverviewView = {
+  selection: Period | null;
+  annualMovements: boolean;
+  expandedInvoices: Partial<Record<Invoice['type'], boolean>>;
+};
+const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
 type OverviewProps = {
   canViewMoney: boolean;
   canViewAccounts: boolean;
@@ -22,6 +28,8 @@ type OverviewProps = {
   onOpenContracts: (filters: ContractJournalFilters) => void;
   onOpenInvoice: (id: number, type: Invoice['type']) => void;
   onOpenPayable?: (id: number) => void;
+  view?: AccountingOverviewView;
+  onViewChange?: (view: AccountingOverviewView) => void;
 };
 type Result<T> = { data: T } | { error: string };
 
@@ -155,18 +163,21 @@ function WorkflowCounts<T extends string>({ title, rows, labels }: {
   );
 }
 
-function RecentInvoices({ type, period, refreshCount, onOpenInvoice }: {
+function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, onExpandedChange }: {
   type: Invoice['type'];
   period: Period;
   refreshCount: number;
   onOpenInvoice: OverviewProps['onOpenInvoice'];
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const { from, to } = period;
   const key = useMemo(() => ({ from, to, type, refreshCount }), [from, to, type, refreshCount]);
   const result = useOverviewData(expanded, key, loadRecentInvoices);
   return (
-    <details className="mt-3 text-sm" onToggle={event => setExpanded(event.currentTarget.open)}>
+    <details className="mt-3 text-sm" open={expanded} onToggle={event => {
+      if (event.currentTarget.open !== expanded) onExpandedChange(event.currentTarget.open);
+    }}>
       <summary className="cursor-pointer font-medium text-slate-700">
         {type === 'Income' ? 'Последние доходные счета' : 'Последние расходные счета'}
       </summary>
@@ -485,12 +496,19 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
 
 export default function AccountingOverview({
   canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenContracts, onOpenInvoice, onOpenPayable,
+  view, onViewChange,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
   const today = todayYMDInTimeZone(timeZone);
   const monthStart = `${today.slice(0, 7)}-01`;
-  const [selection, setSelection] = useState<Period | null>(null);
-  const [annualMovements, setAnnualMovements] = useState(false);
+  const [localView, setLocalView] = useState(defaultView);
+  const currentView = view ?? localView;
+  const { selection, annualMovements, expandedInvoices } = currentView;
+  const setView = (patch: Partial<AccountingOverviewView>) => {
+    const next = { ...currentView, ...patch };
+    if (onViewChange) onViewChange(next);
+    else setLocalView(next);
+  };
   const [refreshCount, setRefreshCount] = useState(0);
   const [taxCompaniesRetry, setTaxCompaniesRetry] = useState(0);
   const from = selection?.from ?? monthStart;
@@ -530,10 +548,10 @@ export default function AccountingOverview({
         <h1 className="text-2xl font-semibold text-slate-900">Обзор бухгалтерии</h1>
         <div className="flex flex-wrap items-end gap-3">
           <label className="grid gap-1 text-sm text-slate-700">Начало периода
-            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={from} onChange={event => setSelection({ from: event.target.value, to })} />
+            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={from} onChange={event => setView({ selection: { from: event.target.value, to } })} />
           </label>
           <label className="grid gap-1 text-sm text-slate-700">Конец периода
-            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={to} onChange={event => setSelection({ from, to: event.target.value })} />
+            <input type="date" className="rounded-lg border border-slate-300 px-3 py-2" value={to} onChange={event => setView({ selection: { from, to: event.target.value } })} />
           </label>
           <button type="button" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium" onClick={() => {
             setRefreshCount(count => count + 1);
@@ -569,7 +587,7 @@ export default function AccountingOverview({
             <label className="flex items-center gap-2 text-sm">
               Период графика
               <select className="rounded border border-slate-300 px-2 py-1" value={annualMovements ? 'annual' : 'selected'}
-                onChange={event => setAnnualMovements(event.target.value === 'annual')}>
+                onChange={event => setView({ annualMovements: event.target.value === 'annual' })}>
                 <option value="selected">Период обзора</option>
                 <option value="annual">Последние 12 месяцев</option>
               </select>
@@ -590,7 +608,8 @@ export default function AccountingOverview({
         {canViewAccounts && validPeriod && (
           <>
             <Panel title="Доходные счета за период" result={incomeInvoices} footer={(
-              <RecentInvoices type="Income" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} />
+              <RecentInvoices type="Income" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
+                expanded={expandedInvoices.Income === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Income: expanded } })} />
             )}>{summary => (
               <>
                 <Metrics rows={[
@@ -604,7 +623,8 @@ export default function AccountingOverview({
               </>
             )}</Panel>
             <Panel title="Расходные счета за период" result={expenseInvoices} footer={(
-              <RecentInvoices type="Expense" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} />
+              <RecentInvoices type="Expense" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
+                expanded={expandedInvoices.Expense === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Expense: expanded } })} />
             )}>{summary => (
               <>
                 <Metrics rows={[

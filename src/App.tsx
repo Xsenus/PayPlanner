@@ -21,6 +21,7 @@ import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
+import type { AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
@@ -340,6 +341,7 @@ function AppContent() {
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<number | null>(getInitialInvoiceId);
   const [selectedPaymentId, setSelectedPaymentId] = useState<number | null>(getInitialPaymentId);
   const [paymentReturnContext, setPaymentReturnContext] = useState<PaymentReturnContext | null>(null);
+  const [accountingOverviewView, setAccountingOverviewView] = useState<{ scope: string; view: AccountingOverviewView } | null>(null);
   const [contractPaymentReturn, setContractPaymentReturn] = useState<Extract<PaymentReturnContext, { tab: 'contractDetail' }> | null>(null);
   const [contractDocumentReturn, setContractDocumentReturn] = useState<{ contractId: number; position: ContractDocumentListPosition } | null>(null);
   useEffect(() => {
@@ -975,6 +977,7 @@ function AppContent() {
       setActReturnTab('acts');
       setActReturnContext({ tab: 'acts' });
       setPaymentReturnContext(null);
+      setAccountingOverviewView(null);
       setInvoiceReturnContext(null);
       setCaseInvoiceCreateDraft(null);
       setCasePaymentCreateDraft(null);
@@ -2020,10 +2023,13 @@ function AppContent() {
             )
           : renderNoAccess('Раздел денег недоступен для вашей роли.');
 
-      case 'accountingOverview':
+      case 'accountingOverview': {
+        const scope = JSON.stringify([user.id, user.role?.id, isAdminRole, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts]);
         return canAccessTab('accountingOverview', permissions)
           ? <AccountingOverview
-              key={JSON.stringify([user.id, user.role?.id, isAdminRole, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts])}
+              key={scope}
+              view={accountingOverviewView?.scope === scope ? accountingOverviewView.view : undefined}
+              onViewChange={view => setAccountingOverviewView({ scope, view })}
               canViewMoney={permissions.payments.canView}
               canViewAccounts={permissions.accounts.canView}
               canViewActs={permissions.acts.canView}
@@ -2041,6 +2047,7 @@ function AppContent() {
               }}
             />
           : renderNoAccess('Обзор бухгалтерии недоступен для вашей роли.');
+      }
 
       case 'moneyTotal':
         return permissions.payments.canView

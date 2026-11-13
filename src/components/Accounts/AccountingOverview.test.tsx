@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import AccountingOverview from './AccountingOverview';
+import AccountingOverview, { type AccountingOverviewView } from './AccountingOverview';
 import { apiService } from '../../services/api';
 import { formatCurrencySmart } from '../../utils/formatters';
 
@@ -400,6 +401,36 @@ describe('AccountingOverview', () => {
     await waitFor(() => expect(expenseRequest?.aborted).toBe(true));
     expect(expense.queryByRole('button', { name: 'Счёт № Р-48' })).toBeNull();
     expect(income.getByRole('button', { name: 'Счёт № Д-17' })).toBeTruthy();
+  });
+
+  it('restores the selected dates and expanded invoices after opening a document and returning', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    vi.mocked(apiService.getInvoices).mockResolvedValue({
+      total: 1, page: 1, pageSize: 5,
+      items: [{ id: 17, number: 'Д-17', date: '2026-10-12', createdAt: '2026-10-12', amount: 1250,
+        type: 'Income', status: 'Pending', isPaid: false }],
+    });
+    function OverviewRoute() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [opened, setOpened] = useState(false);
+      return opened ? <button type="button" onClick={() => setOpened(false)}>Вернуться в обзор</button>
+        : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView} onOpenInvoice={() => setOpened(true)} />;
+    }
+    render(<OverviewRoute />);
+    fireEvent.change(screen.getByLabelText('Начало периода'), { target: { value: '2026-10-01' } });
+    fireEvent.change(screen.getByLabelText('Конец периода'), { target: { value: '2026-10-31' } });
+    fireEvent.click(await screen.findByText('Последние доходные счета'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Счёт № Д-17' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    expect(screen.getByLabelText('Начало периода')).toHaveProperty('value', '2026-10-01');
+    expect(screen.getByLabelText('Конец периода')).toHaveProperty('value', '2026-10-31');
+    expect(await screen.findByRole('button', { name: 'Счёт № Д-17' })).toBeTruthy();
+    expect(vi.mocked(apiService.getInvoices).mock.calls.map(([query]) => query?.type)).toEqual(['Income', 'Income']);
   });
 
   it('loads annual totals for the chosen company and ignores a superseded response', async () => {
