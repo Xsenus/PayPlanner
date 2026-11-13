@@ -1486,6 +1486,9 @@ describe('ContractDetailPage integration', () => {
     const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
     expect(await dialog.findByRole('table', { name: 'Платежи вне счетов договора' })).toBeTruthy();
     expect(dialog.getByRole('rowheader', { name: /Платёж клиента/ })).toBeTruthy();
+    const paymentLink = dialog.getByRole('link', { name: 'Платёж клиента' });
+    expect(paymentLink.getAttribute('href')).toBe('/payments/52?ppTab=paymentsIncome');
+    expect(paymentLink.getAttribute('target')).toBe('_blank');
     expect(dialog.getByText('15.06.2026')).toBeTruthy();
     const conditions = dialog.getByLabelText('Финансовые условия');
     expect(conditions).toHaveProperty('required', true);
@@ -1529,6 +1532,9 @@ describe('ContractDetailPage integration', () => {
     const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
     expect(await dialog.findByText(/Счетов с неоплаченным остатком: 2/)).toBeTruthy();
     expect(dialog.getByRole('rowheader', { name: 'Д-41' })).toBeTruthy();
+    const invoiceLink = dialog.getByRole('link', { name: 'Д-41' });
+    expect(invoiceLink.getAttribute('href')).toBe('/invoices/41?ppTab=accountsIncome');
+    expect(invoiceLink.getAttribute('target')).toBe('_blank');
     const amount = dialog.getByLabelText('Согласованная итоговая сумма по договору');
     fireEvent.change(amount, { target: { value: '9000,50' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К возврату.*999,50/);

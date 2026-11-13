@@ -27,6 +27,8 @@ type Props = {
   onSubmit: (input: ContractTerminationInput) => Promise<void>;
 };
 
+const documentLinkClass = 'font-medium text-indigo-700 underline';
+
 export function ContractTerminationDialog({ contractId, number, initialDate, requiresReason, canCancelInstallments, owner, onClose, onSubmit }: Props) {
   const headingId = useId();
   const container = useRef<HTMLDivElement>(null);
@@ -285,7 +287,10 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                   <tbody>{invoices.map(invoice => (
                     <tr key={invoice.id} className="border-t border-slate-100">
                       <th scope="row" className="px-3 py-2 text-left font-normal">
-                        {invoice.number || `№ ${invoice.id}`}
+                        <a href={`/invoices/${invoice.id}?ppTab=${invoice.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}`}
+                          target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
+                          {invoice.number || `№ ${invoice.id}`}
+                        </a>
                         {invoice.direction === 'Expense' && <span className="block text-xs text-slate-600">Расходный</span>}
                       </th>
                       <td className="px-3 py-2">{money(invoice.amount)}</td>
@@ -424,7 +429,10 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                   <tbody>{standalonePayments.map(payment => (
                     <tr key={payment.id} className="border-t border-slate-100">
                       <th scope="row" className="px-3 py-2 text-left font-normal">
-                        {payment.reference || `№ ${payment.id}`}
+                        <a href={`/payments/${payment.id}?ppTab=${payment.direction === 'Expense' ? 'paymentsExpense' : 'paymentsIncome'}`}
+                          target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
+                          {payment.reference || `№ ${payment.id}`}
+                        </a>
                         <span className="block text-xs text-slate-600">{payment.direction === 'Expense' ? 'Расходный' : 'Доходный'}</span>
                       </th>
                       <td className="px-3 py-2">{toRuDate(payment.dueDate)}</td>
