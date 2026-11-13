@@ -4826,9 +4826,9 @@ export class ApiService {
     });
   }
 
-  async getNextInvoiceNumber(date?: string) {
+  async getNextInvoiceNumber(date?: string, signal?: AbortSignal) {
     const q = buildQuery({ date });
-    return this.request<NextInvoiceNumberDto>(`/invoices/next-number${q}`);
+    return this.request<NextInvoiceNumberDto>(`/invoices/next-number${q}`, { signal, cache: 'no-store' });
   }
 
   async migrateLegacyInvoiceLinks() {

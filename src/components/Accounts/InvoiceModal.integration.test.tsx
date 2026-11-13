@@ -21,7 +21,7 @@ import type {
   ServiceDictionaryItem,
 } from '../../types';
 import type { BaseDictItem } from '../../types/dictionaries';
-import { apiService, type PagedResult } from '../../services/api';
+import { apiService, type NextInvoiceNumberDto, type PagedResult } from '../../services/api';
 import { storeInvoiceEditorDraft, type InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { defaultRolePermissions, type RolePermissions } from '../../types/permissions';
 import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFixtures';
@@ -170,7 +170,9 @@ vi.mock('../../services/api', () => ({
     getLegalEntitiesPaged: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 }),
     getClientBalance: vi.fn().mockResolvedValue({ clientId: 1, balance: 0 }),
     getLegalEntityBalance: vi.fn().mockResolvedValue({ clientId: null, legalEntityId: 1, balance: 0 }),
-    getNextInvoiceNumber: vi.fn().mockResolvedValue({ nextNumber: '24' }),
+    getNextInvoiceNumber: vi.fn(async (date: string) => ({
+      year: Number(date.slice(0, 4)), nextNumber: '24', startNumber: 1, allocationStrategy: 'max-plus-one',
+    })),
     getPayment: vi.fn(),
     getMoneyOperationsPaged: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20, summary: createEmptyMoneyOperationsSummary() }),
     createContract: vi.fn(),
@@ -1055,6 +1057,50 @@ describe('InvoiceModal integration', () => {
 
     expect(container.querySelectorAll('option[value="Cancelled"]')).toHaveLength(0);
     expect(screen.getByText(/Для аннулирования используйте действие «Отмена счёта»/)).toBeTruthy();
+  });
+
+  it('uses the invoice date year and ignores stale numbering previews across New Year', async () => {
+    const december = createDeferred<NextInvoiceNumberDto>();
+    const january = createDeferred<NextInvoiceNumberDto>();
+    const numbering = vi.mocked(apiService.getNextInvoiceNumber);
+    const preview = (year: number, nextNumber: string): NextInvoiceNumberDto => ({
+      year, nextNumber, startNumber: 1, allocationStrategy: 'max-plus-one',
+    });
+    numbering.mockClear();
+    numbering.mockImplementation(date => {
+      if (date === '2026-12-31') return december.promise;
+      if (date === '2027-01-01') return january.promise;
+      return Promise.resolve(preview(Number(date?.slice(0, 4)), '24'));
+    });
+    try {
+      const { container } = render(<InvoiceModal open mode="create" invoice={null} onClose={vi.fn()}
+        onSubmit={vi.fn()} submitting={false} clients={[]} responsibles={[]} lookupsLoading={false} relatedPayments={[]} />);
+      const date = container.querySelector('input[type="date"]')!;
+      const number = screen.getByLabelText('Номер счёта');
+      fireEvent.change(date, { target: { value: '2026-12-31' } });
+      const decemberSignal = numbering.mock.lastCall?.[1];
+      expect(numbering).toHaveBeenLastCalledWith('2026-12-31', expect.any(AbortSignal));
+      fireEvent.change(date, { target: { value: '2027-01-01' } });
+      expect(decemberSignal?.aborted).toBe(true);
+      expect(numbering).toHaveBeenLastCalledWith('2027-01-01', expect.any(AbortSignal));
+      expect(number.getAttribute('placeholder')).toBeNull();
+      await act(async () => january.resolve(preview(2027, '1')));
+      expect(number.getAttribute('placeholder')).toBe('Предварительно №1');
+      expect(number).toHaveProperty('value', '');
+      await act(async () => december.resolve(preview(2026, '384')));
+      expect(number.getAttribute('placeholder')).toBe('Предварительно №1');
+
+      numbering.mockResolvedValueOnce(preview(2026, '385'));
+      fireEvent.change(date, { target: { value: '2027-01-02' } });
+      await act(async () => {});
+      expect(number.getAttribute('placeholder')).toBeNull();
+      fireEvent.change(number, { target: { value: 'РУЧНОЙ-1' } });
+      fireEvent.change(date, { target: { value: '2026-12-31' } });
+      expect(number).toHaveProperty('value', 'РУЧНОЙ-1');
+      expect(numbering).toHaveBeenLastCalledWith('2027-01-02', expect.any(AbortSignal));
+    } finally {
+      numbering.mockImplementation(async date => preview(Number(date?.slice(0, 4)), '24'));
+    }
   });
 
   it('shows available client balance in the invoice form', async () => {

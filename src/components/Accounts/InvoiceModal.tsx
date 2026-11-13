@@ -1045,7 +1045,7 @@ export function InvoiceModal({
   const [actsLoading, setActsLoading] = useState(false);
   const [actsError, setActsError] = useState<string | null>(null);
   const [invoiceRules, setInvoiceRules] = useState({ maxClientCasesPerInvoice: 1, maxActsPerInvoice: 1 });
-  const [invoiceNumberHint, setInvoiceNumberHint] = useState<{ date: string; number: string } | null>(null);
+  const [invoiceNumberHint, setInvoiceNumberHint] = useState<{ request: object; number: string } | null>(null);
   const invoiceNumberHelpId = useId();
   const contractPreviewRequestRef = useRef(0);
   const paymentPreviewRequestRef = useRef(0);
@@ -2137,26 +2137,26 @@ export function InvoiceModal({
     lastLocalErrorToastRef.current = localError;
   }, [localError, toast]);
 
+  const invoiceNumberRequest = useMemo(() =>
+    open && mode === 'create' && form.date && !form.number.trim()
+      ? { date: form.date, capture: captureEditorDraft }
+      : null, [open, mode, form.date, form.number, captureEditorDraft]);
   useEffect(() => {
-    if (!open || mode !== 'create' || !form.date || form.number.trim()) return;
+    const request = invoiceNumberRequest;
+    if (!request) return;
+    const owner = request.capture();
+    if (!owner) return;
+    const controller = new AbortController();
+    const { date } = request;
 
-    let cancelled = false;
-
-    async function loadNextNumber() {
-      try {
-        const next = await apiService.getNextInvoiceNumber(fromInputToApiDate(form.date) ?? form.date);
-        if (!cancelled && next.nextNumber)
-          setInvoiceNumberHint({ date: form.date, number: next.nextNumber });
-      } catch {
-        // The final number is assigned on save even if the preview is unavailable.
-      }
-    }
-
-    void loadNextNumber();
-    return () => {
-      cancelled = true;
-    };
-  }, [open, mode, editorDraftOwner.scope, form.date, form.number]);
+    void apiService.getNextInvoiceNumber(date, controller.signal).then(next => {
+      if (!controller.signal.aborted && owner.isCurrent() && next.year === Number(date.slice(0, 4)) && next.nextNumber)
+        setInvoiceNumberHint({ request, number: next.nextNumber });
+    }).catch(() => {
+      // The final number is assigned on save even if the preview is unavailable.
+    });
+    return () => controller.abort();
+  }, [invoiceNumberRequest]);
 
   const closeContractPreview = useCallback(() => {
     contractPreviewRequestRef.current += 1;
@@ -4665,7 +4665,7 @@ export function InvoiceModal({
                                     type="text"
                                     value={form.number}
                                     onChange={handleChange('number')}
-                                    placeholder={mode === 'create' && invoiceNumberHint?.date === form.date
+                                    placeholder={invoiceNumberHint && invoiceNumberHint.request === invoiceNumberRequest
                                       ? `Предварительно №${invoiceNumberHint.number}`
                                       : undefined}
                                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"

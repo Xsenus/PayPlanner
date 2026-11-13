@@ -2553,6 +2553,7 @@ public class InvoicesController : ControllerBase
         var targetDate = date?.Date ?? await ResolveInvoiceTodayAsync(ct);
         var (startNumber, allocationStrategy) = await GetInvoiceNumberingSettingsAsync(userId, ct);
         var nextNumber = await GetNextInvoiceNumberAsync(targetDate, startNumber, allocationStrategy, ct);
+        if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
 
         return Ok(new
         {
