@@ -38,13 +38,16 @@ import { ContractAttachments } from './ContractAttachments';
 import { ContractAddendumDialog } from './ContractAddendumDialog';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
+export type ContractPaymentListPosition = { scope: string; page: number; type: Payment['type'] | null };
+
 interface Props {
   contractId: number;
   onBack: () => void;
   onOpenClient?: (clientId: number) => void;
   onOpenInvoiceEditor?: (invoiceId: number) => void;
   onOpenActEditor?: (actId: number) => void;
-  onOpenMoneyEditor?: (paymentId: number, type: Payment['type']) => void;
+  onOpenMoneyEditor?: (paymentId: number, type: Payment['type'], position: ContractPaymentListPosition) => void;
+  initialPaymentListPosition?: ContractPaymentListPosition;
   onOpenTask?: (taskId: number) => void;
   onOpenCaseDocuments?: (caseId: number) => void;
 }
@@ -187,6 +190,7 @@ export function ContractDetailPage({
   onOpenInvoiceEditor,
   onOpenActEditor,
   onOpenMoneyEditor,
+  initialPaymentListPosition,
   onOpenTask,
   onOpenCaseDocuments,
 }: Props) {
@@ -239,7 +243,10 @@ export function ContractDetailPage({
     allowManualNumberEdit: true,
   });
   const [amountInput, setAmountInput] = useState('');
-  const [activeTab, setActiveTab] = useState<Tab>('overview');
+  const paymentListScope = JSON.stringify([detailScope, rolePermissions.payments]);
+  const paymentReturn = canViewPayments && initialPaymentListPosition?.scope === paymentListScope
+    ? initialPaymentListPosition : undefined;
+  const [activeTab, setActiveTab] = useState<Tab>(() => paymentReturn ? 'money' : 'overview');
   const [settlementRevision, setSettlementRevision] = useState(0);
   const [settlement, setSettlement] = useState<{ key: string; result: SettlementResult } | null>(null);
   const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
@@ -536,18 +543,18 @@ export function ContractDetailPage({
     }];
   });
 
-  const [paymentPage, setPaymentPage] = useState(1);
   const [paymentState, setPaymentState] = useState<TabListState<Payment>>(() => createTabListState());
-  const paymentFilterScope = JSON.stringify([detailScope, rolePermissions.payments]);
-  const [paymentFilter, setPaymentFilter] = useState<{ scope: string; type: Payment['type'] } | null>(null);
-  const standalonePaymentType = paymentFilter?.scope === paymentFilterScope ? paymentFilter.type : null;
+  const [paymentPosition, setPaymentPosition] = useState<ContractPaymentListPosition>(() =>
+    paymentReturn ?? { scope: paymentListScope, page: 1, type: null });
+  const paymentPage = paymentPosition.scope === paymentListScope ? paymentPosition.page : 1;
+  const standalonePaymentType = paymentPosition.scope === paymentListScope ? paymentPosition.type : null;
+  const setPaymentPage = (page: number) => setPaymentPosition({ scope: paymentListScope, page, type: standalonePaymentType });
 
   const showContractPayments = (type: Payment['type'] | null = null) => {
     if (activeTab !== 'money' || paymentPage !== 1 || standalonePaymentType !== type) {
       setPaymentState({ ...createTabListState<Payment>(), loading: true });
     }
-    setPaymentFilter(type ? { scope: paymentFilterScope, type } : null);
-    setPaymentPage(1);
+    setPaymentPosition({ scope: paymentListScope, page: 1, type });
     setActiveTab('money');
   };
 
@@ -619,7 +626,6 @@ export function ContractDetailPage({
   useEffect(() => {
     setInvoicePage(1);
     setActPage(1);
-    setPaymentPage(1);
   }, [contract?.id, contractClientIdsQuery]);
 
   useEffect(() => {
@@ -647,10 +653,6 @@ export function ContractDetailPage({
   useEffect(() => {
     setActPage(1);
   }, [actScope]);
-
-  useEffect(() => {
-    setPaymentPage(1);
-  }, [paymentPageSize]);
 
   useEffect(() => {
     if (activeTab !== 'invoices' || !canViewInvoices) {
@@ -788,6 +790,12 @@ export function ContractDetailPage({
 
         if (cancel) return;
 
+        const lastPage = Math.max(1, Math.ceil(response.total / paymentPageSize));
+        if (paymentPage > lastPage) {
+          setPaymentPosition({ scope: paymentListScope, page: lastPage, type: standalonePaymentType });
+          return;
+        }
+
         setPaymentState({
           items: response.items ?? [],
           total: response.total ?? 0,
@@ -810,7 +818,7 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, canViewPayments, contract?.id, paymentPage, paymentPageSize, standalonePaymentType]);
+  }, [activeTab, canViewPayments, contract?.id, paymentListScope, paymentPage, paymentPageSize, standalonePaymentType]);
 
   const selectedPickerValue = useMemo<CounterpartySelection[]>(
     () => [
@@ -2428,7 +2436,7 @@ export function ContractDetailPage({
                     <span>Строк на странице</span>
                     <SystemSelect
                       value={paymentPageSize}
-                      onChange={(event) => setPaymentPageSize(Number(event.target.value) || paymentPageSize)}
+                      onChange={(event) => { setPaymentPage(1); setPaymentPageSize(Number(event.target.value) || paymentPageSize); }}
                       className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-sm text-slate-700"
                     >
                       {PAGE_SIZE_OPTIONS.map((size) => (
@@ -2529,7 +2537,7 @@ export function ContractDetailPage({
                             onOpenMoneyEditor ? <button
                               type="button"
                               className="text-blue-700 hover:underline"
-                              onClick={() => onOpenMoneyEditor(item.id, item.type)}
+                              onClick={() => onOpenMoneyEditor(item.id, item.type, { scope: paymentListScope, page: paymentPage, type: standalonePaymentType })}
                             >
                               {item.id}
                             </button> : item.id
@@ -2565,7 +2573,7 @@ export function ContractDetailPage({
             pageSize={paymentPageSize}
             pageSizeOptions={PAGE_SIZE_OPTIONS}
             onPageChange={setPaymentPage}
-            onPageSizeChange={setPaymentPageSize}
+            onPageSizeChange={size => { setPaymentPage(1); setPaymentPageSize(size); }}
           />
         </div>
       )}

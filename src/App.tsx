@@ -20,6 +20,7 @@ import { DoubleHorizontalScrollbars } from './components/ui/DoubleHorizontalScro
 import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
+import type { ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
@@ -91,7 +92,8 @@ type CasePaymentCreateDraft = {
   clientCaseId: number;
   casesPrefetch: ClientCase[];
 };
-type PaymentReturnContext = { tab: 'userDetail'; userId: number } | { tab: 'contractDetail'; contractId: number };
+type PaymentReturnContext = { tab: 'userDetail'; userId: number }
+  | { tab: 'contractDetail'; contractId: number; position: ContractPaymentListPosition };
 type UserDetailInitialSection = 'main' | 'contractorBalance';
 
 const TABS_WITH_QUERY_ROUTE = new Set<Tab>([
@@ -337,6 +339,10 @@ function AppContent() {
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<number | null>(getInitialInvoiceId);
   const [selectedPaymentId, setSelectedPaymentId] = useState<number | null>(getInitialPaymentId);
   const [paymentReturnContext, setPaymentReturnContext] = useState<PaymentReturnContext | null>(null);
+  const [contractPaymentReturn, setContractPaymentReturn] = useState<Extract<PaymentReturnContext, { tab: 'contractDetail' }> | null>(null);
+  useEffect(() => {
+    if (activeTab !== 'contractDetail') setContractPaymentReturn(null);
+  }, [activeTab]);
   const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(getInitialTaskId);
   const paymentTypeByIdRef = useRef<Map<number, PaymentKind>>(new Map());
@@ -695,6 +701,7 @@ function AppContent() {
       setActiveTab('userDetail');
     } else if (paymentReturnContext?.tab === 'contractDetail') {
       setSelectedContractId(paymentReturnContext.contractId);
+      setContractPaymentReturn(paymentReturnContext);
       setActiveTab('contractDetail');
     }
     setPaymentReturnContext(null);
@@ -2056,6 +2063,7 @@ function AppContent() {
           ? (
               <ContractDetailPage
                 contractId={selectedContractId}
+                initialPaymentListPosition={contractPaymentReturn?.contractId === selectedContractId ? contractPaymentReturn.position : undefined}
                 onBack={() => {
                   setActiveTab(contractReturnTab ?? 'contracts');
                   setContractReturnTab(null);
@@ -2067,8 +2075,8 @@ function AppContent() {
                   openInvoicePage(id, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } })
                 }
                 onOpenActEditor={(id) => openActDetail(id, { tab: 'contractDetail', contractId: selectedContractId })}
-                onOpenMoneyEditor={permissions.payments.canView ? (id, type) => {
-                  void openPaymentPage(id, type, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } });
+                onOpenMoneyEditor={permissions.payments.canView ? (id, type, position) => {
+                  void openPaymentPage(id, type, { returnTo: { tab: 'contractDetail', contractId: selectedContractId, position } });
                 } : undefined}
                 onOpenTask={permissions.tasks.canView ? (id) => openTaskDetail(id, { returnTo: 'contractDetail' }) : undefined}
                 onOpenCaseDocuments={permissions.cases.canView ? (id) => openCaseDetailSection(id, 'documents') : undefined}

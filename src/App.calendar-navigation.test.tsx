@@ -292,16 +292,18 @@ vi.mock('./components/Payments/Payments', () => ({
 }));
 
 vi.mock('./components/Contracts/ContractDetailPage', () => ({
-  ContractDetailPage: ({ contractId, onBack, onOpenMoneyEditor, onOpenCaseDocuments }: {
+  ContractDetailPage: ({ contractId, onBack, onOpenMoneyEditor, onOpenCaseDocuments, initialPaymentListPosition }: {
     contractId: number;
     onBack: () => void;
-    onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense') => void;
+    onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense', position: { scope: string; page: number; type: 'Income' }) => void;
     onOpenCaseDocuments?: (id: number) => void;
+    initialPaymentListPosition?: { page: number; type: string };
   }) => (
     <section data-testid="contract-detail">
       contract {contractId}
       <button type="button" onClick={onBack}>back from contract</button>
-      <button type="button" onClick={() => onOpenMoneyEditor?.(146, 'Income')}>open contract payment</button>
+      <button type="button" onClick={() => onOpenMoneyEditor?.(146, 'Income', { scope: 'test', page: 2, type: 'Income' })}>open contract payment</button>
+      {initialPaymentListPosition && <span>{initialPaymentListPosition.type} page {initialPaymentListPosition.page}</span>}
       {onOpenCaseDocuments && <button type="button" onClick={() => onOpenCaseDocuments(42)}>open contract case documents</button>}
     </section>
   ),
@@ -892,6 +894,7 @@ describe('App calendar client navigation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'finish employee payment' }));
     expect((await screen.findByTestId('contract-detail')).textContent).toContain('contract 77');
+    expect(screen.getByText('Income page 2')).toBeTruthy();
     expect(window.location.pathname).toBe('/contracts/77');
   });
 
