@@ -76,6 +76,7 @@ public partial class CasesV2Controller
             var pattern = "%" + term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
             query = query.Where(message =>
                 EF.Functions.ILike(message.Text, pattern, "\\")
+                || (message.Thread.TaskJournalItem != null && EF.Functions.ILike(message.Thread.TaskJournalItem.Title, pattern, "\\"))
                 || (message.AuthorUser != null && EF.Functions.ILike(message.AuthorUser.FullName, pattern, "\\"))
                 || message.Attachments.Any(file => EF.Functions.ILike(file.FileName, pattern, "\\")));
         }
@@ -121,6 +122,7 @@ public partial class CasesV2Controller
                 .ToListAsync(ct);
             matches.AddRange(batch.Where(message =>
                 message.Text.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || message.TaskTitle.Contains(term, StringComparison.OrdinalIgnoreCase)
                 || message.AuthorName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true
                 || message.Attachments.Any(file => file.FileName.Contains(term, StringComparison.OrdinalIgnoreCase)))
                 .Take(limit - matches.Count));

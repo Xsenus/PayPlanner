@@ -152,8 +152,8 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
           });
         }}>
         <input type="search" value={searchInput} maxLength={120}
-          aria-label="Текст сообщения, автор или имя файла"
-          placeholder="Текст, автор или имя файла"
+          aria-label="Текст сообщения, название задачи, автор или имя файла"
+          placeholder="Текст, задача, автор или имя файла"
           onChange={(event) => setSearchInput(event.target.value)}
           className="min-w-0 flex-1 basis-48 rounded-lg border border-slate-200 px-3 py-2 text-sm" />
         <label className="grid gap-1 text-xs text-slate-700">С даты

@@ -14434,6 +14434,11 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         await db.SaveChangesAsync();
         Assert.Equal(matchingMessage.Id, Assert.Single((await Read(owner, search: " ВЛАДЕЛЕЦ ")).Items).Id);
         Assert.Equal(matchingMessage.Id, Assert.Single((await Read(owner, taskId: task.Id, search: "АКТ_100%")).Items).Id);
+        var byTitle = await Read(owner, search: "ПЕРЕНЕСЁННАЯ ЗАДАЧА");
+        Assert.Equal(50, byTitle.Items.Count);
+        Assert.All(byTitle.Items, item => Assert.Equal(task.Id, item.TaskId));
+        Assert.NotNull(byTitle.NextBeforeId);
+        Assert.Empty((await Read(outsider, search: "перенесённая задача")).Items);
         Assert.Equal(50, (await Read(owner, search: "сообщение")).Items.Count);
         Assert.Empty((await Read(owner, search: "скрытая")).Items);
         Assert.Empty((await Read(owner, search: "нового дела")).Items);
@@ -14441,6 +14446,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         member.IsActive = false;
         await db.SaveChangesAsync();
         Assert.Empty((await Read(owner, search: "100%")).Items);
+        Assert.Empty((await Read(owner, search: "перенесённая задача")).Items);
     }
 
     [Fact]
@@ -14499,6 +14505,16 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             item => Assert.Equal("Более ранний акт", item.TaskMessage?.Text));
         Assert.Null(second.NextBefore);
         Assert.NotNull(Assert.Single((await Read(outsider)).Items).CaseMessage);
+
+        var byTitle = await controller.GetConversationFeed(clientCase.Id, null, "ПОДГОТОВИТЬ АКТ", default);
+        var titlePage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(byTitle.Result).Value);
+        Assert.Equal(50, titlePage.Items.Count);
+        Assert.All(titlePage.Items, item => Assert.Equal(task.Id, Assert.IsType<CasesV2Controller.CaseTaskConversationMessage>(item.TaskMessage).TaskId));
+        Assert.NotNull(titlePage.NextBefore);
+        var titleOlder = await controller.GetConversationFeed(clientCase.Id, titlePage.NextBefore, "ПОДГОТОВИТЬ АКТ", default);
+        var titleOlderPage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(titleOlder.Result).Value);
+        Assert.Equal(2, titleOlderPage.Items.Count);
+        Assert.All(titleOlderPage.Items, item => Assert.Equal(task.Id, Assert.IsType<CasesV2Controller.CaseTaskConversationMessage>(item.TaskMessage).TaskId));
 
         var day = new DateOnly(2026, 5, 18);
         var start = CalendarTimeZoneHelper.FromUserLocalToUtc(day.ToDateTime(TimeOnly.MinValue), CalendarTimeZoneHelper.ResolveTimeZone(null));

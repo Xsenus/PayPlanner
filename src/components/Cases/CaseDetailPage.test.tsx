@@ -4294,6 +4294,29 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
   });
 
+  it('finds task conversations by title from the common feed and narrows them to one task', async () => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Согласен, можно отправлять', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    vi.mocked(apiService.getCaseConversationFeed).mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [{ id: 17, taskMessage }] });
+    vi.mocked(apiService.getCaseTaskConversation).mockResolvedValueOnce({ items: [taskMessage] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText('Пока нет доступных сообщений.');
+    fireEvent.change(screen.getByRole('searchbox', { name: /название задачи/ }), { target: { value: ' Проверить акт ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    await screen.findByText(taskMessage.text);
+    expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      search: 'Проверить акт', before: undefined,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Только сообщения задачи «Проверить акт»' }));
+    await screen.findByText(taskMessage.text);
+    expect(apiService.getCaseTaskConversation).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      search: 'Проверить акт', taskId: 42, beforeId: undefined,
+    }));
+  });
+
   it('validates the conversation period and keeps it when opening the older page', async () => {
     const feed = vi.mocked(apiService.getCaseConversationFeed);
     feed.mockResolvedValueOnce({ items: [] })
