@@ -5579,7 +5579,7 @@ public class TasksController : ControllerBase
                 TaskJournalItemId = entity.Id,
                 EventKey = $"task:{entity.Id}:status:{Guid.NewGuid():N}",
                 EventType = notifyNextApprover ? "approval" : "completion",
-                ApprovalParticipant = notifyNextApprover ? GetPendingTaskApprover(entity) : null,
+                ApprovalParticipant = notifyNextApprover ? GetPendingTaskApprover(entity) : participant,
                 StatusTransitionToken = entity.StatusTransitionToken,
                 ActorUserId = access.UserId,
                 ActorName = access.DisplayName,
@@ -5599,7 +5599,8 @@ public class TasksController : ControllerBase
                 access.DisplayName,
                 access.UserId,
                 resolution,
-                ct);
+                ct,
+                hasCompletionEvent: statusNotification?.EventType == "completion");
         }
         await SafeSyncExternalCalendarTaskAsync(entity.Id, ct);
         await _realtimePublisher.PublishTaskJournalChangedAsync(ct);

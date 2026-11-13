@@ -167,6 +167,8 @@ public partial class TasksControllerTests
         var pending = await db.TaskStatusNotificationOutboxes.AsNoTracking().SingleAsync(item => item.TaskJournalItemId == task.Id);
         Assert.Equal(0, pending.Attempts);
         Assert.Equal("done", (await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).Status);
+        Assert.Equal(approver.Id, await db.TaskJournalParticipants.Where(item => item.Id == pending.ApprovalParticipantId)
+            .Select(item => item.UserId).SingleAsync());
         Assert.True(await new TaskStatusNotificationDispatchProcessor(db, notifications).ProcessAsync(pending.Id, CancellationToken.None));
         Assert.Equal(new[] { task.Id }, notifications.CompletedTaskIds);
     }

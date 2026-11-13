@@ -296,8 +296,9 @@ public static class NotificationTemplateCatalog
             "Задача выполнена",
             "Уведомление постановщику о завершении задачи.",
             "Задача выполнена: {{task.title}}",
-            "Задача выполнена: {{task.title}}\n\nИсполнитель: {{task.assigneeName}}\nОбъект: {{task.objectName}}",
-            TaskVariables),
+            "Задача выполнена: {{task.title}}\n\nИсполнитель: {{task.assigneeName}}\nОбъект: {{task.objectName}}\n{{approval.completionDetails}}\n{{task.completionResult}}",
+            [.. TaskVariables, new("approval.completionDetails", "Согласующий и его резолюция"),
+                new("task.completionResult", "Результат выполнения, если заполнен")]),
         new(
             NotificationTemplateKeys.TaskCancelled,
             "Задача отменена",

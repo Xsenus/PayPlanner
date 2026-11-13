@@ -1070,18 +1070,54 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         }
 
         var recipientTimeZone = await ResolveTaskRecipientTimeZoneAsync(task.AuthorUserId.Value, cancellationToken);
+        var finalApproval = retryMaxQueue && HasTaskChannel(task, NotificationChannels.InApp)
+            ? await _context.TaskStatusNotificationOutboxes.AsNoTracking()
+                .Where(item => item.EventKey == eventKey && item.TaskJournalItemId == task.Id
+                    && item.EventType == "completion" && item.StatusTransitionToken == task.StatusTransitionToken)
+                .Select(item => new { item.ApprovalParticipant, item.ActorUserId, item.ActorName }).SingleOrDefaultAsync(cancellationToken)
+            : null;
+        var approver = finalApproval?.ApprovalParticipant;
         var taskCompletedSubject = $"Задача выполнена: {task.Title}";
-        var taskCompletedBody = BuildTaskCompletedBody(task, recipientTimeZone);
+        var taskCompletedBody = approver is null ? BuildTaskCompletedBody(task, recipientTimeZone)
+            : BuildTaskApprovalDecisionBody(task, approver, "approved", finalApproval!.ActorName,
+                approver.Resolution, recipientTimeZone);
+        var templateValues = BuildTaskTemplateValues(task, recipientTimeZone);
+        templateValues["task.completionResult"] = string.IsNullOrWhiteSpace(task.Result) ? string.Empty : $"Результат: {task.Result.Trim()}";
+        templateValues["approval.completionDetails"] = string.Empty;
+        if (approver is not null)
+        {
+            var approverName = ResolveParticipantName(approver);
+            templateValues["approval.completionDetails"] = string.Join('\n', new[]
+            {
+                string.IsNullOrWhiteSpace(approverName) ? "Задача завершена после согласования." : $"Согласующий: {approverName}",
+                string.IsNullOrWhiteSpace(approver.Resolution) ? null : $"Резолюция: {approver.Resolution.Trim()}",
+            }.OfType<string>());
+        }
         var message = await RenderTemplateAsync(
             NotificationTemplateKeys.TaskCompleted,
             taskCompletedSubject,
             taskCompletedBody,
-            BuildTaskTemplateValues(task, recipientTimeZone),
+            templateValues,
             purpose: NotificationPurposes.TaskReminder,
             cancellationToken: cancellationToken);
 
         if (HasTaskChannel(task, NotificationChannels.InApp))
         {
+            IReadOnlySet<string>? completionChannels = null;
+            if (approver is not null)
+            {
+                var authorId = task.AuthorUserId.Value;
+                var channels = (await ResolveUserNotificationChannelsAsync(authorId, UserNotificationTypes.TaskCompleted,
+                    [NotificationChannels.InApp], cancellationToken, task)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskCompleted, NotificationChannels.Toast, cancellationToken))
+                    channels.Add(NotificationChannels.Toast);
+                if (finalApproval!.ActorUserId != authorId
+                    && await CanCombineFinalApprovalNotificationsAsync(authorId, cancellationToken)
+                    && await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskApproved, NotificationChannels.InApp, cancellationToken)
+                    && await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskApproved, NotificationChannels.WebPush, cancellationToken))
+                    channels.Add(NotificationChannels.WebPush);
+                completionChannels = channels;
+            }
             await CreateUserNotificationAsync(
                 task.AuthorUserId.Value,
                 UserNotificationTypes.TaskCompleted,
@@ -1092,6 +1128,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 task,
                 new { status = task.Status },
                 cancellationToken,
+                resolvedNotificationChannels: completionChannels,
                 retryMaxQueue: retryMaxQueue,
                 replayRealtimeOnRetry: retryMaxQueue);
         }
@@ -3596,7 +3633,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         string actorName,
         int actorUserId,
         string? resolution = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool hasCompletionEvent = false)
     {
         if (string.Equals(decision, "approved", StringComparison.OrdinalIgnoreCase)
             && IsTaskWaitingForNextApprover(task))
@@ -3619,6 +3657,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         {
             return Array.Empty<NotificationDelivery>();
         }
+
+        var completionAuthor = isCompletedApproval && hasCompletionEvent
+            ? await ResolveCompletionNotificationAuthorAsync(task, recipients, cancellationToken) : null;
+        if (completionAuthor is int authorId && !await CanCombineFinalApprovalNotificationsAsync(authorId, cancellationToken))
+            completionAuthor = null;
 
         var channels = ResolveTaskMessageChannels(task);
         var eventKey = $"task:{task.Id}:approval-decision:{approver.Id}:{decision}:{DateTime.UtcNow:yyyyMMddHHmmssfff}";
@@ -3659,7 +3702,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 isSensitive: false,
                 purpose: NotificationPurposes.TaskReminder);
 
-            if (HasTaskChannel(task, NotificationChannels.InApp))
+            if (userId != completionAuthor && HasTaskChannel(task, NotificationChannels.InApp))
             {
                 await CreateUserNotificationAsync(
                     userId,
@@ -4072,11 +4115,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             .Where(userId => userId > 0 && userId != actorUserId)
             .Distinct()
             .ToList();
-        var completionAuthor = hasCompletionEvent && HasTaskChannel(task, NotificationChannels.InApp)
-            && task.AuthorUserId is int authorId && recipients.Contains(authorId)
-            && await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskCompleted, NotificationChannels.InApp, cancellationToken)
-            && await IsDurableTaskRecipientCurrentAsync(task, authorId, true, cancellationToken)
-            ? authorId : (int?)null;
+        var completionAuthor = hasCompletionEvent
+            ? await ResolveCompletionNotificationAuthorAsync(task, recipients, cancellationToken) : null;
         var otherChanges = completionAuthor.HasValue
             ? changeLabels.Where(label => !label.StartsWith("Статус:", StringComparison.OrdinalIgnoreCase)
                 && !label.StartsWith("Результат:", StringComparison.OrdinalIgnoreCase)).ToArray()
@@ -4166,6 +4206,20 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         }
 
         return deliveries;
+    }
+
+    private async Task<int?> ResolveCompletionNotificationAuthorAsync(TaskJournalItem task, IReadOnlyCollection<int> recipients, CancellationToken ct)
+        => HasTaskChannel(task, NotificationChannels.InApp) && task.AuthorUserId is int authorId && recipients.Contains(authorId)
+            && await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskCompleted, NotificationChannels.InApp, ct)
+            && await IsDurableTaskRecipientCurrentAsync(task, authorId, true, ct) ? authorId : null;
+
+    private async Task<bool> CanCombineFinalApprovalNotificationsAsync(int authorId, CancellationToken ct)
+    {
+        if (!await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskApproved, NotificationChannels.InApp, ct))
+            return true;
+
+        return !await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskApproved, NotificationChannels.Max, ct)
+            || await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskCompleted, NotificationChannels.Max, ct);
     }
 
     public async Task<IReadOnlyList<NotificationDelivery>> NotifyTaskCommentAsync(
