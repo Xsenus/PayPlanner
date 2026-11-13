@@ -688,6 +688,33 @@ describe('ContractDetailPage integration', () => {
     expect(screen.getByRole('region', { name: 'Обзор договора' })).toBe(overview);
   });
 
+  it('opens only expense invoices with an outstanding balance and clears the filter on scope changes', async () => {
+    const summary = await apiService.getInvoicesSummary();
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
+      ...summary, incomeSettlement: { paid: 100, outstanding: 0, count: 1 },
+      expenseSettlement: { paid: 50, outstanding: 75, count: 1 },
+    });
+    vi.mocked(apiService.getInvoices).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 10 });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+
+    const expenseButton = await screen.findByRole('button', { name: 'Открыть расходные счета с остатком' });
+    expect(screen.queryByRole('button', { name: 'Открыть доходные счета с остатком' })).toBeNull();
+    fireEvent.click(expenseButton);
+    const listQuery = { page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc' };
+    await waitFor(() => expect(apiService.getInvoices).toHaveBeenLastCalledWith({
+      ...listQuery, contractId: 77, type: 'Expense', outstandingOnly: true,
+    }));
+    expect(screen.getByText('Расходные счета договора с остатком к оплате.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить фильтр по остатку' }));
+    await waitFor(() => expect(apiService.getInvoices).toHaveBeenLastCalledWith({ ...listQuery, contractId: 77 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть расходные счета с остатком' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все счета клиентов' }));
+    await waitFor(() => expect(apiService.getInvoices).toHaveBeenLastCalledWith({ ...listQuery, clientIds: '10,20' }));
+    expect(screen.queryByRole('button', { name: 'Сбросить фильтр по остатку' })).toBeNull();
+  });
+
   it('keeps contract clients as plain text when clients section is hidden', async () => {
     Object.assign(rolePermissionsResult.clients, { canView: false });
     const onOpenClient = vi.fn();

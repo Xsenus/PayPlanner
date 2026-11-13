@@ -268,7 +268,8 @@ public class InvoicesController : ControllerBase
         [FromQuery] string? workflowStatus = null,
         [FromQuery] int? actId = null,
         [FromQuery] int? paymentId = null,
-        [FromQuery] bool installmentsOnly = false)
+        [FromQuery] bool installmentsOnly = false,
+        [FromQuery] bool outstandingOnly = false)
     {
         page = page <= 0 ? 1 : page;
         pageSize = pageSize <= 0 ? 20 : Math.Min(pageSize, 200);
@@ -285,10 +286,15 @@ public class InvoicesController : ControllerBase
             return BadRequest("Unknown invoice workflow status.");
         }
 
-        if (status.HasValue)
+        if (outstandingOnly && !contractId.HasValue)
+        {
+            return BadRequest("A contract is required when filtering invoices by outstanding balance.");
+        }
+
+        if (status.HasValue || outstandingOnly)
         {
             var requiresMetadataBeforePagination = string.Equals(sortBy, "responsible", StringComparison.OrdinalIgnoreCase);
-            var statusItems = await QueryInvoiceDtosAsync(
+            var invoiceItems = await QueryInvoiceDtosAsync(
                 from,
                 to,
                 clientId,
@@ -308,28 +314,27 @@ public class InvoicesController : ControllerBase
                 visibility,
                 installmentsOnly);
 
-            statusItems = statusItems
-                .Where(item => item.Status == status.Value)
-                .ToList();
-
-            var orderedStatusItems = ApplyInvoiceSort(statusItems, sortBy, sortDir).ToList();
-            var statusTotal = orderedStatusItems.Count;
-            var statusTotalPages = Math.Max(1, (int)Math.Ceiling(statusTotal / (double)pageSize));
-            if (page > statusTotalPages)
+            var filteredItems = invoiceItems.Where(item =>
+                (!status.HasValue || item.Status == status.Value)
+                && (!outstandingOnly || (item.OutstandingAmount > 0m && IsActiveForContractSettlement(item))));
+            var orderedItems = ApplyInvoiceSort(filteredItems, sortBy, sortDir).ToList();
+            var filteredTotal = orderedItems.Count;
+            var filteredTotalPages = Math.Max(1, (int)Math.Ceiling(filteredTotal / (double)pageSize));
+            if (page > filteredTotalPages)
             {
-                page = statusTotalPages;
+                page = filteredTotalPages;
             }
 
-            var statusPageItems = orderedStatusItems
+            var filteredPageItems = orderedItems
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
                 .ToList();
             if (!requiresMetadataBeforePagination)
             {
-                await EnrichInvoiceMetadataAsync(statusPageItems, ct);
+                await EnrichInvoiceMetadataAsync(filteredPageItems, ct);
             }
 
-            return Ok(new { items = statusPageItems, total = statusTotal, page, pageSize });
+            return Ok(new { items = filteredPageItems, total = filteredTotal, page, pageSize });
         }
 
         var query = BuildInvoiceQuery(visibility);
@@ -485,8 +490,7 @@ public class InvoicesController : ControllerBase
         var overdueItems = items.Where(item => item.Status == PaymentStatus.Overdue).ToList();
 
         var contractSettlements = contractId.HasValue
-            ? totalItems.Where(item => item.Status != PaymentStatus.Cancelled
-                    && InvoiceWorkflowStatus.Normalize(item.WorkflowStatus) != InvoiceWorkflowStatus.Cancelled)
+            ? totalItems.Where(IsActiveForContractSettlement)
                 .GroupBy(item => item.Type)
                 .ToDictionary(group => group.Key, group => new InvoiceSettlementSummaryDto(
                     group.Sum(item => item.PaidAmount), group.Sum(item => item.OutstandingAmount), group.Count()))
@@ -526,6 +530,10 @@ public class InvoicesController : ControllerBase
 
         return Ok(summary);
     }
+
+    private static bool IsActiveForContractSettlement(InvoiceDto item)
+        => item.Status != PaymentStatus.Cancelled
+            && InvoiceWorkflowStatus.Normalize(item.WorkflowStatus) != InvoiceWorkflowStatus.Cancelled;
 
     [HttpGet("receivables")]
     public async Task<ActionResult<InvoiceReceivablesDto>> GetReceivables(CancellationToken ct)

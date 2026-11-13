@@ -425,6 +425,21 @@ export function ContractDetailPage({
   const [invoicePage, setInvoicePage] = useState(1);
   const [invoiceState, setInvoiceState] = useState<TabListState<Invoice>>(() => createTabListState());
   const [invoiceScope, setInvoiceScope] = useState<RelatedDocumentsScope>('contract');
+  const [invoiceBalanceFilter, setInvoiceBalanceFilter] = useState<{ scope: string; type: Invoice['type'] } | null>(null);
+  const invoiceBalanceScope = JSON.stringify([detailScope, canViewInvoices, rolePermissions.accounts.viewScope]);
+  const outstandingInvoiceType = invoiceScope === 'contract' && invoiceBalanceFilter?.scope === invoiceBalanceScope
+    ? invoiceBalanceFilter.type
+    : null;
+
+  const showInvoices = (scope: RelatedDocumentsScope, outstandingType: Invoice['type'] | null = null) => {
+    if (invoiceScope !== scope || invoicePage !== 1 || outstandingInvoiceType !== outstandingType || activeTab !== 'invoices') {
+      setInvoiceState({ ...createTabListState<Invoice>(), loading: true });
+    }
+    setInvoiceScope(scope);
+    setInvoicePage(1);
+    setInvoiceBalanceFilter(outstandingType ? { scope: invoiceBalanceScope, type: outstandingType } : null);
+    setActiveTab('invoices');
+  };
 
   const [actPage, setActPage] = useState(1);
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
@@ -466,19 +481,15 @@ export function ContractDetailPage({
       onSelect: () => {
         if (!currentAccountingMenu?.owner.isCurrent()) return;
         if (tab === 'invoices') {
-          if (invoiceScope !== 'contract' || invoicePage !== 1) {
-            setInvoiceState({ ...createTabListState<Invoice>(), loading: true });
-          }
-          setInvoiceScope('contract');
-          setInvoicePage(1);
+          showInvoices('contract');
         } else {
           if (actScope !== 'contract' || actPage !== 1) {
             setActState({ ...createTabListState<Act>(), loading: true });
           }
           setActScope('contract');
           setActPage(1);
+          setActiveTab('acts');
         }
-        setActiveTab(tab);
       },
     }];
   });
@@ -600,6 +611,7 @@ export function ContractDetailPage({
           ...(invoiceScope === 'contract'
             ? { contractId: contractId! }
             : { clientIds: contractClientIdsQuery }),
+          ...(outstandingInvoiceType ? { type: outstandingInvoiceType, outstandingOnly: true } : {}),
           page: invoicePage,
           pageSize: invoicePageSize,
           sortBy: 'date',
@@ -630,7 +642,8 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, canViewInvoices, contract?.id, contractClientIdsQuery, invoicePage, invoicePageSize, invoiceScope]);
+  }, [activeTab, canViewInvoices, contract?.id, contractClientIdsQuery, invoiceBalanceScope, invoicePage, invoicePageSize,
+    invoiceScope, outstandingInvoiceType]);
 
   useEffect(() => {
     if (activeTab !== 'acts' || !canViewActs) {
@@ -1550,15 +1563,21 @@ export function ContractDetailPage({
                   ? <p className="mt-2 text-sm text-slate-600">Нет доступных действующих счетов по договору.</p>
                   : <div className="mt-2 grid gap-3 sm:grid-cols-2">
                     {([
-                      ['Доходные счета', 'Получено', 'Осталось получить', settlementResult.income],
-                      ['Расходные счета', 'Оплачено', 'Осталось оплатить', settlementResult.expense],
-                    ] as const).filter(([, , , totals]) => totals.count > 0).map(([title, paidLabel, remainderLabel, totals]) => (
+                      ['Доходные счета', 'Получено', 'Осталось получить', settlementResult.income, 'Income'],
+                      ['Расходные счета', 'Оплачено', 'Осталось оплатить', settlementResult.expense, 'Expense'],
+                    ] as const).filter(([, , , totals]) => totals.count > 0).map(([title, paidLabel, remainderLabel, totals, type]) => (
                       <div key={title}>
                         <h4 className="text-sm font-medium">{title}</h4>
                         <dl className="mt-1 space-y-1 text-sm">
                           <div className="flex justify-between gap-2"><dt>{paidLabel}</dt><dd>{formatAmount(totals.paid)} ₽</dd></div>
                           <div className="flex justify-between gap-2"><dt>{remainderLabel}</dt><dd>{formatAmount(totals.outstanding)} ₽</dd></div>
                         </dl>
+                        {totals.outstanding > 0 && (
+                          <button type="button" onClick={() => showInvoices('contract', type)}
+                            className="mt-1 text-sm font-medium text-blue-700 hover:underline">
+                            {type === 'Income' ? 'Открыть доходные счета с остатком' : 'Открыть расходные счета с остатком'}
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>}
@@ -1803,13 +1822,17 @@ export function ContractDetailPage({
               </h3>
               <p className="mt-1 text-sm text-slate-500">
                 {invoiceScope === 'contract'
-                  ? 'Сейчас показаны только счета, связанные с договором.'
+                  ? outstandingInvoiceType === 'Income'
+                    ? 'Доходные счета договора с остатком к получению.'
+                    : outstandingInvoiceType === 'Expense'
+                      ? 'Расходные счета договора с остатком к оплате.'
+                      : 'Сейчас показаны только счета, связанные с договором.'
                   : 'Сейчас показаны все счета клиентов договора. В верхнюю сумму входят только счета, связанные с договором.'}
               </p>
               <div className="mt-3 inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 text-sm">
                 <button
                   type="button"
-                  onClick={() => setInvoiceScope('contract')}
+                  onClick={() => { if (invoiceScope !== 'contract' || outstandingInvoiceType) showInvoices('contract'); }}
                   className={`rounded-md px-3 py-1.5 ${
                     invoiceScope === 'contract' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                   }`}
@@ -1818,7 +1841,7 @@ export function ContractDetailPage({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setInvoiceScope('clients')}
+                  onClick={() => { if (invoiceScope !== 'clients') showInvoices('clients'); }}
                   className={`rounded-md px-3 py-1.5 ${
                     invoiceScope === 'clients' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                   }`}
@@ -1826,6 +1849,10 @@ export function ContractDetailPage({
                   Все счета клиентов
                 </button>
               </div>
+              {outstandingInvoiceType && (
+                <button type="button" onClick={() => showInvoices('contract')}
+                  className="ml-3 text-sm font-medium text-blue-700 hover:underline">Сбросить фильтр по остатку</button>
+              )}
             </div>
             <button
               type="button"
@@ -1938,7 +1965,7 @@ export function ContractDetailPage({
                 ) : invoiceState.items.length === 0 ? (
                   <tr>
                     <td colSpan={visibleInvoiceColumns.length + 1} className="px-3 py-6 text-center text-slate-500">
-                      Счета не найдены
+                      {outstandingInvoiceType ? 'Счетов с остатком нет' : 'Счета не найдены'}
                     </td>
                   </tr>
                 ) : (

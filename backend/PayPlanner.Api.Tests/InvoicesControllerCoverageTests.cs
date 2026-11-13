@@ -191,6 +191,8 @@ public class InvoicesControllerCoverageTests
         var id = await CreateInvoicePaymentAsync(db, "SUM-INSTALLMENT", clientId, date, 1000m,
             PaymentStatus.Processing, PaymentType.Income, paidAmount: 600m);
         var invoice = await db.Payments.SingleAsync(payment => payment.Id == id);
+        var contract = new Contract { Number = "SUMMARY-INSTALLMENT", Date = date };
+        invoice.Contract = contract;
         db.Payments.AddRange(
             new Payment
             {
@@ -225,6 +227,22 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(0m, summary.Pending.Amount);
         Assert.Equal(0, summary.Pending.Count);
         Assert.Equal(0m, summary.Overdue.Amount);
+
+        var dueId = await CreateInvoicePaymentAsync(db, "SUM-ACTUAL-DEBT", clientId, date.AddDays(-1), 100m,
+            PaymentStatus.Pending, PaymentType.Income);
+        var due = await db.Payments.SingleAsync(payment => payment.Id == dueId);
+        due.ContractId = contract.Id;
+        await db.SaveChangesAsync();
+
+        var list = await CreateController(db, isAdmin: true, userId: null).Get(
+            from: null, to: null, status: null, clientId: null, clientIds: null, contractId: contract.Id,
+            caseId: null, responsibleId: null, search: null, type: PaymentType.Income,
+            sortBy: "date", sortDir: "desc", pageSize: 1, outstandingOnly: true);
+        var listResult = Assert.IsType<OkObjectResult>(list);
+        Assert.Equal(1, GetAnonymousProperty<int>(listResult.Value, "total"));
+        var remaining = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(listResult.Value, "items"));
+        Assert.Equal("SUM-ACTUAL-DEBT", remaining.Number);
+        Assert.Equal(100m, remaining.OutstandingAmount);
     }
 
     [Fact]
