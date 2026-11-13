@@ -3456,7 +3456,7 @@ describe('CaseDetailPage', () => {
   });
 
   it('locks work order editing after approval', async () => {
-    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+    const workOrder: ClientCaseWorkOrder = {
       id: 31,
       clientCaseId: 15,
       title: 'Предварительный расчет',
@@ -3480,10 +3480,16 @@ describe('CaseDetailPage', () => {
           sortOrder: 1,
         },
       ],
+    };
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(workOrder);
+    vi.mocked(apiService.createCaseWorkOrderInvoice).mockResolvedValue({
+      paymentId: 471, invoiceEntityId: 817, number: 'WO-15-31-2', amount: 24000,
+      date: '2027-01-05', dueDate: '2027-01-05', workOrder: { ...workOrder, status: 'invoice_created' },
     });
 
     window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
-    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    const openInvoice = vi.fn();
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} onOpenWorkOrderInvoice={openInvoice} />);
 
     await screen.findByText('ЗЕМЦОВ - банкротство');
     expect(await screen.findByText('Согласованный заказ-наряд нельзя редактировать. Можно создать счет, акт, договор или вернуть расчет на доработку.')).toBeTruthy();
@@ -3497,6 +3503,10 @@ describe('CaseDetailPage', () => {
     expect((screen.getByLabelText('Сохранить услугу') as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'На доработку' }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: 'Создать счет' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Создать счет' }));
+    expect(await screen.findByText(/Счёт №WO-15-31-2 создан/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть счёт' }));
+    expect(openInvoice).toHaveBeenCalledWith(471);
   });
 
   it('submits and approves a work order from the work order tab', async () => {

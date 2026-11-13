@@ -200,6 +200,7 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     caseRefreshKey,
     canSendToYandexDisk,
     onOpenFinance,
+    onOpenWorkOrderInvoice,
     onBack,
     backLabel,
   }: {
@@ -210,6 +211,7 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     caseRefreshKey?: number;
     canSendToYandexDisk?: boolean;
     onOpenFinance?: (caseItem: { id: number; clientId: number | null; legalEntityId: number | null }) => void;
+    onOpenWorkOrderInvoice?: (paymentId: number) => void;
     onBack?: () => void;
     backLabel?: string;
   }) => {
@@ -226,6 +228,9 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
       <button type="button" onClick={() => onOpenFinance?.({ id: caseId, clientId: null, legalEntityId: 37 })}>
         open legal entity finance
       </button>
+      {onOpenWorkOrderInvoice && (
+        <button type="button" onClick={() => onOpenWorkOrderInvoice(471)}>open work order invoice</button>
+      )}
     </section>
     );
   },
@@ -671,6 +676,17 @@ describe('App calendar client navigation', () => {
 
     expect((await screen.findByTestId('legal-entities-view')).textContent).toContain('legal entity 37');
     expect(apiService.getLegalEntity).toHaveBeenCalledWith(37);
+  });
+
+  it('returns from a created work order invoice to the work order tab', async () => {
+    window.history.replaceState({}, '', '/cases/15?ppCaseTab=workOrder');
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'open work order invoice' }));
+    expect((await screen.findByTestId('accounts-view')).textContent).toContain('invoice 471');
+    fireEvent.click(screen.getByRole('button', { name: 'back from invoice 471' }));
+    expect((await screen.findByTestId('case-detail')).textContent).toContain('case 15');
+    expect(screen.getByTestId('case-navigation').textContent).toBe(JSON.stringify({ activeTab: 'workOrder' }));
   });
 
   it('uses the existing case task navigation with a clean route instead of carrying request parameters', async () => {

@@ -74,7 +74,7 @@ type GenericActReturnTab = Exclude<
   Tab,
   'accounts' | 'accountsIncome' | 'accountsExpense' | 'actCreate' | 'actDetail' | 'clientDetail' | 'contractDetail'
 >;
-type GenericInvoiceReturnTab = Exclude<Tab, 'actDetail' | 'clientDetail' | 'contractDetail'>;
+type GenericInvoiceReturnTab = Exclude<Tab, 'actDetail' | 'caseDetail' | 'clientDetail' | 'contractDetail'>;
 type ActReturnContext =
   | { tab: GenericActReturnTab }
   | { tab: 'accounts' | 'accountsIncome' | 'accountsExpense'; invoiceId?: number | null }
@@ -82,6 +82,7 @@ type ActReturnContext =
   | { tab: 'contractDetail'; contractId: number; position?: ContractDocumentListPosition };
 type InvoiceReturnContext =
   | { tab: GenericInvoiceReturnTab }
+  | { tab: 'caseDetail'; caseId: number; view: CaseDetailNavigation }
   | { tab: 'clientDetail'; clientId: number; section?: 'accounts' | 'acts' }
   | { tab: 'actDetail'; actId: number }
   | { tab: 'contractDetail'; contractId: number; position?: ContractDocumentListPosition };
@@ -630,6 +631,15 @@ function AppContent() {
       return;
     }
 
+    if (invoiceReturnContext.tab === 'caseDetail') {
+      if (permissions.cases.canView) {
+        setSelectedCaseId(invoiceReturnContext.caseId);
+        setCaseNavigation({ caseId: invoiceReturnContext.caseId, view: invoiceReturnContext.view });
+        setActiveTab('caseDetail');
+      }
+      return;
+    }
+
     if (invoiceReturnContext.tab === 'contractDetail') {
       setSelectedContractId(invoiceReturnContext.contractId);
       setContractDocumentReturn(invoiceReturnContext.position
@@ -639,7 +649,7 @@ function AppContent() {
     }
 
     setActiveTab(invoiceReturnContext.tab);
-  }, [invoiceReturnContext]);
+  }, [invoiceReturnContext, permissions.cases.canView]);
 
   const openInvoicePage = useCallback(
     (invoiceId: number, options?: {
@@ -1610,6 +1620,9 @@ function AppContent() {
               handleOpenClient(clientId, caseId, { returnTo: { tab: 'caseDetail' } })
             }
             onOpenLegalEntity={handleOpenLegalEntity}
+            onOpenWorkOrderInvoice={permissions.accounts.canView ? (paymentId) =>
+              openInvoicePage(paymentId, { type: 'Income', returnTo: { tab: 'caseDetail', caseId: selectedCaseId, view: { tab: 'workOrder' } } })
+              : undefined}
             onOpenFinance={(caseItem) => {
               if (caseItem.clientId) {
                 handleOpenClient(caseItem.clientId, caseItem.id, { returnTo: { tab: 'caseDetail' }, section: 'payments' });

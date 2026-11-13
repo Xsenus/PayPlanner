@@ -119,6 +119,7 @@ interface CaseDetailPageProps {
   onOpenLegalEntity?: (legalEntityId: number, caseId?: number) => void;
   onOpenFinance?: (caseItem: ClientCase) => void;
   onCreateInvoice?: (caseItem: ClientCase) => void;
+  onOpenWorkOrderInvoice?: (paymentId: number) => void;
   onCreatePayment?: (caseItem: ClientCase) => void;
   onOpenTask?: (taskId: number) => void;
   canEdit?: boolean;
@@ -1538,6 +1539,7 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     onBack={() => { if (owner.capture()) props.onBack(); }}
     onOpenClient={guard(props.onOpenClient)} onOpenLegalEntity={guard(props.onOpenLegalEntity)}
     onOpenFinance={guard(props.onOpenFinance)} onCreateInvoice={guard(props.onCreateInvoice)}
+    onOpenWorkOrderInvoice={guard(props.onOpenWorkOrderInvoice)}
     onCreatePayment={guard(props.onCreatePayment)} onOpenTask={guard(props.onOpenTask)} />;
 }
 
@@ -1554,6 +1556,7 @@ function CaseDetailScreen({
   onOpenLegalEntity,
   onOpenFinance,
   onCreateInvoice,
+  onOpenWorkOrderInvoice,
   onCreatePayment,
   onOpenTask,
   canEdit = true,
@@ -1682,7 +1685,17 @@ function CaseDetailScreen({
   const [financeLoading, setFinanceLoading] = useState(false);
   const [workOrderLoading, setWorkOrderLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | { text: string; paymentId: number } | null>(null);
+  const noticeContent = typeof notice === 'string' || !notice ? notice : (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <span>{notice.text}</span>
+      {canViewFinance && onOpenWorkOrderInvoice && (
+        <button type="button" className="font-semibold underline" onClick={() => onOpenWorkOrderInvoice(notice.paymentId)}>
+          Открыть счёт
+        </button>
+      )}
+    </div>
+  );
   const [reloadToken, setReloadToken] = useState(0);
   const [headerReloadToken, setHeaderReloadToken] = useState(0);
   const [documentReloadToken, setDocumentReloadToken] = useState(0);
@@ -4129,20 +4142,27 @@ function CaseDetailScreen({
 
   const createInvoiceFromWorkOrder = async () => {
     if (!caseItem || !workOrder?.id) return;
+    const operation = beginScreenOperation('work-order:invoice');
+    if (!operation) return;
 
     setCreatingWorkOrderInvoice(true);
     setError(null);
     setNotice(null);
     try {
       const result = await apiService.createCaseWorkOrderInvoice(caseItem.id);
+      if (!operation.isCurrent()) return;
       applyLoadedWorkOrder(result.workOrder);
-      setNotice(`Счет №${result.number} создан на сумму ${formatMoney(result.amount)}.`);
+      setNotice({ text: `Счёт №${result.number} создан на сумму ${formatMoney(result.amount)}.`, paymentId: result.paymentId });
       setReloadToken((value) => value + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось создать счет на основе заказ-наряда.');
+      if (operation.isCurrent())
+        setError(err instanceof Error ? err.message : 'Не удалось создать счет на основе заказ-наряда.');
     } finally {
-      setCreatingWorkOrderInvoice(false);
-      setUploadRevision((value) => value + 1);
+      if (operation.isCurrent()) {
+        setCreatingWorkOrderInvoice(false);
+        setUploadRevision((value) => value + 1);
+      }
+      operation.finish();
     }
   };
 
@@ -4409,7 +4429,7 @@ function CaseDetailScreen({
       <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 lg:px-8">
         <div role="alert" className="mx-auto max-w-[900px] rounded-xl border border-rose-200 bg-rose-50 p-5 text-rose-700">
           {error ?? 'Дело не найдено.'}
-          {notice ? <div className="mt-3 rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-2 text-sm text-cyan-800">{notice}</div> : null}
+          {notice ? <div className="mt-3 rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-2 text-sm text-cyan-800">{noticeContent}</div> : null}
           <div className="mt-4 flex flex-wrap gap-2">
             <button type="button" onClick={() => setReloadToken((value) => value + 1)} className="rounded-lg border border-rose-200 bg-white px-4 py-2 text-sm font-semibold text-rose-700">
               Повторить загрузку
@@ -4579,7 +4599,7 @@ function CaseDetailScreen({
         </div>
 
         {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
-        {notice ? <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800">{notice}</div> : null}
+        {notice ? <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800">{noticeContent}</div> : null}
         {canEdit ? <ClientPortalAccessPanel caseItem={caseItem} documents={documents} /> : null}
         {stageTransitionPrompt ? (
           <StageTransitionActions
