@@ -4,6 +4,7 @@ import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, T
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
+import { InvoiceAllocationHistory } from '../Money/InvoiceAllocationHistory';
 import { apiService } from '../../services/api';
 import type { ContractStatus, DocumentWorkflowStatusCount, Invoice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
@@ -326,11 +327,14 @@ function RecentOperationDetail({ id, onClose, onOpenInvoice }: {
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const timeZoneId = useUserTimeZone();
   const handleKeyDown = useModalFocusTrap(dialogRef, true, onClose, closeRef);
   const result = useOverviewData(true, id, loadRecentOperation);
   const operation = result && 'data' in result ? result.data : null;
   const invoiceId = operation?.isInvoiceLinkProtected ? null : operation?.linkedInvoiceId;
   const invoiceType = operation?.direction;
+  const canViewAllocation = onOpenInvoice && operation?.matchStatus === 'Matched' && invoiceId && invoiceId > 0
+    && (invoiceType === 'Income' || invoiceType === 'Expense');
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Денежная операция"
@@ -358,6 +362,7 @@ function RecentOperationDetail({ id, onClose, onOpenInvoice }: {
                     Открыть связанный счёт
                   </button>
                 )}
+                {canViewAllocation && <InvoiceAllocationHistory operationId={id} invoiceId={invoiceId} timeZoneId={timeZoneId} />}
               </div>}
       </div>
     </div>, document.body,

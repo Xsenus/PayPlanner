@@ -11,6 +11,7 @@ vi.mock('../../services/api', () => ({
   apiService: {
     getMoneyOperationsPaged: vi.fn(),
     getMoneyOperation: vi.fn(),
+    getMoneyOperationInvoiceAllocations: vi.fn(),
     getMoneyOperationDailyBalances: vi.fn(),
     getMoneyExpenseCategories: vi.fn(),
     getMoneyOperationAccountSummaries: vi.fn(),
@@ -234,7 +235,13 @@ describe('AccountingOverview', () => {
     });
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
     vi.mocked(apiService.getMoneyOperation).mockResolvedValue({
-      ...base, id: 15, purpose: 'Уточнённое назначение', linkedInvoiceId: 19, isInvoiceLinkProtected: protectedInvoice,
+      ...base, id: 15, purpose: 'Уточнённое назначение', linkedInvoiceId: 19, matchStatus: 'Matched', isInvoiceLinkProtected: protectedInvoice,
+    });
+    vi.mocked(apiService.getMoneyOperationInvoiceAllocations).mockResolvedValue({
+      invoiceId: 19, canReverse: true, items: [
+        { invoiceId: 19, invoiceNumber: 'Р-19', paymentId: 41, amount: 400.25, currency: 'RUB', plannedDate: base.date, createdAtUtc: base.date },
+        { invoiceId: 20, invoiceNumber: 'Р-20', paymentId: 42, amount: 499.75, currency: 'RUB', plannedDate: base.date, createdAtUtc: base.date },
+      ],
     });
     const onOpenPayment = vi.fn();
     render(<AccountingOverview {...props} canViewMoney canViewAccounts onOpenPayment={onOpenPayment} />);
@@ -242,9 +249,19 @@ describe('AccountingOverview', () => {
     const dialog = within(screen.getByRole('dialog', { name: 'Денежная операция' }));
     expect(await dialog.findByText('Уточнённое назначение')).toBeTruthy();
     expect(apiService.getMoneyOperation).toHaveBeenCalledExactlyOnceWith(15, expect.any(AbortSignal));
-    if (protectedInvoice) expect(dialog.queryByRole('button', { name: 'Открыть связанный счёт' })).toBeNull();
-    else {
+    if (protectedInvoice) {
+      expect(dialog.queryByRole('button', { name: 'Открыть связанный счёт' })).toBeNull();
+      expect(dialog.queryByRole('region', { name: 'История распределения' })).toBeNull();
+      expect(apiService.getMoneyOperationInvoiceAllocations).not.toHaveBeenCalled();
+    } else {
+      const history = within(await dialog.findByRole('region', { name: 'История распределения' }));
+      const first = within((await history.findByText(/Счёт Р-19.*Платёж №41/)).closest('li')!);
+      expect(first.getByText('400,25 ₽')).toBeTruthy();
+      expect(history.getByText(/Счёт Р-20.*Платёж №42/)).toBeTruthy();
+      expect(history.queryByRole('button', { name: 'Отменить распределение' })).toBeNull();
+      expect(apiService.getMoneyOperationInvoiceAllocations).toHaveBeenCalledExactlyOnceWith(15, expect.any(AbortSignal));
       fireEvent.click(dialog.getByRole('button', { name: 'Открыть связанный счёт' }));
+      expect(vi.mocked(apiService.getMoneyOperationInvoiceAllocations).mock.calls[0][1].aborted).toBe(true);
       expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(19, 'Expense');
       fireEvent.click(screen.getByRole('button', { name: 'Исходное назначение' }));
       await within(screen.getByRole('dialog', { name: 'Денежная операция' })).findByText('Уточнённое назначение');
