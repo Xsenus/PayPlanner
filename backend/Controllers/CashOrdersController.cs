@@ -9,6 +9,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Banking;
+using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Controllers;
@@ -1340,8 +1341,13 @@ public class CashOrdersController : ControllerBase
             .ApplyCashOrderVisibility(visibility)
             .Where(item => item.PaymentId == paymentId && item.Status != CashOrderStatus.Cancelled)
             .OrderByDescending(item => item.Id)
-            .FirstOrDefaultAsync(ct)
-            ?? BuildCashOrderPrintPreview(payment);
+            .FirstOrDefaultAsync(ct);
+        if (order is null)
+        {
+            var documents = await CashOrderBasisDocuments.ResolveAsync(_db, User, _companyAccess!, payment, ct);
+            order = BuildCashOrderPrintPreview(payment, documents);
+            Response.Headers.CacheControl = "no-store";
+        }
 
         var printContext = await ResolvePrintContextAsync(order, ct);
         return Content(BuildPrintHtml(order, printContext), "text/html; charset=utf-8", Encoding.UTF8);
@@ -1426,7 +1432,7 @@ public class CashOrdersController : ControllerBase
         => payment.PaymentSource?.Name?.Contains(CashSourceToken, StringComparison.OrdinalIgnoreCase) == true ||
            payment.PaymentSource?.Name?.Contains(CashRegisterSourceToken, StringComparison.OrdinalIgnoreCase) == true;
 
-    private static CashOrder BuildCashOrderPrintPreview(Payment payment)
+    private static CashOrder BuildCashOrderPrintPreview(Payment payment, CashOrderBasisDocuments.Basis documents)
     {
         var type = payment.Type == PaymentType.Expense
             ? CashOrderType.Outgoing
@@ -1448,7 +1454,7 @@ public class CashOrdersController : ControllerBase
                 ?? payment.LegalEntity?.ShortName
                 ?? payment.LegalEntity?.FullName
                 ?? payment.CounterpartyName;
-        var basis = BuildBasis(payment);
+        var basis = BuildBasis(payment, documents);
 
         return new CashOrder
         {
@@ -1833,12 +1839,13 @@ public class CashOrdersController : ControllerBase
         return $"{yearPrefix}{count + 1:0000}";
     }
 
-    private static string BuildBasis(Payment payment)
+    private static string BuildBasis(Payment payment, CashOrderBasisDocuments.Basis? documents = null)
     {
         var account = string.IsNullOrWhiteSpace(payment.Account) ? null : $"счет №{payment.Account.Trim()}";
         var description = string.IsNullOrWhiteSpace(payment.Description) ? null : payment.Description.Trim();
         var action = payment.Type == PaymentType.Expense ? "Выдача наличных" : "Оплата от клиента";
-        return string.Join(". ", new[] { action, account, description }.Where(item => !string.IsNullOrWhiteSpace(item)));
+        return string.Join(". ", new[] { action, documents?.Invoice ?? account, documents?.Act, documents?.Contract, description }
+            .Where(item => item is not null));
     }
 
     private static string BuildBasis(MoneyOperation operation)

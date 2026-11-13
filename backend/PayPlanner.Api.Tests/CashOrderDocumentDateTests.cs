@@ -17,6 +17,112 @@ namespace PayPlanner.Api.Tests;
 public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases) : IClassFixture<PostgreSqlModelTemplate>
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task PrintForPayment_UsesOnlyAuthorizedUnambiguousBasisDocuments(bool postgres)
+        => WithDatabaseAsync(postgres, async db =>
+        {
+            var (payment, adminId) = await SeedAsync(db, "UTC");
+            var companyId = await db.LegalEntities.Select(company => company.Id).SingleAsync();
+            var cashier = new User
+            {
+                Email = "basis-reader@example.test",
+                PasswordHash = "hash",
+                FullName = "Кассир",
+                IsActive = true,
+                IsApproved = true,
+                IsEmployee = true,
+                Role = new Role { Name = "basis-reader" },
+            };
+            db.Users.Add(cashier);
+            await db.SaveChangesAsync();
+            db.UserCompanyAccesses.Add(new UserCompanyAccess { UserId = cashier.Id, LegalEntityId = companyId });
+            var permissions = new[] { RolePermissionCatalog.Payments, RolePermissionCatalog.Accounts,
+                RolePermissionCatalog.Acts, RolePermissionCatalog.Contracts }
+                .Select(section => new RolePermission
+                {
+                    RoleId = cashier.RoleId,
+                    Section = section,
+                    CanView = true,
+                    ViewScope = DataVisibilityScope.All,
+                }).ToArray();
+            db.RolePermissions.AddRange(permissions);
+
+            var invoice = new Invoice { Number = "INV-10", Date = new DateTime(2098, 12, 1) };
+            var contract = new Contract { Number = "CON-30", Date = new DateTime(2098, 11, 23), SellerCompanyId = companyId };
+            var header = new Payment
+            {
+                Invoice = invoice,
+                Contract = contract,
+                Date = invoice.Date,
+                PlannedDate = invoice.Date,
+                DocumentKind = DocumentKind.Invoice,
+                Type = PaymentType.Income,
+                SellerCompanyId = companyId,
+            };
+            payment.Invoice = invoice;
+            payment.SellerCompanyId = companyId;
+            payment.Account = "INV-10";
+            payment.Description = "Рассрочка по счету №INV-10 · платеж 2/3";
+            db.Payments.Add(header);
+            var act = new Act
+            {
+                Invoice = header,
+                Number = "ACT-20",
+                Date = new DateTime(2098, 12, 20),
+                SellerCompanyId = companyId,
+            };
+            db.Acts.Add(act);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            var controller = CreateController(db, cashier.Id);
+            async Task<string> PreviewAsync() => System.Net.WebUtility.HtmlDecode(
+                Assert.IsType<ContentResult>(await controller.PrintForPayment(payment.Id, default)).Content!);
+            const string expected = "Оплата от клиента. Счёт №INV-10 от 01.12.2098. Акт №ACT-20 от 20.12.2098. Договор №CON-30 от 23.11.2098. Рассрочка по счету №INV-10 · платеж 2/3";
+            var full = await PreviewAsync();
+            Assert.Equal(3, full.Split(expected, StringSplitOptions.None).Length);
+            Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+
+            var actPermission = db.RolePermissions.Where(item => item.RoleId == cashier.RoleId
+                && item.Section == RolePermissionCatalog.Acts);
+            await actPermission.ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CanView, false));
+            var withoutAct = await PreviewAsync();
+            Assert.Contains("Счёт №INV-10 от 01.12.2098", withoutAct);
+            Assert.Contains("Договор №CON-30 от 23.11.2098", withoutAct);
+            Assert.DoesNotContain("ACT-20", withoutAct);
+            await actPermission.ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CanView, true));
+
+            var secondAct = new Act
+            {
+                InvoiceId = header.Id,
+                Number = "ACT-OTHER",
+                Date = act.Date,
+                SellerCompanyId = companyId,
+            };
+            db.Acts.Add(secondAct);
+            await db.SaveChangesAsync();
+            var ambiguous = await PreviewAsync();
+            Assert.Contains("Счёт №INV-10 от 01.12.2098", ambiguous);
+            Assert.DoesNotContain("ACT-20", ambiguous);
+            Assert.DoesNotContain("ACT-OTHER", ambiguous);
+
+            await db.RolePermissions.Where(item => item.RoleId == cashier.RoleId && item.Section != RolePermissionCatalog.Payments)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CanView, false));
+            var denied = await PreviewAsync();
+            Assert.DoesNotContain("01.12.2098", denied);
+            Assert.DoesNotContain("ACT-20", denied);
+            Assert.DoesNotContain("CON-30", denied);
+            Assert.Contains(payment.Description, denied);
+            Assert.Empty(await db.CashOrders.ToListAsync());
+
+            var saved = CreatedOrder(await CreateController(db, adminId).CreateFromPayment(payment.Id, default));
+            var savedHtml = await PreviewAsync();
+            Assert.Contains(saved.Basis!, savedHtml);
+            Assert.DoesNotContain("CON-30", savedHtml);
+        });
+
+    [Theory]
     [InlineData(false, PaymentType.Income, CashOrderType.Incoming, "Оплата от клиента")]
     [InlineData(true, PaymentType.Income, CashOrderType.Incoming, "Оплата от клиента")]
     [InlineData(false, PaymentType.Expense, CashOrderType.Outgoing, "Выдача наличных")]
