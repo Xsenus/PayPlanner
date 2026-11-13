@@ -310,6 +310,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     const changed = new Set(ids);
     const remaining = [...selection].filter(([id]) => !changed.has(id));
     setSelection(new Map(remaining));
+    setRefreshNotice('');
     setSelectionToRefresh(remaining.length ? remaining.map(([id]) => id) : null);
     setTasks(null);
     setTaskListRetry(value => value + 1);
@@ -335,9 +336,12 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
       if (ids.length) {
         reloadTasks(ids);
-        setResult(response.updated > 0
-          ? `Отмечено как внутренние: ${response.updated}. Список задач без счёта обновляется.`
-          : 'Проверенные внутренние задачи исключаются из списка задач без счёта.');
+        const unresolved = response.skipped + response.conflicted;
+        setResult([
+          response.updated > 0 ? `Отмечено как внутренние: ${response.updated}.` : '',
+          response.unchanged > 0 ? `Уже были внутренними: ${response.unchanged}.` : '',
+          unresolved > 0 ? `Требуют проверки: ${unresolved}.` : '',
+        ].filter(Boolean).join(' '));
       }
     },
   });
