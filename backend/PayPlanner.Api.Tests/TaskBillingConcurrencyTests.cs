@@ -65,6 +65,35 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
         Assert.Equal(firstOperation == "create" ? 2 : 1, await db.Payments.CountAsync());
     }
 
+    [Fact]
+    public async Task ConcurrentAutomaticInvoicesWaitForTheirYearAndSaveDistinctNumbers()
+    {
+        await using var fixture = await Fixture.CreateAsync(modelTemplate: modelTemplate);
+        if (fixture is null) return;
+
+        var (december, january) = await fixture.RaceAsync("numberDecember", "numberJanuary", expectYearLock: false);
+        Assert.IsType<CreatedResult>(december);
+        Assert.IsType<CreatedResult>(january);
+        var (first, second) = await fixture.RaceAsync("numberJanuary", "numberJanuary", expectYearLock: true);
+        Assert.IsType<CreatedResult>(first);
+        Assert.IsType<CreatedResult>(second);
+
+        await using var db = fixture.Open();
+        var rows = await db.Invoices.AsNoTracking().Where(invoice => invoice.Number != "RACE-EXISTING")
+            .OrderBy(invoice => invoice.Date).ThenBy(invoice => invoice.Id)
+            .Select(invoice => new { invoice.Date, invoice.Number }).ToArrayAsync();
+        Assert.Collection(rows,
+            row => { Assert.Equal(new DateTime(2026, 12, 31), row.Date); Assert.Equal("500", row.Number); },
+            row => { Assert.Equal(new DateTime(2027, 1, 1), row.Date); Assert.Equal("1", row.Number); },
+            row => { Assert.Equal(new DateTime(2027, 1, 1), row.Date); Assert.Equal("2", row.Number); },
+            row => { Assert.Equal(new DateTime(2027, 1, 1), row.Date); Assert.Equal("3", row.Number); });
+        var paymentLinks = await db.Payments.AsNoTracking().Where(payment => payment.Id != fixture.InvoiceId)
+            .Select(payment => new { payment.Account, payment.InvoiceId, CanonicalNumber = payment.Invoice!.Number }).ToArrayAsync();
+        Assert.Equal(4, paymentLinks.Length);
+        Assert.Equal(4, paymentLinks.Select(payment => payment.InvoiceId).Distinct().Count());
+        Assert.All(paymentLinks, payment => Assert.Equal(payment.CanonicalNumber, payment.Account));
+    }
+
     [Theory]
     [InlineData("deleteInvoice", true)]
     [InlineData("moveInvoice", true)]
@@ -256,7 +285,8 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
             }
         }
 
-        public async Task<(IActionResult First, IActionResult Second)> RaceAsync(string firstOperation, string secondOperation)
+        public async Task<(IActionResult First, IActionResult Second)> RaceAsync(string firstOperation, string secondOperation,
+            bool? expectYearLock = null)
         {
             var barrier = new BeforeSaveBarrier();
             await using var firstDb = Open(barrier);
@@ -266,6 +296,7 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
             var secondPid = ((NpgsqlConnection)secondDb.Database.GetDbConnection()).ProcessID;
             var first = ExecuteAsync(firstDb, firstOperation);
             Task<IActionResult>? second = null;
+            var blocked = false;
             try
             {
                 await Task.WhenAny(barrier.Arrived.Task, first).WaitAsync(TimeSpan.FromSeconds(15));
@@ -273,26 +304,32 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
                 second = ExecuteAsync(secondDb, secondOperation);
                 // A fixed implementation blocks on the first row lock; the old implementation
                 // completes the competing write. Wait for either observable state, not a timing guess.
-                await WaitForCompletionOrDatabaseLockAsync(second, secondPid);
+                blocked = await WaitForCompletionOrDatabaseLockAsync(second, secondPid, expectYearLock.HasValue);
             }
             finally { barrier.Release.TrySetResult(); }
             var firstResult = await first.WaitAsync(TimeSpan.FromSeconds(20));
             Assert.NotNull(second);
-            return (firstResult, await second.WaitAsync(TimeSpan.FromSeconds(20)));
+            var secondResult = await second.WaitAsync(TimeSpan.FromSeconds(20));
+            if (expectYearLock is bool expected) Assert.Equal(expected, blocked);
+            return (firstResult, secondResult);
         }
 
-        private async Task WaitForCompletionOrDatabaseLockAsync(Task operation, int pid)
+        private async Task<bool> WaitForCompletionOrDatabaseLockAsync(Task operation, int pid, bool observeAnnualSeries)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             await using var observer = new NpgsqlConnection(connectionString);
             await observer.OpenAsync(timeout.Token);
             while (!operation.IsCompleted)
             {
-                await using var query = new NpgsqlCommand("SELECT cardinality(pg_blocking_pids(@pid)) > 0", observer);
+                var sql = observeAnnualSeries
+                    ? "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = @pid AND NOT granted AND locktype = 'advisory' AND classid = 831036 AND objid = 2027 AND objsubid = 2)"
+                    : "SELECT cardinality(pg_blocking_pids(@pid)) > 0";
+                await using var query = new NpgsqlCommand(sql, observer);
                 query.Parameters.AddWithValue("pid", pid);
-                if (await query.ExecuteScalarAsync(timeout.Token) is true) return;
+                if (await query.ExecuteScalarAsync(timeout.Token) is true) return true;
                 await Task.Delay(10, timeout.Token);
             }
+            return false;
         }
 
         private async Task<IActionResult> ExecuteAsync(PostgreSqlPaymentContext db, string operation)
@@ -323,6 +360,8 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
                 "link" => (await tasks.LinkTaskBillingInvoice(TaskId, new LinkTaskBillingInvoiceRequest
                 { InvoiceId = InvoiceId, ConfirmedIncludedInInvoice = true }, CancellationToken.None)).Result!,
                 "create" => (await invoices.Create(InvoiceRequest(false, true), CancellationToken.None)).Result!,
+                "numberDecember" => (await invoices.Create(NumberedInvoiceRequest(new DateTime(2026, 12, 31), "500"), CancellationToken.None)).Result!,
+                "numberJanuary" => (await invoices.Create(NumberedInvoiceRequest(new DateTime(2027, 1, 1)), CancellationToken.None)).Result!,
                 "moveInvoice" => (await invoices.Update(InvoiceId, InvoiceRequest(true, false), CancellationToken.None)).Result!,
                 "deleteInvoice" => await invoices.Delete(InvoiceId, CancellationToken.None),
                 _ => throw new ArgumentOutOfRangeException(nameof(operation)),
@@ -337,6 +376,15 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
             ClientCaseId = otherClient ? OtherCaseId : OriginalCaseId,
             Amount = 100m,
             BillingTaskIds = newInvoice ? [TaskId] : [],
+        };
+
+        private UpsertInvoiceRequest NumberedInvoiceRequest(DateTime date, string? number = null) => new()
+        {
+            Number = number,
+            AssignNumberOnSave = number is null,
+            Date = date,
+            ClientId = OtherClientId,
+            Amount = 100m,
         };
 
         public async ValueTask DisposeAsync()
