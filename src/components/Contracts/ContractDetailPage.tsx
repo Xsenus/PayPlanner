@@ -1177,6 +1177,12 @@ export function ContractDetailPage({
   const executionMetrics = getContractExecutionMetrics(contract);
   const effectiveAmount = getContractEffectiveAmount(contract);
   const reconciliationWarnings = getContractReconciliationWarnings(contract);
+  const lifecycle = [
+    { label: 'Передан на подписание', date: contract.sentForSigningAt },
+    { label: 'Договор заключён', date: contract.concludedAt },
+    { label: 'Договор расторгнут', date: contract.terminationDate },
+    { label: 'Договор аннулирован', date: contract.cancelledAt },
+  ].filter(event => event.date);
 
   return (
     <div className="p-3 lg:p-4">
@@ -1501,10 +1507,6 @@ export function ContractDetailPage({
                 ['Дата начала действия', formatDate(contract.startDate)],
                 ['Срок действия', contract.isOpenEnded ? 'До исполнения обязательств' : formatDate(contract.validUntil)],
                 ['Режим договора', getContractBillingModeLabel(contract.billingMode)],
-                ...(contract.sentForSigningAt ? [['Передан на подписание', formatDate(contract.sentForSigningAt)]] : []),
-                ...(contract.concludedAt ? [['Заключён', formatDate(contract.concludedAt)]] : []),
-                ...(contract.terminationDate ? [['Расторгнут', formatDate(contract.terminationDate)]] : []),
-                ...(contract.cancelledAt ? [['Аннулирован', formatDate(contract.cancelledAt)]] : []),
               ].map(([label, value]) => (
                 <div key={label}><dt className="text-slate-600">{label}</dt><dd className="mt-1 font-medium text-slate-900">{value}</dd></div>
               ))}
@@ -1522,6 +1524,27 @@ export function ContractDetailPage({
               ))}
             </dl>
           </div>
+        )}
+        {!editMode && (lifecycle.length > 0 || canViewAudit) && (
+          <section aria-label="Этапы договора" className="rounded border bg-white p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold">Этапы договора</h3>
+              {canViewAudit && (
+                <button type="button" onClick={() => setActiveTab('history')}
+                  className="text-sm font-medium text-blue-700 hover:underline">Открыть историю договора</button>
+              )}
+            </div>
+            {lifecycle.length > 0 ? (
+              <ol className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {lifecycle.map(event => (
+                  <li key={event.label} className="border-l-2 border-blue-200 pl-2 text-sm">
+                    <div className="font-medium text-slate-900">{event.label}</div>
+                    <time dateTime={event.date ?? undefined} className="text-slate-600">{formatDate(event.date)}</time>
+                  </li>
+                ))}
+              </ol>
+            ) : <p className="mt-2 text-sm text-slate-600">Даты этапов пока не указаны.</p>}
+          </section>
         )}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <div className="rounded border bg-white p-4">
@@ -1557,13 +1580,15 @@ export function ContractDetailPage({
           </div>
           <div className="rounded border bg-white p-4">
             <div className="text-xs uppercase tracking-wide text-slate-500">Выставлено по договору</div>
-            <div className="mt-2 text-xl font-semibold text-slate-900">{executionMetrics.label}</div>
+            <div className="mt-2 text-xl font-semibold text-slate-900">
+              {executionMetrics.state === 'completed' ? 'Выставлена вся сумма' : executionMetrics.label}
+            </div>
             <div className="mt-1 text-xs text-slate-500">
               {executionMetrics.percent !== null ? `${executionMetrics.percent}%` : 'Сумма считается по счетам в договоре'}
               {executionMetrics.delta !== null && (
                 executionMetrics.delta < 0
                   ? ` · Сверх суммы ${formatAmount(-executionMetrics.delta)}`
-                  : ` · Осталось выставить ${formatAmount(executionMetrics.delta)}`
+                  : executionMetrics.delta > 0 ? ` · Осталось выставить ${formatAmount(executionMetrics.delta)}` : ''
               )}
             </div>
           </div>

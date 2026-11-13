@@ -612,12 +612,20 @@ describe('ContractDetailPage integration', () => {
 
   it('loads the current contract history on demand and hides it when audit access is revoked', async () => {
     rolePermissionsResult.audit.canView = true;
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture, status: 'Terminated', sentForSigningAt: '2026-04-10T08:00:00Z',
+      concludedAt: '2026-04-11T08:00:00Z', terminationDate: '2026-11-12',
+    });
     vi.mocked(apiService.getObjectAuditHistory).mockResolvedValue([{
       id: 1, objectType: 'contract', objectId: 77, action: 'created',
       description: 'Первоначальная редакция договора', createdAt: '2026-11-12T10:00:00Z',
     }]);
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
-    const history = await screen.findByRole('button', { name: 'История' });
+    const stages = await screen.findByRole('region', { name: 'Этапы договора' });
+    expect(within(stages).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'Передан на подписание10.04.2026', 'Договор заключён11.04.2026', 'Договор расторгнут12.11.2026',
+    ]);
+    const history = within(stages).getByRole('button', { name: 'Открыть историю договора' });
     expect(apiService.getObjectAuditHistory).not.toHaveBeenCalled();
     fireEvent.click(history);
     expect(await screen.findByText('Первоначальная редакция договора')).toBeTruthy();
@@ -627,8 +635,17 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.audit.canView = false;
     view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     expect(screen.queryByRole('button', { name: 'История' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Открыть историю договора' })).toBeNull();
+    expect(within(stages).getByText('Договор расторгнут')).toBeTruthy();
     expect(screen.queryByText('Первоначальная редакция договора')).toBeNull();
     expect(apiService.getObjectAuditHistory).toHaveBeenCalledOnce();
+  });
+
+  it('shows full invoicing without implying payment or contractual completion', async () => {
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const overview = within(await screen.findByRole('region', { name: 'Обзор договора' }));
+    expect(overview.getByText('Выставлена вся сумма')).toBeTruthy();
+    expect(overview.queryByText(/Осталось выставить|Исполнен/)).toBeNull();
   });
 
   it('loads comments on demand, keeps failed text and displays the saved comment', async () => {
