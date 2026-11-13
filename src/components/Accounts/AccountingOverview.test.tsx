@@ -48,14 +48,21 @@ describe('AccountingOverview', () => {
 
   it('loads only authorized sections and opens the matching journal', async () => {
     vi.mocked(apiService.getContractStatusSummary).mockResolvedValue({
-      total: 4, byStatus: [{ status: 'Concluded', count: 3 }, { status: null, count: 1 }],
+      total: 5, byStatus: [
+        { status: 'Concluded', count: 3, fixedAmount: 3000.35, fixedAmountCount: 2 },
+        { status: 'Terminated', count: 1, fixedAmount: 0, fixedAmountCount: 1 },
+        { status: null, count: 1 },
+      ],
     });
     render(<AccountingOverview {...props} canViewContracts />);
 
-    expect(await screen.findByText('4')).toBeTruthy();
+    expect(await screen.findByText('5')).toBeTruthy();
     expect(screen.getByText('Подписан клиентом')).toBeTruthy();
     expect(screen.getByText('3')).toBeTruthy();
     expect(screen.getByText('Статус не распознан')).toBeTruthy();
+    expect(screen.getByText(/^3 000,35 ₽$/)).toBeTruthy();
+    expect(screen.getByText('(2 из 3)')).toBeTruthy();
+    expect(screen.getByText(/^0 ₽$/)).toBeTruthy();
     expect(apiService.getMoneyOperationsPaged).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationDailyBalances).not.toHaveBeenCalled();
     expect(apiService.getMoneyExpenseCategories).not.toHaveBeenCalled();

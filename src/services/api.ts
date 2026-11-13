@@ -3817,7 +3817,10 @@ export class ApiService {
   }
 
   async getContractStatusSummary(params: { from: string; to: string }, options?: Pick<RequestInit, 'signal'>) {
-    return this.request<{ total: number; byStatus: { status: ContractStatus | null; count: number }[] }>(
+    return this.request<{
+      total: number;
+      byStatus: { status: ContractStatus | null; count: number; fixedAmount?: number | null; fixedAmountCount?: number }[];
+    }>(
       `/contracts/summary${buildQuery(params)}`, options,
     );
   }

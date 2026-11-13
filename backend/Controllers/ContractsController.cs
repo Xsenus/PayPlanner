@@ -355,11 +355,23 @@ public class ContractsController : ControllerBase
 
         var query = ApplyFilters(BuildContractsListCountQuery(visibility), from, to,
             clientId: null, legalEntityId: null, invoiceId: null, actId: null, paymentId: null, status: null, search: null);
-        var groups = await query.GroupBy(contract => contract.Status)
-            .Select(group => new { Status = group.Key, Count = group.Count() }).ToListAsync(ct);
+        var groups = await query.GroupBy(contract => new { contract.Status, contract.BillingMode })
+            .Select(group => new
+            {
+                group.Key.Status,
+                group.Key.BillingMode,
+                Count = group.Count(),
+                AmountCount = group.Count(contract => contract.Amount.HasValue),
+                Amount = group.Sum(contract => contract.Amount),
+            }).ToListAsync(ct);
         var byStatus = groups.GroupBy(group => ContractStatus.Normalize(group.Status))
-            .Select(group => new ContractStatusCountDto(group.Key, group.Sum(item => item.Count)))
-            .ToArray();
+            .Select(group =>
+            {
+                var fixedGroups = group.Where(item => ContractBillingMode.Normalize(item.BillingMode) == ContractBillingMode.Fixed).ToArray();
+                var fixedCount = fixedGroups.Sum(item => item.AmountCount);
+                return new ContractStatusCountDto(group.Key, group.Sum(item => item.Count),
+                    fixedCount > 0 ? fixedGroups.Sum(item => item.Amount) : null, fixedCount);
+            }).ToArray();
         return Ok(new ContractStatusSummaryDto(groups.Sum(group => group.Count), byStatus));
     }
 

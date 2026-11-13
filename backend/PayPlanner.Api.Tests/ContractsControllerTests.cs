@@ -33,32 +33,37 @@ public class ContractsControllerTests
         client.ResponsibleUserId = viewer.Id;
         var start = new DateTime(2026, 5, 1);
         var end = new DateTime(2026, 5, 31);
-        Contract MakeContract(string number, DateTime date, string status) => new()
+        Contract MakeContract(string number, DateTime date, string status, decimal? amount = null,
+            string billingMode = ContractBillingMode.Fixed) => new()
         {
             Number = number,
             Date = date,
             Status = status,
+            Amount = amount,
+            BillingMode = billingMode,
             ClientContracts = [new ClientContract { ClientId = client.Id }],
         };
         db.Contracts.AddRange(
-            MakeContract("SUMMARY-1", start, ContractStatus.Concluded),
-            MakeContract("SUMMARY-2", end, "concluded"),
-            MakeContract("SUMMARY-3", end, ContractStatus.Terminated),
-            MakeContract("SUMMARY-4", end.AddDays(1), ContractStatus.Draft),
-            MakeContract("SUMMARY-5", start, "legacy-unknown"));
+            MakeContract("SUMMARY-1", start, ContractStatus.Concluded, 1000.10m),
+            MakeContract("SUMMARY-2", end, "concluded", 2000.25m, "fixed"),
+            MakeContract("SUMMARY-3", end, ContractStatus.Terminated, 0m),
+            MakeContract("SUMMARY-4", end.AddDays(1), ContractStatus.Concluded, 70_000m),
+            MakeContract("SUMMARY-5", start, "legacy-unknown"),
+            MakeContract("SUMMARY-6", start, ContractStatus.Concluded, 99_000m, ContractBillingMode.Actual),
+            MakeContract("SUMMARY-7", start, ContractStatus.Concluded));
         await db.SaveChangesAsync();
 
         var result = await CreateControllerForUser(db, viewer.Id).GetStatusSummary(start, end, CancellationToken.None);
         var summary = Assert.IsType<ContractStatusSummaryDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
-        Assert.Equal(4, summary.Total);
-        Assert.Contains(new ContractStatusCountDto(ContractStatus.Concluded, 2), summary.ByStatus);
-        Assert.Contains(new ContractStatusCountDto(ContractStatus.Terminated, 1), summary.ByStatus);
+        Assert.Equal(6, summary.Total);
+        Assert.Contains(new ContractStatusCountDto(ContractStatus.Concluded, 4, 3000.35m, 2), summary.ByStatus);
+        Assert.Contains(new ContractStatusCountDto(ContractStatus.Terminated, 1, 0m, 1), summary.ByStatus);
         Assert.Contains(new ContractStatusCountDto(null, 1), summary.ByStatus);
         Assert.Equal(3, summary.ByStatus.Count);
         var journal = await CreateControllerForUser(db, viewer.Id).Get(
             start, end, clientId: null, search: null, sortBy: null, sortDir: null, status: ContractStatus.Concluded);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(journal).Value));
-        Assert.Equal(2, json.RootElement.GetProperty("total").GetInt32());
+        Assert.Equal(4, json.RootElement.GetProperty("total").GetInt32());
     }
 
     [Fact]

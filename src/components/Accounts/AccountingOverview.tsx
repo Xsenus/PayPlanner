@@ -705,25 +705,35 @@ export default function AccountingOverview({
           <Panel title="Договоры за период" result={contracts}>{summary => (
             <>
               <Metrics rows={[[ 'Всего договоров', summary.total ]]} />
+              {summary.byStatus.some(row => row.fixedAmount != null) && (
+                <p className="mt-2 text-xs text-slate-600">Суммы по договорам с фиксированной ценой, у которых указана сумма.</p>
+              )}
               {summary.byStatus.length > 0 && (
                 <dl className="mt-2 divide-y divide-slate-100 text-sm">
-                  {(Object.keys(DEFAULT_CONTRACT_STATUS_LABELS) as ContractStatus[]).map(status => {
-                    const count = summary.byStatus.find(row => row.status === status)?.count;
-                    return count ? (
-                      <div key={status} className="flex justify-between gap-2 py-1">
+                  {([...Object.keys(DEFAULT_CONTRACT_STATUS_LABELS), null] as (ContractStatus | null)[]).map(status => {
+                    const row = summary.byStatus.find(item => item.status === status);
+                    return row && row.count > 0 ? (
+                      <div key={status ?? 'unknown'} className="flex justify-between gap-2 py-1">
                         <dt>
-                          <button type="button" className="text-left font-medium text-indigo-700 hover:underline"
-                            onClick={() => onOpenContracts({ from, to, status })}>{contractLabels[status]}</button>
+                          {status === null ? 'Статус не распознан' : (
+                            <button type="button" className="text-left font-medium text-indigo-700 hover:underline"
+                              onClick={() => onOpenContracts({ from, to, status })}>{contractLabels[status]}</button>
+                          )}
                         </dt>
-                        <dd className="tabular-nums">{count}</dd>
+                        <dd className="text-right tabular-nums">
+                          <div>{row.count}</div>
+                          {row.fixedAmount != null && (
+                            <div className="text-xs text-slate-600">
+                              {money(row.fixedAmount, 'RUB')}
+                              {row.fixedAmountCount !== undefined && row.fixedAmountCount < row.count && (
+                                <span className="ml-1">({row.fixedAmountCount} из {row.count})</span>
+                              )}
+                            </div>
+                          )}
+                        </dd>
                       </div>
                     ) : null;
                   })}
-                  {summary.byStatus.filter(row => row.status === null).map(row => (
-                    <div key="unknown" className="flex justify-between gap-2 py-1">
-                      <dt>Статус не распознан</dt><dd className="tabular-nums">{row.count}</dd>
-                    </div>
-                  ))}
                 </dl>
               )}
               <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline"
