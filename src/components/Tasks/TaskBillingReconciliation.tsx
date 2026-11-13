@@ -139,10 +139,12 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     const reason = linkBlockReason(task);
     if (reason) linkBlocks.set(task.id, reason);
   }
-  const canLinkSelection = tasks !== null && !selectionToRefresh && selected.length > 0
+  const invoiceReady = invoice !== null && invoice.id === invoiceId && hasOwner(invoice);
+  const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
-  const matchingPageTasks = canLink && invoice && invoice.id === invoiceId && hasOwner(invoice)
+  const matchingPageTasks = canLink && invoiceReady
     ? (tasks?.items ?? []).filter(task => !selection.has(task.id) && !linkBlockReason(task)) : [];
+  const blockedOnOtherPages = selectedOnOtherPages.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
   const pageGroups = new Map<string, TaskJournalItem[]>();
@@ -468,7 +470,10 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         </div>
         {tasks && selectedOnOtherPages.length > 0 && (
           <details className="rounded border p-2 text-sm">
-            <summary className="cursor-pointer">Выбрано на других страницах ({selectedOnOtherPages.length})</summary>
+            <summary className="cursor-pointer">
+              <span>Выбрано на других страницах ({selectedOnOtherPages.length})</span>
+              {canLink && invoiceReady && blockedOnOtherPages > 0 && <span className="ml-2 text-amber-800">Не подходят к счёту: {blockedOnOtherPages}</span>}
+            </summary>
             <ul className="mt-1 max-h-40 divide-y overflow-y-auto">
               {selectedOnOtherPages.map(task => (
                 <li key={task.id} className="flex items-start justify-between gap-2 py-1">
@@ -487,7 +492,12 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
           <p className="text-sm text-amber-800">К существующему счёту можно привязать до {invoiceLinkTaskLimit} задач за один раз.</p>
         )}
         {selected.length > 0 && !hasCases ? <p className="text-sm text-amber-800">Для работы со счётом у каждой выбранной задачи должно быть указано дело.</p> : null}
-        {canLink && invoice && linkBlocks.size > 0 && (
+        {canLink && invoiceReady && selected.length > 0 && !selectionToRefresh && (
+          <p className="text-sm text-slate-700">
+            Для счёта №{invoice.number} по делу и правам подходят {selected.length - linkBlocks.size} из {selected.length} выбранных задач.
+          </p>
+        )}
+        {canLink && invoiceReady && linkBlocks.size > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">
             <p>Для привязки снимите отметки с задач, рядом с которыми указана причина.</p>
             <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
@@ -512,7 +522,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
           {selected.length > 0 && <button type="button" disabled={taskActionsDisabled} className="rounded border px-3 py-1.5"
             onClick={() => setSelection(new Map())}>Снять все отметки</button>}
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={busy || !invoice || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
+            disabled={busy || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={taskActionsDisabled || !tasks || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
           {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={taskActionsDisabled || !tasks || !allEditable || Boolean(writeError)} onClick={bulk.begin}>Отметить как внутренние</button> : null}

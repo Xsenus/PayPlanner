@@ -587,8 +587,9 @@ describe('TaskJournal', () => {
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
       description: 'Состав счёта' };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
-    apiMock.getInvoice.mockResolvedValue(invoice);
+    const otherInvoice = { ...invoice, id: 988, number: 'СВ-988', clientCaseId: 901, description: 'Состав другого счёта' };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice, otherInvoice], total: 2 });
+    apiMock.getInvoice.mockImplementation(async id => id === otherInvoice.id ? otherInvoice : invoice);
     const freshVersion = '2026-11-01T09:15:00Z';
     apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
       tasks[tasks.length - 1] = { ...last, updatedAt: freshVersion };
@@ -614,8 +615,16 @@ describe('TaskJournal', () => {
     expect(dialog.getByRole('button', { name: 'Снять отметку с задачи №700' })).toBeTruthy();
 
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-988/ }));
+    expect(await dialog.findByText('Для счёта №СВ-988 по делу и правам подходят 0 из 101 выбранных задач.')).toBeTruthy();
+    expect(dialog.getByText('Не подходят к счёту: 100').closest('summary')).toBeTruthy();
+    expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
+
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
     await dialog.findByText(invoice.description);
+    expect(dialog.queryByText('Не подходят к счёту: 100')).toBeNull();
+    expect(dialog.getByText('Для счёта №СВ-987 по делу и правам подходят 101 из 101 выбранных задач.')).toBeTruthy();
     const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
     expect(link).toHaveProperty('disabled', true);
     expect(dialog.getByText(/можно привязать до 100 задач/)).toBeTruthy();
