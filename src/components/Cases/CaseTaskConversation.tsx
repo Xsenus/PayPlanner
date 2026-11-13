@@ -7,13 +7,15 @@ import { downloadBlob } from '../../utils/downloadBlob';
 
 type TaskConversationRequest = {
   before?: string | number;
+  publication?: number;
   search?: string;
   task?: Pick<CaseTaskConversationMessage, 'taskId' | 'taskTitle'>;
 };
 
-export function CaseTaskConversation({ caseId, includeCaseMessages = false, onOpenTask, onDownloadCaseFile }: {
+export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, onOpenTask, onDownloadCaseFile }: {
   caseId: number;
   includeCaseMessages?: boolean;
+  publication?: number;
   onOpenTask?: (id: number) => void;
   onDownloadCaseFile?: (file: ClientCaseConversationAttachment) => void;
 }) {
@@ -34,13 +36,14 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, onOp
     setLoading(true);
     setReadError(null);
     const allSources = includeCaseMessages && !request.task;
+    const before = allSources && request.publication !== publication ? undefined : request.before;
     const options = { search: request.search, signal: controller.signal };
     const load = allSources
       ? apiService.getCaseConversationFeed(caseId, {
-          ...options, before: typeof request.before === 'string' ? request.before : undefined,
+          ...options, before: typeof before === 'string' ? before : undefined,
         })
       : apiService.getCaseTaskConversation(caseId, {
-          ...options, beforeId: typeof request.before === 'number' ? request.before : undefined, taskId: request.task?.taskId,
+          ...options, beforeId: typeof before === 'number' ? before : undefined, taskId: request.task?.taskId,
         }).then((page) => ({
           items: page.items.map((message) => ({ id: message.id, taskMessage: message })),
           nextBefore: page.nextBeforeId,
@@ -48,7 +51,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, onOp
     load
       .then((page) => {
         if (!current()) return;
-        setMessages((previous) => request.before ? [...previous, ...page.items] : page.items);
+        setMessages((previous) => before ? [...previous, ...page.items] : page.items);
         setNextBefore(page.nextBefore ?? null);
       })
       .catch((error: unknown) => {
@@ -61,7 +64,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, onOp
       })
       .finally(() => { if (current()) setLoading(false); });
     return () => controller.abort();
-  }, [caseId, capture, includeCaseMessages, request]);
+  }, [caseId, capture, includeCaseMessages, publication, request]);
 
   const loadFirstPage = (filters: Omit<TaskConversationRequest, 'before'>) => {
     setMessages([]);
@@ -150,7 +153,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, onOp
       {!loading && !readError && messages.length === 0 ? <p className="text-sm text-slate-500">
         {request.search ? 'По этому запросу ничего не найдено.' : 'Пока нет доступных сообщений.'}
       </p> : null}
-      {!loading && nextBefore ? <button type="button" onClick={() => setRequest({ ...request, before: nextBefore })}
+      {!loading && nextBefore ? <button type="button" onClick={() => setRequest({ ...request, before: nextBefore, publication })}
         className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">Загрузить более ранние сообщения</button> : null}
     </section>
   );

@@ -4294,6 +4294,35 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
   });
 
+  it('sends a case message from the combined feed and refreshes from the first page', async () => {
+    const entry = { id: 19, clientCaseId: 15, text: 'Общий ответ по делу', occurredAt: '2026-05-18T11:00:00Z', kind: 'message' };
+    vi.mocked(apiService.getCaseConversationFeed)
+      .mockResolvedValueOnce({ items: [], nextBefore: 'older' })
+      .mockResolvedValueOnce({ items: [{ id: 4, caseMessage: { ...entry, id: 4, text: 'Прежняя страница' } }] })
+      .mockResolvedValueOnce({ items: [{ id: entry.id, caseMessage: entry }] });
+    vi.mocked(apiService.addCaseConversationEntry).mockResolvedValueOnce([entry]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    const draft = screen.getByLabelText('Сообщение во внутреннюю переписку дела');
+    fireEvent.change(draft, { target: { value: entry.text } });
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    expect(screen.getByLabelText('Сообщение во внутреннюю переписку дела')).toBe(draft);
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Прежняя страница');
+
+    const file = new File(['акт'], 'Акт.txt');
+    fireEvent.change(screen.getByLabelText('Файлы к сообщению'), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+
+    const feed = screen.getByRole('region', { name: 'Вся переписка' });
+    expect(await within(feed).findByText(entry.text)).toBeTruthy();
+    expect(within(feed).queryByText('Прежняя страница')).toBeNull();
+    expect(apiService.addCaseConversationEntry).toHaveBeenCalledExactlyOnceWith(15, { text: entry.text, files: [file] });
+    expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
+    expect(draft).toHaveProperty('value', '');
+  });
+
   it('discards a pending task conversation after the case tab closes', async () => {
     let resolvePage!: (page: Awaited<ReturnType<typeof apiService.getCaseTaskConversation>>) => void;
     vi.mocked(apiService.getCaseTaskConversation).mockReturnValueOnce(new Promise((resolve) => { resolvePage = resolve; }));

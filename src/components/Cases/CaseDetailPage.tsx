@@ -1677,6 +1677,7 @@ function CaseDetailScreen({
   const [conversationLoading, setConversationLoading] = useState(false);
   const [conversationLoadError, setConversationLoadError] = useState<string | null>(null);
   const [conversationReadAttempt, setConversationReadAttempt] = useState(0);
+  const [conversationPublication, setConversationPublication] = useState(0);
   const conversationReadSequence = useRef(0);
   const [financeLoading, setFinanceLoading] = useState(false);
   const [workOrderLoading, setWorkOrderLoading] = useState(false);
@@ -1824,6 +1825,7 @@ function CaseDetailScreen({
   const [historyDraft, setHistoryDraft] = useState('');
   const [conversationDraft, setConversationDraft] = useState('');
   const [conversationFiles, setConversationFiles] = useState<File[]>([]);
+  const conversationFileInput = useRef<HTMLInputElement>(null);
   const [deadlineTypeDraft, setDeadlineTypeDraft] = useState('motion');
   const [deadlineTitleDraft, setDeadlineTitleDraft] = useState('');
   const [deadlineDueAtDraft, setDeadlineDueAtDraft] = useState('');
@@ -3339,6 +3341,8 @@ function CaseDetailScreen({
       setConversation(items ?? []);
       setConversationDraft('');
       setConversationFiles([]);
+      if (conversationFileInput.current) conversationFileInput.current.value = '';
+      setConversationPublication(value => value + 1);
       setNotice('Сообщение добавлено в переписку по делу.');
     } catch (err) {
       if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось добавить сообщение в переписку по делу.'));
@@ -5432,20 +5436,15 @@ function CaseDetailScreen({
                   </button>
                 </div>
               ) : null}
-              {canViewTasks && conversationSource !== 'case' ? (
-                <CaseTaskConversation key={conversationSource} caseId={caseId} includeCaseMessages={conversationSource === 'all'}
-                  onOpenTask={onOpenTask} onDownloadCaseFile={(attachment) => void downloadConversationAttachment(attachment)} />
-              ) : <>
-              {canEdit ? (
+              {(!canViewTasks || conversationSource !== 'tasks') && (canEdit ? (
                 <section className="rounded-xl border border-slate-200 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Внутренняя переписка</h2>
-                      <p className="mt-1 text-sm text-slate-500">Сообщения видны в контексте этого дела и не смешиваются с общим центром уведомлений.</p>
+                      <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Сообщение по делу</h2>
                     </div>
-                    <span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-600">
+                    {(!canViewTasks || conversationSource === 'case') && <span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-600">
                       <MessageSquare className="h-4 w-4" /> {conversation.length}
-                    </span>
+                    </span>}
                   </div>
                   <textarea
                     aria-label="Сообщение во внутреннюю переписку дела"
@@ -5471,6 +5470,7 @@ function CaseDetailScreen({
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <input
                       id="case-conversation-files"
+                      ref={conversationFileInput}
                       aria-label="Файлы к сообщению"
                       type="file"
                       multiple
@@ -5487,7 +5487,10 @@ function CaseDetailScreen({
                       <button
                         type="button"
                         disabled={addingConversationEntry}
-                        onClick={() => setConversationFiles([])}
+                        onClick={() => {
+                          setConversationFiles([]);
+                          if (conversationFileInput.current) conversationFileInput.current.value = '';
+                        }}
                         className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-500 hover:bg-slate-50">
                         <X className="h-4 w-4" /> Очистить
                       </button>
@@ -5506,8 +5509,12 @@ function CaseDetailScreen({
                 </section>
               ) : (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Переписка доступна только для просмотра.</div>
-              )}
-              {conversationLoading ? (
+              ))}
+              {canViewTasks && conversationSource !== 'case' ? (
+                <CaseTaskConversation key={conversationSource} caseId={caseId} includeCaseMessages={conversationSource === 'all'}
+                  publication={conversationSource === 'all' ? conversationPublication : undefined}
+                  onOpenTask={onOpenTask} onDownloadCaseFile={(attachment) => void downloadConversationAttachment(attachment)} />
+              ) : conversationLoading ? (
                 <LoadingBlock label="Загрузка переписки по делу..." />
               ) : conversationLoadError ? (
                 <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -5521,7 +5528,6 @@ function CaseDetailScreen({
               ) : (
                 <ConversationTimeline entries={conversation} downloadingDocumentId={downloadingDocumentId} onDownload={(attachment) => void downloadConversationAttachment(attachment)} />
               )}
-              </>}
             </div>
           ) : null}
 
