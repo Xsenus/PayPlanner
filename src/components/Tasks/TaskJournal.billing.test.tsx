@@ -452,7 +452,8 @@ describe('TaskJournal', () => {
     const other = createTask({ id: 343, title: 'Работа другого клиента', clientId: 11, billingStatus: 'unbilled' });
     const wrongCase = createTask({ ...first, id: 344, title: 'Работа по другому делу', clientCaseId: 104, clientCaseTitle: 'Другое дело' });
     const noCase = createTask({ ...first, id: 345, title: 'Работа без дела', clientCaseId: null, clientCaseTitle: undefined });
-    const tasks = [first, second, other, wrongCase, noCase];
+    const linkedTask = createTask({ ...first, id: 346, title: 'Ранее привязанная работа', billingStatus: 'invoiced', billingInvoiceId: 987 });
+    const tasks = [first, second, other, wrongCase, noCase, linkedTask];
     const invoice = { id: 987, number: 'SYNTHETIC-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Processing',
       paidAmount: 250, outstandingAmount: 750, description: 'Работы за октябрь по соглашению',
       clientId: first.clientId, clientCaseId: first.clientCaseId, clientCaseTitle: first.clientCaseTitle, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
@@ -479,6 +480,13 @@ describe('TaskJournal', () => {
     const invoiceLink = dialog.getByRole('link', { name: 'Открыть счёт в новой вкладке' });
     expect(invoiceLink.getAttribute('href')).toBe('/invoices/987');
     expect(invoiceLink.getAttribute('target')).toBe('_blank');
+    expect(apiMock.getTaskJournalItems.mock.calls.some(([params]) => params?.billingInvoiceId === 987)).toBe(false);
+    const linkedDetails = dialog.getByText('Задачи, уже привязанные к счёту').closest('details')!;
+    linkedDetails.open = true;
+    fireEvent(linkedDetails, new Event('toggle'));
+    const linkedTaskLink = await dialog.findByRole('link', { name: /Ранее привязанная работа/ });
+    expect(linkedTaskLink.getAttribute('href')).toBe('/tasks/346');
+    expect(dialog.getByText('Доступно связанных задач: 1')).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: 'Добавить подходящие задачи на странице (1)' }));
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
     expect(dialog.queryByRole('button', { name: /Добавить подходящие задачи на странице/ })).toBeNull();

@@ -21,6 +21,33 @@ namespace PayPlanner.Api.Tests;
 public sealed class TaskBulkBillingTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvoiceTaskFilterRequiresInvoiceAccessAndRespectsTaskVisibility(bool canViewInvoice)
+    {
+        await using var fixture = await Fixture.CreateAsync(admin: false, viewScope: DataVisibilityScope.Own,
+            canEditAccounts: canViewInvoice);
+        var visible = fixture.AddTask("done");
+        var hidden = fixture.AddTask();
+        hidden.AuthorUserId = hidden.AssigneeUserId = fixture.OtherUserId;
+        var invoice = new Payment { ClientId = visible.ClientId, ClientCaseId = visible.ClientCaseId,
+            DocumentKind = DocumentKind.Invoice, Type = PaymentType.Income, Account = "SYNTHETIC-LINKED", Amount = 500m };
+        fixture.Db.Payments.Add(invoice);
+        visible.BillingInvoice = hidden.BillingInvoice = invoice;
+        await fixture.SaveAsync();
+
+        var response = await fixture.Controller().GetTasks(null, "all", null, null, null, null, billingInvoiceId: invoice.Id);
+        if (!canViewInvoice)
+        {
+            Assert.IsType<ForbidResult>(response.Result);
+            return;
+        }
+        var page = Assert.IsType<PagedResponse<TaskJournalItemDto>>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal(1, page.Total);
+        Assert.Equal(visible.Id, Assert.Single(page.Items).Id);
+    }
+
+    [Theory]
     [InlineData("wrongCase")]
     [InlineData("staleTask")]
     [InlineData("staleInvoice")]
@@ -76,6 +103,11 @@ public sealed class TaskBulkBillingTests
                 var result = Assert.IsType<TaskJournalItemDto[]>(Assert.IsType<OkObjectResult>(response.Result).Value);
                 Assert.Equal(new[] { first.Id, second.Id }, result.Select(item => item.Id));
                 Assert.All(result, item => Assert.Equal(invoice.Id, item.BillingInvoiceId));
+                var linked = await fixture.Controller().GetTasks(null, "all", null, null, null, null,
+                    billingInvoiceId: invoice.Id, pageSize: 1);
+                var page = Assert.IsType<PagedResponse<TaskJournalItemDto>>(Assert.IsType<OkObjectResult>(linked.Result).Value);
+                Assert.Equal(2, page.Total);
+                Assert.Equal(invoice.Id, Assert.Single(page.Items).BillingInvoiceId);
                 fixture.Db.ChangeTracker.Clear();
                 Assert.IsType<OkObjectResult>((await fixture.Controller().BulkLinkTaskBillingInvoice(link, CancellationToken.None)).Result);
                 Assert.Equal(2, await fixture.Db.TaskJournalComments.CountAsync());

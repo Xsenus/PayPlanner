@@ -50,7 +50,48 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
-function ReconciliationInvoiceDetails({ invoice }: { invoice: Invoice }) {
+function LinkedInvoiceTasks({ invoiceId, revision }: { invoiceId: number; revision: number }) {
+  const [expanded, setExpanded] = useState(false);
+  const [page, setPage] = useState(1);
+  const [result, setResult] = useState<{ page: number; revision: number; items: TaskJournalItem[]; total: number } | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!expanded) return;
+    const controller = new AbortController();
+    void apiService.getTaskJournalItems({ billingInvoiceId: invoiceId, status: 'all', page, pageSize: invoicePageSize }, { signal: controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        if (data.items.some(task => task.billingInvoiceId !== invoiceId)) throw new Error('Не удалось подтвердить связь задач со счётом.');
+        setResult({ page, revision, items: data.items, total: data.total });
+      })
+      .catch(reason => { if (!controller.signal.aborted) setError(extractDisplayErrorMessage(reason, 'Не удалось загрузить связанные задачи.')); });
+    return () => controller.abort();
+  }, [expanded, invoiceId, page, revision]);
+
+  const current = result?.page === page && result.revision === revision ? result : null;
+  return <details onToggle={event => { setError(''); setExpanded(event.currentTarget.open); }}>
+    <summary className="cursor-pointer font-medium">Задачи, уже привязанные к счёту</summary>
+    {expanded && <div className="mt-1 space-y-1">
+      {error ? <p role="alert" className="text-rose-700">{error}</p> : !current ? <p role="status">Загружаем связанные задачи…</p>
+        : current.total === 0 ? <p>Нет доступных задач, привязанных к счёту.</p> : <>
+          <p>Доступно связанных задач: {current.total}</p>
+          <ul className="list-disc pl-5">
+            {current.items.map(task => <li key={task.id}>
+              <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer" className="text-indigo-700 underline">
+                №{task.id} {task.title}
+              </a>
+            </li>)}
+          </ul>
+        </>}
+      {!error && current && (page > 1 || current.total > invoicePageSize) && <div className="flex gap-2">
+        <button type="button" className="underline disabled:opacity-50" disabled={page === 1} onClick={() => setPage(page - 1)}>Предыдущие связанные задачи</button>
+        <button type="button" className="underline disabled:opacity-50" disabled={page * invoicePageSize >= current.total} onClick={() => setPage(page + 1)}>Следующие связанные задачи</button>
+      </div>}
+    </div>}
+  </details>;
+}
+
+function ReconciliationInvoiceDetails({ invoice, revision }: { invoice: Invoice; revision: number }) {
   const cases = [...new Set([
     ...(invoice.clientCases ?? []).map(item => item.title || `Дело №${item.id}`),
     ...(invoice.clientCaseTitle ? [invoice.clientCaseTitle] : []),
@@ -85,6 +126,7 @@ function ReconciliationInvoiceDetails({ invoice }: { invoice: Invoice }) {
           ))}
         </ol>
       ) : !invoice.description?.trim() && <p>У счёта нет описания или позиций.</p>}
+      <LinkedInvoiceTasks key={invoice.id} invoiceId={invoice.id} revision={revision} />
     </div>
   );
 }
@@ -465,7 +507,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
             </div> : null}
             {invoiceId && detailError ? <p role="alert" className="text-sm text-rose-700">{detailError}</p> : null}
             {invoiceId && !invoice && !detailError ? <p role="status" className="text-sm">Загружаем состав счёта…</p> : null}
-            {invoice ? <ReconciliationInvoiceDetails invoice={invoice} /> : null}
+            {invoice ? <ReconciliationInvoiceDetails invoice={invoice} revision={reload} /> : null}
           </section>
         </div>
         {tasks && selectedOnOtherPages.length > 0 && (

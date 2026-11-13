@@ -2227,6 +2227,7 @@ export interface TaskJournalListParams {
   billingStatus?: 'unbilled' | 'fixed' | 'invoiced' | 'internal' | 'legacy';
   untriaged?: boolean;
   billingContractId?: number;
+  billingInvoiceId?: number;
   taskIds?: number[];
   clientCaseId?: number;
   clientId?: number;
@@ -5218,6 +5219,7 @@ export class ApiService {
       billingStatus: params?.billingStatus,
       untriaged: params?.untriaged,
       billingContractId: params?.billingContractId,
+      billingInvoiceId: params?.billingInvoiceId,
       taskIds: params?.taskIds,
       clientCaseId: params?.clientCaseId,
       clientId: params?.clientId,
@@ -5233,12 +5235,12 @@ export class ApiService {
       sortBy: params?.sortBy,
       sortDir: params?.sortDir,
     });
-    return this.request<PagedResult<TaskJournalItem>>(`/tasks${q}`, params?.taskIds?.length ? { ...options, cache: 'no-store' } : options);
+    return this.request<PagedResult<TaskJournalItem>>(`/tasks${q}`, params?.taskIds?.length || params?.billingInvoiceId ? { ...options, cache: 'no-store' } : options);
   }
 
   /** Получает счётчики для карточек журнала без передачи полных задач. */
   async getTaskJournalSummary(
-    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeDeadlineChangeRequests' | 'billingContractId' | 'taskIds'>,
+    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeDeadlineChangeRequests' | 'billingContractId' | 'billingInvoiceId' | 'taskIds'>,
     options?: Pick<RequestInit, 'signal'>,
   ) {
     const q = buildQuery({

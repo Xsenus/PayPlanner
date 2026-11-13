@@ -219,10 +219,11 @@ public class TasksController : ControllerBase
         [FromQuery] bool untriaged = false,
         [FromQuery] int? billingContractId = null,
         CancellationToken ct = default,
-        [FromQuery] int[]? taskIds = null)
+        [FromQuery] int[]? taskIds = null,
+        [FromQuery] int? billingInvoiceId = null)
     {
         var access = await GetTaskAccessAsync(ct,
-            calendarView && !billingContractId.HasValue ? RolePermissionCatalog.Calendar : RolePermissionCatalog.Tasks);
+            calendarView && !billingContractId.HasValue && !billingInvoiceId.HasValue ? RolePermissionCatalog.Calendar : RolePermissionCatalog.Tasks);
         if (access is null)
         {
             return Unauthorized();
@@ -281,6 +282,16 @@ public class TasksController : ControllerBase
             }
 
             query = query.Where(task => task.BillingContractId == billingContractId.Value);
+        }
+
+        if (billingInvoiceId.HasValue)
+        {
+            var invoiceVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
+            if (invoiceVisibility is null) return Forbid();
+            if (!await ReconciliationInvoiceQuery(_db.Payments.AsNoTracking().ApplyPaymentVisibility(invoiceVisibility))
+                .AnyAsync(item => item.Id == billingInvoiceId.Value, ct)) return NotFound();
+
+            query = query.Where(task => task.BillingInvoiceId == billingInvoiceId.Value);
         }
 
         page = Math.Max(1, page);
