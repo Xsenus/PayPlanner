@@ -3,7 +3,7 @@ import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, T
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
-import type { ContractStatus, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption } from '../../types';
+import type { ContractStatus, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -57,9 +57,8 @@ function useOverviewData<K, T>(
   return enabled && result?.key === key ? result : null;
 }
 
-const loadMoney = async (period: Period, signal: AbortSignal) => (
-  await apiService.getMoneyOperationsPaged({ ...period, accountingType: 'Fact', pageSize: 5 }, { signal })
-).summary;
+const loadMoney = ({ from, to }: Period, signal: AbortSignal) =>
+  apiService.getMoneyOperationsPaged({ from, to, accountingType: 'Fact', pageSize: 5 }, { signal });
 const loadMovements = (period: Period, signal: AbortSignal) => apiService.getMoneyOperationDailyBalances(period, { signal });
 const loadAccountBalances = (period: Period, signal: AbortSignal) =>
   apiService.getMoneyOperationAccountSummaries({ from: period.from, to: period.to }, { signal });
@@ -200,6 +199,38 @@ function BalancesBySource({ rows, onNavigate }: {
   );
 }
 
+function RecentOperations({ rows }: { rows: MoneyOperation[] }) {
+  if (!rows.length) return <p className="text-sm text-slate-600">За выбранный период операций нет.</p>;
+
+  return (
+    <ul className="divide-y divide-slate-100 text-sm">
+      {rows.map(row => {
+        const currency = row.currency?.trim().toUpperCase();
+        const incoming = row.direction === 'Income';
+        const amount = money(row.amount, currency);
+        return (
+          <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+            <div className="min-w-0">
+              <p className="break-words font-medium text-slate-900">
+                {row.purpose?.trim() || row.categoryName?.trim() || (incoming ? 'Поступление' : 'Расход')}
+              </p>
+              <p className="break-words text-xs text-slate-600">
+                <time dateTime={row.date.slice(0, 10)}>{toRuDate(row.date)}</time>
+                {row.counterpartyName && ` · ${row.counterpartyName}`}
+              </p>
+            </div>
+            {amount === '—' ? <span className="text-xs text-slate-600">Валюта не указана</span> : (
+              <span className={`whitespace-nowrap font-medium tabular-nums ${incoming ? 'text-emerald-800' : 'text-slate-900'}`}>
+                {incoming ? '+' : '−'}{amount}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function Movements({ rows }: { rows: MoneyOperationDailyBalance[] }) {
   const [selectedCurrency, setSelectedCurrency] = useState('');
   const byCurrency = useMemo(() => {
@@ -322,7 +353,7 @@ export default function AccountingOverview({
       {!validPeriod && <p role="alert" className="text-sm text-red-700">Укажите обе даты. Начало периода должно быть не позже окончания.</p>}
       {canViewMoney && validPeriod && (
         <div className="grid gap-4 lg:grid-cols-2">
-          <Panel title="Денежные остатки и обороты" result={moneyResult}>{summary => {
+          <Panel title="Денежные остатки и обороты" result={moneyResult}>{({ summary }) => {
             const currency = summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
             return (
               <>
@@ -335,7 +366,6 @@ export default function AccountingOverview({
                   ['Чистый денежный поток', money(summary.income == null || summary.expense == null ? null : summary.income - summary.expense, currency)],
                   ['Остаток на конец периода', money(summary.endBalance, currency)],
                 ]} />
-                {open('moneyTotal', 'Открыть журнал операций')}
               </>
             );
           }}</Panel>
@@ -343,6 +373,12 @@ export default function AccountingOverview({
             {rows => <BalancesBySource rows={rows} onNavigate={onNavigate} />}
           </Panel>
           <Panel title="Движение денег по дням" result={movements}>{rows => <Movements rows={rows} />}</Panel>
+          <Panel title="Последние операции" result={moneyResult}>{({ items }) => (
+            <>
+              <RecentOperations rows={items} />
+              {open('moneyTotal', 'Открыть журнал операций')}
+            </>
+          )}</Panel>
         </div>
       )}
       <div className="grid gap-4 lg:grid-cols-2">

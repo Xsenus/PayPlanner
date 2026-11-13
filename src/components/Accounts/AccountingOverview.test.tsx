@@ -109,6 +109,39 @@ describe('AccountingOverview', () => {
     expect(screen.getByRole('button', { name: 'Открыть журнал операций' })).toBeTruthy();
   });
 
+  it('shows recent facts from the same request as the totals with their own currencies', async () => {
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [
+        { id: 15, source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 900,
+          currency: 'RUB', date: '2026-11-12', isAdvancePayment: false, createdAt: '2026-11-12',
+          purpose: 'Оплата по договору', counterpartyName: 'Компания' },
+        { id: 14, source: 'Cash', direction: 'Expense', accountingType: 'Fact', amount: 80,
+          currency: 'USD', date: '2026-11-11', isAdvancePayment: false, createdAt: '2026-11-11', categoryName: 'Аренда' },
+        { id: 13, source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 500,
+          date: '2026-11-10', isAdvancePayment: false, createdAt: '2026-11-10' },
+      ],
+      total: 3, page: 1, pageSize: 5,
+      summary: { startBalance: null, endBalance: null, income: null, expense: null, currencyStatus: 'mixed', incomeCount: 2, expenseCount: 1, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    render(<AccountingOverview {...props} canViewMoney />);
+
+    const income = within((await screen.findByText('Оплата по договору')).closest('li')!);
+    expect(income.getByText('12.11.2026')).toBeTruthy();
+    expect(income.getByText(/Компания/)).toBeTruthy();
+    expect(income.getByText(/^\+900 ₽$/)).toBeTruthy();
+    const expense = within(screen.getByText('Аренда').closest('li')!);
+    expect(expense.getByText(/^−80 \$$/)).toBeTruthy();
+    expect(screen.getByText('Валюта не указана')).toBeTruthy();
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledWith(
+      { from: expect.any(String), to: expect.any(String), accountingType: 'Fact', pageSize: 5 },
+      { signal: expect.any(AbortSignal) },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть журнал операций' }));
+    expect(props.onNavigate).toHaveBeenCalledWith('moneyTotal');
+  });
+
   it('aborts old period requests and rejects an inverted date range', async () => {
     vi.mocked(apiService.getContractStatusSummary).mockImplementation(() => new Promise(() => {}));
     render(<AccountingOverview {...props} canViewContracts />);
