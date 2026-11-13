@@ -1595,7 +1595,7 @@ function AppContent() {
             caseId={selectedCaseId}
             navigation={caseNavigation?.caseId === selectedCaseId ? caseNavigation.view : undefined}
             onNavigationApplied={consumeCaseNavigation}
-            caseAccessKey={JSON.stringify([permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit, permissions.yandexDisk, permissions.payments])}
+            caseAccessKey={JSON.stringify([permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit, permissions.yandexDisk, permissions.payments, permissions.accounts])}
             caseRefreshKey={taskAccessRevision}
             onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: 'caseDetail' }) : undefined}
             canEdit={permissions.cases.canEdit}

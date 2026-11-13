@@ -1644,6 +1644,7 @@ export interface ClientCaseWorkOrder {
   approvalDecisionByUserId?: number | null;
   approvalDecisionByUserName?: string | null;
   approvalComment?: string | null;
+  invoice?: { paymentId: number; number: string } | null;
   items: ClientCaseWorkOrderItem[];
 }
 

@@ -1,5 +1,7 @@
 using System.Text;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services.Notifications;
 using PayPlanner.Api.Services.Storage;
@@ -39,6 +41,12 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
         Assert.Equal(document.Id, (await observer.GeneratedFinancialDocumentAttempts.SingleAsync()).PublishedDocumentId);
         Assert.Single(await observer.StorageProductBindings.ToArrayAsync());
         await AssertPublishedFinancialGraphAsync(observer, frozen.Domain);
+        if (kind == GeneratedFinancialDocumentKind.Invoice)
+        {
+            var readWorkOrder = await f.Controller().GetWorkOrder(f.Case.Id, default);
+            var workOrder = Assert.IsType<CasesV2Controller.ClientCaseWorkOrderDto>(Assert.IsType<OkObjectResult>(readWorkOrder.Result).Value);
+            Assert.Equal(new CasesV2Controller.ClientCaseWorkOrderInvoiceLinkDto(receipt.Proof.EntityId, frozen.Domain.Number), workOrder.Invoice);
+        }
         var auditType = kind switch { GeneratedFinancialDocumentKind.Invoice => "payment", GeneratedFinancialDocumentKind.Act => "act", _ => "contract" };
         var financeAudit = await observer.ObjectAuditEvents.Where(a => a.ObjectType == auditType && a.ObjectId == receipt.Proof.EntityId && a.Action == "Created").SingleAsync();
         Assert.Equal(f.User.Id, financeAudit.ActorUserId); Assert.Equal(frozen.Domain.ActorName, financeAudit.ActorUserName);

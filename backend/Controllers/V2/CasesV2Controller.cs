@@ -7192,9 +7192,35 @@ public partial class CasesV2Controller : ControllerBase
             .Include(item => item.Items)
             .FirstOrDefaultAsync(item => item.ClientCaseId == id, ct);
 
-        return Ok(workOrder is null
-            ? ClientCaseWorkOrderDto.Empty(id)
-            : MapWorkOrder(workOrder));
+        if (workOrder is null) return Ok(ClientCaseWorkOrderDto.Empty(id));
+
+        var dto = MapWorkOrder(workOrder);
+        if (NormalizeWorkOrderStatus(workOrder.Status) == "invoice_created")
+            dto.Invoice = await ReadWorkOrderInvoiceAsync(id, workOrder.Id, ct);
+        return Ok(dto);
+    }
+
+    private async Task<ClientCaseWorkOrderInvoiceLinkDto?> ReadWorkOrderInvoiceAsync(int caseId, int workOrderId, CancellationToken ct)
+    {
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, static permission => permission.CanView, ct) is not null)
+            return null;
+        var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
+        if (visibility is null) return null;
+
+        var sources = await _db.GeneratedFinancialDocumentAttempts.AsNoTracking()
+            .Where(attempt => attempt.ClientCaseId == caseId && attempt.WorkOrderId == workOrderId
+                && attempt.Kind == "invoice" && attempt.PublishedDocumentId != null)
+            .Select(attempt => new { attempt.EntityId, attempt.InvoiceEntityId })
+            .Distinct().Take(2).ToListAsync(ct);
+        if (sources.Count != 1 || sources[0].InvoiceEntityId is not > 0) return null;
+        var source = sources[0];
+        return await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility)
+            .ApplyUnambiguousInvoiceLinks().ApplyInvoiceRepresentativeFilter(_db.Payments)
+            .Where(payment => payment.Id == source.EntityId && payment.InvoiceId == source.InvoiceEntityId
+                && payment.DocumentKind == DocumentKind.Invoice && payment.Type == PaymentType.Income
+                && (payment.ClientCaseId == caseId || payment.InvoiceClientCases.Any(link => link.ClientCaseId == caseId)))
+            .Select(payment => new ClientCaseWorkOrderInvoiceLinkDto(payment.Id, payment.Invoice!.Number))
+            .SingleOrDefaultAsync(ct);
     }
 
     [HttpGet("{id:int}/work-order/external-approval")]
@@ -15414,6 +15440,8 @@ public partial class CasesV2Controller : ControllerBase
         public ClientCaseWorkOrderDto WorkOrder { get; set; } = new();
     }
 
+    public sealed record ClientCaseWorkOrderInvoiceLinkDto(int PaymentId, string Number);
+
     public sealed class ClientCaseWorkOrderDto
     {
         public int? Id { get; set; }
@@ -15437,6 +15465,7 @@ public partial class CasesV2Controller : ControllerBase
         public int? ApprovalDecisionByUserId { get; set; }
         public string ApprovalDecisionByUserName { get; set; } = string.Empty;
         public string ApprovalComment { get; set; } = string.Empty;
+        public ClientCaseWorkOrderInvoiceLinkDto? Invoice { get; set; }
         public IReadOnlyList<ClientCaseWorkOrderItemDto> Items { get; set; } = [];
 
         public static ClientCaseWorkOrderDto Empty(int clientCaseId) => new()

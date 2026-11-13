@@ -3489,7 +3489,7 @@ describe('CaseDetailPage', () => {
 
     window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
     const openInvoice = vi.fn();
-    render(<CaseDetailPage caseId={15} onBack={vi.fn()} onOpenWorkOrderInvoice={openInvoice} />);
+    const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} onOpenWorkOrderInvoice={openInvoice} />);
 
     await screen.findByText('ЗЕМЦОВ - банкротство');
     expect(await screen.findByText('Согласованный заказ-наряд нельзя редактировать. Можно создать счет, акт, договор или вернуть расчет на доработку.')).toBeTruthy();
@@ -3503,10 +3503,17 @@ describe('CaseDetailPage', () => {
     expect((screen.getByLabelText('Сохранить услугу') as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'На доработку' }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: 'Создать счет' }) as HTMLButtonElement).disabled).toBe(false);
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+      ...workOrder, status: 'invoice_created', invoice: { paymentId: 471, number: 'WO-15-31-2' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Создать счет' }));
     expect(await screen.findByText(/Счёт №WO-15-31-2 создан/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Открыть счёт' }));
-    expect(openInvoice).toHaveBeenCalledWith(471);
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть счёт №WO-15-31-2' }));
+    view.unmount();
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} onOpenWorkOrderInvoice={openInvoice} />);
+    expect(screen.queryByText(/Счёт №WO-15-31-2 создан/)).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть счёт №WO-15-31-2' }));
+    expect(openInvoice.mock.calls).toEqual([[471], [471]]);
   });
 
   it('submits and approves a work order from the work order tab', async () => {

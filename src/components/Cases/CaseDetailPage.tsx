@@ -1689,7 +1689,7 @@ function CaseDetailScreen({
   const noticeContent = typeof notice === 'string' || !notice ? notice : (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span>{notice.text}</span>
-      {canViewFinance && onOpenWorkOrderInvoice && (
+      {canViewFinance && onOpenWorkOrderInvoice && !workOrder?.invoice && (
         <button type="button" className="font-semibold underline" onClick={() => onOpenWorkOrderInvoice(notice.paymentId)}>
           Открыть счёт
         </button>
@@ -4151,7 +4151,7 @@ function CaseDetailScreen({
     try {
       const result = await apiService.createCaseWorkOrderInvoice(caseItem.id);
       if (!operation.isCurrent()) return;
-      applyLoadedWorkOrder(result.workOrder);
+      applyLoadedWorkOrder({ ...result.workOrder, invoice: { paymentId: result.paymentId, number: result.number } });
       setNotice({ text: `Счёт №${result.number} создан на сумму ${formatMoney(result.amount)}.`, paymentId: result.paymentId });
       setReloadToken((value) => value + 1);
     } catch (err) {
@@ -5233,6 +5233,7 @@ function CaseDetailScreen({
               onSaveHeader={() => void saveWorkOrderHeader()}
               onDeleteHeader={() => void deleteWorkOrder()}
               onCreateInvoice={canViewFinance ? () => void createInvoiceFromWorkOrder() : undefined}
+              onOpenInvoice={canViewFinance ? onOpenWorkOrderInvoice : undefined}
               onCreateAct={canViewFinance ? () => void createActFromWorkOrder() : undefined}
               onCreateContract={canViewFinance ? () => void createContractFromWorkOrder() : undefined}
               onPrint={() => void printWorkOrder()}
@@ -6248,6 +6249,7 @@ function WorkOrderPanel({
   onSaveHeader,
   onDeleteHeader,
   onCreateInvoice,
+  onOpenInvoice,
   onCreateAct,
   onCreateContract,
   onPrint,
@@ -6299,6 +6301,7 @@ function WorkOrderPanel({
   onSaveHeader: () => void;
   onDeleteHeader: () => void;
   onCreateInvoice?: () => void;
+  onOpenInvoice?: (paymentId: number) => void;
   onCreateAct?: () => void;
   onCreateContract?: () => void;
   onPrint: () => void;
@@ -6312,6 +6315,7 @@ function WorkOrderPanel({
 }) {
   const [auditItemId, setAuditItemId] = useState<number | null>(null);
   const items = workOrder?.items ?? [];
+  const linkedInvoice = workOrder?.invoice;
   const hasWorkOrder = Boolean(workOrder?.id);
   const status = workOrder?.status ?? draft.status;
   const isWorkOrderLocked = status === 'pending_approval' || status === 'approved' || status === 'invoice_created';
@@ -6350,6 +6354,12 @@ function WorkOrderPanel({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-4">
         <div>
           <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Заказ-наряд</h2>
+          {linkedInvoice && onOpenInvoice && (
+            <button type="button" className="mt-1 text-sm font-medium text-indigo-700 hover:underline"
+              onClick={() => onOpenInvoice(linkedInvoice.paymentId)}>
+              Открыть счёт №{linkedInvoice.number}
+            </button>
+          )}
           <div className="mt-1 text-sm text-slate-500">Предварительный расчет услуг по делу с исполнителями, сроками и итоговой суммой.</div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
