@@ -1003,6 +1003,76 @@ public class SalesRequestTests
         Assert.Equal(50m, report.BySource.Single(s => s.Source == "Avito").ConversionPercent);
     }
 
+    [Fact]
+    public async Task Report_AggregatesVisibleRequestsAndUsesTheLatestStatusChangeForLosses()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        await f.Service.EnsureDefaultsAsync(default);
+        var start = new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc);
+        var firstStage = StatusId(db, "new");
+        var lastStage = StatusId(db, "qualification");
+        var declined = StatusId(db, "declined");
+        const string success = SalesRequestFinalKinds.Success;
+        const string failure = SalesRequestFinalKinds.Failure;
+        const string inProgress = SalesRequestFinalKinds.None;
+
+        SalesRequest Request(string source, string finalKind, decimal? amount, DateTime createdAt, int author, int responsible) =>
+            new()
+            {
+                ClientId = f.Client.Id,
+                StatusId = declined,
+                Source = source,
+                FinalKind = finalKind,
+                Amount = amount,
+                CreatedAt = createdAt,
+                CreatedByUserId = author,
+                ResponsibleUserId = responsible,
+            };
+
+        var lost = Request("Call", failure, 10.21m, start, f.Manager.Id, f.Admin.Id);
+        var secondLoss = Request("Avito", failure, 20.39m, start.AddDays(1).AddHours(-1), f.Admin.Id, f.Manager.Id);
+        var missingHistory = Request("Call", failure, null, start, f.Manager.Id, f.Manager.Id);
+        var won = Request("Call", success, 5.10m, start, f.Manager.Id, f.Manager.Id);
+        var open = Request("Avito", inProgress, 400m, start, f.Manager.Id, f.Manager.Id);
+        var before = Request("Call", success, 1000m, start.AddSeconds(-1), f.Manager.Id, f.Manager.Id);
+        var after = Request("Call", success, 2000m, start.AddDays(1), f.Manager.Id, f.Manager.Id);
+        var foreign = Request("Call", failure, 3000m, start, f.Admin.Id, f.Admin.Id);
+        db.SalesRequests.AddRange(lost, secondLoss, missingHistory, won, open, before, after, foreign);
+        await db.SaveChangesAsync();
+
+        db.SalesRequestEvents.Add(new SalesRequestEvent
+        {
+            SalesRequestId = lost.Id,
+            FromStatusId = firstStage,
+            ToStatusId = lastStage,
+            Kind = SalesRequestEventKinds.StatusChanged,
+            CreatedAt = start.AddMinutes(1),
+        });
+        await db.SaveChangesAsync();
+        db.SalesRequestEvents.AddRange(
+            new SalesRequestEvent { SalesRequestId = lost.Id, FromStatusId = lastStage, ToStatusId = declined, Kind = SalesRequestEventKinds.StatusChanged, CreatedAt = start },
+            new SalesRequestEvent { SalesRequestId = lost.Id, FromStatusId = firstStage, Kind = SalesRequestEventKinds.FieldsChanged, CreatedAt = start.AddMinutes(2) },
+            new SalesRequestEvent { SalesRequestId = secondLoss.Id, FromStatusId = lastStage, ToStatusId = declined, Kind = SalesRequestEventKinds.StatusChanged });
+        await db.SaveChangesAsync();
+
+        var report = await f.Service.BuildReportAsync(start, start, [f.Manager.Id], default);
+
+        Assert.Equal(5, report.Total);
+        Assert.Equal(1, report.Succeeded);
+        Assert.Equal(3, report.Failed);
+        Assert.Equal(1, report.InProgress);
+        Assert.Equal(20m, report.ConversionPercent);
+        Assert.Equal(5.10m, report.WonAmount);
+        Assert.Equal(30.60m, report.LostAmount);
+        Assert.Collection(report.BySource,
+            row => Assert.Equal(new SalesRequestSourceReport("Avito", 2, 0, 0m), row),
+            row => Assert.Equal(new SalesRequestSourceReport("Call", 3, 1, 33.3m), row));
+        Assert.Collection(report.LossByStage,
+            row => Assert.Equal(new SalesRequestStageLoss("Квалификация", 2, 30.60m), row),
+            row => Assert.Equal(new SalesRequestStageLoss("Не определён", 1, 0m), row));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

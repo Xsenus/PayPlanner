@@ -971,44 +971,69 @@ public sealed class SalesRequestService : ISalesRequestService
 
     public async Task<SalesRequestReport> BuildReportAsync(DateTime from, DateTime to, IReadOnlyCollection<int>? visibleResponsibleUserIds, CancellationToken ct)
     {
+        var start = from.Date;
         var end = to.Date.AddDays(1);
-        var query = _db.SalesRequests.AsNoTracking().Where(item => item.CreatedAt >= from.Date && item.CreatedAt < end);
+        var query = _db.SalesRequests.AsNoTracking().Where(item => item.CreatedAt >= start && item.CreatedAt < end);
         if (visibleResponsibleUserIds is not null)
         {
             query = query.Where(item => visibleResponsibleUserIds.Contains(item.ResponsibleUserId) || visibleResponsibleUserIds.Contains(item.CreatedByUserId));
         }
 
-        var rows = await query.Select(item => new { item.Id, item.Source, item.FinalKind, item.Amount }).ToListAsync(ct);
-        var succeeded = rows.Count(item => item.FinalKind == SalesRequestFinalKinds.Success);
-        var failed = rows.Count(item => item.FinalKind == SalesRequestFinalKinds.Failure);
-        var failedIds = rows.Where(item => item.FinalKind == SalesRequestFinalKinds.Failure).Select(item => item.Id).ToList();
-        var stageByRequest = failedIds.Count == 0
-            ? new Dictionary<int, int?>()
-            : (await _db.SalesRequestEvents.AsNoTracking()
-                .Where(e => failedIds.Contains(e.SalesRequestId) && e.Kind == SalesRequestEventKinds.StatusChanged)
-                .OrderBy(e => e.Id)
-                .Select(e => new { e.SalesRequestId, e.FromStatusId })
-                .ToListAsync(ct))
-                .GroupBy(e => e.SalesRequestId)
-                .ToDictionary(group => group.Key, group => group.Last().FromStatusId);
-        var titles = await _db.SalesRequestStatuses.AsNoTracking().ToDictionaryAsync(item => item.Id, item => item.Title, ct);
-        var loss = rows.Where(item => item.FinalKind == SalesRequestFinalKinds.Failure)
-            .GroupBy(item => stageByRequest.GetValueOrDefault(item.Id) is int stageId && titles.TryGetValue(stageId, out var title) ? title : "Не определён")
-            .OrderByDescending(group => group.Count())
-            .Select(group => new SalesRequestStageLoss(group.Key, group.Count(), group.Sum(item => item.Amount ?? 0m)))
+        var requestsByStage =
+            from item in query
+            let lastStageId = item.FinalKind == SalesRequestFinalKinds.Failure
+                ? _db.SalesRequestEvents.Where(e => e.SalesRequestId == item.Id && e.Kind == SalesRequestEventKinds.StatusChanged)
+                    .OrderByDescending(e => e.Id)
+                    .Select(e => e.FromStatusId)
+                    .FirstOrDefault()
+                : null
+            join status in _db.SalesRequestStatuses on lastStageId equals (int?)status.Id into matchingStatuses
+            from status in matchingStatuses.DefaultIfEmpty()
+            select new { item.Source, item.FinalKind, item.Amount, Stage = (string?)status.Title };
+
+        var buckets = await requestsByStage
+            .GroupBy(item => new { item.Source, item.FinalKind, item.Stage })
+            .Select(group => new
+            {
+                group.Key.Source,
+                group.Key.FinalKind,
+                group.Key.Stage,
+                Count = group.Count(),
+                Amount = group.Sum(item => item.Amount) ?? 0m,
+            })
+            .ToListAsync(ct);
+
+        var total = buckets.Sum(item => item.Count);
+        var wins = buckets.Where(item => item.FinalKind == SalesRequestFinalKinds.Success).ToList();
+        var losses = buckets.Where(item => item.FinalKind == SalesRequestFinalKinds.Failure).ToList();
+        var succeeded = wins.Sum(item => item.Count);
+        var failed = losses.Sum(item => item.Count);
+        var lossByStage = losses
+            .GroupBy(item => item.Stage ?? "Не определён")
+            .Select(group => new SalesRequestStageLoss(group.Key, group.Sum(item => item.Count), group.Sum(item => item.Amount)))
+            .OrderByDescending(stage => stage.Count)
+            .ThenBy(group => group.Stage, StringComparer.Ordinal)
             .ToList();
+
+        var bySource = buckets.GroupBy(item => item.Source).OrderBy(group => group.Key)
+            .Select(group =>
+            {
+                var sourceTotal = group.Sum(item => item.Count);
+                var sourceSucceeded = group.Where(item => item.FinalKind == SalesRequestFinalKinds.Success).Sum(item => item.Count);
+                return new SalesRequestSourceReport(group.Key, sourceTotal, sourceSucceeded, Percent(sourceSucceeded, sourceTotal));
+            })
+            .ToList();
+
         return new SalesRequestReport(
-            rows.Count,
+            total,
             succeeded,
             failed,
-            rows.Count - succeeded - failed,
-            Percent(succeeded, rows.Count),
-            rows.Where(item => item.FinalKind == SalesRequestFinalKinds.Success).Sum(item => item.Amount ?? 0m),
-            rows.Where(item => item.FinalKind == SalesRequestFinalKinds.Failure).Sum(item => item.Amount ?? 0m),
-            rows.GroupBy(item => item.Source).OrderBy(group => group.Key)
-                .Select(group => new SalesRequestSourceReport(group.Key, group.Count(), group.Count(item => item.FinalKind == SalesRequestFinalKinds.Success), Percent(group.Count(item => item.FinalKind == SalesRequestFinalKinds.Success), group.Count())))
-                .ToList(),
-            loss);
+            total - succeeded - failed,
+            Percent(succeeded, total),
+            wins.Sum(item => item.Amount),
+            losses.Sum(item => item.Amount),
+            bySource,
+            lossByStage);
     }
 
     private async Task<SalesRequestResult<Client>> ResolveClientAsync(SalesRequestCreateInput input, int userId, CancellationToken ct)
