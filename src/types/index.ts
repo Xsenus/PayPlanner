@@ -3913,6 +3913,17 @@ export interface ContractTerminationCheck {
   hasUnpaidInvoices: boolean;
   unpaidInvoiceCount: number;
   unpaidInvoiceAmount: number;
+  invoiceCount?: number;
+  hasStandalonePayments?: boolean;
+  invoices?: {
+    id: number;
+    number: string | null;
+    direction: 'Income' | 'Expense';
+    amount: number;
+    paid: number;
+    outstanding: number;
+    ownershipConfirmed: boolean;
+  }[];
 }
 
 

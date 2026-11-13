@@ -445,7 +445,7 @@ public class InvoicesController : ControllerBase
         foreach (var row in items.Where(item => item.Status == PaymentStatus.Overdue && item.DueDate.HasValue))
         {
             var daysOverdue = Math.Max(0, (today - row.DueDate!.Value.Date).Days);
-            var outstandingAmount = ResolveOutstandingInvoiceSummaryAmount(row);
+            var outstandingAmount = row.OutstandingAmount;
             if (daysOverdue <= 10)
             {
                 overdue0To10 += outstandingAmount;
@@ -489,7 +489,7 @@ public class InvoicesController : ControllerBase
             Total = new InvoiceSummaryBucketDto { Amount = totalAmount, Count = totalCount },
             Pending = new InvoiceSummaryBucketDto
             {
-                Amount = pendingItems.Sum(ResolveOutstandingInvoiceSummaryAmount),
+                Amount = pendingItems.Sum(item => item.OutstandingAmount),
                 Count = pendingItems.Count,
             },
             Paid = new InvoiceSummaryBucketDto
@@ -499,7 +499,7 @@ public class InvoicesController : ControllerBase
             },
             Overdue = new InvoiceSummaryBucketDto
             {
-                Amount = overdueItems.Sum(ResolveOutstandingInvoiceSummaryAmount),
+                Amount = overdueItems.Sum(item => item.OutstandingAmount),
                 Count = overdueItems.Count,
             },
             OverdueAging = new InvoiceOverdueAgingDto
@@ -4184,11 +4184,6 @@ public class InvoicesController : ControllerBase
         return NormalizeMoneyAmount(Math.Max(normalizedAmount - resolvedPaidAmount, 0m));
     }
 
-    private static decimal ResolveOutstandingInvoiceSummaryAmount(InvoiceDto invoice)
-        => invoice.OutstandingAmount > 0m
-            ? invoice.OutstandingAmount
-            : ResolveOutstandingAmount(invoice.Amount, invoice.PaidAmount, invoice.Status);
-
     private static decimal ResolvePaidInvoiceSummaryAmount(InvoiceDto invoice)
         => invoice.PaidAmount > 0m
             ? invoice.PaidAmount
@@ -5058,7 +5053,7 @@ public class InvoicesController : ControllerBase
             item.IsPaid = item.Status == PaymentStatus.Completed;
             if (statusSourcePayments.Count > 0)
             {
-                item.OutstandingAmount = ResolveEffectiveInvoiceOutstandingAmount(
+                item.OutstandingAmount = InvoicePaymentStateService.ResolveEffectiveOutstandingAmount(
                     item.Amount,
                     item.PaidAmount,
                     item.Status,
@@ -5066,33 +5061,6 @@ public class InvoicesController : ControllerBase
                     relatedPayments.Any(payment => payment.Status == PaymentStatus.Cancelled));
             }
         }
-    }
-
-    private static decimal ResolveEffectiveInvoiceOutstandingAmount(
-        decimal invoiceAmount,
-        decimal paidAmount,
-        PaymentStatus status,
-        decimal sourceOutstandingAmount,
-        bool hasCancelledRelatedPayments)
-    {
-        if (status is PaymentStatus.Completed or PaymentStatus.Cancelled)
-        {
-            return 0m;
-        }
-
-        if (hasCancelledRelatedPayments && sourceOutstandingAmount <= 0m)
-        {
-            return 0m;
-        }
-
-        if (sourceOutstandingAmount > 0m)
-        {
-            return NormalizeMoneyAmount(sourceOutstandingAmount);
-        }
-
-        return NormalizeMoneyAmount(Math.Max(
-            NormalizeMoneyAmount(invoiceAmount) - NormalizeMoneyAmount(paidAmount),
-            0m));
     }
 
     private async Task<List<InvoiceLineItemDto>> LoadInvoiceLineItemsAsync(int paymentId, string? systemNotes, CancellationToken ct)

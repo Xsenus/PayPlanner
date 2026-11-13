@@ -109,6 +109,50 @@ public class InvoicesControllerCoverageTests
     }
 
     [Fact]
+    public async Task GetSummary_DoesNotRestoreDebtOfCancelledInstallments()
+    {
+        await using var db = await CreateContextAsync();
+        var clientId = await CreateClientAsync(db, "Installment Summary Client");
+        var date = DateTime.UtcNow.Date.AddDays(1);
+        var id = await CreateInvoicePaymentAsync(db, "SUM-INSTALLMENT", clientId, date, 1000m,
+            PaymentStatus.Processing, PaymentType.Income, paidAmount: 600m);
+        var invoice = await db.Payments.SingleAsync(payment => payment.Id == id);
+        db.Payments.AddRange(
+            new Payment
+            {
+                InvoiceId = invoice.InvoiceId,
+                ClientId = clientId,
+                Date = date,
+                Type = PaymentType.Income,
+                DocumentKind = DocumentKind.Payment,
+                Amount = 600m,
+                PaidAmount = 600m,
+                Status = PaymentStatus.Completed,
+                SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+            },
+            new Payment
+            {
+                InvoiceId = invoice.InvoiceId,
+                ClientId = clientId,
+                Date = date.AddMonths(1),
+                Type = PaymentType.Income,
+                DocumentKind = DocumentKind.Payment,
+                Amount = 400m,
+                Status = PaymentStatus.Cancelled,
+                SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+            });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await CreateController(db, isAdmin: true, userId: null).GetSummary(null, null, null, clientId,
+            type: PaymentType.Income, ct: CancellationToken.None);
+        var summary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(1, summary.Total.Count);
+        Assert.Equal(0m, summary.Pending.Amount);
+        Assert.Equal(0m, summary.Overdue.Amount);
+    }
+
+    [Fact]
     public async Task GetSummary_UsesOutstandingAmountForOverdueAging()
     {
         await using var db = await CreateContextAsync();

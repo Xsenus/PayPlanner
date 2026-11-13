@@ -32,6 +32,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [terms, setTerms] = useState('');
   const [reason, setReason] = useState('');
   const [financialTerms, setFinancialTerms] = useState('');
+  const [agreedAmount, setAgreedAmount] = useState('');
   const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
   const [checkError, setCheckError] = useState('');
   const [submitError, setSubmitError] = useState('');
@@ -74,6 +75,15 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   }
 
   const inputClass = 'rounded-lg border border-slate-300 px-3 py-2 text-slate-900';
+  const invoices = check?.invoices ?? [];
+  const canCalculate = invoices.length > 0 && invoices.length === check?.invoiceCount && check.hasStandalonePayments === false
+    && invoices.every(invoice => invoice.direction === 'Income' && invoice.ownershipConfirmed && Number.isFinite(invoice.paid));
+  const money = (value: number) => formatCurrencySmart(value).full;
+  const paidCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.paid * 100), 0);
+  const amountValue = agreedAmount.trim().replace(',', '.');
+  const amountCents = /^\d+(?:\.\d{1,2})?$/.test(amountValue) ? Math.round(Number(amountValue) * 100) : NaN;
+  const difference = canCalculate && Number.isSafeInteger(paidCents) && Number.isSafeInteger(amountCents)
+    ? amountCents - paidCents : null;
   return createPortal(
     <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
       <div ref={container} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={headingId}
@@ -105,6 +115,55 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 }}>Проверить счета ещё раз</button>
               </div>
             ) : <p role="status" className="text-sm text-slate-600">Проверяем счета договора…</p>}
+            {invoices.length > 0 && (
+              <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full text-right text-sm">
+                  <caption className="px-3 pt-2 text-left font-semibold">Счета договора</caption>
+                  <thead className="text-slate-600">
+                    <tr>
+                      <th scope="col" className="px-3 py-2 text-left">Счёт</th>
+                      <th scope="col" className="px-3 py-2">Сумма</th>
+                      <th scope="col" className="px-3 py-2">Оплачено</th>
+                      <th scope="col" className="px-3 py-2">Остаток</th>
+                    </tr>
+                  </thead>
+                  <tbody>{invoices.map(invoice => (
+                    <tr key={invoice.id} className="border-t border-slate-100">
+                      <th scope="row" className="px-3 py-2 text-left font-normal">
+                        {invoice.number || `№ ${invoice.id}`}
+                        {invoice.direction === 'Expense' && <span className="block text-xs text-slate-600">Расходный</span>}
+                      </th>
+                      <td className="px-3 py-2">{money(invoice.amount)}</td>
+                      <td className="px-3 py-2">{money(invoice.paid)}</td>
+                      <td className="px-3 py-2">{money(invoice.outstanding)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            )}
+            {check?.invoiceCount !== undefined && invoices.length < check.invoiceCount && (
+              <p className="text-sm text-slate-600">Часть счетов скрыта по правам доступа. Доступно {invoices.length} из {check.invoiceCount}.</p>
+            )}
+            {invoices.some(invoice => !invoice.ownershipConfirmed) && (
+              <p className="text-sm text-amber-900">Есть счета, у которых нужно сверить привязку платежей.</p>
+            )}
+            {check?.hasStandalonePayments && (
+              <p className="text-sm text-amber-900">В договоре есть оплаты вне этих счетов. Для расчёта доплаты или возврата нужна сверка.</p>
+            )}
+            {canCalculate && (
+              <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
+                <p>По счетам уже оплачено <strong>{money(paidCents / 100)}</strong>.</p>
+                <label className="grid gap-1">Согласованная итоговая сумма по договору
+                  <input inputMode="decimal" maxLength={18} value={agreedAmount}
+                    onChange={event => setAgreedAmount(event.target.value)} className={inputClass} />
+                </label>
+                {agreedAmount.trim() && difference === null && <p className="text-red-700">Введите сумму с точностью до копеек.</p>}
+                {difference !== null && (
+                  <p role="status">{difference > 0 ? `К доплате ${money(difference / 100)}`
+                    : difference < 0 ? `К возврату ${money(-difference / 100)}` : 'Доплаты и возврата по этому расчёту нет.'}</p>
+                )}
+              </div>
+            )}
             <label className="grid gap-1 text-sm">{check?.hasUnpaidInvoices ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
               <textarea required={check?.hasUnpaidInvoices} maxLength={2000} rows={2} value={financialTerms}
                 onChange={event => setFinancialTerms(event.target.value)} className={inputClass} />

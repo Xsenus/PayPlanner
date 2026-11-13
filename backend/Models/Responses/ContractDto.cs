@@ -74,4 +74,10 @@ public sealed class ContractTerminationCheckDto
     public bool HasUnpaidInvoices { get; set; }
     public int UnpaidInvoiceCount { get; set; }
     public decimal UnpaidInvoiceAmount { get; set; }
+    public IReadOnlyList<ContractTerminationInvoiceDto> Invoices { get; set; } = [];
+    public int InvoiceCount { get; set; }
+    public bool HasStandalonePayments { get; set; }
 }
+
+public sealed record ContractTerminationInvoiceDto(
+    int Id, string? Number, string Direction, decimal Amount, decimal Paid, decimal Outstanding, bool OwnershipConfirmed);

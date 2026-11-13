@@ -866,7 +866,26 @@ public class ContractsController : ControllerBase
         var contract = await LoadContractForDocumentAsync(id, ct);
         if (contract is null) return NotFound();
 
-        return Ok(BuildTerminationCheck(contract));
+        var check = BuildTerminationCheck(contract);
+        var invoiceVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
+        if (invoiceVisibility is null)
+        {
+            check.Invoices = [];
+        }
+        else if (!invoiceVisibility.SeesAll && check.Invoices.Count > 0)
+        {
+            var payments = GetContractInvoicePayments(contract);
+            var ids = payments.SelectMany(payment => payment.Invoice?.Payments.Select(related => related.Id) ?? [])
+                .Concat(payments.Select(payment => payment.Id)).Distinct().ToArray();
+            var visibleIds = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(invoiceVisibility)
+                .Where(payment => ids.Contains(payment.Id)).Select(payment => payment.Id).ToListAsync(ct);
+            var visibleSet = visibleIds.ToHashSet();
+            var readable = payments.Where(payment => visibleSet.Contains(payment.Id)
+                    && (payment.Invoice?.Payments.All(related => visibleSet.Contains(related.Id)) ?? true))
+                .Select(payment => payment.Id).ToHashSet();
+            check.Invoices = check.Invoices.Where(invoice => readable.Contains(invoice.Id)).ToList();
+        }
+        return Ok(check);
     }
 
     [HttpPost("{id:int}/mark-concluded")]
@@ -1819,18 +1838,64 @@ public class ContractsController : ControllerBase
 
     private static ContractTerminationCheckDto BuildTerminationCheck(Contract contract)
     {
-        var unpaidInvoices = GetContractInvoicePayments(contract)
-            .Where(payment =>
-                payment.Status != PaymentStatus.Cancelled
-                && (payment.Status != PaymentStatus.Completed || payment.Amount > payment.PaidAmount))
+        var now = DateTime.UtcNow;
+        var invoicePayments = GetContractInvoicePayments(contract);
+        var invoices = invoicePayments
+            .OrderBy(payment => payment.Date).ThenBy(payment => payment.Id)
+            .Select(payment =>
+            {
+                var (paid, outstanding, confirmed) = GetTerminationInvoiceAmounts(payment, contract.Id, now);
+                return new ContractTerminationInvoiceDto(payment.Id, payment.Invoice?.Number ?? payment.Account,
+                    payment.Type.ToString(), payment.Amount, paid, outstanding, confirmed);
+            })
             .ToList();
+        var unpaidInvoices = invoices.Where(invoice => invoice.Outstanding > 0m).ToList();
+        var invoiceIds = invoicePayments.Where(payment => payment.InvoiceId.HasValue)
+            .Select(payment => payment.InvoiceId!.Value).ToHashSet();
+        var hasStandalonePayments = contract.Payments.Concat(contract.ContractPayments.Select(link => link.Payment))
+            .Any(payment => payment is not null && payment.DocumentKind != DocumentKind.Invoice
+                && (!payment.InvoiceId.HasValue || !invoiceIds.Contains(payment.InvoiceId.Value))
+                && InvoicePaymentStateService.ResolvePaidAmount(payment) > 0m);
 
         return new ContractTerminationCheckDto
         {
             HasUnpaidInvoices = unpaidInvoices.Count > 0,
             UnpaidInvoiceCount = unpaidInvoices.Count,
-            UnpaidInvoiceAmount = unpaidInvoices.Sum(payment => Math.Max(payment.Amount - payment.PaidAmount, 0m)),
+            UnpaidInvoiceAmount = unpaidInvoices.Sum(invoice => invoice.Outstanding),
+            Invoices = invoices,
+            InvoiceCount = invoices.Count,
+            HasStandalonePayments = hasStandalonePayments,
         };
+    }
+
+    private static (decimal Paid, decimal Outstanding, bool OwnershipConfirmed) GetTerminationInvoiceAmounts(Payment invoice, int contractId, DateTime now)
+    {
+        var payments = invoice.Invoice?.Payments;
+        var ambiguous = payments?.Any(payment =>
+            (payment.ClientId.HasValue && payment.ClientId != invoice.ClientId)
+            || (payment.LegalEntityId.HasValue && payment.LegalEntityId != invoice.LegalEntityId)
+            || (payment.ExpenseClientId.HasValue && payment.ExpenseClientId != invoice.ExpenseClientId)
+            || (payment.ExpenseLegalEntityId.HasValue && payment.ExpenseLegalEntityId != invoice.ExpenseLegalEntityId)
+            || payment.Type != invoice.Type
+            || (payment.SellerCompanyId.HasValue && payment.SellerCompanyId != invoice.SellerCompanyId)
+            || (payment.SellerBranchId.HasValue && payment.SellerBranchId != invoice.SellerBranchId)
+            || (payment.ContractId.HasValue && payment.ContractId != contractId)
+            || (payment.DocumentKind == DocumentKind.Invoice && payment.Id != invoice.Id)) == true;
+        var cancelled = invoice.Status == PaymentStatus.Cancelled || invoice.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled;
+        if (payments is null || payments.Count == 0 || ambiguous || cancelled)
+            return (InvoicePaymentStateService.ResolvePaidAmount(invoice),
+                cancelled ? 0m : InvoicePaymentStateService.ResolveOutstandingAmount(invoice), !ambiguous);
+
+        var sources = InvoicePaymentStateService.SelectStatusSourcePayments(payments.ToList(), invoice.Id, invoice.Amount);
+        // A cancelled installment may retain a recorded partial payment.
+        var paid = sources.Sum(InvoicePaymentStateService.ResolvePaidAmount);
+        var cancelledPaid = payments.Where(payment => payment.Id != invoice.Id && payment.Status == PaymentStatus.Cancelled)
+            .Except(sources).Sum(InvoicePaymentStateService.ResolvePaidAmount);
+        paid = sources.Any(payment => payment.Id == invoice.Id) ? Math.Max(paid, cancelledPaid) : paid + cancelledPaid;
+        var outstanding = sources.Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
+        var status = InvoicePaymentStateService.DeriveInvoiceStatus(sources, invoice.Amount, invoice.Status, invoice.Date, now);
+        return (paid, InvoicePaymentStateService.ResolveEffectiveOutstandingAmount(invoice.Amount, paid, status,
+            outstanding, payments.Any(payment => payment.Status == PaymentStatus.Cancelled)), true);
     }
 
     private static List<Payment> GetContractInvoicePayments(Contract contract)

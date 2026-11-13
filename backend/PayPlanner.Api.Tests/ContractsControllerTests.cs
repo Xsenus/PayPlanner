@@ -1448,6 +1448,10 @@ public class ContractsControllerTests
         Assert.True(check.HasUnpaidInvoices);
         Assert.Equal(1, check.UnpaidInvoiceCount);
         Assert.Equal(15_000m, check.UnpaidInvoiceAmount);
+        Assert.Equal(1, check.InvoiceCount);
+        var row = Assert.Single(check.Invoices);
+        Assert.Equal(0m, row.Paid);
+        Assert.Equal(15_000m, row.Outstanding);
 
         var terminateResult = await controller.Terminate(
             createdDto.Id,
@@ -1461,6 +1465,61 @@ public class ContractsControllerTests
 
         var badRequest = Assert.IsType<BadRequestObjectResult>(terminateResult.Result);
         Assert.Contains("неоплаченные счета", Assert.IsType<string>(badRequest.Value));
+    }
+
+    [Theory]
+    [InlineData(600, 0)]
+    [InlineData(200, 400)]
+    public async Task GetTerminationCheck_UsesActiveInstallmentDebtAndKeepsPaidAmounts(int paid, int debt)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoicePaymentAsync(db, "INV-TERMINATION", new DateTime(2026, 6, 1), 1000m);
+        var contract = new Contract
+        {
+            Number = "CT-TERMINATION",
+            Date = invoice.Date,
+            Amount = 1000m,
+            ClientContracts = [new ClientContract { ClientId = client.Id }],
+        };
+        db.Contracts.Add(contract);
+        invoice.Contract = contract;
+        invoice.ClientId = client.Id;
+        db.Payments.AddRange(
+            new Payment
+            {
+                InvoiceId = invoice.InvoiceId,
+                ClientId = client.Id,
+                Date = invoice.Date,
+                Type = PaymentType.Income,
+                DocumentKind = DocumentKind.Payment,
+                Amount = 600m,
+                PaidAmount = paid,
+                Status = paid == 600 ? PaymentStatus.Completed : PaymentStatus.Processing,
+                SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+            },
+            new Payment
+            {
+                InvoiceId = invoice.InvoiceId,
+                ClientId = client.Id,
+                Date = invoice.Date.AddMonths(1),
+                Type = PaymentType.Income,
+                DocumentKind = DocumentKind.Payment,
+                Amount = 400m,
+                Status = PaymentStatus.Cancelled,
+                SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+            });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await CreateAdminController(db).GetTerminationCheck(contract.Id, CancellationToken.None);
+        var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(debt > 0, check.HasUnpaidInvoices);
+        Assert.Equal((decimal)debt, check.UnpaidInvoiceAmount);
+        var row = Assert.Single(check.Invoices);
+        Assert.Equal((decimal)paid, row.Paid);
+        Assert.Equal((decimal)debt, row.Outstanding);
+        Assert.True(row.OwnershipConfirmed);
     }
 
     [Fact]

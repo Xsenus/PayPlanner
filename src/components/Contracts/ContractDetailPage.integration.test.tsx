@@ -990,6 +990,12 @@ describe('ContractDetailPage integration', () => {
       hasUnpaidInvoices: true,
       unpaidInvoiceCount: 2,
       unpaidInvoiceAmount: 23_000,
+      invoiceCount: 2,
+      hasStandalonePayments: false,
+      invoices: [
+        { id: 41, number: 'Д-41', direction: 'Income', amount: 20_000, paid: 10_000, outstanding: 10_000, ownershipConfirmed: true },
+        { id: 42, number: 'Д-42', direction: 'Income', amount: 13_000, paid: 0, outstanding: 13_000, ownershipConfirmed: true },
+      ],
     });
     vi.mocked(apiService.terminateContract).mockResolvedValue({
       ...contractFixture,
@@ -1009,6 +1015,12 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
     expect(await dialog.findByText(/Счетов с неоплаченным остатком: 2/)).toBeTruthy();
+    expect(dialog.getByRole('rowheader', { name: 'Д-41' })).toBeTruthy();
+    const amount = dialog.getByLabelText('Согласованная итоговая сумма по договору');
+    fireEvent.change(amount, { target: { value: '9000,50' } });
+    expect(dialog.getByRole('status').textContent).toMatch(/К возврату.*999,50/);
+    fireEvent.change(amount, { target: { value: '11000' } });
+    expect(dialog.getByRole('status').textContent).toMatch(/К доплате/);
     const date = dialog.getByLabelText('Дата расторжения') as HTMLInputElement;
     expect(date.value).toBe('2026-06-04');
     fireEvent.change(date, { target: { value: '2026-05-22' } });
