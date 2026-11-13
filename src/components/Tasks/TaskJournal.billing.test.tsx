@@ -575,6 +575,57 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
+  it('keeps selected work across pages of one contract and links only the reviewed versions', async () => {
+    const first = createTask({ id: 700, title: 'Работа на первой странице', billingStatus: 'unbilled',
+      billingContractId: 101, billingContractNumber: 'А-101' });
+    const last = createTask({ ...first, id: 800, title: 'Работа на второй странице' });
+    const unrelated = createTask({ ...first, id: 801, title: 'Другой договор', billingContractId: 102, billingContractNumber: 'Б-102' });
+    const tasks = [first, unrelated, ...Array.from({ length: 99 }, (_, i) => createTask({
+      ...first, id: 701 + i, title: `Работа по договору ${i + 1}`,
+    })), last];
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
+      description: 'Состав счёта' };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    apiMock.bulkLinkTaskBillingInvoice.mockResolvedValue([first, last].map(task => ({ ...task, billingInvoiceId: invoice.id })));
+    await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Только договор №А-101' }));
+    const firstRow = await dialog.findByRole('checkbox', { name: /Работа на первой странице/ });
+    expect(dialog.queryByText(unrelated.title)).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: /Выбрать все задачи: БАНКРОТСТВО · Договор №А-101 на странице/ }));
+    expect(firstRow).toHaveProperty('checked', true);
+    fireEvent.click(dialog.getByRole('button', { name: 'Следующие задачи' }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: /Работа на второй странице/ }));
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: first.clientId, billingStatus: 'unbilled', billingContractId: 101, page: 2,
+    }), expect.anything());
+    expect(dialog.getByText('Выбрано задач: 101')).toBeTruthy();
+    fireEvent.click(dialog.getByText('Выбрано на других страницах (100)'));
+    expect(dialog.getByRole('button', { name: 'Снять отметку с задачи №700' })).toBeTruthy();
+
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    await dialog.findByText(invoice.description);
+    const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
+    expect(link).toHaveProperty('disabled', true);
+    expect(dialog.getByText(/можно привязать до 100 задач/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Предыдущие задачи' }));
+    fireEvent.click(await dialog.findByRole('button', { name: /Снять отметки: БАНКРОТСТВО · Договор №А-101 на странице/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /Работа на первой странице/ }));
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    expect(link).toHaveProperty('disabled', false);
+    fireEvent.click(link);
+    await dialog.findByText('К счёту №СВ-987 привязано задач: 2.');
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(987, invoice.billingReconciliationUpdatedAt, {
+      [first.id]: first.updatedAt, [last.id]: last.updatedAt,
+    });
+  });
+
   it('prepares one invoice draft from selected unbilled client tasks', async () => {
     const onCreateInvoiceDraft = vi.fn();
     const unbilledTask = createTask({

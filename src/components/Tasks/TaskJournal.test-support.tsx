@@ -356,6 +356,7 @@ function filterTaskJournalMockItems(tasks: TaskJournalItem[], params: Record<str
       && (typeof params.clientId !== 'number' || task.clientId === params.clientId)
       && (typeof params.legalEntityId !== 'number' || task.legalEntityId === params.legalEntityId)
       && (typeof params.clientCaseId !== 'number' || task.clientCaseId === params.clientCaseId)
+      && (typeof params.billingContractId !== 'number' || task.billingContractId === params.billingContractId)
       && (typeof params.type !== 'string' || task.type === params.type)
       && (typeof params.priority !== 'string' || task.priority === params.priority)
       && (params.underControl !== true || task.isUnderControl === true)

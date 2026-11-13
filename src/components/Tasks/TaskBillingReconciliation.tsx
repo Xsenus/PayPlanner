@@ -12,6 +12,7 @@ import { useTaskBulkBilling } from './useTaskBulkBilling';
 
 const taskPageSize = 100;
 const invoicePageSize = 25;
+const invoiceLinkTaskLimit = 100;
 const dateFormatter = new Intl.DateTimeFormat('ru-RU');
 const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 const quantityFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
@@ -92,7 +93,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const root = useRef<HTMLDivElement>(null);
   const active = useRef(false);
   const saving = useRef(false);
-  const [selectedIds, setSelectedIds] = useState(() => new Set(initialIds));
+  const [selection, setSelection] = useState(() => new Map<number, TaskJournalItem>());
+  const initialSelection = useRef(new Set(initialIds));
   const [taskPage, setTaskPage] = useState(1);
   const [invoicePage, setInvoicePage] = useState(1);
   const [invoiceId, setInvoiceId] = useState<number | null>(null);
@@ -101,6 +103,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [taskSearchInput, setTaskSearchInput] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
+  const [contractFilter, setContractFilter] = useState<{ id: number; number: string } | null>(null);
   const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
@@ -116,7 +119,10 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const { clientId, legalEntityId } = owner;
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
     (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null);
-  const selected = tasks?.items.filter(task => selectedIds.has(task.id)) ?? [];
+  const selected = [...selection.values()];
+  const visibleTaskIds = new Set(tasks?.items.map(task => task.id));
+  const selectedOnOtherPages = selected.filter(task => !visibleTaskIds.has(task.id));
+  const exceedsInvoiceLinkLimit = selected.length > invoiceLinkTaskLimit;
   const allEditable = selected.length > 0 && selected.every(canEditTask);
   const hasCases = selected.length > 0 && selected.every(task => Boolean(task.clientCaseId));
   const invoiceCases = new Set([invoice?.clientCaseId, ...(invoice?.clientCaseIds ?? []), ...(invoice?.clientCases ?? []).map(item => item.id)]
@@ -132,7 +138,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     const reason = linkBlockReason(task);
     if (reason) linkBlocks.set(task.id, reason);
   }
-  const canLinkSelection = selected.length > 0 && linkBlocks.size === 0;
+  const canLinkSelection = tasks !== null && selected.length > 0 && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
   const pageGroups = new Map<string, TaskJournalItem[]>();
   for (const task of tasks?.items ?? []) {
     const key = JSON.stringify([task.clientCaseId ?? null, task.billingContractId ?? null]);
@@ -141,7 +147,8 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   }
   const reloadRows = (ids: number[]) => {
     const changed = new Set(ids);
-    setSelectedIds(previous => new Set([...previous].filter(id => !changed.has(id))));
+    refreshingSelection.current = new Set([...selection.keys()].filter(id => !changed.has(id)));
+    setSelection(new Map());
     setTaskPage(1);
     setTasks(null);
     setInvoice(null);
@@ -171,26 +178,32 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     const controller = new AbortController();
     setTaskError('');
     void apiService.getTaskJournalItems({ clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
-      billingStatus: 'unbilled', page: taskPage, pageSize: taskPageSize, search: taskSearch || undefined }, { signal: controller.signal })
+      billingStatus: 'unbilled', billingContractId: contractFilter?.id, page: taskPage, pageSize: taskPageSize,
+      search: taskSearch || undefined }, { signal: controller.signal })
       .then(page => {
         if (controller.signal.aborted) return;
         const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
-          && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled');
+          && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled'
+          && (!contractFilter || task.billingContractId === contractFilter.id));
         const previousSelection = refreshingSelection.current;
-        if (previousSelection) {
-          refreshingSelection.current = null;
+        const initial = initialSelection.current;
+        initialSelection.current = new Set();
+        refreshingSelection.current = null;
+        if (previousSelection?.size) {
           const retained = items.filter(task => previousSelection.has(task.id));
           const removed = previousSelection.size - retained.length;
-          setSelectedIds(new Set(retained.map(task => task.id)));
+          setSelection(new Map(retained.map(task => [task.id, task])));
           setRefreshNotice(removed > 0
             ? `Сняты отметки с задач, которых больше нет на этой странице: ${removed}. Проверьте оставшиеся задачи перед привязкой.`
             : 'Задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
+        } else if (initial.size) {
+          setSelection(new Map(items.filter(task => initial.has(task.id)).map(task => [task.id, task])));
         }
         setTasks({ items, total: page.total });
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, taskPage, taskSearch, reload]);
+  }, [clientId, legalEntityId, contractFilter, taskPage, taskSearch, reload]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -224,25 +237,32 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     return () => controller.abort();
   }, [clientId, legalEntityId, invoiceId, reload]);
 
-  const setTaskSelection = (ids: number[], checked: boolean) => setSelectedIds(previous => {
-    const next = new Set(previous);
-    for (const id of ids) {
-      if (checked) next.add(id); else next.delete(id);
-    }
+  const selectTasks = (items: TaskJournalItem[]) => setSelection(previous => {
+    const next = new Map(previous);
+    for (const task of items) next.set(task.id, task);
+    return next;
+  });
+  const unselectTasks = (ids: number[]) => setSelection(previous => {
+    const next = new Map(previous);
+    for (const id of ids) next.delete(id);
     return next;
   });
   const changeTaskPage = (page: number) => {
     refreshingSelection.current = null;
     setRefreshNotice('');
-    setSelectedIds(new Set());
     setTasks(null);
     setTaskPage(page);
   };
   const changeInvoicePage = (page: number) => {
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
   };
+  const filterByContract = (contract: typeof contractFilter) => {
+    changeTaskPage(1);
+    setSelection(new Map());
+    setContractFilter(contract);
+  };
   const refresh = () => {
-    refreshingSelection.current = new Set(selectedIds);
+    refreshingSelection.current = new Set(selection.keys());
     setRefreshNotice('');
     setWriteError(''); setResult(''); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
@@ -302,6 +322,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
               const query = taskSearchInput.trim();
               if (query === taskSearch) return;
               changeTaskPage(1);
+              setSelection(new Map());
               setTaskSearch(query);
             }}>
               <input type="search" aria-label="Поиск задач клиента" className="form-input min-w-0 flex-1"
@@ -309,6 +330,12 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                 onChange={event => setTaskSearchInput(event.target.value)} />
               <button type="submit" className="rounded border px-2 text-sm" disabled={busy}>Найти задачи</button>
             </form>
+            {contractFilter && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span>Договор №{contractFilter.number}</span>
+                <button type="button" className="underline" disabled={busy} onClick={() => filterByContract(null)}>Все договоры</button>
+              </div>
+            )}
             {taskError ? <p role="alert" className="text-sm text-rose-700">{taskError}</p> : null}
             {!tasks && !taskError ? <p role="status" className="text-sm">Загружаем задачи…</p> : null}
             {tasks?.items.length === 0 ? <p className="text-sm">{taskSearch && tasks.total === 0
@@ -318,19 +345,26 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                 const { clientCaseId, clientCaseTitle, billingContractId, billingContractNumber } = group[0];
                 const caseName = clientCaseTitle || (clientCaseId ? `Дело №${clientCaseId}` : 'Без дела');
                 const groupName = billingContractId ? `${caseName} · Договор №${billingContractNumber || billingContractId}` : caseName;
-                const allSelected = group.every(task => selectedIds.has(task.id));
+                const allSelected = group.every(task => selection.has(task.id));
                 return <div key={key}>
                   <div className="flex flex-wrap items-center justify-between gap-1 rounded bg-slate-50 p-2 text-xs">
                     <span className="font-semibold">{groupName}</span>
+                    {!contractFilter && billingContractId && (
+                      <button type="button" className="underline" disabled={busy}
+                        onClick={() => filterByContract({ id: billingContractId, number: billingContractNumber || String(billingContractId) })}>
+                        Только договор №{billingContractNumber || billingContractId}
+                      </button>
+                    )}
                     {group.length > 1 ? <button type="button" className="underline" aria-label={`${allSelected ? 'Снять отметки' : 'Выбрать все задачи'}: ${groupName} на странице`}
-                      disabled={busy} onClick={() => setTaskSelection(group.map(task => task.id), !allSelected)}>
+                      disabled={busy} onClick={() => allSelected ? unselectTasks(group.map(task => task.id)) : selectTasks(group)}>
                       {allSelected ? 'Снять отметки' : 'Выбрать все'}
                     </button> : null}
                   </div>
                   <ul className="divide-y">
                     {group.map(task => <li key={task.id}>
                       <label className="flex items-start gap-2 py-2 text-sm">
-                        <input type="checkbox" checked={selectedIds.has(task.id)} disabled={busy} onChange={event => setTaskSelection([task.id], event.target.checked)} />
+                        <input type="checkbox" checked={selection.has(task.id)} disabled={busy}
+                          onChange={event => event.target.checked ? selectTasks([task]) : unselectTasks([task.id])} />
                         <span><span className="block font-medium">{task.title}</span>
                           <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
                         </span>
@@ -381,12 +415,32 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
             {invoice ? <ReconciliationInvoiceDetails invoice={invoice} /> : null}
           </section>
         </div>
+        {tasks && selectedOnOtherPages.length > 0 && (
+          <details className="rounded border p-2 text-sm">
+            <summary className="cursor-pointer">Выбрано на других страницах ({selectedOnOtherPages.length})</summary>
+            <ul className="mt-1 max-h-40 divide-y overflow-y-auto">
+              {selectedOnOtherPages.map(task => (
+                <li key={task.id} className="flex items-start justify-between gap-2 py-1">
+                  <div>
+                    <span>№{task.id} {task.title}</span>
+                    {canLink && linkBlocks.has(task.id) && <p className="text-xs text-amber-800">{linkBlocks.get(task.id)}</p>}
+                  </div>
+                  <button type="button" disabled={busy} className="shrink-0 underline"
+                    aria-label={`Снять отметку с задачи №${task.id}`} onClick={() => unselectTasks([task.id])}>Снять отметку</button>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        {canLink && exceedsInvoiceLinkLimit && (
+          <p className="text-sm text-amber-800">К существующему счёту можно привязать до {invoiceLinkTaskLimit} задач за один раз.</p>
+        )}
         {selected.length > 0 && !hasCases ? <p className="text-sm text-amber-800">Для работы со счётом у каждой выбранной задачи должно быть указано дело.</p> : null}
         {canLink && invoice && linkBlocks.size > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">
             <p>Для привязки снимите отметки с задач, рядом с которыми указана причина.</p>
             <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
-              disabled={busy} onClick={() => setTaskSelection([...linkBlocks.keys()], false)}>
+              disabled={busy} onClick={() => unselectTasks([...linkBlocks.keys()])}>
               Снять отметки с неподходящих задач ({linkBlocks.size})
             </button>
           </div>
@@ -403,11 +457,13 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
         {result ? <p role="status" className="text-sm text-emerald-800">{result}</p> : null}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="mr-auto">Выбрано задач: {selected.length}</span>
+          {selected.length > 0 && <button type="button" disabled={busy} className="rounded border px-3 py-1.5"
+            onClick={() => setSelection(new Map())}>Снять все отметки</button>}
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || !invoice || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={busy || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
-          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || !allEditable || Boolean(writeError)} onClick={bulk.begin}>Отметить как внутренние</button> : null}
+            disabled={busy || !tasks || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
+          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || !tasks || !allEditable || Boolean(writeError)} onClick={bulk.begin}>Отметить как внутренние</button> : null}
         </div>
       </div>
     </div>
