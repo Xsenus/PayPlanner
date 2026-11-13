@@ -1029,6 +1029,7 @@ public partial class MoneyOperationsController : ControllerBase
         var operationCounterparty = operation.CounterpartyName?.Trim();
 
         var invoiceQuery = InvoicePaymentAccess.ScopeHeaders(_db, invoiceAccess.Section, invoiceAccess.CompanyId)
+            .ExcludeInvoicesWithClosedDirectRemainder(_db.Payments)
             .Include(payment => payment.Invoice)
             .Include(payment => payment.Client)
             .Include(payment => payment.ExpenseClient)
@@ -1169,6 +1170,7 @@ public partial class MoneyOperationsController : ControllerBase
             return Conflict("Денежная операция изменилась. Начните поиск счетов заново.");
         var candidateIds = candidates.Select(candidate => candidate.InvoiceId).ToArray();
         int[] allowedIds = candidateIds.Length == 0 ? [] : await InvoicePaymentAccess.ScopeHeaders(_db, freshAccess.Section, freshAccess.CompanyId)
+            .ExcludeInvoicesWithClosedDirectRemainder(_db.Payments)
             .Where(payment => payment.Type == targetPaymentType && payment.InvoiceId.HasValue && candidateIds.Contains(payment.InvoiceId.Value))
             .Select(payment => payment.InvoiceId!.Value).Distinct().ToArrayAsync(ct);
         if (candidates.Any(candidate => !allowedIds.Contains(candidate.InvoiceId)))
@@ -3068,9 +3070,11 @@ public partial class MoneyOperationsController : ControllerBase
             return new(null, "Счёт недоступен для сверки денежной операции.");
 
         var invoicePayments = await _db.Payments.AsNoTracking()
-            .Where(payment => payment.InvoiceId == invoiceId && payment.Status != PaymentStatus.Cancelled).ToListAsync(ct);
+            .Where(payment => payment.InvoiceId == invoiceId).ToListAsync(ct);
+        if (invoicePayments.Any(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder))
+            return new(invoice, "Неоплаченный остаток счёта закрыт. Привязка денежной операции недоступна.");
         var statusSourcePayments = InvoicePaymentStateService.SelectStatusSourcePayments(
-            invoicePayments, invoicePayment.Id, invoicePayment.Amount);
+            invoicePayments.Where(payment => payment.Status != PaymentStatus.Cancelled).ToList(), invoicePayment.Id, invoicePayment.Amount);
         var outstandingAmount = statusSourcePayments.Count > 0
             ? Math.Round(statusSourcePayments.Sum(InvoicePaymentStateService.ResolveOutstandingAmount), 2, MidpointRounding.AwayFromZero)
             : CalculateOutstandingAmount(invoicePayment.Amount, invoicePayment.PaidAmount, invoicePayment.Status);

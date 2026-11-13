@@ -440,6 +440,7 @@ public sealed partial class BankStatementImportService(PaymentContext db)
         var tokens = items.SelectMany(item => ExtractInvoiceNumberTokens(item.Purpose)).Distinct(StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var types = items.Select(item => item.Direction == MoneyOperationDirection.Expense ? PaymentType.Expense : PaymentType.Income).Distinct().ToArray();
         var candidates = await InvoicePaymentAccess.ScopeHeaders(db, accounts, context.CompanyId)
+            .ExcludeInvoicesWithClosedDirectRemainder(db.Payments)
             .Where(payment => payment.SellerCompanyId == context.CompanyId && payment.DocumentKind == DocumentKind.Invoice
                 && types.Contains(payment.Type) && payment.Status != PaymentStatus.Cancelled && payment.InvoiceId.HasValue)
             .Include(payment => payment.Invoice).Include(payment => payment.Client).Include(payment => payment.ExpenseClient)

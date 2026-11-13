@@ -4657,6 +4657,86 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
     }
 
     [Fact]
+    public async Task ClosedInvoiceRemainder_IsExcludedFromManualAndAutomaticBankMatching()
+    {
+        await using var db = await CreateContextAsync();
+        var companyId = await RegisterAccountCompanyAsync(db);
+        var moneyAccount = await CreateRegisteredMoneyAccountAsync(db, companyId, MoneyOperationSource.Bank, "Расчётный счёт");
+        var date = new DateTime(2026, 4, 29);
+        var operation = new MoneyOperation
+        {
+            Currency = "RUB",
+            MoneyAccountId = moneyAccount.Id,
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Income,
+            AccountingType = MoneyOperationAccountingType.Fact,
+            Amount = 400m,
+            Date = date,
+            Purpose = "Оплата по счету №33",
+            MatchStatus = MoneyOperationMatchStatus.ClarificationRequired,
+            CreatedAt = date,
+        };
+        var invoice = new Invoice { Number = "33", Date = date, CreatedAt = date };
+        var header = new Payment
+        {
+            SellerCompanyId = companyId,
+            Invoice = invoice,
+            Account = invoice.Number,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Status = PaymentStatus.Processing,
+            Amount = 1000m,
+            PaidAmount = 600m,
+            PaidDate = date,
+            Date = date,
+            CreatedAt = date,
+        };
+        db.AddRange(operation, header);
+        await db.SaveChangesAsync();
+        var controller = await CreateAuthorizedJournalControllerAsync(db);
+
+        var beforeClosure = await controller.GetInvoiceCandidates(operation.Id, default, "33");
+        var openCandidate = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>(
+            Assert.IsType<OkObjectResult>(beforeClosure.Result).Value));
+        Assert.Equal(400m, openCandidate.OutstandingAmount);
+
+        db.Payments.Add(new Payment
+        {
+            SellerCompanyId = companyId,
+            InvoiceId = invoice.Id,
+            DocumentKind = DocumentKind.Payment,
+            Type = PaymentType.Income,
+            Status = PaymentStatus.Cancelled,
+            Amount = 400m,
+            SystemNotes = InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker,
+            Date = date,
+            CreatedAt = date,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var afterClosure = await controller.GetInvoiceCandidates(operation.Id, default, "33");
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>(
+            Assert.IsType<OkObjectResult>(afterClosure.Result).Value));
+
+        var link = await controller.LinkInvoice(operation.Id,
+            new MoneyOperationsController.LinkMoneyOperationInvoiceRequest { InvoiceId = invoice.Id }, default);
+        Assert.Contains("остаток счёта закрыт", Assert.IsType<string>(Assert.IsType<BadRequestObjectResult>(link).Value));
+        var unchanged = await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == operation.Id);
+        Assert.Null(unchanged.LinkedInvoiceId);
+        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, unchanged.MatchStatus);
+
+        var imported = await controller.ImportBankStatement(CreateFormFile(
+            "Дата;Сумма;Контрагент;Назначение;Номер\n" +
+            "30.04.2026;400;Клиент;Оплата по счету №33;102\n",
+            "closed-remainder.csv"), default, companyId, moneyAccount.Id);
+        var importResult = Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>(imported.Result).Value);
+        var importedOperation = Assert.Single(importResult.Operations);
+        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, importedOperation.MatchStatus);
+        Assert.Null(await db.MoneyOperations.Where(item => item.Id == importedOperation.Id).Select(item => item.LinkedInvoiceId).SingleAsync());
+        Assert.Equal(600m, await db.Payments.Where(item => item.Id == header.Id).Select(item => item.PaidAmount).SingleAsync());
+    }
+
+    [Fact]
     public async Task IgnoreMoneyOperation_ClearsInvoiceLinkAndMarksAsIgnored()
     {
         await using var db = await CreateContextAsync();

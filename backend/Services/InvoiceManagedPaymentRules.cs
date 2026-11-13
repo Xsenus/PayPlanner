@@ -13,6 +13,12 @@ public static class InvoiceManagedPaymentRules
         => payment.Status == PaymentStatus.Cancelled
             && payment.SystemNotes?.Contains(DirectInvoiceRemainderMarker, StringComparison.Ordinal) == true;
 
+    internal static IQueryable<Payment> ExcludeInvoicesWithClosedDirectRemainder(
+        this IQueryable<Payment> invoices, IQueryable<Payment> payments)
+        => invoices.Where(invoice => !payments.Any(payment => payment.InvoiceId == invoice.InvoiceId
+            && payment.Status == PaymentStatus.Cancelled && payment.SystemNotes != null
+            && payment.SystemNotes.Contains(DirectInvoiceRemainderMarker)));
+
     internal static bool IsCancelledInstallmentRemainder(Payment payment)
         => payment.SystemNotes?.Contains(CancelledInstallmentRemainderMarker, StringComparison.Ordinal) == true;
     public const string UpdateBlockedMessage = "Платежи счета и график рассрочки редактируются только через раздел \"Счета\".";
