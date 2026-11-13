@@ -397,8 +397,8 @@
 | POST | api/users/merge | UsersController.MergeUsers | изменение данных, чувствительные данные или операция | backend/Controllers/UsersController.cs:212 |
 | POST | api/yandex-calendar/auth/start | YandexCalendarController.StartAuth | изменение данных, чувствительные данные или операция | backend/Controllers/YandexCalendarController.cs:42 |
 | PUT | api/yandex-calendar/settings | YandexCalendarController.UpdateSettings | изменение данных, чувствительные данные или операция | backend/Controllers/YandexCalendarController.cs:100 |
-| POST | api/yandex-disk/auth/start | YandexDiskController.StartOAuth | изменение данных, чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:78 |
-| PUT | api/yandex-disk/settings | YandexDiskController.UpdateSettings | изменение данных, чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:193 |
+| POST | api/yandex-disk/auth/start | YandexDiskController.StartOAuth | изменение данных, чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:82 |
+| PUT | api/yandex-disk/settings | YandexDiskController.UpdateSettings | изменение данных, чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:197 |
 | POST | api/[controller]/{id:int}/mark-not-signed | ActsController.MarkNotSigned | изменение данных | backend/Controllers/ActsController.cs:641 |
 | POST | api/[controller]/{id:int}/mark-not-signed | ContractsController.MarkNotSigned | изменение данных | backend/Controllers/ContractsController.cs:1249 |
 | POST | api/[controller]/{id:int}/mark-not-signed | InvoicesController.MarkNotSigned | изменение данных | backend/Controllers/InvoicesController.cs:853 |
@@ -540,11 +540,11 @@
 | GET | api/yandex-calendar/auth/status/{state} | YandexCalendarController.GetAuthStatus | чувствительные данные или операция | backend/Controllers/YandexCalendarController.cs:65 |
 | DELETE | api/yandex-calendar/connection | YandexCalendarController.Disconnect | изменение данных | backend/Controllers/YandexCalendarController.cs:157 |
 | POST | api/yandex-calendar/sync-now | YandexCalendarController.SyncNow | изменение данных | backend/Controllers/YandexCalendarController.cs:127 |
-| GET | api/yandex-disk/auth/status/{state} | YandexDiskController.GetOAuthStatus | чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:106 |
-| PUT | api/yandex-disk/connections | YandexDiskController.UpsertConnection | изменение данных | backend/Controllers/YandexDiskController.cs:56 |
-| DELETE | api/yandex-disk/connections/{id} | YandexDiskController.DeleteConnection | изменение данных | backend/Controllers/YandexDiskController.cs:139 |
-| GET | api/yandex-disk/crm-sync/settings | YandexDiskController.GetCrmSyncSettings | чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:232 |
-| GET | api/yandex-disk/settings | YandexDiskController.GetSettings | чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:184 |
+| GET | api/yandex-disk/auth/status/{state} | YandexDiskController.GetOAuthStatus | чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:110 |
+| PUT | api/yandex-disk/connections | YandexDiskController.UpsertConnection | изменение данных | backend/Controllers/YandexDiskController.cs:60 |
+| DELETE | api/yandex-disk/connections/{id} | YandexDiskController.DeleteConnection | изменение данных | backend/Controllers/YandexDiskController.cs:143 |
+| GET | api/yandex-disk/crm-sync/settings | YandexDiskController.GetCrmSyncSettings | чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:236 |
+| GET | api/yandex-disk/settings | YandexDiskController.GetSettings | чувствительные данные или операция | backend/Controllers/YandexDiskController.cs:188 |
 
 ## Все HTTP endpoints
 
@@ -1497,43 +1497,43 @@
 | PUT | api/yandex-calendar/settings | YandexCalendarController | UpdateSettings | backend/Controllers/YandexCalendarController.cs:100 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Calendar, RequireSectionPermissionOperations.Edit)] | нет | нет |
 | POST | api/yandex-calendar/sync-now | YandexCalendarController | SyncNow | backend/Controllers/YandexCalendarController.cs:127 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Calendar, RequireSectionPermissionOperations.Edit)] | нет | нет |
 | DELETE | api/yandex-calendar/connection | YandexCalendarController | Disconnect | backend/Controllers/YandexCalendarController.cs:157 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Calendar, RequireSectionPermissionOperations.Edit)] | нет | нет |
-| GET | api/yandex-disk/connections | YandexDiskController | GetConnections | backend/Controllers/YandexDiskController.cs:45 | [Authorize] | нет | нет |
-| PUT | api/yandex-disk/connections | YandexDiskController | UpsertConnection | backend/Controllers/YandexDiskController.cs:56 | [Authorize] | нет | нет |
-| POST | api/yandex-disk/auth/start | YandexDiskController | StartOAuth | backend/Controllers/YandexDiskController.cs:78 | [Authorize] | нет | нет |
-| GET | api/yandex-disk/auth/status/{state} | YandexDiskController | GetOAuthStatus | backend/Controllers/YandexDiskController.cs:106 | [Authorize] | нет | нет |
-| GET | api/yandex-disk/auth/callback | YandexDiskController | OAuthCallback | backend/Controllers/YandexDiskController.cs:126 | публичный ([AllowAnonymous]) | да | нет |
-| DELETE | api/yandex-disk/connections/{id} | YandexDiskController | DeleteConnection | backend/Controllers/YandexDiskController.cs:139 | [Authorize] | нет | нет |
-| POST | api/yandex-disk/connections/{id}/connection-test | YandexDiskController | TestConnection | backend/Controllers/YandexDiskController.cs:161 | [Authorize] | да | нет |
-| GET | api/yandex-disk/settings | YandexDiskController | GetSettings | backend/Controllers/YandexDiskController.cs:184 | [Authorize] | нет | нет |
-| PUT | api/yandex-disk/settings | YandexDiskController | UpdateSettings | backend/Controllers/YandexDiskController.cs:193 | [Authorize] | нет | нет |
-| POST | api/yandex-disk/connection-test | YandexDiskController | TestConnection | backend/Controllers/YandexDiskController.cs:210 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm-sync/settings | YandexDiskController | GetCrmSyncSettings | backend/Controllers/YandexDiskController.cs:232 | [Authorize] | нет | нет |
-| GET | api/yandex-disk/crm-sync/preview | YandexDiskController | PreviewCrmSync | backend/Controllers/YandexDiskController.cs:241 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm-sync/status | YandexDiskController | GetCrmSyncStatus | backend/Controllers/YandexDiskController.cs:250 | [Authorize] | да | нет |
-| PUT | api/yandex-disk/crm-sync/settings | YandexDiskController | UpdateCrmSyncSettings | backend/Controllers/YandexDiskController.cs:303 | [Authorize] | да | нет |
-| GET | api/yandex-disk/resources | YandexDiskController | List | backend/Controllers/YandexDiskController.cs:332 | [Authorize] | да | нет |
-| GET | api/yandex-disk/connections/{id}/resources | YandexDiskController | List | backend/Controllers/YandexDiskController.cs:345 | [Authorize] | да | нет |
-| POST | api/yandex-disk/folders | YandexDiskController | CreateFolder | backend/Controllers/YandexDiskController.cs:359 | [Authorize] | да | нет |
-| POST | api/yandex-disk/connections/{id}/folders | YandexDiskController | CreateFolder | backend/Controllers/YandexDiskController.cs:376 | [Authorize] | да | нет |
-| POST | api/yandex-disk/copy | YandexDiskController | Copy | backend/Controllers/YandexDiskController.cs:394 | [Authorize] | да | нет |
-| POST | api/yandex-disk/connections/{id}/copy | YandexDiskController | Copy | backend/Controllers/YandexDiskController.cs:411 | [Authorize] | да | нет |
-| POST | api/yandex-disk/move | YandexDiskController | Move | backend/Controllers/YandexDiskController.cs:429 | [Authorize] | да | нет |
-| POST | api/yandex-disk/connections/{id}/move | YandexDiskController | Move | backend/Controllers/YandexDiskController.cs:446 | [Authorize] | да | нет |
-| DELETE | api/yandex-disk/resources | YandexDiskController | Delete | backend/Controllers/YandexDiskController.cs:464 | [Authorize] | да | нет |
-| DELETE | api/yandex-disk/connections/{id}/resources | YandexDiskController | Delete | backend/Controllers/YandexDiskController.cs:484 | [Authorize] | да | нет |
-| POST | api/yandex-disk/upload | YandexDiskController | Upload | backend/Controllers/YandexDiskController.cs:505 | [Authorize] | да | docs/file-upload-limits-2026-06-10.md |
-| POST | api/yandex-disk/connections/{id}/upload | YandexDiskController | Upload | backend/Controllers/YandexDiskController.cs:533 | [Authorize] | да | docs/file-upload-limits-2026-06-10.md |
-| GET | api/yandex-disk/download | YandexDiskController | Download | backend/Controllers/YandexDiskController.cs:562 | [Authorize] | да | нет |
-| GET | api/yandex-disk/connections/{id}/download | YandexDiskController | Download | backend/Controllers/YandexDiskController.cs:584 | [Authorize] | да | нет |
-| GET | api/yandex-disk/text | YandexDiskController | GetText | backend/Controllers/YandexDiskController.cs:606 | [Authorize] | да | нет |
-| GET | api/yandex-disk/connections/{id}/text | YandexDiskController | GetText | backend/Controllers/YandexDiskController.cs:615 | [Authorize] | да | нет |
-| PUT | api/yandex-disk/text | YandexDiskController | SaveText | backend/Controllers/YandexDiskController.cs:624 | [Authorize] | да | нет |
-| PUT | api/yandex-disk/connections/{id}/text | YandexDiskController | SaveText | backend/Controllers/YandexDiskController.cs:641 | [Authorize] | да | нет |
-| POST | api/yandex-disk/crm/case-documents/{documentId:int}/upload | YandexDiskController | UploadCaseDocument | backend/Controllers/YandexDiskController.cs:659 | [Authorize] | да | нет |
-| POST | api/yandex-disk/crm/tasks/{taskId:int}/files/{fileId:int}/upload | YandexDiskController | UploadTaskFile | backend/Controllers/YandexDiskController.cs:748 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | GetCaseFolder | backend/Controllers/YandexDiskController.cs:974 | [Authorize] | да | нет |
-| PUT | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | SetCaseFolder | backend/Controllers/YandexDiskController.cs:986 | [Authorize] | да | нет |
-| DELETE | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | UnbindCaseFolder | backend/Controllers/YandexDiskController.cs:1032 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/files | YandexDiskController | ListCaseFolder | backend/Controllers/YandexDiskController.cs:1045 | [Authorize] | да | нет |
-| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/download | YandexDiskController | DownloadCaseFolderFile | backend/Controllers/YandexDiskController.cs:1071 | [Authorize] | да | нет |
-| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int} | YandexDiskController | UploadBoundCaseDocument | backend/Controllers/YandexDiskController.cs:1098 | [Authorize] | да | нет |
+| GET | api/yandex-disk/connections | YandexDiskController | GetConnections | backend/Controllers/YandexDiskController.cs:49 | [Authorize] | нет | нет |
+| PUT | api/yandex-disk/connections | YandexDiskController | UpsertConnection | backend/Controllers/YandexDiskController.cs:60 | [Authorize] | нет | нет |
+| POST | api/yandex-disk/auth/start | YandexDiskController | StartOAuth | backend/Controllers/YandexDiskController.cs:82 | [Authorize] | нет | нет |
+| GET | api/yandex-disk/auth/status/{state} | YandexDiskController | GetOAuthStatus | backend/Controllers/YandexDiskController.cs:110 | [Authorize] | нет | нет |
+| GET | api/yandex-disk/auth/callback | YandexDiskController | OAuthCallback | backend/Controllers/YandexDiskController.cs:130 | публичный ([AllowAnonymous]) | да | нет |
+| DELETE | api/yandex-disk/connections/{id} | YandexDiskController | DeleteConnection | backend/Controllers/YandexDiskController.cs:143 | [Authorize] | нет | нет |
+| POST | api/yandex-disk/connections/{id}/connection-test | YandexDiskController | TestConnection | backend/Controllers/YandexDiskController.cs:165 | [Authorize] | да | нет |
+| GET | api/yandex-disk/settings | YandexDiskController | GetSettings | backend/Controllers/YandexDiskController.cs:188 | [Authorize] | нет | нет |
+| PUT | api/yandex-disk/settings | YandexDiskController | UpdateSettings | backend/Controllers/YandexDiskController.cs:197 | [Authorize] | нет | нет |
+| POST | api/yandex-disk/connection-test | YandexDiskController | TestConnection | backend/Controllers/YandexDiskController.cs:214 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm-sync/settings | YandexDiskController | GetCrmSyncSettings | backend/Controllers/YandexDiskController.cs:236 | [Authorize] | нет | нет |
+| GET | api/yandex-disk/crm-sync/preview | YandexDiskController | PreviewCrmSync | backend/Controllers/YandexDiskController.cs:245 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm-sync/status | YandexDiskController | GetCrmSyncStatus | backend/Controllers/YandexDiskController.cs:254 | [Authorize] | да | нет |
+| PUT | api/yandex-disk/crm-sync/settings | YandexDiskController | UpdateCrmSyncSettings | backend/Controllers/YandexDiskController.cs:307 | [Authorize] | да | нет |
+| GET | api/yandex-disk/resources | YandexDiskController | List | backend/Controllers/YandexDiskController.cs:336 | [Authorize] | да | нет |
+| GET | api/yandex-disk/connections/{id}/resources | YandexDiskController | List | backend/Controllers/YandexDiskController.cs:349 | [Authorize] | да | нет |
+| POST | api/yandex-disk/folders | YandexDiskController | CreateFolder | backend/Controllers/YandexDiskController.cs:363 | [Authorize] | да | нет |
+| POST | api/yandex-disk/connections/{id}/folders | YandexDiskController | CreateFolder | backend/Controllers/YandexDiskController.cs:380 | [Authorize] | да | нет |
+| POST | api/yandex-disk/copy | YandexDiskController | Copy | backend/Controllers/YandexDiskController.cs:398 | [Authorize] | да | нет |
+| POST | api/yandex-disk/connections/{id}/copy | YandexDiskController | Copy | backend/Controllers/YandexDiskController.cs:415 | [Authorize] | да | нет |
+| POST | api/yandex-disk/move | YandexDiskController | Move | backend/Controllers/YandexDiskController.cs:433 | [Authorize] | да | нет |
+| POST | api/yandex-disk/connections/{id}/move | YandexDiskController | Move | backend/Controllers/YandexDiskController.cs:450 | [Authorize] | да | нет |
+| DELETE | api/yandex-disk/resources | YandexDiskController | Delete | backend/Controllers/YandexDiskController.cs:468 | [Authorize] | да | нет |
+| DELETE | api/yandex-disk/connections/{id}/resources | YandexDiskController | Delete | backend/Controllers/YandexDiskController.cs:488 | [Authorize] | да | нет |
+| POST | api/yandex-disk/upload | YandexDiskController | Upload | backend/Controllers/YandexDiskController.cs:509 | [Authorize] | да | docs/file-upload-limits-2026-06-10.md |
+| POST | api/yandex-disk/connections/{id}/upload | YandexDiskController | Upload | backend/Controllers/YandexDiskController.cs:537 | [Authorize] | да | docs/file-upload-limits-2026-06-10.md |
+| GET | api/yandex-disk/download | YandexDiskController | Download | backend/Controllers/YandexDiskController.cs:566 | [Authorize] | да | нет |
+| GET | api/yandex-disk/connections/{id}/download | YandexDiskController | Download | backend/Controllers/YandexDiskController.cs:588 | [Authorize] | да | нет |
+| GET | api/yandex-disk/text | YandexDiskController | GetText | backend/Controllers/YandexDiskController.cs:610 | [Authorize] | да | нет |
+| GET | api/yandex-disk/connections/{id}/text | YandexDiskController | GetText | backend/Controllers/YandexDiskController.cs:619 | [Authorize] | да | нет |
+| PUT | api/yandex-disk/text | YandexDiskController | SaveText | backend/Controllers/YandexDiskController.cs:628 | [Authorize] | да | нет |
+| PUT | api/yandex-disk/connections/{id}/text | YandexDiskController | SaveText | backend/Controllers/YandexDiskController.cs:645 | [Authorize] | да | нет |
+| POST | api/yandex-disk/crm/case-documents/{documentId:int}/upload | YandexDiskController | UploadCaseDocument | backend/Controllers/YandexDiskController.cs:663 | [Authorize] | да | нет |
+| POST | api/yandex-disk/crm/tasks/{taskId:int}/files/{fileId:int}/upload | YandexDiskController | UploadTaskFile | backend/Controllers/YandexDiskController.cs:752 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | GetCaseFolder | backend/Controllers/YandexDiskController.cs:978 | [Authorize] | да | нет |
+| PUT | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | SetCaseFolder | backend/Controllers/YandexDiskController.cs:990 | [Authorize] | да | нет |
+| DELETE | api/yandex-disk/crm/cases/{caseId:int}/folder | YandexDiskController | UnbindCaseFolder | backend/Controllers/YandexDiskController.cs:1036 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/files | YandexDiskController | ListCaseFolder | backend/Controllers/YandexDiskController.cs:1049 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/download | YandexDiskController | DownloadCaseFolderFile | backend/Controllers/YandexDiskController.cs:1075 | [Authorize] | да | нет |
+| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int} | YandexDiskController | UploadBoundCaseDocument | backend/Controllers/YandexDiskController.cs:1102 | [Authorize] | да | нет |

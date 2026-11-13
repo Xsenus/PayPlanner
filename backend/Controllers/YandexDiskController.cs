@@ -12,6 +12,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -25,6 +26,7 @@ public sealed class YandexDiskController : ControllerBase
     private readonly IYandexDiskService _service;
     private readonly PaymentContext _db;
     private readonly ICaseDocumentStorage _caseDocumentStorage;
+    private readonly IProductStorageReader? _productStorageReader;
     private readonly string _taskFilesRoot;
 
     public YandexDiskController(
@@ -32,10 +34,12 @@ public sealed class YandexDiskController : ControllerBase
         PaymentContext db,
         IWebHostEnvironment? environment = null,
         ICaseDocumentStorage? caseDocumentStorage = null,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        IProductStorageReader? productStorageReader = null)
     {
         _service = service;
         _db = db;
+        _productStorageReader = productStorageReader;
         _caseDocumentStorage = caseDocumentStorage ?? new LocalCaseDocumentStorage(environment, configuration);
         _taskFilesRoot = Path.Combine(
             ApplicationFileStoragePaths.ResolveRoot(environment, configuration, AppContext.BaseDirectory),
@@ -1102,11 +1106,33 @@ public sealed class YandexDiskController : ControllerBase
         if (clientCase is null || await FindCaseFolderAsync(clientCase, ct) is not { } binding) return NotFound();
         var document = await _db.ClientCaseDocuments.AsNoTracking()
             .SingleOrDefaultAsync(item => item.ClientCaseId == caseId && item.Id == documentId, ct);
-        if (document is null || !_caseDocumentStorage.Exists(document.StoragePath)) return NotFound();
+        if (document is null) return NotFound();
         if (!TryCaseFolderPath(document.OriginalFileName, out var fileName) || fileName.Length == 0 || fileName.Contains('/'))
             return BadRequest("У документа некорректное имя файла.");
 
-        await using var stream = System.IO.File.OpenRead(_caseDocumentStorage.ResolvePath(document.StoragePath));
+        var read = _productStorageReader is null ? new ProductStorageReadResult(ProductStorageReadStatus.Legacy)
+            : await _productStorageReader.OpenReadAsync(LegacyStorageSources.CaseDocuments,
+                document.Id, document.OriginalFileName, document.ContentType, ct);
+        await using var verifiedFile = read.File;
+        if (read.Status == ProductStorageReadStatus.Deleted) return NotFound();
+        if (read.Status != ProductStorageReadStatus.Legacy && (read.Status != ProductStorageReadStatus.Available || verifiedFile is null))
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, "Проверенная копия документа временно недоступна. Повторите отправку позже.");
+        if (verifiedFile is not null)
+        {
+            // Reading and verifying a remote replica can take time. The same folder must still be authorized.
+            var currentCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
+            if (currentCase is null || await FindCaseFolderAsync(currentCase, ct) != binding) return NotFound();
+            if (!await _db.ClientCaseDocuments.AsNoTracking().AnyAsync(item => item.Id == documentId
+                && item.ClientCaseId == caseId && item.OriginalFileName == document.OriginalFileName
+                && item.ContentType == document.ContentType && item.StoragePath == document.StoragePath, ct))
+                return NotFound();
+        }
+
+        await using var localFile = read.Status == ProductStorageReadStatus.Legacy && _caseDocumentStorage.Exists(document.StoragePath)
+            ? System.IO.File.OpenRead(_caseDocumentStorage.ResolvePath(document.StoragePath))
+            : null;
+        var stream = read.Status == ProductStorageReadStatus.Legacy ? localFile : verifiedFile?.Content;
+        if (stream is null) return NotFound();
         try
         {
             var result = await _service.UploadToExistingFolderAsync(binding.ConnectionId, binding.Folder,

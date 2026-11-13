@@ -9,6 +9,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Storage;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -476,6 +477,59 @@ public sealed class YandexDiskControllerTests
     }
 
     [Fact]
+    public async Task BoundDiskUploadUsesVerifiedReplicaAndRejectsUnavailableManagedDocument()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var db = scope.Db;
+        var admin = await SeedUserAsync(db, permission => permission);
+        var role = await db.Roles.FindAsync(admin.RoleId);
+        role!.Name = "admin";
+        admin.IsApproved = true;
+        var clientCase = new ClientCase
+        {
+            Title = "Дело с резервной копией",
+            Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = admin.Id },
+            ResponsibleUserId = admin.Id,
+        };
+        var document = new ClientCaseDocument
+        {
+            ClientCase = clientCase, DocumentKey = "report", DocumentType = "Отчёт", Status = "Готов",
+            OriginalFileName = "report.pdf", StoredFileName = "report.pdf", StoragePath = "missing/report.pdf",
+            ContentType = "application/pdf", SizeBytes = 3,
+        };
+        db.ClientCaseDocuments.Add(document);
+        await db.SaveChangesAsync();
+        var service = new FakeYandexDiskService();
+        var reader = new BoundFolderProductReader(document.Id);
+        var controller = CreateController(db, service, CreateUserPrincipal(admin.Id), reader);
+        var ct = CancellationToken.None;
+        Assert.True((await controller.SetCaseFolder(clientCase.Id, new("test-disk", "Clients/Case"), ct)).Value!.Linked);
+
+        var unavailable = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(unavailable.Result).StatusCode);
+        Assert.Null(service.BoundUploadContent);
+
+        reader.Status = ProductStorageReadStatus.Deleted;
+        Assert.IsType<NotFoundResult>((await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct)).Result);
+        Assert.Null(service.BoundUploadContent);
+
+        reader.Status = ProductStorageReadStatus.Available;
+        var copied = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct);
+        Assert.True(copied.Value!.Success);
+        Assert.Equal("report.pdf", copied.Value.Path);
+        Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
+        Assert.False(reader.Stream!.CanRead);
+
+        reader.BeforeReadReturns = async () =>
+        {
+            Assert.IsType<NoContentResult>(await controller.UnbindCaseFolder(clientCase.Id, ct));
+        };
+        Assert.IsType<NotFoundResult>((await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, ct)).Result);
+        Assert.Equal(1, service.BoundUploadCount);
+        Assert.False(reader.Stream!.CanRead);
+    }
+
+    [Fact]
     public async Task UploadTaskFile_AppliesTaskVisibilityScope()
     {
         await using var scope = await CreateDbScopeAsync();
@@ -740,8 +794,9 @@ public sealed class YandexDiskControllerTests
         Assert.Equal("Ошибка", report.RecentItems[0].StatusText);
     }
 
-    private static YandexDiskController CreateController(PaymentContext db, IYandexDiskService service, ClaimsPrincipal user)
-        => new(service, db)
+    private static YandexDiskController CreateController(PaymentContext db, IYandexDiskService service, ClaimsPrincipal user,
+        IProductStorageReader? productStorageReader = null)
+        => new(service, db, productStorageReader: productStorageReader)
         {
             ControllerContext = new ControllerContext
             {
@@ -825,8 +880,40 @@ public sealed class YandexDiskControllerTests
         return new TestDbScope(connection, db);
     }
 
+    private sealed class BoundFolderProductReader(int documentId) : IProductStorageReader
+    {
+        public ProductStorageReadStatus Status { get; set; } = ProductStorageReadStatus.Unavailable;
+        public MemoryStream? Stream { get; private set; }
+        public Func<Task>? BeforeReadReturns { get; set; }
+
+        public async Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
+            string contentType, CancellationToken cancellationToken)
+        {
+            Assert.Equal(LegacyStorageSources.CaseDocuments, source);
+            Assert.Equal((long)documentId, fileId);
+            if (Status != ProductStorageReadStatus.Available) return new(Status);
+            if (BeforeReadReturns is { } beforeReadReturns) await beforeReadReturns();
+            var stream = new MemoryStream([1, 2, 3]);
+            Stream = stream;
+            return new(Status, new(Guid.NewGuid(), 1, contentType, logicalName, stream.Length, stream, "s3"));
+        }
+    }
+
     private sealed class FakeYandexDiskService : IYandexDiskService
     {
+        public byte[]? BoundUploadContent { get; private set; }
+        public int BoundUploadCount { get; private set; }
+
+        public async Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
+            string fileName, Stream content, string? contentType, CancellationToken ct)
+        {
+            using var buffer = new MemoryStream();
+            await content.CopyToAsync(buffer, ct);
+            BoundUploadContent = buffer.ToArray();
+            BoundUploadCount++;
+            return new() { Success = true, Path = fileName };
+        }
+
         public Task<YandexDiskFolderIdentity> GetExistingFolderIdentityAsync(string connectionId, string path, CancellationToken ct)
             => Task.FromResult(new YandexDiskFolderIdentity(path, $"disk:/{path}"));
 
