@@ -8,12 +8,13 @@ const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'зада
 const clientNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'клиент', few: 'клиента' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase }: {
   billingAnalysis: BillingAnalysis;
   billingFilter: BillingFilter;
   canFilterWithoutClient: boolean;
   responsibleName?: string | null;
   selectedCount: number;
+  invoiceSelectionError: string | null;
   canCreateInvoice: boolean;
   canReconcile: boolean;
   showReconciliation: boolean;
@@ -90,12 +91,15 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
               <button
                 type="button"
                 onClick={onCreateInvoice}
-                disabled={selectedCount === 0 || !canCreateInvoice}
+                disabled={selectedCount === 0 || !canCreateInvoice || Boolean(invoiceSelectionError)}
                 className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <WalletCards className="h-4 w-4" />
                 Подготовить счёт{selectedCount > 0 ? ` (${selectedCount})` : ''}
               </button>
+              {canCreateInvoice && invoiceSelectionError && (
+                <p role="status" className="basis-full text-sm text-rose-800">{invoiceSelectionError}</p>
+              )}
               </div>
             ) : null}
           </section>

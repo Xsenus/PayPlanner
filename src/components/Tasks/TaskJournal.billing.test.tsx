@@ -1126,6 +1126,34 @@ describe('TaskJournal', () => {
     expect(draft.form.description).toContain('Задачи созданы по поручению клиента и хранятся в электронном виде в CRM-системе исполнителя.');
   });
 
+  it('explains missing billing links before opening a draft and accepts a valid selection', async () => {
+    const onCreateInvoiceDraft = vi.fn();
+    await renderJournal([
+      createTask({ id: 321, title: 'Работа без клиента', clientId: null, legalEntityId: null, clientCaseId: null, billingStatus: 'unbilled' }),
+      createTask({ id: 322, title: 'Работа без дела', clientCaseId: null, billingStatus: 'unbilled' }),
+      createTask({ id: 323, title: 'Работа с делом', billingStatus: 'unbilled' }),
+    ], { billingAnalysisMode: true, onCreateInvoiceDraft });
+    const analysis = within(await screen.findByTestId('task-unbilled-reminder'));
+    fireEvent.click(analysis.getByRole('button', { name: /3 задачи без счёта/ }));
+    const noClient = await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа без клиента' });
+    const noCase = screen.getByRole('checkbox', { name: 'Выбрать задачу Работа без дела' });
+    const valid = screen.getByRole('checkbox', { name: 'Выбрать задачу Работа с делом' });
+
+    fireEvent.click(noClient);
+    expect(analysis.getByRole('button', { name: 'Подготовить счёт (1)' })).toHaveProperty('disabled', true);
+    expect(analysis.getByText('Укажите клиента или организацию в карточках выбранных задач.')).toBeTruthy();
+    fireEvent.click(noClient);
+    fireEvent.click(noCase);
+    expect(analysis.getByRole('button', { name: 'Подготовить счёт (1)' })).toHaveProperty('disabled', true);
+    expect(analysis.getByText('Укажите дело в карточках выбранных задач.')).toBeTruthy();
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+
+    fireEvent.click(noCase);
+    fireEvent.click(valid);
+    fireEvent.click(analysis.getByRole('button', { name: 'Подготовить счёт (1)' }));
+    expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ billingTaskIds: [323] }));
+  });
+
   it('refreshes the accounting queue after the selected task is invoiced', async () => {
     const tasks = [createTask({ id: 321, title: 'Работа для счёта', clientBillingClassification: 'billable', billingStatus: 'unbilled' })];
     await renderJournal(tasks, { billingAnalysisMode: true, onCreateInvoiceDraft: vi.fn() });

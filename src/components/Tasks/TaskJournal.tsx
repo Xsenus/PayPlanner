@@ -1241,6 +1241,24 @@ function buildInvoiceTaskUrl(taskId: number) {
   return new URL(`/tasks/${taskId}`, window.location.origin).toString();
 }
 
+function getTaskInvoiceSelectionError(tasks: TaskJournalItem[]): string | null {
+  if (!tasks.length || tasks.some(task => task.billingStatus !== 'unbilled' || task.status === 'cancelled')) {
+    return 'Выберите только платные задачи с меткой «Не выставлен счёт».';
+  }
+  if (tasks.some(task => Boolean(task.clientId) === Boolean(task.legalEntityId))) {
+    return 'Укажите клиента или организацию в карточках выбранных задач.';
+  }
+  const first = tasks[0];
+  if (tasks.some(task => (task.clientId ?? null) !== (first.clientId ?? null)
+    || (task.legalEntityId ?? null) !== (first.legalEntityId ?? null))) {
+    return 'В один счёт можно собрать задачи только одного клиента.';
+  }
+  if (tasks.some(task => !task.clientCaseId)) {
+    return 'Укажите дело в карточках выбранных задач.';
+  }
+  return null;
+}
+
 function buildPaidTasksInvoiceDescription(tasks: TaskJournalItem[]) {
   const taskLines = tasks.map((task, index) => {
     const createdAt = formatInvoiceTaskDate(task.createdAt);
@@ -5360,16 +5378,13 @@ export function TaskJournal({
       return false;
     }
 
-    if (selection.length === 0 || selection.some((task) => task.billingStatus !== 'unbilled')) {
-      toast.error('Выберите только платные задачи с меткой «Не выставлен счёт».', 'Платные задачи');
+    const selectionError = getTaskInvoiceSelectionError(selection);
+    if (selectionError) {
+      toast.error(selectionError, 'Платные задачи');
       return false;
     }
 
     const first = selection[0];
-    if (selection.some((task) => (task.clientId ?? null) !== (first.clientId ?? null) || (task.legalEntityId ?? null) !== (first.legalEntityId ?? null))) {
-      toast.error('В один счёт можно собрать задачи только одного клиента.', 'Платные задачи');
-      return false;
-    }
 
     const contractIds = unique(selection
       .map((task) => task.billingContractId ? String(task.billingContractId) : '')
@@ -7296,6 +7311,7 @@ export function TaskJournal({
             canFilterWithoutClient={typeof taskListSummary?.unbilledWithoutClient === 'number'}
             responsibleName={taskSettings.financialDocumentsResponsibleUserName}
             selectedCount={selectedTasksForInvoice.length}
+            invoiceSelectionError={selectedTasksForInvoice.length ? getTaskInvoiceSelectionError(selectedTasks) : null}
             canCreateInvoice={Boolean(onCreateInvoiceDraft)}
             canReconcile={canReconcile}
             showReconciliation={canReadReconciliation}
