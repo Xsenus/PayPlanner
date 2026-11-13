@@ -725,14 +725,14 @@ describe('ContractDetailPage integration', () => {
     expect(overview.queryByText(/Осталось выставить|Исполнен/)).toBeNull();
   });
 
-  it('loads comments on demand, keeps failed text and displays the saved comment', async () => {
+  it('keeps failed comment text and displays the saved comment in the discussion and overview', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     const saved = { id: 1, contractId: 77, authorName: 'Бухгалтер', text: 'Сверили оплату', createdAt: '2026-11-13T08:00:00Z' };
     vi.mocked(apiService.createContractComment).mockRejectedValueOnce(new Error('Не удалось сохранить запись'))
       .mockResolvedValueOnce(saved);
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const tab = await screen.findByRole('button', { name: 'Комментарии' });
-    expect(apiService.getContractComments).not.toHaveBeenCalled();
+    expect(await screen.findByRole('region', { name: 'Примечания к договору' })).toBeTruthy();
     fireEvent.click(tab);
     expect(await screen.findByText('Комментариев пока нет.')).toBeTruthy();
     const input = screen.getByLabelText('Новый комментарий');
@@ -750,6 +750,35 @@ describe('ContractDetailPage integration', () => {
     view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     expect(await screen.findByText(saved.text)).toBeTruthy();
     expect(screen.queryByLabelText('Новый комментарий')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    const notes = within(await screen.findByRole('region', { name: 'Примечания к договору' }));
+    expect(await notes.findByText(saved.text)).toBeTruthy();
+    expect(notes.queryByRole('button', { name: 'Добавить примечание' })).toBeNull();
+  });
+
+  it('adds a note from the overview and opens the full discussion', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const items = [4, 3, 2, 1].map(id => ({ id, contractId: 77, authorName: 'Сотрудник',
+      text: `Запись ${id}`, createdAt: '2026-11-13T08:00:00Z' }));
+    vi.mocked(apiService.getContractComments).mockResolvedValue({ items, total: 4, page: 1, pageSize: 25 });
+    const saved = { ...items[0], id: 5, text: 'Согласовали новые сроки' };
+    vi.mocked(apiService.createContractComment).mockResolvedValueOnce(saved);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const notes = within(await screen.findByRole('region', { name: 'Примечания к договору' }));
+    expect(await notes.findByText('Запись 4')).toBeTruthy();
+    expect(notes.queryByText('Запись 1')).toBeNull();
+    fireEvent.click(notes.getByRole('button', { name: 'Добавить примечание' }));
+    const input = notes.getByRole('textbox', { name: 'Новый комментарий' });
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: saved.text } });
+    vi.mocked(apiService.getContractComments).mockResolvedValue({ items: [saved, ...items], total: 5, page: 1, pageSize: 25 });
+    fireEvent.click(notes.getByRole('button', { name: 'Добавить комментарий' }));
+    expect(await notes.findByText(saved.text)).toBeTruthy();
+    expect(apiService.createContractComment).toHaveBeenCalledExactlyOnceWith(77, saved.text);
+    expect(notes.getAllByRole('listitem')).toHaveLength(3);
+    fireEvent.click(notes.getByRole('button', { name: 'Все комментарии' }));
+    const discussion = within(await screen.findByRole('region', { name: 'Комментарии к договору' }));
+    expect(await discussion.findByText('Запись 1')).toBeTruthy();
   });
 
   it('opens on the overview with amounts and settlement terms, then switches to the working lists', async () => {

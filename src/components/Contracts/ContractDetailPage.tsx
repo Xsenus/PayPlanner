@@ -1798,6 +1798,10 @@ export function ContractDetailPage({
           <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id}
             canEdit={false} canExport={canExport} onOpenDocuments={() => setActiveTab('documents')} />
         )}
+        {activeTab === 'overview' && !editMode && contract.id === contractId && (
+          <ContractCommentsPanel key={editOwner.scope} contractId={contract.id} canPost={canEditContract}
+            onOpenDiscussion={() => setActiveTab('comments')} />
+        )}
       </section>
 
       {activeTab === 'clients' && (

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService, type ContractCommentDto, type PagedResult } from '../../services/api';
@@ -7,7 +7,16 @@ import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 
 const MAXIMUM_TEXT_LENGTH = 4000;
 
-export function ContractCommentsPanel({ contractId, canPost }: { contractId: number; canPost: boolean }) {
+export function ContractCommentsPanel({ contractId, canPost, onOpenDiscussion }: {
+  contractId: number;
+  canPost: boolean;
+  onOpenDiscussion?: () => void;
+}) {
+  const preview = onOpenDiscussion !== undefined;
+  const headingId = useId();
+  const inputId = useId();
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
   const timeZoneId = useUserTimeZone();
   const owner = useDocumentDeliveryOwner(JSON.stringify([contractId, canPost]));
   const [text, setText] = useState('');
@@ -21,6 +30,10 @@ export function ContractCommentsPanel({ contractId, canPost }: { contractId: num
   const { capture, scope } = owner;
   const key = JSON.stringify([scope, page, revision]);
   const outcome = result?.key === key ? result.outcome : null;
+
+  useEffect(() => {
+    if (preview && composerOpen && canPost) inputRef.current?.focus();
+  }, [preview, composerOpen, canPost]);
 
   useEffect(() => {
     const read = capture();
@@ -63,13 +76,25 @@ export function ContractCommentsPanel({ contractId, canPost }: { contractId: num
   };
 
   return (
-    <section aria-labelledby="contract-comments-heading" className="space-y-3 rounded border bg-white p-3">
-      <h2 id="contract-comments-heading" className="font-semibold">Комментарии к договору</h2>
-      {canPost && (
+    <section aria-labelledby={headingId} className="space-y-3 rounded border bg-white p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {preview ? <h3 id={headingId} className="font-semibold">Примечания к договору</h3>
+          : <h2 id={headingId} className="font-semibold">Комментарии к договору</h2>}
+        {preview && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium text-blue-700">
+            {canPost && !composerOpen && (
+              <button type="button" onClick={() => setComposerOpen(true)} className="hover:underline">Добавить примечание</button>
+            )}
+            <button type="button" onClick={onOpenDiscussion} className="hover:underline">Все комментарии</button>
+          </div>
+        )}
+      </div>
+      {canPost && (!preview || composerOpen) && (
         <form className="space-y-2" onSubmit={event => void postComment(event)}>
-          <label htmlFor="contract-comment-text" className="block text-sm font-medium">Новый комментарий</label>
+          <label htmlFor={inputId} className="block text-sm font-medium">Новый комментарий</label>
           <textarea
-            id="contract-comment-text"
+            id={inputId}
+            ref={inputRef}
             rows={3}
             maxLength={MAXIMUM_TEXT_LENGTH}
             value={text}
@@ -95,7 +120,7 @@ export function ContractCommentsPanel({ contractId, canPost }: { contractId: num
       ) : (
         <>
           <ul className="divide-y border-y border-slate-200">
-            {outcome.data.items.map(comment => (
+            {(preview ? outcome.data.items.slice(0, 3) : outcome.data.items).map(comment => (
               <li key={comment.id} className="space-y-1 py-3 text-sm">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <span className="font-medium">{comment.authorName || 'Неизвестный автор'}</span>
@@ -105,7 +130,7 @@ export function ContractCommentsPanel({ contractId, canPost }: { contractId: num
               </li>
             ))}
           </ul>
-          {outcome.data.total > outcome.data.pageSize && (
+          {!preview && outcome.data.total > outcome.data.pageSize && (
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <button type="button" disabled={outcome.data.page <= 1} onClick={() => setPage(outcome.data.page - 1)} className="rounded border px-2 py-1 disabled:opacity-60">Новые</button>
               <span>Страница {outcome.data.page} из {Math.ceil(outcome.data.total / outcome.data.pageSize)}</span>
