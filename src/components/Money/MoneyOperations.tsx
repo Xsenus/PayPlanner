@@ -43,6 +43,7 @@ import { apiService } from '../../services/api';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMD } from '../../utils/dateUtils';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { MoneyTransferPairDialog } from './MoneyTransferPairDialog';
 import { ObjectAuditModal } from '../ui/ObjectAuditModal';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
 import { TablePagination } from '../ui/TablePagination';
@@ -568,6 +569,13 @@ function renderSavedBalanceReconciliationBadge(
 
 function isProtectedMoneyOperation(item: MoneyOperation): boolean {
   return Boolean(item.isReadonly || item.isInternalTransfer);
+}
+
+function canReviewTransferPair(item: MoneyOperation) {
+  return !item.isReadonly && item.id > 0 && Boolean(item.moneyAccountId)
+    && (item.isInternalTransfer || (item.accountingType === 'Fact'
+      && (item.direction === 'Income' || item.direction === 'Expense')
+      && !item.linkedInvoiceId && !item.isInvoiceLinkProtected && item.matchStatus !== 'Matched' && !item.isAdvancePayment));
 }
 
 function getOperationOriginBadge(item: MoneyOperation) {
@@ -2559,6 +2567,7 @@ export function MoneyOperations({
   const [editingOperation, setEditingOperation] = useState<MoneyOperation | null>(null);
   const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>('total');
   const [confirmDelete, setConfirmDelete] = useState<MoneyOperation | null>(null);
+  const [transferPairOperation, setTransferPairOperation] = useState<MoneyOperation | null>(null);
   const [pendingUnallocatedAdvanceOperation, setPendingUnallocatedAdvanceOperation] = useState<MoneyOperation | null>(null);
   const [selectedOperationIds, setSelectedOperationIds] = useState<number[]>([]);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
@@ -4527,6 +4536,17 @@ export function MoneyOperations({
     setConfirmDelete(item);
   };
 
+  const renderTransferPairAction = (item: MoneyOperation) => {
+    if (!canEditMoneyOperations || !canReviewTransferPair(item)) return null;
+    const label = item.isInternalTransfer ? 'Открыть внутренний перевод' : 'Связать как внутренний перевод';
+    return (
+      <button type="button" aria-label={label} title={label} onClick={() => setTransferPairOperation(item)}
+        className="rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-50">
+        <Link2 className="h-4 w-4" />
+      </button>
+    );
+  };
+
   const toggleOperationSelection = (id: number, checked: boolean) => {
     setSelectedOperationIds((current) => {
       if (checked) {
@@ -4811,6 +4831,7 @@ export function MoneyOperations({
                           <td className="px-3 py-2">{renderMatchStatusBadge(item, openLinkedInvoice, handleEdit)}</td>
                           <td className="px-3 py-2 text-right">
                             <div className="inline-flex items-center gap-2">
+                              {renderTransferPairAction(item)}
                               {item.matchStatus === 'ClarificationRequired' && (
                                 <button
                                   type="button"
@@ -6238,6 +6259,7 @@ export function MoneyOperations({
                             </span>
                           ) : null;
                         })()}
+                        {renderTransferPairAction(item)}
                         {item.canCreateCashOrder && canCreateMoneyOperations && (
                           <button
                             type="button"
@@ -6540,6 +6562,16 @@ export function MoneyOperations({
           document.body,
         )}
 
+      {transferPairOperation && canEditMoneyOperations && (
+        <MoneyTransferPairDialog key={transferPairOperation.id} operation={transferPairOperation}
+          onClose={() => setTransferPairOperation(null)}
+          onSaved={() => {
+            setTransferPairOperation(null);
+            toast.success(transferPairOperation.isInternalTransfer ? 'Подтверждение снято.' : 'Внутренний перевод подтверждён.', 'Деньги');
+            void reload();
+          }}
+        />
+      )}
       <MoneyOperationModal
         source={apiSource ?? 'Bank'}
         initialData={editingOperation}

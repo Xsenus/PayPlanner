@@ -1981,6 +1981,8 @@ public partial class MoneyOperationsController : ControllerBase
             .Include(operation => operation.CashOrders)
             .Where(operation => operationIds.Contains(operation.Id))
             .ToListAsync(ct);
+        if (operations.Any(operation => operation.IsInternalTransfer))
+            return Conflict("В выписке есть операция подтверждённого внутреннего перевода. Сначала снимите подтверждение перевода.");
 
         var messages = new List<string>();
         var deleted = 0;
@@ -2039,7 +2041,15 @@ public partial class MoneyOperationsController : ControllerBase
             ? BankStatementImportBatchStatus.RolledBack
             : BankStatementImportBatchStatus.RollbackBlocked;
 
-        await _db.SaveChangesAsync(ct);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            _db.ChangeTracker.Clear();
+            return Conflict("Операции выписки изменились. Обновите журнал перед повторным откатом.");
+        }
 
         return Ok(new BankStatementImportRollbackResultDto
         {

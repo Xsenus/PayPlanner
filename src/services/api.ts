@@ -9743,6 +9743,18 @@ export class ApiService {
     });
   }
 
+  async getMoneyTransferCandidates(id: number, candidateId: number | undefined, signal: AbortSignal) {
+    return this.request<MoneyOperation[]>(`/money-operations/${id}/transfer-candidates${buildQuery({ candidateId })}`, {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async changeMoneyTransferPair(expenseId: number, incomeId: number, unlink: boolean) {
+    return this.request<void>(`/money-operations/transfer-pairs${unlink ? '/unlink' : ''}`, {
+      method: 'POST', body: JSON.stringify({ expenseId, incomeId }),
+    });
+  }
+
   async updateMoneyOperation(id: number, payload: MoneyOperation) {
     return this.request<MoneyOperation>(`/money-operations/${id}`, {
       method: 'PUT',

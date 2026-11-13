@@ -1,0 +1,133 @@
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
+import { useUserTimeZone } from '../../hooks/useUserTimeZone';
+import { apiService } from '../../services/api';
+import type { MoneyOperation } from '../../types';
+import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { formatCurrencySmart } from '../../utils/formatters';
+import { formatMoneyOperationDate } from './moneyOperationFormatters';
+
+function operationLabel(operation: MoneyOperation, timeZoneId: string | null | undefined) {
+  const currency = operation.currency?.trim().toUpperCase();
+  const amount = currency && /^[A-Z]{3}$/.test(currency)
+    ? formatCurrencySmart(operation.amount, { currency }).full : String(operation.amount);
+  return [`№ ${operation.id}`, formatMoneyOperationDate(operation.date, timeZoneId), operation.moneyAccountName || operation.accountName,
+    amount, operation.paymentOrderNumber, operation.counterpartyName, operation.purpose].filter(Boolean).join(' · ');
+}
+
+export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
+  operation: MoneyOperation;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const timeZoneId = useUserTimeZone();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [candidateInput, setCandidateInput] = useState('');
+  const [lookup, setLookup] = useState({ candidateId: undefined as number | undefined });
+  const [loaded, setLoaded] = useState<{ lookup: typeof lookup; items: MoneyOperation[] } | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const unlink = Boolean(operation.isInternalTransfer);
+  const candidates = loaded?.lookup === lookup ? loaded.items : null;
+  const candidate = unlink ? candidates?.[0] : candidates?.find(item => item.id === selectedId);
+  const close = () => { if (!savingRef.current) onClose(); };
+  const onKeyDown = useModalFocusTrap(dialogRef, true, close, closeRef);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiService.getMoneyTransferCandidates(operation.id, lookup.candidateId, controller.signal).then(
+      items => { if (!controller.signal.aborted) setLoaded({ lookup, items }); },
+      cause => {
+        if (controller.signal.aborted) return;
+        setError(extractDisplayErrorMessage(cause, 'Не удалось загрузить операции.'));
+      },
+    );
+    return () => controller.abort();
+  }, [operation.id, lookup]);
+
+  const save = async () => {
+    if (!candidate || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
+    const [expenseId, incomeId] = operation.direction === 'Expense'
+      ? [operation.id, candidate.id] : [candidate.id, operation.id];
+    try {
+      await apiService.changeMoneyTransferPair(expenseId, incomeId, unlink);
+      onSaved();
+    } catch (cause) {
+      setError(extractDisplayErrorMessage(cause, 'Не удалось сохранить изменение.'));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const title = unlink ? 'Подтверждённый внутренний перевод' : 'Подтвердить внутренний перевод';
+  const candidateId = Number(candidateInput);
+  return createPortal(
+    <div className="fixed inset-0 z-[3000] flex items-center justify-center bg-slate-900/40 p-4">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} onKeyDown={onKeyDown}
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white p-4 shadow-xl">
+        <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
+        <p className="mt-2 text-sm text-slate-700">{operationLabel(operation, timeZoneId)}</p>
+        <p className="mt-2 text-sm text-slate-600">
+          {unlink ? 'После снятия подтверждения обе операции снова будут входить в обороты.'
+            : 'Сверьте выписку и выберите вторую сторону перевода. Обе операции останутся в журнале и остатках счетов.'}
+        </p>
+        {!unlink && (
+          <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={event => {
+            event.preventDefault();
+            setError(null);
+            setSelectedId(null);
+            setLookup({ candidateId: candidateInput.trim() ? candidateId : undefined });
+          }}>
+            <label className="grid gap-1 text-sm">
+              ID второй операции
+              <input type="number" min={1} max={2147483647} value={candidateInput} onChange={event => setCandidateInput(event.target.value)}
+                disabled={saving} className="rounded border border-slate-300 px-2 py-1" />
+            </label>
+            <button type="submit" disabled={saving} className="rounded border border-slate-300 px-3 py-1 text-sm">
+              Найти
+            </button>
+          </form>
+        )}
+        {error && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
+        {candidates === null && !error && <p className="mt-3 text-sm" role="status">Загрузка операций…</p>}
+        {candidates?.length === 0 && <p className="mt-3 text-sm text-slate-600">
+          {unlink ? 'Связанная операция недоступна.' : 'Подходящих операций не найдено. Если известен ID второй операции, укажите его в поиске.'}
+        </p>}
+        {!!candidates?.length && (
+          unlink ? <p className="mt-3 text-sm text-slate-700">{operationLabel(candidates[0], timeZoneId)}</p> : (
+            <fieldset className="mt-3 space-y-1" disabled={saving}>
+              <legend className="text-sm font-medium text-slate-800">
+                {lookup.candidateId ? 'Найденная операция' : 'Ближайшие операции за две недели до и после'}
+              </legend>
+              {candidates.map(item => (
+                <label key={item.id} className="flex items-baseline gap-2 rounded border border-slate-200 px-2 py-1 text-sm">
+                  <input type="radio" name="transfer-candidate" checked={selectedId === item.id}
+                    onChange={() => setSelectedId(item.id)} />
+                  <span className="min-w-0 break-words">{operationLabel(item, timeZoneId)}</span>
+                </label>
+              ))}
+            </fieldset>
+          )
+        )}
+        <div className="mt-4 flex justify-end gap-2">
+          <button ref={closeRef} type="button" disabled={saving} onClick={close} className="rounded border border-slate-300 px-3 py-2 text-sm">
+            Закрыть
+          </button>
+          <button type="button" disabled={!candidate || saving} onClick={() => void save()}
+            className="rounded bg-indigo-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
+            {unlink ? 'Снять подтверждение' : 'Подтвердить'}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

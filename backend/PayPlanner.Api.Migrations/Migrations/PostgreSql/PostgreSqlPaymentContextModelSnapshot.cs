@@ -8873,6 +8873,7 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasColumnType("character varying(64)");
 
                     b.Property<Guid?>("InternalTransferId")
+                        .IsConcurrencyToken()
                         .HasColumnType("uuid");
 
                     b.Property<DateTime?>("UpdatedAt")

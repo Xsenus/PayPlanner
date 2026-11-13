@@ -240,6 +240,52 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
     }
 
     [Fact]
+    public async Task ConfirmTransferPair_UsesExistingOperationsAndCanRestoreTheirTurnover()
+    {
+        await using var db = await CreateContextAsync();
+        var companyId = await RegisterAccountCompanyAsync(db);
+        var actor = await CreateUserAsync(db, "transfer-review@example.test", "Администратор перевода", roleName: "admin");
+        var bank = new MoneyAccount { CompanyId = companyId, Name = "Банк", Source = MoneyOperationSource.Bank };
+        var reserve = new MoneyAccount { CompanyId = companyId, Name = "Резерв", Source = MoneyOperationSource.Bank };
+        db.MoneyAccounts.AddRange(bank, reserve);
+        await db.SaveChangesAsync();
+        var day = new DateTime(2026, 5, 22);
+        MoneyOperation Operation(MoneyAccount account, MoneyOperationDirection direction, decimal amount, DateTime date) => new()
+        {
+            MoneyAccountId = account.Id, Source = account.Source, Direction = direction, Amount = amount,
+            AccountingType = MoneyOperationAccountingType.Fact, Date = date, Currency = "RUB",
+        };
+        var expense = Operation(bank, MoneyOperationDirection.Expense, 250m, day);
+        var income = Operation(reserve, MoneyOperationDirection.Income, 250m, day.AddDays(1));
+        var other = Operation(reserve, MoneyOperationDirection.Income, 260m, day);
+        db.MoneyOperations.AddRange(expense, income, other);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, actor.Id);
+        var candidates = await controller.GetTransferCandidates(expense.Id, CancellationToken.None);
+        var rows = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationListItemDto>>(Assert.IsType<OkObjectResult>(candidates.Result).Value);
+        Assert.Equal(income.Id, Assert.Single(rows).Id);
+
+        Assert.IsType<BadRequestObjectResult>(await controller.ConfirmTransferPair(new(expense.Id, other.Id), CancellationToken.None));
+        var request = new MoneyOperationsController.TransferPairRequest(expense.Id, income.Id);
+        Assert.IsType<NoContentResult>(await controller.ConfirmTransferPair(request, CancellationToken.None));
+        Assert.IsType<NoContentResult>(await controller.ConfirmTransferPair(request, CancellationToken.None));
+        var result = await controller.GetPaged(day, day.AddDays(1), null, null, MoneyOperationAccountingType.Fact);
+        var page = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(3, page.Total);
+        Assert.Equal(510m, page.Summary.Income);
+        Assert.Equal(250m, page.Summary.Expense);
+        Assert.Equal(260m, page.Summary.ExternalIncome);
+        Assert.Equal(0m, page.Summary.ExternalExpense);
+        Assert.IsType<NoContentResult>(await controller.UnlinkTransferPair(request, CancellationToken.None));
+        Assert.IsType<NoContentResult>(await controller.UnlinkTransferPair(request, CancellationToken.None));
+        result = await controller.GetPaged(day, day.AddDays(1), null, null, MoneyOperationAccountingType.Fact);
+        page = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(510m, page.Summary.ExternalIncome);
+        Assert.Equal(250m, page.Summary.ExternalExpense);
+        Assert.Equal(260m, page.Summary.EndBalance);
+    }
+
+    [Fact]
     public async Task CreateTransfer_UsesProfileTimeZoneForDefaultDate()
     {
         await using var db = await CreateContextAsync();
@@ -3772,6 +3818,40 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var row = Assert.Single(batch.Rows);
         Assert.Equal(BankStatementImportRowStatus.RolledBack, row.Status);
         Assert.NotNull(row.RolledBackAt);
+    }
+
+    [Fact]
+    public async Task RollbackBankStatementImport_RequiresUnlinkingConfirmedTransferFirst()
+    {
+        await using var db = await CreateContextAsync();
+        var controller = await CreateBankImportControllerAsync(db);
+        var imported = await controller.ImportBankStatement(CreateFormFile(
+            "Дата;Сумма;Контрагент;Назначение;Номер\n" +
+            "29.04.2026;25000;Собственная компания;Перевод на резервный счёт;101\n",
+            "transfer.csv"), CancellationToken.None);
+        var result = Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>(imported.Result).Value);
+        var incoming = await db.MoneyOperations.SingleAsync();
+        var primary = await db.MoneyAccounts.SingleAsync(item => item.Id == incoming.MoneyAccountId);
+        var reserve = new MoneyAccount { CompanyId = primary.CompanyId, Name = "Резерв", Source = MoneyOperationSource.Bank };
+        db.MoneyAccounts.Add(reserve);
+        await db.SaveChangesAsync();
+        var outgoing = new MoneyOperation
+        {
+            MoneyAccountId = reserve.Id, Currency = incoming.Currency, Amount = incoming.Amount, Date = incoming.Date,
+            Source = MoneyOperationSource.Bank, Direction = MoneyOperationDirection.Expense,
+            AccountingType = MoneyOperationAccountingType.Fact,
+        };
+        db.MoneyOperations.Add(outgoing);
+        await db.SaveChangesAsync();
+
+        var request = new MoneyOperationsController.TransferPairRequest(outgoing.Id, incoming.Id);
+        Assert.IsType<NoContentResult>(await controller.ConfirmTransferPair(request, CancellationToken.None));
+        Assert.IsType<ConflictObjectResult>((await controller.RollbackBankStatementImport(result.BatchId!.Value, CancellationToken.None)).Result);
+        Assert.Equal(2, await db.MoneyOperations.CountAsync());
+        Assert.IsType<NoContentResult>(await controller.UnlinkTransferPair(request, CancellationToken.None));
+        var rollback = await controller.RollbackBankStatementImport(result.BatchId.Value, CancellationToken.None);
+        Assert.Equal(1, Assert.IsType<BankStatementImportRollbackResultDto>(Assert.IsType<OkObjectResult>(rollback.Result).Value).DeletedOperations);
+        Assert.Equal(outgoing.Id, (await db.MoneyOperations.SingleAsync()).Id);
     }
 
     [Fact]

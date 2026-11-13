@@ -1392,6 +1392,7 @@ public class PaymentContext : DbContext
             entity.Property(e => e.SourceMovementKey).HasMaxLength(64);
             entity.HasIndex(e => e.SourceMovementKey).IsUnique().HasDatabaseName("IX_MoneyOperations_SourceMovementKey");
             entity.HasIndex(e => new { e.Source, e.Date }).HasDatabaseName("IX_MoneyOperations_Source_Date");
+            entity.Property(e => e.InternalTransferId).IsConcurrencyToken();
             entity.HasIndex(e => new { e.InternalTransferId, e.Direction }).IsUnique()
                 .HasDatabaseName("IX_MoneyOperations_InternalTransferId_Direction")
                 .HasFilter("\"InternalTransferId\" IS NOT NULL");

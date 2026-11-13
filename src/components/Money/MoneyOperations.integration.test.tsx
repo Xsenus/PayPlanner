@@ -14,6 +14,8 @@ const {
   copyCashOrderMock,
   createMoneyOperationMock,
   createMoneyOperationTransferMock,
+  getMoneyTransferCandidatesMock,
+  changeMoneyTransferPairMock,
   deleteCashOrderMock,
   deleteMoneyOperationMock,
   downloadCashOrderPdfMock,
@@ -72,6 +74,8 @@ const {
     copyCashOrderMock: vi.fn(),
     createMoneyOperationMock: vi.fn(),
     createMoneyOperationTransferMock: vi.fn(),
+    getMoneyTransferCandidatesMock: vi.fn(),
+    changeMoneyTransferPairMock: vi.fn(),
     deleteCashOrderMock: vi.fn(),
     deleteMoneyOperationMock: vi.fn(),
     downloadCashOrderPdfMock: vi.fn(),
@@ -220,6 +224,8 @@ vi.mock('../../services/api', () => ({
     copyCashOrder: copyCashOrderMock,
     createMoneyOperation: createMoneyOperationMock,
     createMoneyOperationTransfer: createMoneyOperationTransferMock,
+    getMoneyTransferCandidates: getMoneyTransferCandidatesMock,
+    changeMoneyTransferPair: changeMoneyTransferPairMock,
     deleteCashOrder: deleteCashOrderMock,
     deleteMoneyOperation: deleteMoneyOperationMock,
     downloadCashOrderPdf: downloadCashOrderPdfMock,
@@ -415,6 +421,8 @@ describe('MoneyOperations integration', () => {
     copyCashOrderMock.mockReset();
     createMoneyOperationMock.mockReset();
     createMoneyOperationTransferMock.mockReset();
+    getMoneyTransferCandidatesMock.mockReset();
+    changeMoneyTransferPairMock.mockReset();
     deleteCashOrderMock.mockReset();
     deleteMoneyOperationMock.mockReset();
     downloadCashOrderPdfMock.mockReset();
@@ -2330,6 +2338,43 @@ describe('MoneyOperations integration', () => {
     expect(transfer.getByRole<HTMLButtonElement>('button', { name: 'Удалить' }).disabled).toBe(true);
     expect(regular.getByRole<HTMLButtonElement>('button', { name: 'Изменить' }).disabled).toBe(false);
     expect(regular.getByRole<HTMLButtonElement>('button', { name: 'Удалить' }).disabled).toBe(false);
+  });
+
+  it('confirms an existing transfer only after the operator selects the other operation', async () => {
+    const user = userEvent.setup();
+    operations = [createOperation({ id: 71, moneyAccountId: 101, isAdvancePayment: false, counterpartyName: 'Собственная касса' })];
+    getMoneyTransferCandidatesMock.mockResolvedValue([
+      createOperation({ id: 92, direction: 'Income', source: 'Cash', moneyAccountId: 103, accountName: 'Касса', isAdvancePayment: false }),
+    ]);
+    changeMoneyTransferPairMock.mockResolvedValue(undefined);
+    render(<MoneyOperations source="Bank" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Связать как внутренний перевод' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Подтвердить внутренний перевод' }));
+    const confirm = dialog.getByRole<HTMLButtonElement>('button', { name: 'Подтвердить' });
+    expect(confirm.disabled).toBe(true);
+    await user.click(await dialog.findByRole('radio', { name: /№ 92.*Касса/ }));
+    expect(getMoneyTransferCandidatesMock).toHaveBeenCalledWith(71, undefined, expect.any(AbortSignal));
+    await user.click(confirm);
+    await waitFor(() => expect(changeMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(71, 92, false));
+    expect(await screen.findByText('Собственная касса')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Подтвердить внутренний перевод' })).toBeNull();
+  });
+
+  it('shows the linked expense before unlinking from the income side', async () => {
+    const user = userEvent.setup();
+    operations = [createOperation({ id: 92, direction: 'Income', moneyAccountId: 101, isInternalTransfer: true })];
+    getMoneyTransferCandidatesMock.mockResolvedValue([
+      createOperation({ id: 71, moneyAccountId: 102, accountName: 'Резервный счёт', isInternalTransfer: true }),
+    ]);
+    changeMoneyTransferPairMock.mockResolvedValue(undefined);
+    render(<MoneyOperations source="Bank" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Открыть внутренний перевод' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Подтверждённый внутренний перевод' }));
+    expect(await dialog.findByText(/№ 71.*Резервный счёт/)).toBeTruthy();
+    await user.click(dialog.getByRole('button', { name: 'Снять подтверждение' }));
+    await waitFor(() => expect(changeMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(71, 92, true));
   });
 
   it('shows total turnover cards across all money sources', async () => {
