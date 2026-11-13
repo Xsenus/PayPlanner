@@ -787,7 +787,7 @@ export function ContractDetailPage({
 
   const submitTermination = async (input: ContractTerminationInput, owner: DocumentDeliveryRead) => {
     if (!contract || !owner.isCurrent()) return;
-    const updated = await apiService.terminateContract(contract.id, input.date, input.terms, input.reason, input.financialTerms);
+    const updated = await apiService.terminateContract(contract.id, input.date, input.terms, input.reason, input.financialTerms, input.settlement);
     if (!owner.isCurrent()) return;
     if (updated.id !== contract.id || updated.status !== 'Terminated') {
       throw new Error('CRM не подтвердила расторжение договора.');

@@ -17,4 +17,9 @@ public class TerminateContractRequest
 
     [StringLength(2000)]
     public string? FinancialTerms { get; set; }
+
+    [StringLength(64)]
+    public string? SettlementVersion { get; set; }
+
+    public decimal? AgreedAmount { get; set; }
 }

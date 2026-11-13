@@ -727,6 +727,52 @@ public class ContractsControllerTests
     }
 
     [Fact]
+    public async Task Terminate_RechecksSettlementAndSavesConfirmedAmountsWithTheAgreement()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoicePaymentAsync(db, "INV-AGREED", new DateTime(2026, 5, 10), 1000m);
+        var controller = CreateAdminController(db);
+        var created = await controller.Create(new UpsertContractRequest
+        {
+            Number = "CT-AGREED",
+            Date = invoice.Date,
+            BillingMode = ContractBillingMode.Fixed,
+            Amount = 1000m,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+            InvoiceIds = [invoice.Id],
+        }, CancellationToken.None);
+        var id = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(created.Result).Value).Id;
+        async Task<ContractTerminationCheckDto> ReadCheckAsync() =>
+            Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
+                (await controller.GetTerminationCheck(id, CancellationToken.None)).Result).Value);
+        var initial = await ReadCheckAsync();
+        Assert.NotNull(initial.SettlementVersion);
+
+        var payment = await db.Payments.SingleAsync(item => item.Id == invoice.Id);
+        payment.PaidAmount = 600m;
+        payment.Status = PaymentStatus.Processing;
+        await db.SaveChangesAsync();
+        var request = new TerminateContractRequest
+        {
+            TerminationDate = new DateTime(2026, 5, 22),
+            Terms = "По соглашению сторон",
+            AgreedAmount = 500m,
+            SettlementVersion = initial.SettlementVersion,
+        };
+
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(id, request, CancellationToken.None)).Result);
+        Assert.NotEqual(ContractStatus.Terminated, (await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == id)).Status);
+        request.SettlementVersion = (await ReadCheckAsync()).SettlementVersion;
+        var completed = await controller.Terminate(id, request, CancellationToken.None);
+        var result = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(completed.Result).Value);
+        Assert.Equal(ContractStatus.Terminated, result.Status);
+        Assert.Contains("К возврату: 100,00 ₽.", result.TerminationFinancialTerms);
+        Assert.Equal(600m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoice.Id)).PaidAmount);
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(id, request, CancellationToken.None)).Result);
+    }
+
+    [Fact]
     public async Task Cancel_AllowsDraftAndStoresReason()
     {
         await using var db = await CreateContextAsync();

@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
@@ -867,6 +868,15 @@ public class ContractsController : ControllerBase
         if (contract is null) return NotFound();
 
         var check = BuildTerminationCheck(contract);
+        await RestrictTerminationInvoiceDetailsAsync(contract, check, ct);
+        if (CanCalculateTerminationSettlement(check))
+            check.SettlementVersion = BuildTerminationSettlementVersion(contract, check);
+        if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
+        return Ok(check);
+    }
+
+    private async Task RestrictTerminationInvoiceDetailsAsync(Contract contract, ContractTerminationCheckDto check, CancellationToken ct)
+    {
         var invoiceVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (invoiceVisibility is null)
         {
@@ -885,8 +895,20 @@ public class ContractsController : ControllerBase
                 .Select(payment => payment.Id).ToHashSet();
             check.Invoices = check.Invoices.Where(invoice => readable.Contains(invoice.Id)).ToList();
         }
-        return Ok(check);
     }
+
+    private static bool CanCalculateTerminationSettlement(ContractTerminationCheckDto check)
+        => check.Invoices.Count > 0 && check.Invoices.Count == check.InvoiceCount && !check.HasStandalonePayments
+            && check.Invoices.All(invoice => invoice.Direction == nameof(PaymentType.Income) && invoice.OwnershipConfirmed);
+
+    private static string BuildTerminationSettlementVersion(Contract contract, ContractTerminationCheckDto check)
+        => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            contract.Id,
+            contract.Status,
+            contract.UpdatedAt,
+            check.Invoices,
+        })));
 
     [HttpPost("{id:int}/mark-concluded")]
     public async Task<ActionResult<ContractDto>> MarkConcluded(int id, CancellationToken ct)
@@ -1076,6 +1098,26 @@ public class ContractsController : ControllerBase
             return reasonError;
         }
 
+        if (request.AgreedAmount.HasValue)
+        {
+            var visibility = await ResolveContractsVisibilityAsync(ct);
+            if (visibility is null) return MissingContractsVisibilityResult();
+            if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+                return forbidden;
+            if (!await _db.Contracts.AsNoTracking().ApplyContractVisibility(visibility).AnyAsync(contract => contract.Id == id, ct))
+                return NotFound();
+            return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
+            {
+                await lease.AcquireContractAsync(id, null, ct);
+                return await TerminateCoreAsync(id, request, terms, terminationReason, lease, ct);
+            }, ct);
+        }
+        return await TerminateCoreAsync(id, request, terms, terminationReason, null, ct);
+    }
+
+    private async Task<ActionResult<ContractDto>> TerminateCoreAsync(int id, TerminateContractRequest request,
+        string terms, string? terminationReason, FinancialSourceLease? lease, CancellationToken ct)
+    {
         var contract = await LoadEditableContractDetailAsync(id, ct);
         if (contract is null) return NotFound();
         if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
@@ -1088,7 +1130,28 @@ public class ContractsController : ControllerBase
         }
 
         var terminationCheck = BuildTerminationCheck(contract);
-        if (terminationCheck.HasUnpaidInvoices && string.IsNullOrWhiteSpace(request.FinancialTerms))
+        var financialTerms = Normalize(request.FinancialTerms);
+        if (request.AgreedAmount is decimal agreedAmount)
+        {
+            if (agreedAmount < 0m || agreedAmount > 9_999_999_999_999m || decimal.Round(agreedAmount, 2) != agreedAmount)
+                return BadRequest("Укажите неотрицательную итоговую сумму с точностью до копеек.");
+            await RestrictTerminationInvoiceDetailsAsync(contract, terminationCheck, ct);
+            if (contract.Status == ContractStatus.Terminated || !CanCalculateTerminationSettlement(terminationCheck)
+                || !string.Equals(request.SettlementVersion, BuildTerminationSettlementVersion(contract, terminationCheck), StringComparison.Ordinal))
+                return Conflict("Данные для расчёта изменились. Проверьте счета и подтвердите расторжение повторно.");
+
+            var paid = terminationCheck.Invoices.Sum(invoice => invoice.Paid);
+            var delta = agreedAmount - paid;
+            var culture = CultureInfo.GetCultureInfo("ru-RU");
+            var outcome = delta > 0m ? $"К доплате: {delta.ToString("N2", culture)} ₽."
+                : delta < 0m ? $"К возврату: {(-delta).ToString("N2", culture)} ₽."
+                : "Доплата и возврат не требуются.";
+            var settlement = $"Согласованная сумма: {agreedAmount.ToString("N2", culture)} ₽. Учтено оплат: {paid.ToString("N2", culture)} ₽. {outcome}";
+            financialTerms = financialTerms is null ? settlement : $"{settlement}\n{financialTerms}";
+            if (financialTerms.Length > 2000)
+                return BadRequest("Сократите финансовые условия, чтобы сохранить их вместе с расчётом.");
+        }
+        if (terminationCheck.HasUnpaidInvoices && financialTerms is null)
         {
             return BadRequest($"По договору есть неоплаченные счета: {terminationCheck.UnpaidInvoiceCount} шт. на сумму {terminationCheck.UnpaidInvoiceAmount:N2}. Заполните финансовые условия расторжения.");
         }
@@ -1100,11 +1163,12 @@ public class ContractsController : ControllerBase
         contract.TerminationDate = ContractDomainService.NormalizeLocalDate(request.TerminationDate);
         contract.TerminationReason = terminationReason;
         contract.TerminationTerms = terms;
-        contract.TerminationFinancialTerms = Normalize(request.FinancialTerms);
+        contract.TerminationFinancialTerms = financialTerms;
         contract.UpdatedAt = DateTime.UtcNow;
         ApplyAuditReason(terminationReason);
 
         await _db.SaveChangesAsync(ct);
+        if (lease is not null) await lease.CommitAsync(ct);
         await SendContractTerminationNotificationAsync(contract, ct);
 
         var updatedContract = await BuildContractDetailQuery().FirstAsync(c => c.Id == contract.Id, ct);

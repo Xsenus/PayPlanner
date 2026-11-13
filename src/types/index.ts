@@ -3915,6 +3915,7 @@ export interface ContractTerminationCheck {
   unpaidInvoiceAmount: number;
   invoiceCount?: number;
   hasStandalonePayments?: boolean;
+  settlementVersion?: string | null;
   invoices?: {
     id: number;
     number: string | null;

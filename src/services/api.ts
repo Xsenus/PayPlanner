@@ -3891,10 +3891,11 @@ export class ApiService {
     terms: string,
     reason?: string | null,
     financialTerms?: string | null,
+    settlement?: { agreedAmount: number; settlementVersion: string },
   ) {
     return this.request<Contract>(`/contracts/${id}/terminate`, {
       method: 'POST',
-      body: JSON.stringify({ terminationDate, terms, reason, financialTerms }),
+      body: JSON.stringify({ terminationDate, terms, reason, financialTerms, ...settlement }),
     });
   }
 

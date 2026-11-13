@@ -12,6 +12,7 @@ export type ContractTerminationInput = {
   terms: string;
   reason: string | null;
   financialTerms: string | null;
+  settlement?: { agreedAmount: number; settlementVersion: string };
 };
 
 type Props = {
@@ -55,13 +56,16 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const settlement = difference !== null && check?.settlementVersion
+      ? { agreedAmount: amountCents / 100, settlementVersion: check.settlementVersion } : undefined;
     if (submitting.current || !owner.isCurrent() || !check || !date || !terms.trim()
-      || (requiresReason && !reason.trim()) || (check.hasUnpaidInvoices && !financialTerms.trim())) return;
+      || (requiresReason && !reason.trim()) || (check.hasUnpaidInvoices && !financialTerms.trim() && !settlement)
+      || (agreedAmount.trim() && !settlement)) return;
     submitting.current = true;
     setBusy(true);
     setSubmitError('');
     try {
-      await onSubmit({ date, terms: terms.trim(), reason: reason.trim() || null, financialTerms: financialTerms.trim() || null });
+      await onSubmit({ date, terms: terms.trim(), reason: reason.trim() || null, financialTerms: financialTerms.trim() || null, settlement });
     } catch (error) {
       if (owner.isCurrent()) {
         setSubmitError(extractDisplayErrorMessage(error, 'Не удалось оформить расторжение.'));
@@ -76,13 +80,13 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
 
   const inputClass = 'rounded-lg border border-slate-300 px-3 py-2 text-slate-900';
   const invoices = check?.invoices ?? [];
-  const canCalculate = invoices.length > 0 && invoices.length === check?.invoiceCount && check.hasStandalonePayments === false
+  const canCalculate = Boolean(check?.settlementVersion) && invoices.length > 0 && invoices.length === check?.invoiceCount && check.hasStandalonePayments === false
     && invoices.every(invoice => invoice.direction === 'Income' && invoice.ownershipConfirmed && Number.isFinite(invoice.paid));
   const money = (value: number) => formatCurrencySmart(value).full;
   const paidCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.paid * 100), 0);
   const amountValue = agreedAmount.trim().replace(',', '.');
   const amountCents = /^\d+(?:\.\d{1,2})?$/.test(amountValue) ? Math.round(Number(amountValue) * 100) : NaN;
-  const difference = canCalculate && Number.isSafeInteger(paidCents) && Number.isSafeInteger(amountCents)
+  const difference = canCalculate && Number.isSafeInteger(paidCents) && Number.isSafeInteger(amountCents) && amountCents <= 999_999_999_999_900
     ? amountCents - paidCents : null;
   return createPortal(
     <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
@@ -150,6 +154,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             {check?.hasStandalonePayments && (
               <p className="text-sm text-amber-900">В договоре есть оплаты вне этих счетов. Для расчёта доплаты или возврата нужна сверка.</p>
             )}
+            {!canCalculate && agreedAmount && check && (
+              <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setAgreedAmount('')}>Очистить итоговую сумму</button>
+            )}
             {canCalculate && (
               <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
                 <p>По счетам уже оплачено <strong>{money(paidCents / 100)}</strong>.</p>
@@ -164,8 +171,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 )}
               </div>
             )}
-            <label className="grid gap-1 text-sm">{check?.hasUnpaidInvoices ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
-              <textarea required={check?.hasUnpaidInvoices} maxLength={2000} rows={2} value={financialTerms}
+            <label className="grid gap-1 text-sm">{check?.hasUnpaidInvoices && difference === null ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
+              <textarea required={check?.hasUnpaidInvoices && difference === null} maxLength={2000} rows={2} value={financialTerms}
                 onChange={event => setFinancialTerms(event.target.value)} className={inputClass} />
             </label>
             <p className="text-sm text-slate-600">Финансовые условия сохраняются в договоре. Оплаты и остатки по счетам оформляются отдельно.</p>

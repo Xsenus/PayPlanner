@@ -992,6 +992,7 @@ describe('ContractDetailPage integration', () => {
       unpaidInvoiceAmount: 23_000,
       invoiceCount: 2,
       hasStandalonePayments: false,
+      settlementVersion: 'reviewed-snapshot',
       invoices: [
         { id: 41, number: 'Д-41', direction: 'Income', amount: 20_000, paid: 10_000, outstanding: 10_000, ownershipConfirmed: true },
         { id: 42, number: 'Д-42', direction: 'Income', amount: 13_000, paid: 0, outstanding: 13_000, ownershipConfirmed: true },
@@ -1021,6 +1022,7 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByRole('status').textContent).toMatch(/К возврату.*999,50/);
     fireEvent.change(amount, { target: { value: '11000' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К доплате/);
+    fireEvent.change(amount, { target: { value: '' } });
     const date = dialog.getByLabelText('Дата расторжения') as HTMLInputElement;
     expect(date.value).toBe('2026-06-04');
     fireEvent.change(date, { target: { value: '2026-05-22' } });
@@ -1028,7 +1030,8 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText(/^Причина расторжения/), { target: { value: 'Соглашение сторон' } });
     fireEvent.submit(dialog.getByRole('button', { name: 'Оформить расторжение' }).closest('form')!);
     expect(apiService.terminateContract).not.toHaveBeenCalled();
-    fireEvent.change(dialog.getByLabelText('Финансовые условия'), { target: { value: 'Оплатить остаток до конца месяца' } });
+    fireEvent.change(amount, { target: { value: '11000' } });
+    fireEvent.change(dialog.getByLabelText(/^Финансовые условия/), { target: { value: 'Оплатить остаток до конца месяца' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
 
     await waitFor(() => {
@@ -1039,6 +1042,7 @@ describe('ContractDetailPage integration', () => {
         'Расторжение по соглашению',
         'Соглашение сторон',
         'Оплатить остаток до конца месяца',
+        { agreedAmount: 11000, settlementVersion: 'reviewed-snapshot' },
       );
     });
     expect(dialogPromptMock).not.toHaveBeenCalled();

@@ -77,6 +77,7 @@ public sealed class ContractTerminationCheckDto
     public IReadOnlyList<ContractTerminationInvoiceDto> Invoices { get; set; } = [];
     public int InvoiceCount { get; set; }
     public bool HasStandalonePayments { get; set; }
+    public string? SettlementVersion { get; set; }
 }
 
 public sealed record ContractTerminationInvoiceDto(
