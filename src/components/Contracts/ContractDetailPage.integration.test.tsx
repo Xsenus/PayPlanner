@@ -1935,6 +1935,45 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
+  it('requires review of the refreshed invoice after an unconfirmed partial debt closure', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canEdit = true;
+    const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, paid: 600,
+      outstanding: 400, ownershipConfirmed: true, closableDirectOutstanding: 400, installmentCancellationVersion: 'before' };
+    const check = { hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400,
+      invoiceCount: 1, hasStandalonePayments: false, settlementVersion: 'initial', invoices: [invoice] };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check)
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({ ...check, unpaidInvoiceAmount: 340, settlementVersion: 'rechecked',
+        invoices: [{ ...invoice, outstanding: 340, closableDirectOutstanding: 340, cancelledOutstanding: 60,
+          installmentCancellationVersion: 'fresh' }] });
+    const cancel = vi.mocked(apiService.cancelInvoice);
+    cancel.mockReset().mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.change(await dialog.findByLabelText('Согласованная итоговая сумма по договору'), { target: { value: '900' } });
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'Соглашение сторон' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Закрыть остаток счёта' }));
+    fireEvent.change(dialog.getByLabelText('Сумма к закрытию по счёту Д-41'), { target: { value: '60' } });
+    fireEvent.change(dialog.getByLabelText('Причина закрытия остатка'), { target: { value: 'По соглашению' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
+    expect(await dialog.findByText(/Не удалось подтвердить закрытие остатка/)).toBeTruthy();
+    expect(await dialog.findByText('Запрошено к закрытию 60 ₽. Остаток до запроса 400 ₽.')).toBeTruthy();
+    const retry = await dialog.findByRole('button', { name: 'Проверить счета ещё раз' });
+    expect(dialog.queryByRole('button', { name: 'Остаток проверен' })).toBeNull();
+    fireEvent.click(retry);
+    expect(await dialog.findByText('Текущий остаток 340 ₽. Всего отменено 60 ₽.')).toBeTruthy();
+    expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    expect(dialog.getByRole('button', { name: 'Закрыть остаток счёта' })).toHaveProperty('disabled', true);
+    expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'Соглашение сторон');
+    fireEvent.click(dialog.getByRole('button', { name: 'Остаток проверен' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Закрыть остаток счёта' }));
+    expect(dialog.getByLabelText('Сумма к закрытию по счёту Д-41')).toHaveProperty('value', '40');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
   it('confirms only the agreed portion of the installment debt', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;
