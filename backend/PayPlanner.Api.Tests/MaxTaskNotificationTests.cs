@@ -203,6 +203,42 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("matched", true)]
+    [InlineData("different-task", false)]
+    [InlineData("invalid-json", false)]
+    public async Task TaskChangeNotification_UsesOnlyAllowlistedFieldsFromTheMatchingTask(string source, bool includesFields)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskChanged) with
+        {
+            EventKey = $"task:{task.Id}:changed:example",
+        };
+        fixture.Db.UserNotifications.Add(new UserNotification
+        {
+            RecipientUserId = fixture.UserId,
+            Type = UserNotificationTypes.TaskChanged,
+            EventKey = request.EventKey,
+            ObjectType = "task",
+            ObjectId = source == "different-task" ? task.Id + 1 : task.Id,
+            MetadataJson = source == "invalid-json" ? "{invalid" : JsonSerializer.Serialize(new
+            {
+                changeLabels = new[] { "Неизвестное поле: PRIVATE", "Описание: PRIVATE", "Срок: PRIVATE",
+                    "Срок: PRIVATE", "Исполнитель: PRIVATE", "Статус: PRIVATE", "Приоритет: PRIVATE" },
+            }),
+        });
+        await fixture.Db.SaveChangesAsync();
+        await fixture.Outbox.QueueAsync(request, CancellationToken.None);
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        var text = Assert.Single(api.Messages).Text;
+        var summary = includesFields ? "Изменения: срок, исполнитель, статус"
+            : UserNotificationTypes.Find(UserNotificationTypes.TaskChanged)!.Label;
+        Assert.Equal($"Задача: {task.Title}\n{summary}\nhttps://crm.example.test/tasks/{task.Id}", text);
+    }
+
+    [Theory]
     [InlineData("current", true)]
     [InlineData("legacy", true)]
     [InlineData("reopened", false)]

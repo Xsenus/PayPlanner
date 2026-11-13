@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Services.Notifications;
@@ -28,7 +29,7 @@ internal static class MaxTaskNotificationPresentation
             && taskId > 0 && uri.AbsoluteUri == TaskUri(frontend, taskId).AbsoluteUri;
     }
 
-    internal static string Render(string title, string notificationType, Uri uri)
+    internal static string Render(string title, string notificationType, Uri uri, string? changeMetadata = null)
     {
         var clean = new StringBuilder();
         var pendingSpace = false;
@@ -51,6 +52,51 @@ internal static class MaxTaskNotificationPresentation
         if (boundaries.Length > 160) normalized = normalized[..boundaries[160]] + "…";
         if (normalized.Length == 0) normalized = "Без названия";
         var change = UserNotificationTypes.Find(notificationType)!.Label;
+        if (notificationType == UserNotificationTypes.TaskChanged && changeMetadata is not null)
+        {
+            var fields = ReadPublicChangeFields(changeMetadata);
+            if (fields.Count > 0) change = $"Изменения: {string.Join(", ", fields)}";
+        }
         return $"Задача: {normalized}\n{change}\n{uri.AbsoluteUri}";
+    }
+
+    private static IReadOnlyList<string> ReadPublicChangeFields(string metadata)
+    {
+        var fields = new List<string>(3);
+        try
+        {
+            using var document = JsonDocument.Parse(metadata);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("changeLabels", out var labels)
+                || labels.ValueKind != JsonValueKind.Array)
+                return fields;
+
+            foreach (var item in labels.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String) continue;
+                var label = item.GetString()!;
+                var separator = label.IndexOf(':');
+                if (separator <= 0) continue;
+                // Only fixed field names leave CRM. Values and free text stay in the task.
+                var field = label[..separator].Trim() switch
+                {
+                    "Срок" => "срок",
+                    "Срок согласования" => "срок согласования",
+                    "Исполнитель" => "исполнитель",
+                    "Постановщик" => "постановщик",
+                    "Статус" => "статус",
+                    "Приоритет" => "приоритет",
+                    _ => null,
+                };
+                if (field is null || fields.Contains(field)) continue;
+                fields.Add(field);
+                if (fields.Count == 3) break;
+            }
+        }
+        catch (JsonException)
+        {
+            // Older or malformed entries keep the generic event label.
+        }
+        return fields;
     }
 }

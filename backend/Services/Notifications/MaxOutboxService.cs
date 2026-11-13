@@ -391,6 +391,8 @@ public sealed class MaxOutboxProcessor(
 {
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector(MaxOutboxService.ProtectorPurpose);
 
+    private sealed record NotificationSource(string Type, int? TaskId, string? ChangeMetadata);
+
     public async Task<int> ProcessBatchAsync(CancellationToken ct)
     {
         var settings = await settingsService.GetRuntimeSettingsAsync(ct);
@@ -406,7 +408,7 @@ public sealed class MaxOutboxProcessor(
             : now;
         List<MaxOutboxMessage> messages;
         var lastSendByRecipient = new Dictionary<long, DateTime>();
-        var processableMessages = new List<(MaxOutboxMessage Message, long RecipientId, string? NotificationType, string SourceKey)>();
+        var processableMessages = new List<(MaxOutboxMessage Message, long RecipientId, string? NotificationType, string SourceKey, NotificationSource? Source)>();
         try
         {
             await using var leaseTransaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -430,15 +432,26 @@ public sealed class MaxOutboxProcessor(
                 .ToArray();
             var recipientPreferences = await MaxNotificationRecipientPolicy.LoadAsync(db, notificationRecipientIds, ct);
             var eventKeys = notificationMessages.Select(message => message.EventKey).Distinct().ToArray();
-            var notificationTypes = eventKeys.Length == 0
-                ? new Dictionary<(int RecipientUserId, string EventKey), string>()
+            var notificationSources = eventKeys.Length == 0
+                ? new Dictionary<(int RecipientUserId, string EventKey), NotificationSource>()
                 : (await db.UserNotifications.AsNoTracking()
                     .Where(notification => notificationRecipientIds.Contains(notification.RecipientUserId)
                         && eventKeys.Contains(notification.EventKey))
-                    .Select(notification => new { notification.RecipientUserId, notification.EventKey, notification.Type })
+                    .Select(notification => new
+                    {
+                        notification.RecipientUserId, notification.EventKey, notification.Type,
+                        TaskId = notification.ObjectType == "task"
+                            && (!notification.TaskJournalItemId.HasValue || notification.TaskJournalItemId == notification.ObjectId)
+                                ? notification.ObjectId : null,
+                        ChangeMetadata = notification.Type == UserNotificationTypes.TaskChanged ? notification.MetadataJson : null,
+                    })
                     .ToListAsync(ct))
                     .GroupBy(notification => (notification.RecipientUserId, notification.EventKey))
-                    .ToDictionary(group => group.Key, group => group.First().Type);
+                    .ToDictionary(group => group.Key, group =>
+                    {
+                        var source = group.First();
+                        return new NotificationSource(source.Type, source.TaskId, source.ChangeMetadata);
+                    });
             var localDayStart = DateTime.SpecifyKind(localNow.Date, DateTimeKind.Unspecified);
             var dayStartUtc = TimeZoneInfo.ConvertTimeToUtc(localDayStart, timeZone);
             var dayEndUtc = TimeZoneInfo.ConvertTimeToUtc(localDayStart.AddDays(1), timeZone);
@@ -501,6 +514,7 @@ public sealed class MaxOutboxProcessor(
                 }
 
                 string? resolvedNotificationType = null;
+                NotificationSource? source = null;
                 var sourceEventKey = message.EventKey;
                 if (message.Scenario == MaxMessengerScenarios.Notifications)
                 {
@@ -516,8 +530,8 @@ public sealed class MaxOutboxProcessor(
                     try
                     {
                         var payload = _protector.Unprotect(message.ProtectedText);
-                        notificationTypes.TryGetValue((userId, message.EventKey), out var sourceType);
-                        var notificationType = MaxMessageTemplateCatalog.ResolveNotificationType(payload, sourceType);
+                        notificationSources.TryGetValue((userId, message.EventKey), out source);
+                        var notificationType = MaxMessageTemplateCatalog.ResolveNotificationType(payload, source?.Type);
                         if (notificationType is null
                             || !UserNotificationPreferenceSettings.IsChannelEnabled(preferences, notificationType, NotificationChannels.Max))
                         {
@@ -586,7 +600,7 @@ public sealed class MaxOutboxProcessor(
                     message.LastErrorCode = MaxOutboxService.TaskDeliveryNotStarted;
                 message.AttemptCount++;
                 message.UpdatedAt = now;
-                processableMessages.Add((message, recipientId, resolvedNotificationType, sourceEventKey));
+                processableMessages.Add((message, recipientId, resolvedNotificationType, sourceEventKey, source));
             }
 
             if (messages.Count > 0)
@@ -603,7 +617,7 @@ public sealed class MaxOutboxProcessor(
             return 0;
         }
 
-        foreach (var (message, recipientId, notificationType, sourceEventKey) in processableMessages)
+        foreach (var (message, recipientId, notificationType, sourceEventKey, source) in processableMessages)
         {
             var taskDeliveryStarted = false;
             try
@@ -686,7 +700,8 @@ public sealed class MaxOutboxProcessor(
                                 }, ct);
                                 continue;
                             }
-                            text = MaxTaskNotificationPresentation.Render(title, notificationType, actionUrl!);
+                            text = MaxTaskNotificationPresentation.Render(title, notificationType, actionUrl!,
+                                source?.TaskId == taskId ? source?.ChangeMetadata : null);
                         }
                         else if (frontend is not null)
                         {
