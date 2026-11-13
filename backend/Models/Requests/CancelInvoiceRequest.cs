@@ -32,4 +32,7 @@ public class CancelInvoiceRequest
     public MoneyOperationSource? RefundSource { get; set; }
 
     public DateTime? RefundDate { get; set; }
+
+    public decimal? ExpectedUnpaidInstallmentAmount { get; set; }
+    public int? ExpectedContractId { get; set; }
 }

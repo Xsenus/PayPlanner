@@ -4760,10 +4760,11 @@ export class ApiService {
     refundSource?: 'Bank' | 'Cash' | 'Card' | 'EMoney' | null,
     refundDate?: string | null,
     cancellationScope: 'All' | 'UnpaidInstallmentsOnly' = 'All',
+    expected?: { expectedUnpaidInstallmentAmount: number; expectedContractId: number },
   ) {
     return this.request<Invoice>(`/invoices/${id}/cancel`, {
       method: 'POST',
-      body: JSON.stringify({ reason, cancellationScope, receivedMoneyAction, targetPaymentId, refundSource, refundDate }),
+      body: JSON.stringify({ reason, cancellationScope, receivedMoneyAction, targetPaymentId, refundSource, refundDate, ...expected }),
     });
   }
 

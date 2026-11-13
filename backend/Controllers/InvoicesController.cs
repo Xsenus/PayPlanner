@@ -1033,12 +1033,31 @@ public class InvoicesController : ControllerBase
         {
             return BadRequest("Unknown invoice cancellation scope.");
         }
+        if ((request.ExpectedUnpaidInstallmentAmount.HasValue || request.ExpectedContractId.HasValue)
+            && request.CancellationScope != InvoiceCancellationScope.UnpaidInstallmentsOnly)
+            return BadRequest("Проверка суммы взносов доступна только при отмене неоплаченной части графика.");
 
+        await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
+        if (request.ExpectedUnpaidInstallmentAmount.HasValue || request.ExpectedContractId.HasValue)
+        {
+            await _db.Entry(payment).ReloadAsync(ct);
+            if (_db.Entry(payment).State == EntityState.Detached || payment.InvoiceId != invoiceEntityId
+                || !await BuildEditableInvoicePaymentsQuery(visibility).AnyAsync(item => item.Id == id, ct))
+                return Conflict(new { message = "Счёт изменился. Обновите расчёт." });
+        }
         var originalStatus = payment.Status;
         var originalWorkflowStatus = payment.InvoiceWorkflowStatus;
-        await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
+        if (request.ExpectedContractId is int expectedContractId
+            && !await _db.Payments.AsNoTracking().AnyAsync(item => item.Id == payment.Id
+                && (item.ContractId == expectedContractId || item.ContractId == null
+                    && _db.ContractInvoices.Any(link => link.InvoiceId == item.Id && link.ContractId == expectedContractId)), ct))
+            return Conflict(new { message = "Счёт больше не связан с этим договором. Обновите расчёт." });
         if (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
+        {
+            if (request.ExpectedUnpaidInstallmentAmount.HasValue)
+                return Conflict(new { message = "Счёт уже аннулирован. Обновите расчёт." });
             return Ok(await LoadInvoiceDtoAsync(payment.Id, ct));
+        }
         if (await HasInvoiceCancellationCompensationAsync(payment.Id, invoiceEntityId.Value, ct))
             return Conflict(new { message = ExistingCancellationCompensationMessage });
 
@@ -1061,7 +1080,8 @@ public class InvoicesController : ControllerBase
                 generatedPayments,
                 reason,
                 now,
-                invoiceTimeZone);
+                invoiceTimeZone,
+                request.ExpectedUnpaidInstallmentAmount);
             if (unpaidInstallmentCancelError is not null)
             {
                 return unpaidInstallmentCancelError;
@@ -1094,7 +1114,7 @@ public class InvoicesController : ControllerBase
             && Math.Abs(representativePaidAmount - relatedPaidAmount) > 0.009m)
             return BadRequest("Оплата счёта не совпадает с оплатой связанных платежей. Сначала сверьте платежи, затем повторите аннулирование.");
         var receivedAmount = NormalizeMoneyAmount(Math.Max(representativePaidAmount, relatedPaidAmount));
-        var hasReceivedMoney = receivedPaymentSources.Any(HasReceivedMoney);
+        var hasReceivedMoney = receivedPaymentSources.Any(InvoiceManagedPaymentRules.HasReceivedMoney);
 
         if (hasReceivedMoney)
         {
@@ -5465,7 +5485,8 @@ public class InvoicesController : ControllerBase
         IReadOnlyCollection<Payment> generatedPayments,
         string reason,
         DateTime now,
-        TimeZoneInfo invoiceTimeZone)
+        TimeZoneInfo invoiceTimeZone,
+        decimal? expectedAmount)
     {
         if (generatedPayments.Count == 0)
         {
@@ -5477,7 +5498,7 @@ public class InvoicesController : ControllerBase
             .Where(payment => payment.Status != PaymentStatus.Cancelled)
             .ToList();
         var paidGeneratedPayments = activeGeneratedPayments
-            .Where(HasReceivedMoney)
+            .Where(InvoiceManagedPaymentRules.HasReceivedMoney)
             .ToList();
         if (paidGeneratedPayments.Count == 0)
         {
@@ -5485,8 +5506,10 @@ public class InvoicesController : ControllerBase
         }
 
         var unpaidGeneratedPayments = activeGeneratedPayments
-            .Where(payment => !HasReceivedMoney(payment))
+            .Where(payment => !InvoiceManagedPaymentRules.HasReceivedMoney(payment))
             .ToList();
+        if (expectedAmount.HasValue && expectedAmount.Value != unpaidGeneratedPayments.Sum(InvoicePaymentStateService.ResolveOutstandingAmount))
+            return Conflict(new { message = "Сумма неоплаченных взносов изменилась. Проверьте расчёт перед отменой." });
         if (unpaidGeneratedPayments.Count == 0)
         {
             return BadRequest("Не найдено неоплаченных платежей графика для отмены.");
@@ -5543,7 +5566,7 @@ public class InvoicesController : ControllerBase
                 continue;
             }
 
-            if (!allowReceivedMoney && HasReceivedMoney(payment))
+            if (!allowReceivedMoney && InvoiceManagedPaymentRules.HasReceivedMoney(payment))
             {
                 return BadRequest("Нельзя аннулировать счёт: по одному из платежей рассрочки уже есть оплата.");
             }
@@ -5569,7 +5592,7 @@ public class InvoicesController : ControllerBase
         DateTime now,
         CancellationToken ct)
     {
-        var sourcePayment = paymentsToCancel.FirstOrDefault(HasReceivedMoney) ?? payment;
+        var sourcePayment = paymentsToCancel.FirstOrDefault(InvoiceManagedPaymentRules.HasReceivedMoney) ?? payment;
         var refundDate = (request.RefundDate ?? now).Date;
         var refundSource = request.RefundSource ?? ResolveMoneyOperationSource(sourcePayment.PaymentSource?.Name);
         var counterpartyName = payment.Client?.Name
@@ -5666,13 +5689,6 @@ public class InvoicesController : ControllerBase
         var count = await _db.CashOrders.CountAsync(order => order.Number.StartsWith(yearPrefix), ct);
         return $"{yearPrefix}{count + 1:0000}";
     }
-
-    private static bool HasReceivedMoney(Payment payment)
-        => payment.PaidAmount > 0m
-           || payment.IsPaid
-           || payment.PaidDate.HasValue
-           || payment.LastPaymentDate.HasValue
-           || payment.Status == PaymentStatus.Completed;
 
     private static bool HasSingleCounterpartyOwner(int? clientId, int? legalEntityId)
         => (clientId.HasValue && clientId.Value > 0 && !legalEntityId.HasValue)

@@ -3924,6 +3924,7 @@ export interface ContractTerminationCheck {
     paid: number;
     outstanding: number;
     ownershipConfirmed: boolean;
+    cancellableInstallmentAmount?: number;
   }[];
 }
 

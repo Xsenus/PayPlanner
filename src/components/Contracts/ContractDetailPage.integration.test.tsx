@@ -127,6 +127,7 @@ vi.mock('../../services/api', () => ({
     getPaymentsV2: vi.fn(),
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
+    cancelInvoice: vi.fn(),
     terminateContract: vi.fn(),
     updateContract: vi.fn(),
     downloadContractDocument: vi.fn(),
@@ -1049,6 +1050,36 @@ describe('ContractDetailPage integration', () => {
     expect(dialogConfirmMock).not.toHaveBeenCalled();
 
     vi.useRealTimers();
+  });
+
+  it('cancels only unpaid installments and refreshes the termination balance', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canEdit = true;
+    const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, paid: 600, ownershipConfirmed: true };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({
+        hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
+        invoices: [{ ...invoice, outstanding: 400, cancellableInstallmentAmount: 400 }],
+      })
+      .mockResolvedValueOnce({
+        hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, invoiceCount: 1,
+        invoices: [{ ...invoice, outstanding: 0, cancellableInstallmentAmount: 0 }],
+      });
+    vi.mocked(apiService.cancelInvoice).mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'Соглашение сторон' } });
+    fireEvent.click(await dialog.findByRole('button', { name: 'Отменить взносы' }));
+    expect(dialog.getByText(/Отмена применяется сразу/)).toBeTruthy();
+    expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить отмену взносов' }));
+    expect(await dialog.findByText('По договору нет счетов с неоплаченным остатком.')).toBeTruthy();
+    expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'UnpaidInstallmentsOnly',
+      { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77 });
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+    expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'Соглашение сторон');
   });
 
   it('aborts the invoice check when the termination dialog closes', async () => {

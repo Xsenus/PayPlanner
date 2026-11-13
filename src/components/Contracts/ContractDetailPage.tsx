@@ -220,7 +220,8 @@ export function ContractDetailPage({
   const [saving, setSaving] = useState(false);
   const [workflowSaving, setWorkflowSaving] = useState(false);
   const canTerminate = canView && (isAdmin || rolePermissions.contracts.canEdit);
-  const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canTerminate, requiresFinancialActionReason, contract?.status, contract?.updatedAt]));
+  const canCancelInstallments = canViewInvoices && (isAdmin || rolePermissions.accounts.canEdit);
+  const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canTerminate, canCancelInstallments, requiresFinancialActionReason, contract?.status, contract?.updatedAt]));
   const [terminationRequest, setTerminationRequest] = useState<{ scope: string; owner: DocumentDeliveryRead } | null>(null);
   useEffect(() => { setTerminationRequest(null); }, [terminationOwner.scope]);
   const [editMode, setEditMode] = useState(false);
@@ -2257,6 +2258,7 @@ export function ContractDetailPage({
       {terminationRequest?.scope === terminationOwner.scope && terminationRequest.owner.isCurrent() && !terminateDisabled ? (
         <ContractTerminationDialog contractId={contract.id} number={contract.number || String(contract.id)}
           initialDate={todayYMD()} requiresReason={requiresFinancialActionReason} owner={terminationRequest.owner}
+          canCancelInstallments={canCancelInstallments}
           onClose={() => setTerminationRequest(null)}
           onSubmit={input => submitTermination(input, terminationRequest.owner)} />
       ) : null}

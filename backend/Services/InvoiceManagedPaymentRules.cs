@@ -37,6 +37,10 @@ public static class InvoiceManagedPaymentRules
                && payment.SystemNotes.Contains(InstallmentPaymentMarker, StringComparison.Ordinal);
     }
 
+    public static bool HasReceivedMoney(Payment payment)
+        => payment.PaidAmount > 0m || payment.IsPaid || payment.PaidDate.HasValue
+            || payment.LastPaymentDate.HasValue || payment.Status == PaymentStatus.Completed;
+
     public static bool IsGeneratedInvoiceRemainderPayment(Payment payment)
     {
         return payment.InvoiceId.HasValue

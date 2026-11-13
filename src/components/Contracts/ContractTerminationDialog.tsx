@@ -20,12 +20,13 @@ type Props = {
   number: string;
   initialDate: string;
   requiresReason: boolean;
+  canCancelInstallments: boolean;
   owner: DocumentDeliveryRead;
   onClose: () => void;
   onSubmit: (input: ContractTerminationInput) => Promise<void>;
 };
 
-export function ContractTerminationDialog({ contractId, number, initialDate, requiresReason, owner, onClose, onSubmit }: Props) {
+export function ContractTerminationDialog({ contractId, number, initialDate, requiresReason, canCancelInstallments, owner, onClose, onSubmit }: Props) {
   const headingId = useId();
   const container = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
@@ -39,6 +40,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [submitError, setSubmitError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [cancellation, setCancellation] = useState<{ id: number; number: string; amount: number } | null>(null);
+  const [cancellationReason, setCancellationReason] = useState('');
+  const [notice, setNotice] = useState('');
 
   const close = () => { if (!submitting.current) onClose(); };
   const trapFocus = useModalFocusTrap(container, true, close);
@@ -58,7 +62,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     event.preventDefault();
     const settlement = difference !== null && check?.settlementVersion
       ? { agreedAmount: amountCents / 100, settlementVersion: check.settlementVersion } : undefined;
-    if (submitting.current || !owner.isCurrent() || !check || !date || !terms.trim()
+    if (cancellation || submitting.current || !owner.isCurrent() || !check || !date || !terms.trim()
       || (requiresReason && !reason.trim()) || (check.hasUnpaidInvoices && !financialTerms.trim() && !settlement)
       || (agreedAmount.trim() && !settlement)) return;
     submitting.current = true;
@@ -75,6 +79,32 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     } finally {
       submitting.current = false;
       if (owner.isCurrent()) setBusy(false);
+    }
+  }
+
+  async function cancelInstallments() {
+    const reason = cancellationReason.trim();
+    if (!cancellation || !reason || !canCancelInstallments || submitting.current || !owner.isCurrent()) return;
+    submitting.current = true;
+    setBusy(true);
+    setSubmitError('');
+    setNotice('');
+    try {
+      await apiService.cancelInvoice(cancellation.id, reason, 'Reject', null, null, null, 'UnpaidInstallmentsOnly',
+        { expectedUnpaidInstallmentAmount: cancellation.amount, expectedContractId: contractId });
+      if (owner.isCurrent()) setNotice(`Неоплаченные взносы по счёту ${cancellation.number} отменены.`);
+    } catch (error) {
+      if (owner.isCurrent()) setSubmitError(extractDisplayErrorMessage(error, 'Не удалось подтвердить отмену взносов.'));
+    } finally {
+      submitting.current = false;
+      if (owner.isCurrent()) {
+        setCancellation(null);
+        setCancellationReason('');
+        setBusy(false);
+        setCheck(null);
+        setCheckError('');
+        setAttempt(value => value + 1);
+      }
     }
   }
 
@@ -129,6 +159,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       <th scope="col" className="px-3 py-2">Сумма</th>
                       <th scope="col" className="px-3 py-2">Оплачено</th>
                       <th scope="col" className="px-3 py-2">Остаток</th>
+                      {canCancelInstallments && <th scope="col" className="px-3 py-2">Действия</th>}
                     </tr>
                   </thead>
                   <tbody>{invoices.map(invoice => (
@@ -140,9 +171,34 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       <td className="px-3 py-2">{money(invoice.amount)}</td>
                       <td className="px-3 py-2">{money(invoice.paid)}</td>
                       <td className="px-3 py-2">{money(invoice.outstanding)}</td>
+                      {canCancelInstallments && <td className="px-3 py-2">
+                        {(invoice.cancellableInstallmentAmount ?? 0) > 0 && (
+                          <button type="button" disabled={cancellation !== null} className="text-indigo-700 underline disabled:opacity-50"
+                            onClick={() => {
+                              setCancellation({ id: invoice.id, number: invoice.number || `№ ${invoice.id}`, amount: invoice.cancellableInstallmentAmount ?? 0 });
+                              setCancellationReason(reason);
+                              setSubmitError('');
+                              setNotice('');
+                            }}>Отменить взносы</button>
+                        )}
+                      </td>}
                     </tr>
                   ))}</tbody>
                 </table>
+              </div>
+            )}
+            {cancellation && (
+              <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+                <p>По счёту {cancellation.number} будут отменены взносы без оплат на {money(cancellation.amount)}. Внесённые оплаты сохранятся. Отмена применяется сразу.</p>
+                <label className="grid gap-1">Причина отмены взносов
+                  <textarea rows={2} maxLength={1000} value={cancellationReason}
+                    onChange={event => setCancellationReason(event.target.value)} className={inputClass} />
+                </label>
+                <div className="flex gap-3">
+                  <button type="button" onClick={() => setCancellation(null)} className="rounded-lg border px-3 py-2">Назад к расчёту</button>
+                  <button type="button" disabled={!cancellationReason.trim()} onClick={() => void cancelInstallments()}
+                    className="rounded-lg bg-orange-700 px-3 py-2 font-semibold text-white disabled:opacity-50">Подтвердить отмену взносов</button>
+                </div>
               </div>
             )}
             {check?.invoiceCount !== undefined && invoices.length < check.invoiceCount && (
@@ -175,12 +231,13 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
               <textarea required={check?.hasUnpaidInvoices && difference === null} maxLength={2000} rows={2} value={financialTerms}
                 onChange={event => setFinancialTerms(event.target.value)} className={inputClass} />
             </label>
-            <p className="text-sm text-slate-600">Финансовые условия сохраняются в договоре. Оплаты и остатки по счетам оформляются отдельно.</p>
+            <p className="text-sm text-slate-600">Финансовые условия сохраняются в договоре. Возврат и зачёт оформляются отдельно.</p>
           </fieldset>
           {submitError && <p role="alert" className="text-sm text-red-700">{submitError}</p>}
+          {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" disabled={busy} onClick={close} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Отмена</button>
-            <button type="submit" disabled={busy || !check} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="submit" disabled={busy || !check || cancellation !== null} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy ? 'Оформляем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>

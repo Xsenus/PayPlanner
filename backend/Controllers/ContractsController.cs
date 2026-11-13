@@ -1910,7 +1910,8 @@ public class ContractsController : ControllerBase
             {
                 var (paid, outstanding, confirmed) = GetTerminationInvoiceAmounts(payment, contract.Id, now);
                 return new ContractTerminationInvoiceDto(payment.Id, payment.Invoice?.Number ?? payment.Account,
-                    payment.Type.ToString(), payment.Amount, paid, outstanding, confirmed);
+                    payment.Type.ToString(), payment.Amount, paid, outstanding, confirmed,
+                    confirmed && outstanding > 0m ? GetCancellableInstallmentAmount(payment) : 0m);
             })
             .ToList();
         var unpaidInvoices = invoices.Where(invoice => invoice.Outstanding > 0m).ToList();
@@ -1930,6 +1931,19 @@ public class ContractsController : ControllerBase
             InvoiceCount = invoices.Count,
             HasStandalonePayments = hasStandalonePayments,
         };
+    }
+
+    private static decimal GetCancellableInstallmentAmount(Payment invoice)
+    {
+        if (invoice.DocumentKind != DocumentKind.Invoice || invoice.Invoice is null) return 0m;
+        var payments = invoice.Invoice.Payments
+            .Where(payment => payment.Id != invoice.Id && payment.Status != PaymentStatus.Cancelled)
+            .ToList();
+        if (payments.Any(payment => payment.DocumentKind != DocumentKind.Payment
+                || !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment))
+            || !payments.Any(InvoiceManagedPaymentRules.HasReceivedMoney)) return 0m;
+        return payments.Where(payment => !InvoiceManagedPaymentRules.HasReceivedMoney(payment))
+            .Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
     }
 
     private static (decimal Paid, decimal Outstanding, bool OwnershipConfirmed) GetTerminationInvoiceAmounts(Payment invoice, int contractId, DateTime now)

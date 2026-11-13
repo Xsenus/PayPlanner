@@ -1414,12 +1414,31 @@ public class InvoicesControllerCrudTests
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
+        var stale = await controller.Cancel(createdDto.Id, new CancelInvoiceRequest
+        {
+            Reason = "Проверка изменившегося графика",
+            CancellationScope = InvoiceCancellationScope.UnpaidInstallmentsOnly,
+            ExpectedUnpaidInstallmentAmount = generatedPayments[1].Amount + 1m,
+        }, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(stale.Result);
+        var wrongContract = await controller.Cancel(createdDto.Id, new CancelInvoiceRequest
+        {
+            Reason = "Проверка связи с договором",
+            CancellationScope = InvoiceCancellationScope.UnpaidInstallmentsOnly,
+            ExpectedUnpaidInstallmentAmount = generatedPayments[1].Amount,
+            ExpectedContractId = int.MaxValue,
+        }, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(wrongContract.Result);
+        Assert.NotEqual(PaymentStatus.Cancelled,
+            (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == generatedPayments[1].Id)).Status);
+
         var cancelAction = await controller.Cancel(
             createdDto.Id,
             new CancelInvoiceRequest
             {
                 Reason = "Оставить оплаченную часть",
                 CancellationScope = InvoiceCancellationScope.UnpaidInstallmentsOnly,
+                ExpectedUnpaidInstallmentAmount = generatedPayments[1].Amount,
             },
             CancellationToken.None);
 

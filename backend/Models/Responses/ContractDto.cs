@@ -81,4 +81,5 @@ public sealed class ContractTerminationCheckDto
 }
 
 public sealed record ContractTerminationInvoiceDto(
-    int Id, string? Number, string Direction, decimal Amount, decimal Paid, decimal Outstanding, bool OwnershipConfirmed);
+    int Id, string? Number, string Direction, decimal Amount, decimal Paid, decimal Outstanding, bool OwnershipConfirmed,
+    decimal CancellableInstallmentAmount);
