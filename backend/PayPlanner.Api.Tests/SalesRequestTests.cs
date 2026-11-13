@@ -1066,6 +1066,16 @@ public class SalesRequestTests
         Assert.IsType<NotFoundResult>(managerForeign.Result);
         Assert.IsType<OkObjectResult>(managerOwn.Result);
         Assert.Contains("\"total\":2", System.Text.Json.JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(adminList.Result).Value));
+
+        var lawyerCounts = await ControllerFor(f.Db, lawyer).List(null, null, null, null, false, includeStageCounts: true);
+        Assert.IsType<ForbidResult>(lawyerCounts.Result);
+        var managerCounts = await ControllerFor(f.Db, f.Manager).List(mine.StatusId, mine.Source, null, mine.Summary, false,
+            page: 2, pageSize: 1, includeStageCounts: true);
+        var counts = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(managerCounts.Result).Value);
+        Assert.Equal(1, counts.GetProperty("total").GetInt32());
+        var stage = Assert.Single(counts.GetProperty("stageCounts").EnumerateArray());
+        Assert.Equal(mine.StatusId, stage.GetProperty("statusId").GetInt32());
+        Assert.Equal(1, stage.GetProperty("total").GetInt32());
     }
 
     [Fact]

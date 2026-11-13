@@ -49,6 +49,74 @@ const EVENT_LABELS: Record<string, string> = {
 };
 
 const money = (value: number) => value.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const listPageSize = 50;
+const stagePageSize = 10;
+type StageQuery = Parameters<typeof apiService.getSalesRequestStageCounts>[0];
+
+function SalesRequestStage({ title, statusId, total, query, onOpen, userName }: {
+  title: string;
+  statusId: number;
+  total: number;
+  query: StageQuery;
+  onOpen: (id: number) => void;
+  userName: (id: number) => string;
+}) {
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<{ page: number; retry: number; items: SalesRequestItem[]; total: number; error?: string }>();
+  useEffect(() => {
+    if (total === 0) return;
+    const controller = new AbortController();
+    void apiService.getSalesRequests({ ...query, statusId, page, pageSize: stagePageSize }, { signal: controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        const lastPage = Math.max(1, Math.ceil(data.total / stagePageSize));
+        if (page > lastPage) setPage(lastPage);
+        else setResult({ ...data, page, retry });
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setResult({ page, retry, items: [], total, error: extractDisplayErrorMessage(error, 'Не удалось загрузить этап.') });
+      });
+    return () => controller.abort();
+  }, [page, query, retry, statusId, total]);
+  const current = result?.page === page && result.retry === retry ? result : null;
+  const currentTotal = current?.total ?? total;
+  return (
+    <section aria-label={title} className="w-64 shrink-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
+      <header className="flex items-start justify-between gap-2">
+        <h2 className="break-words text-sm font-semibold">{title}</h2>
+        <span className="text-sm tabular-nums text-slate-600" aria-label={`Заявок на этапе: ${currentTotal}`}>{currentTotal}</span>
+      </header>
+      {total === 0 || current?.total === 0 ? <p className="text-xs text-slate-600">Заявок нет.</p>
+        : !current ? <p role="status" className="text-xs text-slate-600">Загрузка заявок…</p>
+        : current.error ? <div className="text-xs">
+          <p role="alert" className="text-rose-700">{current.error}</p>
+          <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Повторить загрузку этапа</button>
+        </div> : <ul className="space-y-2">
+          {current.items.map(item => (
+            <li key={item.id}>
+              <button type="button" onClick={() => onOpen(item.id)}
+                className="block w-full space-y-1 rounded border border-slate-200 bg-white p-2 text-left text-sm hover:border-blue-400">
+                <span className="block break-words font-medium">№{item.id} · {item.clientName}</span>
+                {item.summary && <span className="line-clamp-2 break-words text-slate-700">{item.summary}</span>}
+                <span className="block break-words text-xs text-slate-600">
+                  {SOURCE_LABELS[item.source] ?? item.source}{item.responsibleUserId ? ` · ${userName(item.responsibleUserId)}` : ''}
+                </span>
+                {item.slaDueAt && new Date(item.slaDueAt).getTime() < Date.now()
+                  ? <span className="block text-xs text-rose-700">Этап просрочен</span> : null}
+              </button>
+            </li>
+          ))}
+        </ul>}
+      {(page > 1 || currentTotal > stagePageSize) && <nav aria-label={`Страницы этапа «${title}»`} className="flex flex-wrap items-center gap-2 text-xs">
+        <button type="button" className="underline disabled:opacity-50" disabled={page <= 1} onClick={() => setPage(page - 1)}>Назад</button>
+        <span>Страница {page}</span>
+        <button type="button" className="underline disabled:opacity-50" disabled={!current || Boolean(current.error) || page * stagePageSize >= currentTotal}
+          onClick={() => setPage(page + 1)}>Далее</button>
+      </nav>}
+    </section>
+  );
+}
 
 const emptyForm = () => ({
   source: '' as SalesRequestSource | '',
@@ -90,6 +158,8 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [report, setReport] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<'list' | 'board'>('list');
+  const [revision, setRevision] = useState(0);
+  const [boardRetry, setBoardRetry] = useState(0);
 
   const listSequence = useRef(0);
   const detailSequence = useRef(0);
@@ -101,24 +171,33 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
 
   const statusById = useMemo(() => new Map(statuses.map((item) => [item.id, item])), [statuses]);
   const currentListStatus = listStatus?.filters === filters && listStatus.actorId === currentUserId ? listStatus : null;
+  const stageQuery = useMemo(() => ({
+    statusId: filters.statusId ? Number(filters.statusId) : undefined,
+    source: filters.source || undefined,
+    responsibleUserId: filters.responsibleUserId ? Number(filters.responsibleUserId) : undefined,
+    q: filters.q.trim() || undefined,
+    closed: filters.closed,
+  }), [filters.statusId, filters.source, filters.responsibleUserId, filters.q, filters.closed]);
+  const boardKey = useMemo(() => ({ stageQuery, currentUserId, revision, boardRetry }), [stageQuery, currentUserId, revision, boardRetry]);
+  const [boardResult, setBoardResult] = useState<{
+    key: typeof boardKey; data?: Awaited<ReturnType<typeof apiService.getSalesRequestStageCounts>>; error?: string;
+  }>();
+  const currentBoard = boardResult?.key === boardKey ? boardResult : null;
   const boardColumns = useMemo(() => {
-    if (view !== 'board' || !currentListStatus || currentListStatus.error) return [];
-    const columns = new Map<number, { id: number; title: string; items: SalesRequestItem[] }>();
+    if (!currentBoard?.data) return [];
+    const counts = new Map(currentBoard.data.stageCounts.map(stage => [stage.statusId, stage.total]));
+    const columns = new Map<number, { id: number; title: string; total: number }>();
     for (const status of [...statuses].sort((left, right) => left.sortOrder - right.sortOrder || left.id - right.id)) {
       if ((!filters.statusId || status.id === Number(filters.statusId))
         && (filters.closed ? status.finalKind !== 'None' : status.finalKind === 'None')) {
-        columns.set(status.id, { id: status.id, title: status.title, items: [] });
+        columns.set(status.id, { id: status.id, title: status.title, total: counts.get(status.id) ?? 0 });
       }
     }
-    for (const item of items) {
-      const column = columns.get(item.statusId);
-      if (column) column.items.push(item);
-      else columns.set(item.statusId, {
-        id: item.statusId, title: statusById.get(item.statusId)?.title ?? `Этап №${item.statusId}`, items: [item],
-      });
+    for (const [id, total] of counts) {
+      if (!columns.has(id)) columns.set(id, { id, title: statusById.get(id)?.title ?? `Этап №${id}`, total });
     }
     return [...columns.values()];
-  }, [view, currentListStatus, statuses, statusById, items, filters.statusId, filters.closed]);
+  }, [currentBoard, statuses, statusById, filters.statusId, filters.closed]);
   const userName = useCallback((id?: number | null) => assignees.find((item) => item.id === id)?.name ?? (id ? `№${id}` : ''), [assignees]);
 
   const loadList = useCallback(async () => {
@@ -130,7 +209,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         responsibleUserId: filters.responsibleUserId ? Number(filters.responsibleUserId) : undefined,
         q: filters.q.trim() || undefined,
         closed: filters.closed,
-        pageSize: 50,
+        pageSize: listPageSize,
         page: filters.page,
       });
       if (sequence !== listSequence.current) return;
@@ -173,10 +252,24 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   }, [loadStatuses]);
 
   useEffect(() => {
-    void loadList();
+    if (view === 'list') void loadList();
     const sequence = listSequence;
     return () => { sequence.current++; };
-  }, [loadList]);
+  }, [loadList, revision, view]);
+
+  useEffect(() => {
+    if (view !== 'board') return;
+    const controller = new AbortController();
+    void apiService.getSalesRequestStageCounts(boardKey.stageQuery, controller.signal)
+      .then(data => {
+        if (!Array.isArray(data.stageCounts)) throw new Error('Не удалось получить количество заявок по этапам.');
+        if (!controller.signal.aborted) setBoardResult({ key: boardKey, data });
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setBoardResult({ key: boardKey, error: extractDisplayErrorMessage(error, 'Не удалось загрузить доску.') });
+      });
+    return () => controller.abort();
+  }, [boardKey, view]);
 
   useEffect(() => {
     const text = form.query.trim();
@@ -303,7 +396,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         throw error;
       }
       if (sequence === detailSequence.current) setEditing(null);
-      await loadList();
+      setRevision(value => value + 1);
       if (sequence === detailSequence.current) await openDetail(detail.request.id);
     }, 'Не удалось сохранить заявку.');
 
@@ -343,7 +436,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       setSelectedClient(null);
       setClientCases({ items: [], hasMore: false });
       caseSequence.current++;
-      await loadList();
+      setRevision(value => value + 1);
       await openDetail(created.id);
     }, 'Не удалось создать заявку.');
 
@@ -357,7 +450,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           version: detail.request.version,
           forceCloseTasks: force || undefined,
         });
-        await loadList();
+        setRevision(value => value + 1);
         if (sequence === detailSequence.current) await openDetail(updated.id);
       } catch (error) {
         const message = error instanceof Error ? error.message : '';
@@ -446,7 +539,8 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           <input type="checkbox" checked={filters.closed} onChange={(event) => setFilters((prev) => ({ ...prev, closed: event.target.checked, page: 1 }))} />
           Закрытые
         </label>
-        {currentListStatus && !currentListStatus.error && <span className="text-slate-500">Всего: {total}</span>}
+        {view === 'board' ? currentBoard?.data && <span className="text-slate-500">Всего: {currentBoard.data.total}</span>
+          : currentListStatus && !currentListStatus.error && <span className="text-slate-500">Всего: {total}</span>}
         <div role="group" aria-label="Вид заявок" className="flex gap-1">
           <button type="button" aria-pressed={view === 'list'} onClick={() => setView('list')}
             className="rounded border px-2 py-1 aria-pressed:bg-slate-100">Список</button>
@@ -455,39 +549,22 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         </div>
       </div>
 
-      {!currentListStatus ? <p role="status" className="text-sm text-slate-500">Загрузка заявок…</p>
+      {view === 'board' ? (
+        <section aria-label="Доска заявок">
+          {!currentBoard ? <p role="status" className="text-sm text-slate-500">Загрузка доски…</p>
+            : currentBoard.error ? <div className="flex flex-wrap items-center gap-2 text-sm">
+              <p role="alert" className="text-rose-700">{currentBoard.error}</p>
+              <button type="button" className="underline" onClick={() => setBoardRetry(value => value + 1)}>Повторить загрузку доски</button>
+            </div> : boardColumns.length ? <div className="flex gap-2 overflow-x-auto pb-2">
+              {boardColumns.map(column => <SalesRequestStage key={column.id} title={column.title} statusId={column.id}
+                total={column.total} query={stageQuery} onOpen={id => void openDetail(id)} userName={userName} />)}
+            </div> : <p className="py-3 text-sm text-slate-500">Заявок нет.</p>}
+        </section>
+      ) : !currentListStatus ? <p role="status" className="text-sm text-slate-500">Загрузка заявок…</p>
         : currentListStatus.error ? <div className="flex flex-wrap items-center gap-2 text-sm">
           <p role="alert" className="text-rose-700">{currentListStatus.error}</p>
           <button type="button" className="underline" onClick={() => { setListStatus(null); void loadList(); }}>Повторить загрузку заявок</button>
-        </div> : view === 'board' ? (
-        <section aria-label="Доска заявок">
-          {total > 50 && <p className="mb-2 text-sm text-slate-500">На доске показаны заявки с текущей страницы.</p>}
-          <div className="flex gap-2 overflow-x-auto pb-2">
-            {boardColumns.map(column => (
-              <section key={column.id} aria-label={column.title} className="w-64 shrink-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
-                <h2 className="break-words text-sm font-semibold">{column.title}</h2>
-                {column.items.length ? <ul className="space-y-2">
-                  {column.items.map(item => (
-                    <li key={item.id}>
-                      <button type="button" onClick={() => void openDetail(item.id)}
-                        className="block w-full space-y-1 rounded border border-slate-200 bg-white p-2 text-left text-sm hover:border-blue-400">
-                        <span className="block break-words font-medium">№{item.id} · {item.clientName}</span>
-                        {item.summary && <span className="line-clamp-2 break-words text-slate-700">{item.summary}</span>}
-                        <span className="block break-words text-xs text-slate-600">
-                          {SOURCE_LABELS[item.source] ?? item.source}{item.responsibleUserId ? ` · ${userName(item.responsibleUserId)}` : ''}
-                        </span>
-                        {item.slaDueAt && new Date(item.slaDueAt).getTime() < Date.now()
-                          ? <span className="block text-xs text-rose-700">Этап просрочен</span> : null}
-                      </button>
-                    </li>
-                  ))}
-                </ul> : <p className="text-xs text-slate-600">{total > 50 ? 'На этой странице заявок нет.' : 'Заявок нет.'}</p>}
-              </section>
-            ))}
-          </div>
-          {!boardColumns.length && <p className="py-3 text-sm text-slate-500">Заявок нет.</p>}
-        </section>
-      ) : (
+        </div> : (
       <div className="overflow-x-auto">
         <table className="min-w-full divide-y divide-slate-200 text-sm">
           <thead className="bg-slate-50 text-left text-slate-600">
@@ -522,11 +599,11 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       </div>
       )}
 
-      {currentListStatus && !currentListStatus.error && total > 50 ? (
+      {view === 'list' && currentListStatus && !currentListStatus.error && total > listPageSize ? (
         <div className="flex items-center gap-3 text-sm">
           <button type="button" disabled={filters.page === 1} onClick={() => setFilters((prev) => ({ ...prev, page: prev.page - 1 }))}>Предыдущие заявки</button>
-          <span>Страница {filters.page} из {Math.ceil(total / 50)}</span>
-          <button type="button" disabled={filters.page * 50 >= total} onClick={() => setFilters((prev) => ({ ...prev, page: prev.page + 1 }))}>Следующие заявки</button>
+          <span>Страница {filters.page} из {Math.ceil(total / listPageSize)}</span>
+          <button type="button" disabled={filters.page * listPageSize >= total} onClick={() => setFilters((prev) => ({ ...prev, page: prev.page + 1 }))}>Следующие заявки</button>
         </div>
       ) : null}
 

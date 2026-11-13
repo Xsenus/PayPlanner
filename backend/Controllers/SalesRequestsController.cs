@@ -206,7 +206,8 @@ public class SalesRequestsController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<object>> List(
         [FromQuery] int? statusId, [FromQuery] string? source, [FromQuery] int? responsibleUserId, [FromQuery] string? q,
-        [FromQuery] bool? closed, [FromQuery] int page = 1, [FromQuery] int pageSize = 30, CancellationToken ct = default)
+        [FromQuery] bool? closed, [FromQuery] int page = 1, [FromQuery] int pageSize = 30, CancellationToken ct = default,
+        [FromQuery] bool includeStageCounts = false)
     {
         if (await AccessAsync(ct) is not { } access || !Allowed(access, p => p.CanView))
         {
@@ -227,6 +228,13 @@ public class SalesRequestsController : ControllerBase
         {
             var text = q.Trim();
             query = query.Where(item => item.ClientName.Contains(text) || item.ClientPhone.Contains(text) || item.Summary.Contains(text));
+        }
+
+        if (includeStageCounts)
+        {
+            var stageCounts = await query.GroupBy(item => item.StatusId)
+                .Select(group => new { statusId = group.Key, total = group.Count() }).ToListAsync(ct);
+            return Ok(new { total = stageCounts.Sum(stage => stage.total), stageCounts });
         }
 
         var limits = await SlaLimitsAsync(ct);

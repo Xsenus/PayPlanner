@@ -21,6 +21,7 @@ vi.mock('../../hooks/useDialog', () => ({
 vi.mock('../../services/api', () => ({
   apiService: {
     getSalesRequestStatuses: vi.fn(),
+    getSalesRequestStageCounts: vi.fn(),
     getSalesRequests: vi.fn(),
     getSalesRequest: vi.fn(),
     getSalesRequestServiceInvoice: vi.fn(),
@@ -87,6 +88,9 @@ describe('SalesRequestsPage', () => {
   it('uses the configured stage order and opens the same request detail from the board', async () => {
     const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация', sortOrder: 0 };
     vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValue([...statuses, consultation]);
+    vi.mocked(apiService.getSalesRequestStageCounts).mockImplementation(async filters => ({
+      total: 1, stageCounts: [{ statusId: filters.closed ? 2 : 9, total: 1 }],
+    }));
     vi.mocked(apiService.getSalesRequests).mockImplementation(async filters => ({
       total: 1, page: 1, pageSize: 50,
       items: filters.closed ? [request({ statusId: 2, finalKind: 'Success' })] : [request({ statusId: 9 })],
@@ -95,9 +99,9 @@ describe('SalesRequestsPage', () => {
     await screen.findByText('Иванов Иван');
     await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
     const board = within(screen.getByRole('region', { name: 'Доска заявок' }));
-    expect(board.getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Консультация', 'Новая']);
+    expect((await board.findAllByRole('heading')).map(heading => heading.textContent)).toEqual(['Консультация', 'Новая']);
     expect(within(board.getByRole('region', { name: 'Новая' })).getByText('Заявок нет.')).toBeTruthy();
-    await userEvent.click(within(board.getByRole('region', { name: 'Консультация' })).getByRole('button', { name: /№7 · Иванов Иван/ }));
+    await userEvent.click(await within(board.getByRole('region', { name: 'Консультация' })).findByRole('button', { name: /№7 · Иванов Иван/ }));
     expect(await screen.findByTestId('sales-request-detail')).toBeTruthy();
     expect(apiService.getSalesRequest).toHaveBeenCalledExactlyOnceWith(7);
     expect(apiService.transitionSalesRequest).not.toHaveBeenCalled();
@@ -106,7 +110,36 @@ describe('SalesRequestsPage', () => {
       .getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Оплачено', 'Брошен']));
     await userEvent.click(screen.getByRole('button', { name: 'Список' }));
     expect(screen.queryByRole('region', { name: 'Доска заявок' })).toBeNull();
-    expect(within(screen.getByRole('table')).getByText('Оплачено')).toBeTruthy();
+    expect(await within(await screen.findByRole('table')).findByText('Оплачено')).toBeTruthy();
+  });
+
+  it('pages and retries a stage without loading the other columns again', async () => {
+    const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация' };
+    vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValue([...statuses, consultation]);
+    vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({
+      total: 12, stageCounts: [{ statusId: 1, total: 1 }, { statusId: 9, total: 11 }],
+    });
+    let failed = false;
+    vi.mocked(apiService.getSalesRequests).mockImplementation(async query => {
+      if (query.statusId === 9 && query.page === 2 && !failed) {
+        failed = true;
+        throw new Error('Этап временно недоступен');
+      }
+      return { total: query.statusId === 9 ? 11 : 1, page: query.page ?? 1, pageSize: query.pageSize ?? 10,
+        items: [request({ id: query.statusId === 9 ? 90 + (query.page ?? 1) : 7, statusId: query.statusId ?? 1 })] };
+    });
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics={false} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const first = within(await screen.findByRole('region', { name: 'Новая' }));
+    const second = within(await screen.findByRole('region', { name: 'Консультация' }));
+    await first.findByRole('button', { name: /№7/ });
+    await second.findByRole('button', { name: /№91/ });
+    await userEvent.click(second.getByRole('button', { name: 'Далее' }));
+    await userEvent.click(await second.findByRole('button', { name: 'Повторить загрузку этапа' }));
+    expect(await second.findByRole('button', { name: /№92/ })).toBeTruthy();
+    expect(first.getByRole('button', { name: /№7/ })).toBeTruthy();
+    expect(vi.mocked(apiService.getSalesRequests).mock.calls.filter(([query]) => query.statusId === 1)).toHaveLength(1);
+    expect(apiService.getSalesRequestStageCounts).toHaveBeenCalledTimes(1);
   });
 
   it('opens the next page and resets pagination when filtering', async () => {
