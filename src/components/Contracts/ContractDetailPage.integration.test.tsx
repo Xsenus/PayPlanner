@@ -1865,7 +1865,7 @@ describe('ContractDetailPage integration', () => {
     expect(terminate.mock.calls[1].slice(4)).toEqual(['Оплаты и возврат сверены. Итоговая сумма 900 ₽.', undefined]);
   });
 
-  it('requires review before saving a recalculated overpayment', async () => {
+  it.each(['refresh', 'conflict'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, outstanding: 0, ownershipConfirmed: true };
     const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
@@ -1874,8 +1874,8 @@ describe('ContractDetailPage integration', () => {
       .mockResolvedValueOnce({ ...check, settlementVersion: 'first', invoices: [{ ...invoice, paid: 1000 }] })
       .mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [{ ...invoice, paid: 1200 }] });
     const terminate = vi.mocked(apiService.terminateContract);
-    terminate.mockRejectedValueOnce(new Error('Данные для расчёта изменились.'))
-      .mockResolvedValueOnce({ ...contractFixture, status: 'Terminated' } as Contract);
+    if (mode === 'conflict') terminate.mockRejectedValueOnce(new Error('Данные для расчёта изменились.'));
+    terminate.mockResolvedValueOnce({ ...contractFixture, status: 'Terminated' } as Contract);
 
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
@@ -1884,19 +1884,20 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });
     fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'offset' } });
     const submit = dialog.getByRole('button', { name: 'Оформить расторжение' });
-    fireEvent.click(submit);
+    fireEvent.click(mode === 'refresh' ? dialog.getByRole('button', { name: 'Обновить счета и платежи' }) : submit);
 
     const review = await dialog.findByRole('button', { name: 'Подтвердить новый расчёт' });
     expect(dialog.getByText(/К зачёту 300\s₽/)).toBeTruthy();
     expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'По соглашению сторон');
     expect(submit).toHaveProperty('disabled', true);
     fireEvent.submit(submit.closest('form')!);
-    expect(terminate).toHaveBeenCalledTimes(1);
-    expect(terminate.mock.calls[0][5]).toEqual({ agreedAmount: 900, settlementVersion: 'first', overpaymentToOffset: 100 });
+    const previousCalls = mode === 'conflict' ? 1 : 0;
+    expect(terminate).toHaveBeenCalledTimes(previousCalls);
+    if (previousCalls) expect(terminate.mock.calls[0][5]).toEqual({ agreedAmount: 900, settlementVersion: 'first', overpaymentToOffset: 100 });
 
     fireEvent.click(review);
     fireEvent.click(submit);
-    await waitFor(() => expect(terminate).toHaveBeenCalledTimes(2));
-    expect(terminate.mock.calls[1][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: 300 });
+    await waitFor(() => expect(terminate).toHaveBeenCalledTimes(previousCalls + 1));
+    expect(terminate.mock.calls[previousCalls][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: 300 });
   });
 });
