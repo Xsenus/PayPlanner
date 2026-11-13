@@ -471,7 +471,7 @@ describe('TaskJournal', () => {
       unchanged: 0, skipped: hasUpdates ? 0 : 1, conflicted: 1,
       items: [
         hasUpdates ? { id: task.id, outcome: 'updated', reason: null, updatedAt }
-          : { id: task.id, outcome: 'skipped', reason: 'contractual', updatedAt },
+          : { id: task.id, outcome: 'skipped', reason: 'notAvailable', updatedAt: null },
         { id: remaining.id, outcome: 'conflict', reason: 'versionConflict', updatedAt },
       ] });
     const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
@@ -495,8 +495,12 @@ describe('TaskJournal', () => {
     reasons.open = true;
     const reasonList = within(reasons).getByRole('list');
     expect(within(reasonList).getByText(/^Задача №341\. Задача изменилась/)).toBeTruthy();
+    const taskLink = within(reasonList).getByRole('link', { name: 'Открыть задачу №341 в новой вкладке' });
+    expect(taskLink.getAttribute('href')).toBe('/tasks/341');
+    expect(taskLink.getAttribute('target')).toBe('_blank');
     if (hasUpdates) expect(within(reasonList).queryByText(/Задача №340/)).toBeNull();
-    else expect(within(reasonList).getByText(/^Задача №340\. Договорной учёт/)).toBeTruthy();
+    else expect(within(reasonList).getByText('Задача №340. Задача недоступна.')).toBeTruthy();
+    expect(within(reasonList).queryByRole('link', { name: 'Открыть задачу №340 в новой вкладке' })).toBeNull();
     if (!hasUpdates) expect(reconciliation.getByRole('checkbox', { name: /Завершённая работа без счёта/ })).toHaveProperty('checked', true);
     expect(reconciliation.getByRole('checkbox', { name: /Работа для проверки/ })).toHaveProperty('checked', true);
     expect(reconciliation.getByText('Работа из открытого счёта', { selector: 'li span' })).toBeTruthy();

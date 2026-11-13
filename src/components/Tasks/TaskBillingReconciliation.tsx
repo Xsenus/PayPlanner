@@ -861,7 +861,16 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             <summary className="cursor-pointer">Причины пропуска и конфликтов ({result.unresolved.length})</summary>
             <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto text-slate-700">
               {result.unresolved.map(({ id, reason }) => (
-                <li key={id}>Задача №{id}. {BILLING_REASONS[reason]}</li>
+                <li key={id}>
+                  Задача №{id}. {BILLING_REASONS[reason]}
+                  {reason !== 'notAvailable' && (
+                    <a href={`/tasks/${id}`} target="_blank" rel="noopener noreferrer"
+                      aria-label={`Открыть задачу №${id} в новой вкладке`}
+                      className="ml-2 inline-block font-medium text-blue-700 underline">
+                      Открыть задачу
+                    </a>
+                  )}
+                </li>
               ))}
             </ul>
           </details>}
