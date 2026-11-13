@@ -561,31 +561,46 @@ describe('AccountingOverview', () => {
     await panel.findByText('Поставщик');
   });
 
-  it('pages the documents of one debtor while keeping its group expanded', async () => {
+  it('keeps separate document pages and retries only the debtor whose request failed', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
       totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
     });
+    let secondPageAttempts = 0;
     vi.mocked(apiService.getInvoiceReceivables).mockImplementation(async options => {
-      const page = options?.documentPage ?? 1;
+      if (options?.debtorGroup === 'client:8' && options.documentPage === 2 && ++secondPageAttempts === 1) {
+        throw new Error('Не удалось загрузить счета клиента 8.');
+      }
+      const debtors = [7, 8].map(id => {
+        const groupKey = `client:${id}`;
+        const page = options?.debtorGroup === groupKey ? options.documentPage ?? 1 : 1;
+        const invoiceId = id * 100 + page;
+        return { groupKey, name: `Клиент ${id}`, outstanding: 6000, invoiceCount: 6, documentPage: page,
+          invoices: [{ id: invoiceId, number: `Д-${invoiceId}`, date: '2026-11-01', outstandingAmount: 1000 }] };
+      });
       return {
-        totalOutstanding: 6000, invoiceCount: 6, counterpartyCount: 1, debtorPage: 1,
-        debtors: [{ groupKey: 'client:7', name: 'Клиент', outstanding: 6000, invoiceCount: 6, documentPage: page,
-          invoices: [{ id: page === 1 ? 101 : 106, number: page === 1 ? 'Д-101' : 'Д-106',
-            date: '2026-11-01', outstandingAmount: 1000 }] }],
+        totalOutstanding: 12000, invoiceCount: 12, counterpartyCount: 2, debtorPage: 1, debtors,
       };
     });
     render(<AccountingOverview {...props} canViewAccounts />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Счета с остатком' }));
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Страницы документов: Счета с остатком' }))
-      .getByRole('button', { name: 'Следующая страница' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Счёт № Д-106' }));
-    expect(props.onOpenInvoice).toHaveBeenCalledWith(106, 'Income');
-    expect(apiService.getInvoiceReceivables).toHaveBeenLastCalledWith({
-      debtorGroup: 'client:7', documentPage: 2, signal: expect.any(AbortSignal),
-    });
-    expect(screen.getByRole('button', { name: 'Счета с остатком' }).getAttribute('aria-expanded')).toBe('true');
+    const first = within((await screen.findByText('Клиент 7')).closest('li')!);
+    const second = within(screen.getByText('Клиент 8').closest('li')!);
+    fireEvent.click(first.getByRole('button', { name: 'Счета с остатком' }));
+    fireEvent.click(second.getByRole('button', { name: 'Счета с остатком' }));
+    fireEvent.click(first.getByRole('button', { name: 'Следующая страница' }));
+    expect(await first.findByRole('button', { name: 'Счёт № Д-702' })).toBeTruthy();
+    fireEvent.click(second.getByRole('button', { name: 'Следующая страница' }));
+    expect(await second.findByRole('alert')).toBeTruthy();
+    expect(first.getByRole('button', { name: 'Счёт № Д-702' })).toBeTruthy();
+    fireEvent.click(second.getByRole('button', { name: 'Повторить загрузку документов' }));
+    fireEvent.click(await second.findByRole('button', { name: 'Счёт № Д-802' }));
+    expect(props.onOpenInvoice).toHaveBeenCalledWith(802, 'Income');
+    expect(first.getByRole('button', { name: 'Счёт № Д-702' })).toBeTruthy();
+    expect(vi.mocked(apiService.getInvoiceReceivables).mock.calls.map(([options]) =>
+      [options?.debtorGroup, options?.documentPage])).toEqual([
+      [undefined, undefined], ['client:7', 2], ['client:8', 2], ['client:8', 2],
+    ]);
   });
 
   it('pages only the supplier payments available to the current role', async () => {
