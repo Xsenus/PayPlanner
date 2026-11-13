@@ -151,6 +151,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const money = (value: number) => formatCurrencySmart(value).full;
   const paidCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.paid * 100), 0);
   const outstandingCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.outstanding * 100), 0);
+  const cancelledCents = invoices.reduce((sum, invoice) => sum + Math.round((invoice.cancelledOutstanding ?? 0) * 100), 0);
   const amountValue = agreedAmount.trim().replace(',', '.');
   const amountCents = /^\d+(?:\.\d{1,2})?$/.test(amountValue) ? Math.round(Number(amountValue) * 100) : NaN;
   const difference = canCalculate && Number.isSafeInteger(paidCents) && Number.isSafeInteger(outstandingCents)
@@ -164,6 +165,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     && (!Number.isSafeInteger(offsetCents) || offsetCents <= 0 || offsetCents >= overpaymentCents);
   const remainingDebt = Math.max(0, difference ?? 0);
   const debtToCancel = Math.max(0, outstandingCents - remainingDebt);
+  const debtKeptOnInvoices = Math.min(outstandingCents, remainingDebt);
   const additionalDebt = Math.max(0, remainingDebt - outstandingCents);
   const cancellationCents = cancellation ? Math.round(cancellation.amount * 100) : 0;
   const cancellationLimit = difference === null ? cancellationCents : Math.min(cancellationCents, debtToCancel);
@@ -211,6 +213,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             {canCalculate && (
               <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
                 <p>По счетам уже оплачено <strong>{money(paidCents / 100)}</strong>.</p>
+                <p>Текущий долг по счетам <strong>{money(outstandingCents / 100)}</strong>.</p>
                 <label className="grid gap-1">Согласованная итоговая сумма по договору
                   <input inputMode="decimal" maxLength={18} value={agreedAmount} disabled={cancellationInvoiceId !== null}
                     onChange={event => setAgreedAmount(event.target.value)} className={inputClass} />
@@ -224,7 +227,11 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       {offsetCents < overpaymentCents && <p>К возврату {money((overpaymentCents - offsetCents) / 100)}</p>}
                       {offsetCents > 0 && <p>К зачёту {money(offsetCents / 100)}</p>}
                     </>}
-                    {debtToCancel > 0 && <p>По соглашению подлежит отмене {money(debtToCancel / 100)} текущего долга.</p>}
+                    {cancelledCents > 0 && <p>По счетам уже закрыто {money(cancelledCents / 100)} неоплаченного долга.</p>}
+                    {debtToCancel > 0 && <>
+                      <p>По соглашению подлежит отмене {money(debtToCancel / 100)} текущего долга.</p>
+                      <p>После закрытия этой суммы к оплате по счетам останется {money(debtKeptOnInvoices / 100)}.</p>
+                    </>}
                     {additionalDebt > 0 && <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}.</p>}
                     {(debtToCancel > 0 || additionalDebt > 0) && (
                       <p className="text-slate-600">Этот расчёт попадёт в соглашение. Остатки в счетах меняются отдельной операцией.</p>

@@ -1728,7 +1728,7 @@ describe('ContractDetailPage integration', () => {
       .mockResolvedValueOnce(check)
       .mockResolvedValueOnce({
         ...check, unpaidInvoiceAmount: 440, settlementVersion: 'updated-contract',
-        invoices: [{ ...check.invoices[0], outstanding: 340, closableDirectOutstanding: 340 }, check.invoices[1]],
+        invoices: [{ ...check.invoices[0], outstanding: 340, closableDirectOutstanding: 340, cancelledOutstanding: 60 }, check.invoices[1]],
       });
     vi.mocked(apiService.cancelInvoice).mockReset().mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
@@ -1752,6 +1752,9 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByText(/будет закрыто 60 ₽ из 400 ₽ задолженности/)).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
     expect(await dialog.findByText('По счёту Д-41 закрыто 60 ₽ задолженности.')).toBeTruthy();
+    expect(await dialog.findByText(/По счетам уже закрыто 60 ₽ неоплаченного долга/)).toBeTruthy();
+    expect(dialog.getByText(/подлежит отмене 40 ₽ текущего долга/)).toBeTruthy();
+    expect(dialog.getByText(/к оплате по счетам останется 400 ₽/)).toBeTruthy();
     expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'DirectInvoiceRemainder',
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct', installmentAmountToClose: 60 });
     fireEvent.click(await dialog.findByRole('button', { name: 'Закрыть остаток счёта' }));
