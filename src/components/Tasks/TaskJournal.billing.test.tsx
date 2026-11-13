@@ -490,6 +490,13 @@ describe('TaskJournal', () => {
     expect(await reconciliation.findByRole('heading', { name: `Платные задачи без счёта (${expectedRemaining})` })).toBeTruthy();
     expect(reconciliation.getByText(hasUpdates ? 'Отмечено как внутренние: 1. Требуют проверки: 1.'
       : 'Учёт выбранных задач не изменился. Требуют проверки: 2.')).toBeTruthy();
+    const reasons = reconciliation.getByText(`Причины пропуска и конфликтов (${expectedRemaining})`).closest('details')!;
+    expect(reasons.open).toBe(false);
+    reasons.open = true;
+    const reasonList = within(reasons).getByRole('list');
+    expect(within(reasonList).getByText(/^Задача №341\. Задача изменилась/)).toBeTruthy();
+    if (hasUpdates) expect(within(reasonList).queryByText(/Задача №340/)).toBeNull();
+    else expect(within(reasonList).getByText(/^Задача №340\. Договорной учёт/)).toBeTruthy();
     if (!hasUpdates) expect(reconciliation.getByRole('checkbox', { name: /Завершённая работа без счёта/ })).toHaveProperty('checked', true);
     expect(reconciliation.getByRole('checkbox', { name: /Работа для проверки/ })).toHaveProperty('checked', true);
     expect(reconciliation.getByText('Работа из открытого счёта', { selector: 'li span' })).toBeTruthy();

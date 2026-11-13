@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiService } from '../../services/api';
 import type { Invoice, PaymentStatus } from '../../types';
-import type { TaskJournalItem } from '../../utils/taskJournalStore';
+import type { TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { toRuDate } from '../../utils/dateUtils';
 import { useDialog } from '../../hooks/useDialog';
@@ -9,6 +9,7 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { SystemSelect } from '../ui/SystemSelect';
 import { LookupSelect, type LookupSelectOption } from '../ui/LookupSelect';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
+import { BILLING_REASONS } from './taskBulkBilling';
 
 const taskPageSize = 100;
 const invoicePageSize = 25;
@@ -257,7 +258,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const [taskError, setTaskError] = useState('');
   const [invoiceError, setInvoiceError] = useState('');
   const [detailError, setDetailError] = useState('');
-  const [result, setResult] = useState('');
+  const [result, setResult] = useState<{ summary: string; unresolved?: { id: number; reason: TaskBillingBulkReason }[] } | null>(null);
   const [writeError, setWriteError] = useState('');
   const [busy, setBusy] = useState(false);
   const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(() =>
@@ -344,7 +345,10 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       ].filter(Boolean);
       if (!message.length) message.push('Учёт выбранных задач не изменился.');
       if (unresolved > 0) message.push(`Требуют проверки: ${unresolved}.`);
-      setResult(message.join(' '));
+      setResult({
+        summary: message.join(' '),
+        unresolved: response.items.flatMap(item => item.reason ? [{ id: item.id, reason: item.reason }] : []),
+      });
     },
   });
   const close = () => { if (!saving.current && !bulk.busy) onClose(); };
@@ -525,7 +529,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
     setSelectionToRefresh(ids.length ? ids : null);
     setRefreshNotice('');
-    setWriteError(''); setResult(''); setInvoice(null); setInvoices(null); setTasks(null);
+    setWriteError(''); setResult(null); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
   const retryTaskList = () => {
@@ -539,7 +543,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     if (saving.current || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
     saving.current = true;
     setBusy(true);
-    setResult('');
+    setResult(null);
     try {
       const accepted = await confirm({
         title: `Привязать выбранные задачи к счёту №${invoice.number} от ${toRuDate(invoice.date)}?`,
@@ -554,7 +558,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       if (linked.length !== ids.size || !linked.every(task => ids.delete(task.id) && task.billingInvoiceId === invoice.id)) {
         throw new Error('Результат привязки не подтверждён. Обновите данные перед повтором.');
       }
-      setResult(`К счёту №${invoice.number} привязано задач: ${linked.length}.`);
+      setResult({ summary: `К счёту №${invoice.number} привязано задач: ${linked.length}.` });
       reloadRows(linked.map(task => task.id));
     } catch (error) {
       if (active.current) setWriteError(extractDisplayErrorMessage(error, 'Не удалось подтвердить привязку. Обновите данные.'));
@@ -851,7 +855,17 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
         {refreshNotice && <p role="status" className="text-sm text-slate-700">{refreshNotice}</p>}
         {selectionToRefresh && <p role="status" className="text-sm text-slate-700">Обновляем выбранные задачи…</p>}
-        {result ? <p role="status" className="text-sm text-emerald-800">{result}</p> : null}
+        {result && <div className="space-y-1 text-sm">
+          <p role="status" className={result.unresolved?.length ? 'text-amber-800' : 'text-emerald-800'}>{result.summary}</p>
+          {result.unresolved && result.unresolved.length > 0 && <details className="rounded border px-2 py-1">
+            <summary className="cursor-pointer">Причины пропуска и конфликтов ({result.unresolved.length})</summary>
+            <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto text-slate-700">
+              {result.unresolved.map(({ id, reason }) => (
+                <li key={id}>Задача №{id}. {BILLING_REASONS[reason]}</li>
+              ))}
+            </ul>
+          </details>}
+        </div>}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="mr-auto">Выбрано задач: {selected.length}</span>
           {selected.length > 0 && <button type="button" disabled={taskActionsDisabled} className="rounded border px-3 py-1.5"
