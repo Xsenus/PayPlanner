@@ -3103,6 +3103,65 @@ public partial class TasksControllerTests : IDisposable
         Assert.Empty(await db.TaskJournalComments.Where(row => row.TaskJournalItemId == task.Id).ToArrayAsync());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateStatus_CompletedResultCorrectionUsesOtherTaskEditPermissionAndHonorsResultSetting(bool resultRequired)
+    {
+        await using var db = await CreateContextAsync();
+        var editor = await CreateTaskUserAsync(db, "other-result-editor@fixture.local", "Редактор", canEdit: false,
+            viewScope: DataVisibilityScope.All, canEditOthers: true);
+        var author = await CreateAdminUserAsync(db, "other-result-author@fixture.local", "Постановщик");
+        var client = await CreateClientAsync(db, "Клиент");
+        var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, status: "done", result: "Старый результат");
+        var approver = await CreateAdminUserAsync(db, "other-result-approver@fixture.local", "Согласующий");
+        db.TaskJournalParticipants.Add(new TaskJournalParticipant
+        {
+            TaskJournalItemId = task.Id,
+            UserId = approver.Id,
+            Role = "approver",
+            DisplayName = "Согласующий",
+            ApprovalStatus = "pending",
+        });
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = "tasks.requireCompletionResult",
+            Value = resultRequired ? "true" : "false",
+        });
+        await db.SaveChangesAsync();
+        var notifications = new RecordingNotificationService();
+        var controller = CreateController(db, notifications, editor);
+
+        var correction = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
+        { Status = "done", Result = "Исправленный результат" }, CancellationToken.None);
+        var corrected = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(correction.Result).Value);
+        Assert.Equal("Исправленный результат", corrected.Result);
+
+        var deadlineChange = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
+        { Status = "done", Result = "Другая правка", DueAt = task.DueAt.AddDays(1) }, CancellationToken.None);
+        Assert.IsType<ForbidResult>(deadlineChange.Result);
+
+        var clear = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
+        { Status = "done", Result = "   " }, CancellationToken.None);
+        if (resultRequired)
+        {
+            Assert.IsType<BadRequestObjectResult>(clear.Result);
+        }
+        else
+        {
+            var cleared = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(clear.Result).Value);
+            Assert.Empty(cleared.Result);
+        }
+
+        db.ChangeTracker.Clear();
+        var stored = await db.TaskJournalItems.Include(item => item.Participants).SingleAsync(item => item.Id == task.Id);
+        Assert.Equal(resultRequired ? "Исправленный результат" : null, stored.Result);
+        Assert.Equal("done", stored.Status);
+        Assert.Equal(task.DueAt, stored.DueAt);
+        Assert.Equal("pending", Assert.Single(stored.Participants, item => item.Role == "approver").ApprovalStatus);
+        Assert.Empty(notifications.CompletedTaskIds);
+    }
+
     [Fact]
     public async Task UpdateStatus_DoneCreatesExactlyOneRecurringTaskWithoutResultCommentsFilesOrPayment()
     {

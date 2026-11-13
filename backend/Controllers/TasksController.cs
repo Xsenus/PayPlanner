@@ -4361,7 +4361,14 @@ public class TasksController : ControllerBase
 
         var settings = await GetTaskJournalSettingsAsync(ct);
         var nextStatus = NormalizeEnumValue(request.Status, AllowedStatuses, "new");
-        var canUpdateStatus = CanUpdateTaskStatus(entity, access, settings, nextStatus);
+        var requestedDueAt = request.DueAt.HasValue ? NormalizeUtcInstant(request.DueAt.Value) : entity.DueAt;
+        var isCompletedResultCorrection = string.Equals(entity.Status, "done", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(nextStatus, "done", StringComparison.OrdinalIgnoreCase)
+            && request.Result is not null && requestedDueAt == entity.DueAt;
+        var canFullyEdit = CanFullyModifyTask(entity, access, access.Permission?.CanEdit == true,
+            access.Permission?.CanEditOthers == true, settings);
+        var canUpdateStatus = (isCompletedResultCorrection && canFullyEdit)
+            || CanUpdateTaskStatus(entity, access, settings, nextStatus);
         // A lost response may lead the assigned executor to repeat the exact
         // submission after the task has already entered approval. This is a
         // read-only confirmation, not permission to change a pending result.
@@ -4378,42 +4385,28 @@ public class TasksController : ControllerBase
         {
             return Forbid();
         }
-        // The same completed result may be retried after the server committed
-        // but its response was lost. Do not rewrite the task or re-trigger work.
-        if (!access.IsAdmin && IsTaskExecutor(entity, access.UserId) && !IsTaskAuthor(entity, access.UserId)
-            && string.Equals(nextStatus, "done", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(entity.Status, "done", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(request.Result)
-            && string.Equals(NormalizeOptional(request.Result), NormalizeOptional(entity.Result), StringComparison.Ordinal)
-            && (!request.DueAt.HasValue || NormalizeUtcInstant(request.DueAt.Value) == entity.DueAt))
-        {
-            return Ok(Map(entity));
-        }
-
-        var requestedDueAt = request.DueAt.HasValue ? NormalizeUtcInstant(request.DueAt.Value) : entity.DueAt;
-        if (requestedDueAt != entity.DueAt
-            && !CanFullyModifyTask(
-                entity,
-                access,
-                access.Permission?.CanEdit == true,
-                access.Permission?.CanEditOthers == true,
-                settings))
+        if (requestedDueAt != entity.DueAt && !canFullyEdit)
         {
             return Forbid();
         }
 
         var requestedResult = NormalizeOptional(request.Result);
-        var isCompletedResultCorrection = string.Equals(entity.Status, "done", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(nextStatus, "done", StringComparison.OrdinalIgnoreCase)
-            && request.Result is not null && requestedDueAt == entity.DueAt;
-        var nextResult = NormalizeCompletionResult(nextStatus, requestedResult ?? entity.Result);
+        var nextResult = NormalizeCompletionResult(nextStatus, isCompletedResultCorrection ? requestedResult : requestedResult ?? entity.Result);
         var authorApproverAdded = await AddAuthorAsApproverIfMissingAsync(entity, nextStatus, ct);
 
-        var allowAdminForceCompletion = CanAdminForceCompleteTask(access, settings, nextStatus);
-        var statusValidation = ValidateStatusRules(nextStatus, nextResult, entity.Participants, settings.RequireCompletionResult, allowAdminForceCompletion);
+        // Correcting an existing result does not repeat the approval transition.
+        var allowPendingApproverCompletion = (isCompletedResultCorrection && canFullyEdit)
+            || CanAdminForceCompleteTask(access, settings, nextStatus);
+        var statusValidation = ValidateStatusRules(nextStatus, nextResult, entity.Participants, settings.RequireCompletionResult, allowPendingApproverCompletion);
         if (statusValidation is not null)
         {
             return BadRequest(new { message = statusValidation });
+        }
+
+        // Confirm an identical retry without writing a new change.
+        if (isCompletedResultCorrection && string.Equals(NormalizeOptional(entity.Result), nextResult, StringComparison.Ordinal))
+        {
+            return Ok(Map(entity));
         }
 
         var approvalQueueRestarted = ResetApprovalQueueIfStartingApproval(entity.Status, nextStatus, entity.Participants);
@@ -4436,7 +4429,7 @@ public class TasksController : ControllerBase
         {
             entity.ApprovalDueAt = ResolveApprovalDueAt(nextStatus, null, settings.ApprovalDueDays, DateTime.UtcNow);
         }
-        if (requestedResult is not null
+        if (isCompletedResultCorrection || requestedResult is not null
             || (string.Equals(nextStatus, "done", StringComparison.OrdinalIgnoreCase)
                 && string.IsNullOrWhiteSpace(entity.Result)))
         {

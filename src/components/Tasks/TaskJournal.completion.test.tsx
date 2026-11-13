@@ -294,6 +294,26 @@ describe('TaskJournal', () => {
     expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
   });
 
+  it.each(['legacy', 'modern'] as const)('clears an optional result with edit-only permission for another task in the %s card', async (taskCardWindowMode) => {
+    authState.isAdmin = false;
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanEditOthers = true;
+    permissionsState.taskCanCompleteOthers = false;
+    const task = createTask({ status: 'done', result: 'Старый результат', authorUserId: 8, assigneeUserId: 9 });
+    apiMock.getTaskJournalItem.mockResolvedValue(task);
+    apiMock.updateTaskJournalStatus.mockResolvedValue({ ...task, result: '' });
+    await renderJournal([task], { settings: { taskCardWindowMode, requireCompletionResult: false }, waitForTitle: null });
+    fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'all' } });
+    await screen.findAllByText('Тестовая задача');
+    fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    const input = within(card).getByTestId('task-result-field') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Сохранить результат' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(task.id, 'done', ''));
+    await waitFor(() => expect((within(card).getByRole('button', { name: 'Сохранить результат' }) as HTMLButtonElement).disabled).toBe(true));
+  });
+
   it('requires a result when completing an approved task from the editor', async () => {
     await renderJournal([
       createTask({
