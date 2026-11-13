@@ -56,6 +56,30 @@ describe('shared safe bulk billing dialog', () => {
       expectedUpdatedAtById: { '1': '2026-10-24T01:02:03.1234567Z', '2': null } });
     expect(screen.getByRole('status').textContent).toContain('Изменено: 2');
   });
+  it('filters the result to tasks requiring review without changing the operation or retry selection', async () => {
+    const skipped = result([2], 'skipped');
+    mocks.bulk.mockResolvedValueOnce({ ...result([1]), requested: 2, skipped: 1,
+      items: [...result([1]).items, ...skipped.items] });
+    render(<Harness />);
+    await open();
+    submit();
+    const filter = await screen.findByRole('checkbox', { name: 'Только задачи, требующие проверки (1)' });
+    fireEvent.click(filter);
+    const list = within(screen.getByRole('list', { name: 'Построчный итог смены учёта' }));
+    expect(list.queryByText('#1 · Выбранная 1')).toBeNull();
+    expect(list.getByText('#2 · Выбранная 2')).toBeTruthy();
+    expect(list.getByText('Договорной учёт не входит в эту операцию.')).toBeTruthy();
+    expect(mocks.bulk).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }).hasAttribute('disabled')).toBe(false));
+    submit();
+    expect(await screen.findByText('Все задачи обработаны.')).toBeTruthy();
+    expect(mocks.bulk.mock.calls[1][0].ids).toEqual([2]);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Только задачи, требующие проверки (0)' }));
+    expect(list.getAllByRole('listitem')).toHaveLength(2);
+  });
   it('keeps parameters and the frozen selection after cancelled confirmation, close/reopen and UI selection changes', async () => {
     mocks.confirm.mockResolvedValueOnce(false);
     const { rerender } = render(<Harness />); await open();

@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import type { ContractTaskBillingMode } from '../../services/api';
 import type { TaskBillingBulkItemResult } from '../../utils/taskJournalStore';
@@ -16,7 +16,15 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
 }) {
   const container = useRef<HTMLDivElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
+  const [showOnlyUnresolved, setShowOnlyUnresolved] = useState(false);
   const byId = new Map(outcomes.map((item) => [item.id, item]));
+  const tasks = snapshot?.tasks ?? [];
+  const unresolved = tasks.filter((task) => {
+    const outcome = byId.get(task.id)?.outcome;
+    return outcome !== 'updated' && outcome !== 'unchanged';
+  });
+  const isFiltered = outcomes.length > 0 && unresolved.length < tasks.length && showOnlyUnresolved;
+  const visibleTasks = isFiltered ? unresolved : tasks;
   const title = internalOnly ? 'Отметить задачи как внутренние' : 'Массовая смена учёта задач';
   const hasCompletedTasks = Boolean(snapshot?.tasks.some(task => task.status === 'done'));
   const hasContractTasks = Boolean(snapshot?.tasks.some(task => task.billingContractId != null || task.billingMode));
@@ -41,10 +49,16 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         ) : <p className="text-xs text-slate-600">{policyReady && contractMode === 'allowFutureClassification' ? 'Договорные задачи включаются только по отдельной отметке выше. Меняется дальнейший учёт; договор, его сумма, способ расчёта и прежние начисления сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Включение договорных задач отключено или ещё не подтверждено.'} Задачи со счётом или созданной выплатой, завершённые задачи с выплатой по результату, отменённые и недоступные задачи будут пропущены. Договорные задачи также пропускаются, если предусмотрена выплата исполнителю или её расчёт требует отдельной проверки. Суммы, счета, выплаты, статус, результат и файлы не меняются. Предварительная оценка ниже не гарантирует изменение.</p>}
         {!scopeCurrent ? <p role="alert" className="text-sm text-amber-800">Изменилась страница, компания или право редактирования. Отправка исходного набора заблокирована. Вернитесь к исходной области либо явно замените выбор.</p> : null}
         {outcomes.length ? <p role="status" className="text-sm font-semibold">{billingSummary(outcomes)}</p> : null}
+        {outcomes.length > 0 && unresolved.length < tasks.length && (unresolved.length > 0 || isFiltered) ? (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={showOnlyUnresolved} onChange={(event) => setShowOnlyUnresolved(event.target.checked)} />
+            Только задачи, требующие проверки ({unresolved.length})
+          </label>
+        ) : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
         {!refreshRequired && Object.keys(readErrors).length ? <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}. Недоступные строки не включены.</p> : null}
         <ul aria-label="Построчный итог смены учёта" className="max-h-64 space-y-2 overflow-y-auto text-sm">
-          {snapshot.tasks.map((task) => {
+          {visibleTasks.map((task) => {
             const item = byId.get(task.id);
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               <div>{item ? item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.' : billingPreview(task, target, includeCompleted, policyReady && allowContracts ? contractMode : 'retainContractTasks')}</div>
@@ -52,6 +66,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             </li>;
           })}
         </ul>
+        {isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
       </> : null}
       {error ? <p role="alert" className="text-sm text-rose-700">{error}</p> : null}
       <div className="flex flex-wrap justify-end gap-2">
