@@ -9517,6 +9517,7 @@ function DocumentTableRow({ uploadedAtTimestamp, ...cardProps }: DocumentTableRo
                   {document.isLatestVersion ? 'Актуальная' : 'Не актуальная версия'}
                 </span>
                 <span>{formatCaseDocumentStatus(document.status)}</span>
+                <DocumentBackupStatus verifiedAt={document.s3CopyVerifiedAt} />
               </div>
             </div>
           </div>
@@ -9572,6 +9573,13 @@ function DocumentTableRow({ uploadedAtTimestamp, ...cardProps }: DocumentTableRo
       </tr>
     </Fragment>
   );
+}
+
+function DocumentBackupStatus({ verifiedAt }: { verifiedAt?: string | null }) {
+  if (!verifiedAt) return null;
+  const label = formatRuDateTime(verifiedAt);
+  if (!label) return null;
+  return <span className="text-emerald-700">Копия в S3 проверена <time dateTime={verifiedAt}>{label}</time></span>;
 }
 
 function DocumentCard({
@@ -9651,6 +9659,7 @@ function DocumentCard({
             ) : (
               <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-700">Не актуальная версия</span>
             )}
+            <DocumentBackupStatus verifiedAt={document.s3CopyVerifiedAt} />
           </div>
           {versionLabel ? (
             <div className="mt-2 text-xs text-slate-500">{versionLabel}</div>

@@ -7837,6 +7837,19 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(first.Id, availableDocument.Id);
         Assert.True(availableDocument.IsLatestVersion);
 
+        var verifiedAt = new DateTime(2026, 11, 13, 9, 0, 0, DateTimeKind.Utc);
+        var reader = new RecordingCaseProductReader(ProductStorageReadStatus.Available)
+        {
+            VerifiedS3Copies = new Dictionary<int, DateTime> { [second.Id] = verifiedAt },
+        };
+        var catalogController = CreateController(db, owner, contentRoot, productStorageReader: reader);
+        var catalogResult = await catalogController.GetDocuments(clientCase.Id, default);
+        var catalogDocuments = Assert.IsAssignableFrom<IReadOnlyList<ClientCaseDocumentDto>>(
+            Assert.IsType<OkObjectResult>(catalogResult.Result).Value);
+        Assert.Contains(catalogDocuments, item => item.Id == second.Id && item.IsLatestVersion && item.S3CopyVerifiedAt == verifiedAt);
+        Assert.Contains(catalogDocuments, item => item.Id == first.Id && !item.IsLatestVersion && item.S3CopyVerifiedAt == null);
+        Assert.Equal(0, reader.Calls);
+
         clientCase.NextHearingAt = DateTime.UtcNow.AddDays(3);
         await db.SaveChangesAsync();
         var prepared = Assert.IsType<CasesV2Controller.HearingPreparationDto>(Assert.IsType<OkObjectResult>(
@@ -9174,6 +9187,11 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     {
         public int Calls { get; private set; }
         public long FileId { get; private set; }
+        public IReadOnlyDictionary<int, DateTime> VerifiedS3Copies { get; init; } = new Dictionary<int, DateTime>();
+        public Task<IReadOnlyDictionary<int, DateTime>> GetVerifiedS3CopiesAsync(
+            IReadOnlyCollection<ClientCaseDocument> documents, CancellationToken ct)
+            => Task.FromResult(VerifiedS3Copies);
+
         public Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
             string contentType, CancellationToken cancellationToken)
         {

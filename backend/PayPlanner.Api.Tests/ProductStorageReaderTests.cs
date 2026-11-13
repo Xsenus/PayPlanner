@@ -13,6 +13,53 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class ProductStorageReaderTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task VerifiedS3Copies_ReportsOnlyCurrentMatchingDocumentGeneration()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var document = new ClientCaseDocument { Id = 42, OriginalFileName = "file.txt", ContentType = "text/plain", SizeBytes = 4 };
+        var entry = new StorageObject
+        {
+            DataClass = "case-document", OwnerType = "case-document", OwnerId = "42",
+            LogicalName = "file.txt", ContentType = "text/plain", CurrentGeneration = 2,
+        };
+        var hash = Convert.ToHexString(SHA256.HashData([1, 2, 3, 4]));
+        var verifiedAt = new DateTime(2026, 11, 13, 9, 0, 0, DateTimeKind.Utc);
+        foreach (var number in new[] { 1, 2 })
+        {
+            var generation = new StorageObjectGeneration { Generation = number, Sha256 = hash, SizeBytes = 4 };
+            generation.Replicas.Add(new StorageReplica
+            {
+                ProviderKey = "s3", Locator = $"file-{number}", Status = StorageReplicaStatuses.Available,
+                SizeBytes = 4, Sha256 = hash, LastVerifiedAt = verifiedAt.AddMinutes(number),
+            });
+            entry.Generations.Add(generation);
+        }
+        db.StorageObjects.Add(entry);
+        db.StorageProductBindings.Add(new StorageProductBinding
+        {
+            Source = LegacyStorageSources.CaseDocuments, SourceId = document.Id, StorageObjectId = entry.Id,
+        });
+        await db.SaveChangesAsync();
+        var options = new StaticMonitor(new() { Enabled = true, ProductReadEnabledClasses = ["case-document"] });
+        var reader = new ProductStorageReader(db, null!, options);
+        var copies = await reader.GetVerifiedS3CopiesAsync([document], default);
+        Assert.Equal(verifiedAt.AddMinutes(2), copies[document.Id]);
+        Assert.Equal(DateTimeKind.Utc, copies[document.Id].Kind);
+
+        var current = entry.Generations.Single(generation => generation.Generation == 2).Replicas.Single();
+        current.Status = StorageReplicaStatuses.Corrupt;
+        await db.SaveChangesAsync();
+        Assert.Empty(await reader.GetVerifiedS3CopiesAsync([document], default));
+        current.Status = StorageReplicaStatuses.Available;
+        entry.OwnerId = "43";
+        await db.SaveChangesAsync();
+        Assert.Empty(await reader.GetVerifiedS3CopiesAsync([document], default));
+    }
+
     [Theory]
     [InlineData("replace")]
     [InlineData("version")]

@@ -2178,6 +2178,21 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('shows S3 verification only on the version with a confirmed copy', async () => {
+    const verifiedAt = '2026-11-13T09:00:00Z';
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([
+      createCaseDocument({ id: 71, documentKey: 'one', originalFileName: 'Проверенный.pdf', s3CopyVerifiedAt: verifiedAt }),
+      createCaseDocument({ id: 72, documentKey: 'two', originalFileName: 'Обычный.pdf' }),
+    ]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
+    const confirmed = (await screen.findByRole('button', { name: 'Открыть предпросмотр документа Проверенный.pdf' })).closest('tr')!;
+    const ordinary = screen.getByRole('button', { name: 'Открыть предпросмотр документа Обычный.pdf' }).closest('tr')!;
+    const status = within(confirmed).getByText('Копия в S3 проверена');
+    expect(status.querySelector('time')?.dateTime).toBe(verifiedAt);
+    expect(within(ordinary).queryByText('Копия в S3 проверена')).toBeNull();
+  });
+
   it('finds canonically equivalent document names without changing their stored names', async () => {
     vi.mocked(apiService.getCaseDocuments).mockResolvedValue([
       createCaseDocument({ id: 71, documentKey: 'one', originalFileName: 'Ёлка.pdf' }),

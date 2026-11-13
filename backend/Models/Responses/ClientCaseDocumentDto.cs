@@ -27,4 +27,5 @@ public class ClientCaseDocumentDto
     public string UploadedByName { get; set; } = string.Empty;
     public DateTime UploadedAt { get; set; }
     public bool IsLatestVersion { get; set; }
+    public DateTime? S3CopyVerifiedAt { get; set; }
 }

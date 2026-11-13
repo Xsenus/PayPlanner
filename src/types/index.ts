@@ -1968,6 +1968,7 @@ export interface ClientCaseDocument {
   uploadedByName: string;
   uploadedAt: string;
   isLatestVersion: boolean;
+  s3CopyVerifiedAt?: string | null;
 }
 
 export interface ClientCaseDocumentTemplate {

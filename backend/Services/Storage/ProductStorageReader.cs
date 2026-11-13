@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Services.Storage;
 
@@ -14,6 +15,10 @@ public interface IProductStorageReader
 {
     Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
         string contentType, CancellationToken cancellationToken);
+
+    Task<IReadOnlyDictionary<int, DateTime>> GetVerifiedS3CopiesAsync(
+        IReadOnlyCollection<ClientCaseDocument> documents, CancellationToken ct)
+        => Task.FromResult<IReadOnlyDictionary<int, DateTime>>(new Dictionary<int, DateTime>());
 }
 
 public sealed class ProductStorageReader(
@@ -21,6 +26,67 @@ public sealed class ProductStorageReader(
     IStorageObjectService storage,
     IOptionsMonitor<StorageOrchestrationOptions> options) : IProductStorageReader
 {
+    public async Task<IReadOnlyDictionary<int, DateTime>> GetVerifiedS3CopiesAsync(
+        IReadOnlyCollection<ClientCaseDocument> documents, CancellationToken ct)
+    {
+        const string source = LegacyStorageSources.CaseDocuments;
+        var dataClass = LegacyStorageSources.GetDataClass(source);
+        var result = new Dictionary<int, DateTime>();
+        var settings = options.CurrentValue;
+        if (!settings.Enabled || !settings.ProductReadEnabledClasses.Contains(dataClass, StringComparer.Ordinal))
+            return result;
+
+        foreach (var batch in documents.Chunk(200))
+        {
+            var documentIds = batch.Select(document => (long)document.Id).ToArray();
+            var bindings = await db.StorageProductBindings.AsNoTracking()
+                .Where(binding => binding.Source == source && documentIds.Contains(binding.SourceId))
+                .ToDictionaryAsync(binding => binding.SourceId, binding => new { binding.StorageObjectId, binding.Version }, ct);
+            var expectedIds = batch.ToDictionary(document => document.Id, document =>
+                bindings.GetValueOrDefault(document.Id)?.StorageObjectId ?? LegacyStorageSources.GetObjectId(source, document.Id)));
+            var objectIds = expectedIds.Values.Distinct().ToArray();
+            var copies = await db.StorageReplicas.AsNoTracking()
+                .Where(replica => objectIds.Contains(replica.StorageObjectGeneration.StorageObjectId)
+                    && replica.ProviderKey == "s3" && replica.Status == StorageReplicaStatuses.Available
+                    && replica.LastVerifiedAt.HasValue
+                    && replica.SizeBytes == replica.StorageObjectGeneration.SizeBytes
+                    && replica.Sha256 == replica.StorageObjectGeneration.Sha256
+                    && replica.StorageObjectGeneration.Sha256.Length == 64
+                    && replica.StorageObjectGeneration.Generation == replica.StorageObjectGeneration.StorageObject.CurrentGeneration
+                    && !replica.StorageObjectGeneration.StorageObject.IsDeleted
+                    && !replica.StorageObjectGeneration.StorageObject.Tombstones.Any()
+                    && replica.StorageObjectGeneration.StorageObject.DataClass == dataClass
+                    && replica.StorageObjectGeneration.StorageObject.OwnerType == dataClass)
+                .Select(replica => new
+                {
+                    replica.StorageObjectGeneration.StorageObjectId,
+                    replica.StorageObjectGeneration.StorageObject.OwnerId,
+                    replica.StorageObjectGeneration.StorageObject.LogicalName,
+                    replica.StorageObjectGeneration.StorageObject.ContentType,
+                    replica.SizeBytes,
+                    VerifiedAt = replica.LastVerifiedAt!.Value,
+                }).ToListAsync(ct);
+            if (copies.Count == 0) continue;
+            var currentBindings = await db.StorageProductBindings.AsNoTracking()
+                .Where(binding => binding.Source == source && documentIds.Contains(binding.SourceId))
+                .ToDictionaryAsync(binding => binding.SourceId, binding => new { binding.StorageObjectId, binding.Version }, ct);
+            var copiesByObject = copies.ToLookup(copy => copy.StorageObjectId);
+            foreach (var document in batch)
+            {
+                if (!Equals(bindings.GetValueOrDefault(document.Id), currentBindings.GetValueOrDefault(document.Id))) continue;
+                var ownerId = document.Id.ToString(CultureInfo.InvariantCulture);
+                var fileName = Path.GetFileName(document.OriginalFileName);
+                var contentType = string.IsNullOrWhiteSpace(document.ContentType) ? "application/octet-stream" : document.ContentType;
+                var verifiedAt = copiesByObject[expectedIds[document.Id]]
+                    .Where(copy => copy.OwnerId == ownerId && copy.LogicalName == fileName
+                        && copy.ContentType == contentType && copy.SizeBytes == document.SizeBytes)
+                    .Max(copy => (DateTime?)copy.VerifiedAt);
+                if (verifiedAt.HasValue) result[document.Id] = CalendarTimeZoneHelper.NormalizeUtcInstant(verifiedAt.Value);
+            }
+        }
+        return result;
+    }
+
     public async Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
         string contentType, CancellationToken cancellationToken)
     {

@@ -4687,12 +4687,17 @@ public partial class CasesV2Controller : ControllerBase
             .ThenByDescending(item => item.Version)
             .ThenByDescending(item => item.Id)
             .ToListAsync(ct);
+        var verifiedCopies = _productStorageReader is null ? new Dictionary<int, DateTime>()
+            : await _productStorageReader.GetVerifiedS3CopiesAsync(storedDocuments, ct);
         var documents = storedDocuments
-            .Where(IsCaseDocumentAvailable)
+            .Where(document => verifiedCopies.ContainsKey(document.Id) || IsCaseDocumentAvailable(document))
             .ToList();
 
         var templates = await GetCaseDocumentTemplateLibraryAsync(ct);
-        return Ok(MapDocuments(documents, templates));
+        var mapped = MapDocuments(documents, templates);
+        foreach (var document in mapped)
+            if (verifiedCopies.TryGetValue(document.Id, out var verifiedAt)) document.S3CopyVerifiedAt = verifiedAt;
+        return Ok(mapped);
     }
 
     [HttpGet("/api/case-documents")]
