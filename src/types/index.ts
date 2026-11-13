@@ -4352,6 +4352,14 @@ export interface PayablesDashboard {
   totalOutstanding: number;
   overdueOutstanding: number;
   upcomingOutstanding: number;
+  upcomingPaymentCount?: number;
+  upcomingPayments?: {
+    id: number;
+    supplierName: string;
+    accountNumber?: string | null;
+    dueDate: string;
+    outstandingAmount: number;
+  }[];
   supplierCount: number;
   paymentCount: number;
   dueBuckets: PayablesDueBucket[];

@@ -816,6 +816,12 @@ public class AccountsControllerTests
         Assert.Equal(7_000m, dashboard.TotalOutstanding);
         Assert.Equal(4_000m, dashboard.OverdueOutstanding);
         Assert.Equal(3_000m, dashboard.UpcomingOutstanding);
+        Assert.Equal(1, dashboard.UpcomingPaymentCount);
+        var nearest = Assert.Single(dashboard.UpcomingPayments);
+        Assert.Equal(upcoming.Id, nearest.Id);
+        Assert.Equal(utilitySupplier.Name, nearest.SupplierName);
+        Assert.Equal(DateOnly.FromDateTime(today.AddDays(5)), nearest.DueDate);
+        Assert.Equal(3_000m, nearest.OutstandingAmount);
         Assert.Equal(2, dashboard.PaymentCount);
         Assert.Equal(2, dashboard.SupplierCount);
 

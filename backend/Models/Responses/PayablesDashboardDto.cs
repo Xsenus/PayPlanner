@@ -8,6 +8,10 @@ public class PayablesDashboardDto
 
     public decimal UpcomingOutstanding { get; set; }
 
+    public int UpcomingPaymentCount { get; set; }
+
+    public IReadOnlyList<UpcomingPayableDto> UpcomingPayments { get; set; } = [];
+
     public int SupplierCount { get; set; }
 
     public int PaymentCount { get; set; }
@@ -16,6 +20,8 @@ public class PayablesDashboardDto
 
     public List<PayablesSupplierGroupDto> Suppliers { get; set; } = new();
 }
+
+public sealed record UpcomingPayableDto(int Id, string SupplierName, string? AccountNumber, DateOnly DueDate, decimal OutstandingAmount);
 
 public class PayablesDueBucketDto
 {

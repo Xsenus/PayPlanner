@@ -111,6 +111,27 @@ describe('AccountingOverview', () => {
     expect(apiService.getContracts).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the due date, supplier and outstanding amount for the next expense payments', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 10_000, overdueOutstanding: 3000, upcomingOutstanding: 7000,
+      supplierCount: 2, paymentCount: 8, dueBuckets: [], suppliers: [], upcomingPaymentCount: 6,
+      upcomingPayments: [
+        { id: 77, supplierName: 'Поставщик услуг', accountNumber: 'А-52', dueDate: '2026-11-18', outstandingAmount: 1250 },
+      ],
+    });
+    render(<AccountingOverview {...props} canViewAccounts />);
+
+    const row = within((await screen.findByText('Поставщик услуг')).closest('li')!);
+    expect(row.getByText('18.11.2026')).toBeTruthy();
+    expect(row.getByText(/Счёт № А-52/)).toBeTruthy();
+    expect(row.getByText(/^1 250 ₽$/)).toBeTruthy();
+    expect(screen.getByText('Показано 1 из 6 платежей.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть расходные счета и кредиторку' }));
+    expect(props.onNavigate).toHaveBeenCalledWith('accountsExpense');
+  });
+
   it('loads annual totals for the chosen company and ignores a superseded response', async () => {
     vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValue([
       { id: 4, shortName: 'Первая компания', isDefault: false, branches: [] },

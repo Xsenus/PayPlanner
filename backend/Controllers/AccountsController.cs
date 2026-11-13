@@ -630,8 +630,10 @@ public class AccountsController : ControllerBase
                 var dueDate = (payment.PlannedDate == default ? payment.Date : payment.PlannedDate).Date;
                 var outstanding = Math.Round(payment.Amount - payment.PaidAmount, 2);
                 return new PayablesDashboardPaymentRow(
+                    payment.Id,
                     payment.ClientId,
                     payment.Client?.Name ?? payment.CounterpartyName ?? "Без поставщика",
+                    payment.Account,
                     dueDate,
                     outstanding,
                     payment.ClientCaseId,
@@ -640,11 +642,16 @@ public class AccountsController : ControllerBase
             .Where(row => row.OutstandingAmount > 0m)
             .ToList();
 
+        var upcomingRows = rows.Where(row => row.DueDate >= today && row.DueDate <= upcomingLimit).ToList();
         var response = new PayablesDashboardDto
         {
             TotalOutstanding = rows.Sum(row => row.OutstandingAmount),
             OverdueOutstanding = rows.Where(row => row.DueDate < today).Sum(row => row.OutstandingAmount),
-            UpcomingOutstanding = rows.Where(row => row.DueDate >= today && row.DueDate <= upcomingLimit).Sum(row => row.OutstandingAmount),
+            UpcomingOutstanding = upcomingRows.Sum(row => row.OutstandingAmount),
+            UpcomingPaymentCount = upcomingRows.Count,
+            UpcomingPayments = upcomingRows.OrderBy(row => row.DueDate).ThenBy(row => row.Id).Take(5)
+                .Select(row => new UpcomingPayableDto(row.Id, row.SupplierName, row.AccountNumber, DateOnly.FromDateTime(row.DueDate), row.OutstandingAmount))
+                .ToList(),
             SupplierCount = rows.Select(row => row.SupplierId).Distinct().Count(),
             PaymentCount = rows.Count,
             DueBuckets = BuildPayablesDueBuckets(rows, today),
@@ -1839,8 +1846,10 @@ public class AccountsController : ControllerBase
     }
 
     private sealed record PayablesDashboardPaymentRow(
+        int Id,
         int? SupplierId,
         string SupplierName,
+        string? AccountNumber,
         DateTime DueDate,
         decimal OutstandingAmount,
         int? LegacyCaseId,

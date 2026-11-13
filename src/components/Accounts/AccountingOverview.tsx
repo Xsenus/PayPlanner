@@ -377,6 +377,30 @@ export default function AccountingOverview({
                 ['Просрочено', money(summary.overdueOutstanding, 'RUB')],
                 ['Платежей с остатком', summary.paymentCount],
               ]} />
+              {summary.upcomingPayments && (
+                summary.upcomingPayments.length > 0 ? (
+                  <div className="mt-3">
+                    <h3 className="text-sm font-semibold text-slate-900">Ближайшие платежи</h3>
+                    <ul className="divide-y divide-slate-100 text-sm">
+                      {summary.upcomingPayments.map(payment => (
+                        <li key={payment.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+                          <div className="min-w-0">
+                            <p className="break-words font-medium text-slate-900">{payment.supplierName}</p>
+                            <p className="break-words text-xs text-slate-600">
+                              <time dateTime={payment.dueDate}>{toRuDate(payment.dueDate)}</time>
+                              {payment.accountNumber && ` · Счёт № ${payment.accountNumber}`}
+                            </p>
+                          </div>
+                          <span className="whitespace-nowrap font-medium tabular-nums">{money(payment.outstandingAmount, 'RUB')}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {(summary.upcomingPaymentCount ?? 0) > summary.upcomingPayments.length && (
+                      <p className="text-xs text-slate-600">Показано {summary.upcomingPayments.length} из {summary.upcomingPaymentCount} платежей.</p>
+                    )}
+                  </div>
+                ) : <p className="mt-3 text-sm text-slate-600">Нет платежей со сроком на ближайшие 7 дней, включая сегодня.</p>
+              )}
               {open('accountsExpense', 'Открыть расходные счета и кредиторку')}
             </>
           )}</Panel>
