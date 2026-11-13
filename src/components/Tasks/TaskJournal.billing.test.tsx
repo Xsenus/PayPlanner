@@ -368,9 +368,10 @@ describe('TaskJournal', () => {
     const second = createTask({ ...first, id: 342, title: 'Подача заявления', status: 'done', updatedAt: undefined });
     const other = createTask({ id: 343, title: 'Работа другого клиента', clientId: 11, billingStatus: 'unbilled' });
     const tasks = [first, second, other];
-    const invoice = { id: 987, number: 'SYNTHETIC-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
-      clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
-      lineItems: [{ id: 1, name: 'Подготовка и подача заявления', quantity: 1, unit: 'шт' }] };
+    const invoice = { id: 987, number: 'SYNTHETIC-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Processing',
+      paidAmount: 250, outstandingAmount: 750, description: 'Работы за октябрь по соглашению',
+      clientId: first.clientId, clientCaseId: first.clientCaseId, clientCaseTitle: first.clientCaseTitle, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
+      lineItems: [{ id: 1, name: 'Подготовка и подача заявления', quantity: 2, unit: 'шт', price: 500 }] };
     apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
     apiMock.getInvoice.mockResolvedValue(invoice);
     apiMock.bulkLinkTaskBillingInvoice.mockImplementation(async () => {
@@ -390,6 +391,12 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(await screen.findByRole('option', { name: /SYNTHETIC-987/ }));
     expect(await dialog.findByText(/Подготовка и подача заявления/)).toBeTruthy();
+    expect(dialog.getByText('Состав счёта №SYNTHETIC-987 от 30.10.2026')).toBeTruthy();
+    expect(dialog.getByText('Частично оплачен')).toBeTruthy();
+    expect(dialog.getByText('Оплачено').nextElementSibling?.textContent).toMatch(/250,00\s*₽/);
+    expect(dialog.getByText('Остаток к оплате').nextElementSibling?.textContent).toMatch(/750,00\s*₽/);
+    expect(dialog.getByText('Работы за октябрь по соглашению')).toBeTruthy();
+    expect(dialog.getByText(/Цена за единицу 500,00/)).toBeTruthy();
 
     const linkButton = dialog.getByRole('button', { name: 'Привязать к счёту' });
     dialogMock.confirm.mockResolvedValueOnce(false);

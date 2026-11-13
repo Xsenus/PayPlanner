@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiService } from '../../services/api';
-import type { Invoice } from '../../types';
+import type { Invoice, PaymentStatus } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { toRuDate } from '../../utils/dateUtils';
 import { useDialog } from '../../hooks/useDialog';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { SystemSelect } from '../ui/SystemSelect';
@@ -12,6 +13,14 @@ const taskPageSize = 100;
 const invoicePageSize = 25;
 const dateFormatter = new Intl.DateTimeFormat('ru-RU');
 const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
+const quantityFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
+const paymentStatusLabels: Record<PaymentStatus, string> = {
+  Pending: 'Ожидает оплаты',
+  Processing: 'Частично оплачен',
+  Completed: 'Оплачен',
+  Overdue: 'Просрочен',
+  Cancelled: 'Аннулирован',
+};
 
 type Props = {
   anchor: TaskJournalItem;
@@ -29,6 +38,39 @@ type Props = {
 const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
+
+function ReconciliationInvoiceDetails({ invoice }: { invoice: Invoice }) {
+  const cases = [...new Set([
+    ...(invoice.clientCases ?? []).map(item => item.title || `Дело №${item.id}`),
+    ...(invoice.clientCaseTitle ? [invoice.clientCaseTitle] : []),
+  ])];
+  return (
+    <div className="max-h-72 space-y-2 overflow-y-auto rounded bg-slate-50 p-2 text-sm">
+      <p className="font-medium">Состав счёта №{invoice.number} от {toRuDate(invoice.date)}</p>
+      <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+        <div><dt>Сумма счёта</dt><dd className="font-medium">{amountFormatter.format(invoice.amount)}</dd></div>
+        <div><dt>Статус оплаты</dt><dd className="font-medium">{paymentStatusLabels[invoice.status]}</dd></div>
+        {invoice.paidAmount != null && <div><dt>Оплачено</dt><dd className="font-medium">{amountFormatter.format(invoice.paidAmount)}</dd></div>}
+        {invoice.outstandingAmount != null && <div><dt>Остаток к оплате</dt><dd className="font-medium">{amountFormatter.format(invoice.outstandingAmount)}</dd></div>}
+      </dl>
+      {cases.length > 0 && <p className="text-xs text-slate-600">{cases.join(', ')}</p>}
+      {invoice.description?.trim() && <p className="whitespace-pre-wrap break-words">{invoice.description}</p>}
+      {invoice.lineItems?.length ? (
+        <ol className="list-decimal divide-y pl-5">
+          {invoice.lineItems.map((item, index) => (
+            <li key={item.id ?? index} className="py-1">
+              <span className="block whitespace-pre-wrap break-words">{item.name}</span>
+              <span className="text-xs text-slate-600">
+                {quantityFormatter.format(item.quantity)} {item.unit}
+                {Number.isFinite(item.price) ? ` · Цена за единицу ${amountFormatter.format(item.price)}` : ''}
+              </span>
+            </li>
+          ))}
+        </ol>
+      ) : !invoice.description?.trim() && <p>У счёта нет описания или позиций.</p>}
+    </div>
+  );
+}
 
 export function TaskBillingReconciliation({ anchor, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
@@ -283,13 +325,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
             </div> : null}
             {invoiceId && detailError ? <p role="alert" className="text-sm text-rose-700">{detailError}</p> : null}
             {invoiceId && !invoice && !detailError ? <p role="status" className="text-sm">Загружаем состав счёта…</p> : null}
-            {invoice ? <div className="max-h-64 space-y-2 overflow-y-auto rounded bg-slate-50 p-2 text-sm">
-              <p className="font-medium">Состав счёта №{invoice.number}</p>
-              {invoice.clientCases?.length ? <p className="text-xs text-slate-600">{invoice.clientCases.map(item => item.title).join(', ')}</p> : null}
-              {invoice.lineItems?.length ? <ol className="list-decimal space-y-1 pl-5">
-                {invoice.lineItems.map((item, index) => <li key={item.id ?? index}>{item.name} · {item.quantity} {item.unit}</li>)}
-              </ol> : <p className="whitespace-pre-wrap">{invoice.description || 'У счёта нет описания или позиций.'}</p>}
-            </div> : null}
+            {invoice ? <ReconciliationInvoiceDetails invoice={invoice} /> : null}
           </section>
         </div>
         {selected.length > 0 && !hasCases ? <p className="text-sm text-amber-800">Для работы со счётом у каждой выбранной задачи должно быть указано дело.</p> : null}
