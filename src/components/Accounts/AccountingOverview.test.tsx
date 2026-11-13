@@ -254,7 +254,7 @@ describe('AccountingOverview', () => {
     expect(apiService.getContractStatusSummary).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the due date, supplier and outstanding amount for the next expense payments', async () => {
+  it.each([false, true])('shows the next expense payment and opens it only with payment access (%s)', async (canOpenPayment) => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
@@ -264,13 +264,22 @@ describe('AccountingOverview', () => {
         { id: 77, supplierName: 'Поставщик услуг', accountNumber: 'А-52', dueDate: '2026-11-18', outstandingAmount: 1250 },
       ],
     });
-    render(<AccountingOverview {...props} canViewAccounts />);
+    const onOpenPayable = vi.fn();
+    render(<AccountingOverview {...props} canViewAccounts onOpenPayable={canOpenPayment ? onOpenPayable : undefined} />);
 
     const row = within((await screen.findByText('Поставщик услуг')).closest('li')!);
     expect(row.getByText('18.11.2026')).toBeTruthy();
     expect(row.getByText(/Счёт № А-52/)).toBeTruthy();
     expect(row.getByText(/^1 250 ₽$/)).toBeTruthy();
     expect(screen.getByText('Показано 1 из 6 платежей.')).toBeTruthy();
+    const action = row.queryByRole('button', { name: 'Открыть платёж №77 · Поставщик услуг' });
+    if (canOpenPayment) {
+      fireEvent.click(action!);
+      expect(onOpenPayable).toHaveBeenCalledExactlyOnceWith(77);
+      expect(props.onOpenInvoice).not.toHaveBeenCalled();
+    } else {
+      expect(action).toBeNull();
+    }
   });
 
   it('shows supplier debt on the current date without loading a second payables report', async () => {

@@ -93,7 +93,8 @@ type CasePaymentCreateDraft = {
   casesPrefetch: ClientCase[];
 };
 type PaymentReturnContext = { tab: 'userDetail'; userId: number }
-  | { tab: 'contractDetail'; contractId: number; position: ContractPaymentListPosition };
+  | { tab: 'contractDetail'; contractId: number; position: ContractPaymentListPosition }
+  | { tab: 'accountingOverview' };
 type UserDetailInitialSection = 'main' | 'contractorBalance';
 
 const TABS_WITH_QUERY_ROUTE = new Set<Tab>([
@@ -709,6 +710,8 @@ function AppContent() {
       setSelectedContractId(paymentReturnContext.contractId);
       setContractPaymentReturn(paymentReturnContext);
       setActiveTab('contractDetail');
+    } else if (paymentReturnContext?.tab === 'accountingOverview') {
+      setActiveTab('accountingOverview');
     }
     setPaymentReturnContext(null);
   }, [paymentReturnContext]);
@@ -2028,6 +2031,9 @@ function AppContent() {
               canViewTaxRegister={isAdminRole}
               onNavigate={handleTabChange}
               onOpenInvoice={(id, type) => openInvoicePage(id, { type, returnTo: { tab: 'accountingOverview' } })}
+              onOpenPayable={permissions.payments.canView ? id => {
+                void openPaymentPage(id, 'Expense', { returnTo: { tab: 'accountingOverview' } });
+              } : undefined}
               onOpenContracts={filters => {
                 if (!permissions.contracts.canView) return;
                 handleTabChange('contracts');

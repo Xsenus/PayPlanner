@@ -21,6 +21,7 @@ type OverviewProps = {
   onNavigate: (tab: Tab) => void;
   onOpenContracts: (filters: ContractJournalFilters) => void;
   onOpenInvoice: (id: number, type: Invoice['type']) => void;
+  onOpenPayable?: (id: number) => void;
 };
 type Result<T> = { data: T } | { error: string };
 
@@ -483,7 +484,7 @@ function Movements({ rows, period, monthly }: { rows: MoneyOperationDailyBalance
 }
 
 export default function AccountingOverview({
-  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenContracts, onOpenInvoice,
+  canViewMoney, canViewAccounts, canViewActs, canViewContracts, canViewTaxRegister, onNavigate, onOpenContracts, onOpenInvoice, onOpenPayable,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
   const today = todayYMDInTimeZone(timeZone);
@@ -638,7 +639,17 @@ export default function AccountingOverview({
                               {payment.accountNumber && ` · Счёт № ${payment.accountNumber}`}
                             </p>
                           </div>
-                          <span className="whitespace-nowrap font-medium tabular-nums">{money(payment.outstandingAmount, 'RUB')}</span>
+                          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                            <span className="whitespace-nowrap font-medium tabular-nums">{money(payment.outstandingAmount, 'RUB')}</span>
+                            {onOpenPayable && Number.isSafeInteger(payment.id) && payment.id > 0 && (
+                              <button type="button"
+                                aria-label={`Открыть платёж №${payment.id} · ${payment.supplierName}`}
+                                className="text-sm font-medium text-blue-700 hover:underline"
+                                onClick={() => onOpenPayable(payment.id)}>
+                                Открыть платёж
+                              </button>
+                            )}
+                          </div>
                         </li>
                       ))}
                     </ul>
