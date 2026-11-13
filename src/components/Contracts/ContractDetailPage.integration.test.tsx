@@ -823,6 +823,18 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
 
+    const stages = within(within(overview).getByRole('region', { name: 'Этапы договора' }));
+    expect(stages.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'Последнее поступление по счетам04.11.2026',
+      'Последняя оплата расходного счёта05.11.2026',
+      'Последний подписанный акт06.11.2026',
+      'Поступление вне счетов07.11.2026',
+      'Договор расторгнут12.11.2026',
+    ]);
+    fireEvent.click(stages.getByRole('button', { name: 'Последний подписанный акт' }));
+    expect(await screen.findByRole('heading', { name: 'Акты в договоре' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+
     fireEvent.click(screen.getByRole('button', { name: 'Контрагенты' }));
     expect(screen.queryByRole('region', { name: 'Обзор договора' })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Контрагенты договора' })).toBeTruthy();

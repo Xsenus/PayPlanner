@@ -1243,12 +1243,25 @@ export function ContractDetailPage({
   const executionMetrics = getContractExecutionMetrics(contract);
   const effectiveAmount = getContractEffectiveAmount(contract);
   const reconciliationWarnings = getContractReconciliationWarnings(contract);
-  const lifecycle = [
+  const lifecycle: { label: string; date?: string | null; target?: 'invoices' | 'acts' | 'money'; direction?: Invoice['type'] }[] = [
     { label: 'Передан на подписание', date: contract.sentForSigningAt },
     { label: 'Договор заключён', date: contract.concludedAt },
+    { label: 'Последнее поступление по счетам', date: settlementResult && !('error' in settlementResult)
+      ? settlementResult.income.lastPaymentDate : null, target: 'invoices' },
+    { label: 'Последняя оплата расходного счёта', date: settlementResult && !('error' in settlementResult)
+      ? settlementResult.expense.lastPaymentDate : null, target: 'invoices' },
+    ...(standaloneResult && !('error' in standaloneResult) ? standaloneResult.map(row => ({
+      label: row.type === 'Income' ? 'Поступление вне счетов' : 'Оплата вне счетов',
+      date: row.lastPaymentDate,
+      target: 'money' as const,
+      direction: row.type,
+    })) : []),
+    { label: 'Последний подписанный акт', date: signedActsResult?.date, target: 'acts' },
     { label: 'Договор расторгнут', date: contract.terminationDate },
     { label: 'Договор аннулирован', date: contract.cancelledAt },
-  ].filter(event => event.date);
+  ];
+  const datedLifecycle = lifecycle.flatMap(event => event.date ? [{ ...event, date: event.date }] : [])
+    .sort((left, right) => left.date.slice(0, 10).localeCompare(right.date.slice(0, 10)));
 
   return (
     <div className="p-3 lg:p-4">
@@ -1645,7 +1658,7 @@ export function ContractDetailPage({
             </div>
           </div>
         </section>
-        {!editMode && (lifecycle.length > 0 || canViewAudit) && (
+        {!editMode && (datedLifecycle.length > 0 || canViewAudit) && (
           <section aria-label="Этапы договора" className="rounded border bg-white p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-semibold">Этапы договора</h3>
@@ -1654,12 +1667,15 @@ export function ContractDetailPage({
                   className="text-sm font-medium text-blue-700 hover:underline">Открыть историю договора</button>
               )}
             </div>
-            {lifecycle.length > 0 ? (
+            {datedLifecycle.length > 0 ? (
               <ol className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                {lifecycle.map(event => (
-                  <li key={event.label} className="border-l-2 border-blue-200 pl-2 text-sm">
-                    <div className="font-medium text-slate-900">{event.label}</div>
-                    <time dateTime={event.date ?? undefined} className="text-slate-600">{formatDate(event.date)}</time>
+                {datedLifecycle.map(({ label, date, target, direction }) => (
+                  <li key={label} className="border-l-2 border-blue-200 pl-2 text-sm">
+                    {target ? (
+                      <button type="button" onClick={() => openFinancialList(target, direction)}
+                        className="block text-left font-medium text-blue-700 hover:underline">{label}</button>
+                    ) : <div className="font-medium text-slate-900">{label}</div>}
+                    <time dateTime={date} className="text-slate-600">{formatDate(date)}</time>
                   </li>
                 ))}
               </ol>
