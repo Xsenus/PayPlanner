@@ -3962,7 +3962,7 @@ export class ApiService {
     terms: string,
     reason?: string | null,
     financialTerms?: string | null,
-    settlement?: { agreedAmount: number; settlementVersion: string },
+    settlement?: { agreedAmount: number; settlementVersion: string; overpaymentToOffset?: number },
   ) {
     return this.request<Contract>(`/contracts/${id}/terminate`, {
       method: 'POST',

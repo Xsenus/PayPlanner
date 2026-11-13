@@ -910,8 +910,11 @@ public class ContractsControllerTests
         Assert.Equal("Услуги прекращаются с даты расторжения", stored.TerminationTerms);
     }
 
-    [Fact]
-    public async Task Terminate_RechecksSettlementAndSavesConfirmedAmountsWithTheAgreement()
+    [Theory]
+    [InlineData(null, "К возврату: 100,00 ₽.")]
+    [InlineData(100, "К зачёту: 100,00 ₽.")]
+    [InlineData(40, "К возврату: 60,00 ₽. К зачёту: 40,00 ₽.")]
+    public async Task Terminate_RechecksSettlementAndSavesConfirmedAmountsWithTheAgreement(int? offset, string outcome)
     {
         await using var db = await CreateContextAsync();
         var client = await CreateClientAsync(db);
@@ -948,10 +951,15 @@ public class ContractsControllerTests
         Assert.IsType<ConflictObjectResult>((await controller.Terminate(id, request, CancellationToken.None)).Result);
         Assert.NotEqual(ContractStatus.Terminated, (await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == id)).Status);
         request.SettlementVersion = (await ReadCheckAsync()).SettlementVersion;
+        request.OverpaymentToOffset = 101m;
+        var invalidOffset = Assert.IsAssignableFrom<ObjectResult>((await controller.Terminate(id, request, CancellationToken.None)).Result);
+        Assert.Equal(400, invalidOffset.StatusCode);
+        controller.ModelState.Clear();
+        request.OverpaymentToOffset = offset;
         var completed = await controller.Terminate(id, request, CancellationToken.None);
         var result = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(completed.Result).Value);
         Assert.Equal(ContractStatus.Terminated, result.Status);
-        Assert.Contains("К возврату: 100,00 ₽.", result.TerminationFinancialTerms);
+        Assert.Contains(outcome, result.TerminationFinancialTerms);
         Assert.Contains("подлежит отмене часть текущего долга: 400,00 ₽.", result.TerminationFinancialTerms);
         var storedInvoice = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoice.Id);
         Assert.Equal(600m, storedInvoice.PaidAmount);

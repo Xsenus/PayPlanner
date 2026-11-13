@@ -1308,7 +1308,7 @@ describe('ContractDetailPage integration', () => {
       status: 'Terminated',
       terminationDate: '2026-05-22',
       terminationTerms: 'Расторжение по соглашению',
-      terminationFinancialTerms: 'Оплатить остаток до конца месяца',
+      terminationFinancialTerms: 'Вернуть согласованную сумму до конца месяца',
     } as Contract);
 
     render(
@@ -1325,6 +1325,13 @@ describe('ContractDetailPage integration', () => {
     const amount = dialog.getByLabelText('Согласованная итоговая сумма по договору');
     fireEvent.change(amount, { target: { value: '9000,50' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К возврату.*999,50/);
+    fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'split' } });
+    const offset = dialog.getByLabelText('Сумма к зачёту');
+    fireEvent.change(offset, { target: { value: '999,50' } });
+    expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    fireEvent.change(offset, { target: { value: '300,25' } });
+    expect(dialog.getByRole('status').textContent).toMatch(/К возврату.*699,25/);
+    expect(dialog.getByRole('status').textContent).toMatch(/К зачёту.*300,25/);
     expect(dialog.getByText(/подлежит отмене 23 000 ₽ текущего долга/)).toBeTruthy();
     fireEvent.change(amount, { target: { value: '11000' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К доплате/);
@@ -1339,8 +1346,8 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText(/^Причина расторжения/), { target: { value: 'Соглашение сторон' } });
     fireEvent.submit(dialog.getByRole('button', { name: 'Оформить расторжение' }).closest('form')!);
     expect(apiService.terminateContract).not.toHaveBeenCalled();
-    fireEvent.change(amount, { target: { value: '11000' } });
-    fireEvent.change(dialog.getByLabelText(/^Финансовые условия/), { target: { value: 'Оплатить остаток до конца месяца' } });
+    fireEvent.change(amount, { target: { value: '9000,50' } });
+    fireEvent.change(dialog.getByLabelText(/^Финансовые условия/), { target: { value: 'Вернуть согласованную сумму до конца месяца' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
 
     await waitFor(() => {
@@ -1350,8 +1357,8 @@ describe('ContractDetailPage integration', () => {
         '2026-05-22',
         'Расторжение по соглашению',
         'Соглашение сторон',
-        'Оплатить остаток до конца месяца',
-        { agreedAmount: 11000, settlementVersion: 'reviewed-snapshot' },
+        'Вернуть согласованную сумму до конца месяца',
+        { agreedAmount: 9000.5, settlementVersion: 'reviewed-snapshot', overpaymentToOffset: 300.25 },
       );
     });
     expect(dialogPromptMock).not.toHaveBeenCalled();

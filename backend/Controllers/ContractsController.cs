@@ -1397,6 +1397,8 @@ public class ContractsController : ControllerBase
     {
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
         if (request.TerminationDate == default) return ValidationError(nameof(request.TerminationDate), "Дата расторжения обязательна.");
+        if (request.OverpaymentToOffset.HasValue && !request.AgreedAmount.HasValue)
+            return ValidationError(nameof(request.OverpaymentToOffset), "Для зачёта укажите согласованную итоговую сумму.");
 
         var terms = Normalize(request.Terms);
         if (terms is null) return ValidationError(nameof(request.Terms), "Условия расторжения обязательны.");
@@ -1453,12 +1455,17 @@ public class ContractsController : ControllerBase
             var currentDebt = terminationCheck.Invoices.Sum(invoice => invoice.Outstanding);
             var cancelledDebt = terminationCheck.Invoices.Sum(invoice => invoice.CancelledOutstanding);
             var delta = agreedAmount - paid;
+            var offset = request.OverpaymentToOffset ?? 0m;
+            if (request.OverpaymentToOffset.HasValue && (delta >= 0m || offset < 0m || offset > -delta || decimal.Round(offset, 2) != offset))
+                return ValidationError(nameof(request.OverpaymentToOffset), "Сумма зачёта должна быть в пределах переплаты с точностью до копеек.");
             var remainingDebt = Math.Max(0m, delta);
             var debtToCancel = Math.Max(0m, currentDebt - remainingDebt);
             var additionalDebt = Math.Max(0m, remainingDebt - currentDebt);
             var culture = CultureInfo.GetCultureInfo("ru-RU");
             string Money(decimal amount) => $"{amount.ToString("N2", culture)} ₽";
-            var outcome = delta > 0m ? $"К доплате: {Money(delta)}."
+            var outcome = offset > 0m
+                ? offset == -delta ? $"К зачёту: {Money(offset)}." : $"К возврату: {Money(-delta - offset)}. К зачёту: {Money(offset)}."
+                : delta > 0m ? $"К доплате: {Money(delta)}."
                 : delta < 0m ? $"К возврату: {Money(-delta)}."
                 : "Доплата и возврат не требуются.";
             var settlement = $"Согласованная сумма: {Money(agreedAmount)}. Учтено оплат: {Money(paid)}. {outcome}";

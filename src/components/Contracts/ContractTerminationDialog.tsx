@@ -13,7 +13,7 @@ export type ContractTerminationInput = {
   terms: string;
   reason: string | null;
   financialTerms: string | null;
-  settlement?: { agreedAmount: number; settlementVersion: string };
+  settlement?: { agreedAmount: number; settlementVersion: string; overpaymentToOffset?: number };
 };
 
 type Props = {
@@ -36,6 +36,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [reason, setReason] = useState('');
   const [financialTerms, setFinancialTerms] = useState('');
   const [agreedAmount, setAgreedAmount] = useState('');
+  const [overpaymentMode, setOverpaymentMode] = useState<'refund' | 'offset' | 'split'>('refund');
+  const [offsetAmount, setOffsetAmount] = useState('');
   const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
   const [checkError, setCheckError] = useState('');
   const [submitError, setSubmitError] = useState('');
@@ -65,10 +67,12 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const settlement = difference !== null && check?.settlementVersion
-      ? { agreedAmount: amountCents / 100, settlementVersion: check.settlementVersion } : undefined;
+      ? { agreedAmount: amountCents / 100, settlementVersion: check.settlementVersion,
+        ...(overpaymentCents > 0 && overpaymentMode !== 'refund' && { overpaymentToOffset: offsetCents / 100 }) }
+      : undefined;
     if (cancellation || submitting.current || !owner.isCurrent() || !check || !date || !terms.trim()
       || (requiresReason && !reason.trim()) || (requiresFinancialTerms && !financialTerms.trim())
-      || (agreedAmount.trim() && !settlement)) return;
+      || invalidOffset || (agreedAmount.trim() && !settlement)) return;
     submitting.current = true;
     setBusy(true);
     setSubmitError('');
@@ -135,6 +139,12 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const difference = canCalculate && Number.isSafeInteger(paidCents) && Number.isSafeInteger(outstandingCents)
     && Number.isSafeInteger(amountCents) && amountCents <= 999_999_999_999_900
     ? amountCents - paidCents : null;
+  const overpaymentCents = Math.max(0, -(difference ?? 0));
+  const offsetValue = offsetAmount.trim().replace(',', '.');
+  const splitOffsetCents = /^\d+(?:\.\d{1,2})?$/.test(offsetValue) ? Math.round(Number(offsetValue) * 100) : NaN;
+  const offsetCents = overpaymentMode === 'offset' ? overpaymentCents : overpaymentMode === 'split' ? splitOffsetCents : 0;
+  const invalidOffset = overpaymentCents > 0 && overpaymentMode === 'split'
+    && (!Number.isSafeInteger(offsetCents) || offsetCents <= 0 || offsetCents >= overpaymentCents);
   const remainingDebt = Math.max(0, difference ?? 0);
   const debtToCancel = Math.max(0, outstandingCents - remainingDebt);
   const additionalDebt = Math.max(0, remainingDebt - outstandingCents);
@@ -186,7 +196,11 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 {difference !== null && (
                   <div role="status" className="space-y-1">
                     <p>{difference > 0 ? `К доплате ${money(difference / 100)}`
-                      : difference < 0 ? `К возврату ${money(-difference / 100)}` : 'Доплаты и возврата по этому расчёту нет.'}</p>
+                      : difference < 0 ? `Переплата ${money(overpaymentCents / 100)}` : 'Доплаты и возврата по этому расчёту нет.'}</p>
+                    {overpaymentCents > 0 && !invalidOffset && <>
+                      {offsetCents < overpaymentCents && <p>К возврату {money((overpaymentCents - offsetCents) / 100)}</p>}
+                      {offsetCents > 0 && <p>К зачёту {money(offsetCents / 100)}</p>}
+                    </>}
                     {debtToCancel > 0 && <p>По соглашению подлежит отмене {money(debtToCancel / 100)} текущего долга.</p>}
                     {additionalDebt > 0 && <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}.</p>}
                     {(debtToCancel > 0 || additionalDebt > 0) && (
@@ -194,6 +208,21 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                     )}
                   </div>
                 )}
+                {overpaymentCents > 0 && <>
+                  <label className="grid gap-1">Что сделать с переплатой по соглашению
+                    <select value={overpaymentMode} className={inputClass}
+                      onChange={event => setOverpaymentMode(event.target.value as typeof overpaymentMode)}>
+                      <option value="refund">Вернуть клиенту</option>
+                      <option value="offset">Зачесть</option>
+                      <option value="split">Часть вернуть, часть зачесть</option>
+                    </select>
+                  </label>
+                  {overpaymentMode === 'split' && <label className="grid gap-1">Сумма к зачёту
+                    <input value={offsetAmount} inputMode="decimal" maxLength={18} className={inputClass}
+                      aria-invalid={invalidOffset} onChange={event => setOffsetAmount(event.target.value)} />
+                  </label>}
+                  {invalidOffset && <p className="text-red-700">Введите сумму к зачёту больше нуля и меньше переплаты, с точностью до копеек.</p>}
+                </>}
               </div>
             )}
             {invoices.length > 0 && (
@@ -359,7 +388,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
           {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" disabled={busy} onClick={close} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Отмена</button>
-            <button type="submit" disabled={busy || !check || invalidAgreedAmount || cancellation !== null} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="submit" disabled={busy || !check || invalidAgreedAmount || invalidOffset || cancellation !== null} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy ? 'Оформляем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>

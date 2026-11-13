@@ -22,4 +22,6 @@ public class TerminateContractRequest
     public string? SettlementVersion { get; set; }
 
     public decimal? AgreedAmount { get; set; }
+
+    public decimal? OverpaymentToOffset { get; set; }
 }
