@@ -4214,6 +4214,39 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Проверить документы перед заседанием.')).toBeTruthy();
   });
 
+  it('keeps task and search filters across pages and resets the cursor when a filter changes', async () => {
+    const message = { id: 53, taskId: 17, taskTitle: 'Подготовить заявление', createdAt: '2026-05-18T11:00:00Z', text: 'Первое сообщение', attachments: [] };
+    vi.mocked(apiService.getCaseTaskConversation)
+      .mockResolvedValueOnce({ items: [message] })
+      .mockResolvedValueOnce({ items: [{ ...message, text: 'Сообщение выбранной задачи' }] })
+      .mockResolvedValueOnce({ items: [{ ...message, text: 'Найденный акт' }], nextBeforeId: 53 })
+      .mockResolvedValueOnce({ items: [{ ...message, id: 31, text: 'Ранний акт' }] })
+      .mockResolvedValueOnce({ items: [] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Только сообщения задачи «Подготовить заявление»' }));
+    await screen.findByText('Сообщение выбранной задачи');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: ' Акт_100% ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    await screen.findByText('Найденный акт');
+    expect(screen.queryByText('Сообщение выбранной задачи')).toBeNull();
+    expect(apiService.getCaseTaskConversation).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      beforeId: undefined, taskId: 17, search: 'Акт_100%',
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Ранний акт');
+    expect(apiService.getCaseTaskConversation).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      beforeId: 53, taskId: 17, search: 'Акт_100%',
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Показать все задачи' }));
+    await screen.findByText('По этому запросу ничего не найдено.');
+    expect(apiService.getCaseTaskConversation).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      beforeId: undefined, taskId: undefined, search: 'Акт_100%',
+    }));
+  });
+
   it('discards a pending task conversation after the case tab closes', async () => {
     let resolvePage!: (page: Awaited<ReturnType<typeof apiService.getCaseTaskConversation>>) => void;
     vi.mocked(apiService.getCaseTaskConversation).mockReturnValueOnce(new Promise((resolve) => { resolvePage = resolve; }));

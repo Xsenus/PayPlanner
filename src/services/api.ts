@@ -7327,9 +7327,15 @@ export class ApiService {
     return this.request<ClientCaseConversationEntry[]>(`/v2/cases/${caseId}/conversation`, { signal: options?.signal, cache: 'no-store' });
   }
 
-  async getCaseTaskConversation(caseId: number, options: { beforeId?: number; signal?: AbortSignal } = {}) {
+  async getCaseTaskConversation(caseId: number, options: {
+    beforeId?: number; taskId?: number; search?: string; signal?: AbortSignal;
+  } = {}) {
     options.signal?.throwIfAborted();
-    const query = options.beforeId ? `?beforeId=${options.beforeId}` : '';
+    const params = new URLSearchParams();
+    if (options.beforeId) params.set('beforeId', String(options.beforeId));
+    if (options.taskId) params.set('taskId', String(options.taskId));
+    if (options.search) params.set('search', options.search);
+    const query = params.size ? `?${params}` : '';
     return this.request<import('../types').CaseTaskConversationPage>(
       `/v2/cases/${caseId}/conversation/tasks${query}`, { signal: options.signal, cache: 'no-store' },
     );

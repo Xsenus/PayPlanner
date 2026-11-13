@@ -14338,12 +14338,13 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         db.InternalChatMessages.AddRange(Enumerable.Range(1, 51).Select(index => new InternalChatMessage
         {
             ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = $"Сообщение {index}",
+            AuthorUserId = index == 1 ? owner.Id : null,
         }));
         await db.SaveChangesAsync();
 
-        async Task<CasesV2Controller.CaseTaskConversationPage> Read(User actor, int? beforeId = null, int? taskId = null)
+        async Task<CasesV2Controller.CaseTaskConversationPage> Read(User actor, int? beforeId = null, int? taskId = null, string? search = null)
         {
-            var result = await CreateController(db, actor).GetTaskConversation(original.Id, beforeId, taskId, default);
+            var result = await CreateController(db, actor).GetTaskConversation(original.Id, beforeId, taskId, search, default);
             return Assert.IsType<CasesV2Controller.CaseTaskConversationPage>(Assert.IsType<OkObjectResult>(result.Result).Value);
         }
 
@@ -14355,9 +14356,25 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal("Сообщение 1", Assert.Single(older.Items).Text);
         Assert.Null(older.NextBeforeId);
         Assert.Empty((await Read(outsider)).Items);
+        var matchingMessage = await db.InternalChatMessages.SingleAsync(message => message.Id == older.Items[0].Id);
+        matchingMessage.Attachments.Add(new InternalChatAttachment
+        {
+            FileName = "Акт_100%.pdf", StoredFileName = "act.pdf", UploadedByUserId = owner.Id,
+        });
+        db.InternalChatMessages.AddRange(Enumerable.Range(1, 60).Select(index => new InternalChatMessage
+        {
+            ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = $"Комментарий {index}",
+        }));
+        await db.SaveChangesAsync();
+        Assert.Equal(matchingMessage.Id, Assert.Single((await Read(owner, search: " ВЛАДЕЛЕЦ ")).Items).Id);
+        Assert.Equal(matchingMessage.Id, Assert.Single((await Read(owner, taskId: task.Id, search: "АКТ_100%")).Items).Id);
+        Assert.Equal(50, (await Read(owner, search: "сообщение")).Items.Count);
+        Assert.Empty((await Read(owner, search: "скрытая")).Items);
+        Assert.Empty((await Read(owner, search: "нового дела")).Items);
+        Assert.Empty((await Read(outsider, search: "100%")).Items);
         member.IsActive = false;
         await db.SaveChangesAsync();
-        Assert.Empty((await Read(owner)).Items);
+        Assert.Empty((await Read(owner, search: "100%")).Items);
     }
 
     [Fact]
