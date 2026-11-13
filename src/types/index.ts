@@ -2142,6 +2142,7 @@ export interface CashOrder {
   payerName?: string | null;
   receiverName?: string | null;
   basis?: string | null;
+  printedBasis?: string | null;
   appendix?: string | null;
   comment?: string | null;
   cancelledAt?: string | null;

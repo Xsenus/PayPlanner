@@ -901,6 +901,7 @@ public class CashOrdersControllerTests
                 Appendix = "Заявление от 09.08.2026",
             },
             context!,
+            null!,
         }));
 
         Assert.Contains("Унифицированная форма № КО-2", html);

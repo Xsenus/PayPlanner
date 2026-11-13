@@ -15,6 +15,7 @@ using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Companies;
+using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Notifications;
 using PayPlanner.Api.Services.Payments;
 
@@ -3448,6 +3449,7 @@ public class PaymentsController : ControllerBase
                 PayerName = orderType == CashOrderType.Incoming ? counterpartyName : null,
                 ReceiverName = orderType == CashOrderType.Outgoing ? counterpartyName : null,
                 Basis = basis,
+                BasisDocumentsSnapshotJson = await CashOrderBasisDocuments.CaptureAsync(_db, User, payment, ct),
                 Comment = payment.Notes,
                 CreatedAt = now,
             });
@@ -3466,7 +3468,8 @@ public class PaymentsController : ControllerBase
         orderToUpdate.Account = payment.Account;
         orderToUpdate.PayerName = orderType == CashOrderType.Incoming ? counterpartyName : null;
         orderToUpdate.ReceiverName = orderType == CashOrderType.Outgoing ? counterpartyName : null;
-        orderToUpdate.Basis = basis;
+        if (orderToUpdate.BasisDocumentsSnapshotJson is null)
+            orderToUpdate.Basis = basis;
         orderToUpdate.Comment = payment.Notes;
         orderToUpdate.UpdatedAt = now;
     }
@@ -3499,7 +3502,7 @@ public class PaymentsController : ControllerBase
     {
         var action = payment.Type == PaymentType.Expense
             ? "Выдача наличных"
-            : "Прием наличных";
+            : CashOrderBasisDocuments.CashReceiptAction;
         var invoicePart = string.IsNullOrWhiteSpace(payment.Account)
             ? null
             : $"счет №{payment.Account.Trim()}";

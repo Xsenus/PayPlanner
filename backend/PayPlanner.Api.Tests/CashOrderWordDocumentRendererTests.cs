@@ -30,7 +30,7 @@ public class CashOrderWordDocumentRendererTests
         };
 
         var context = CreatePrintContext("ИП Кожеваткин А.В.", "Директор", "Кожеваткин А. В.", "Иванова И. И.", "Петров П. П.", "НДС 152 542 372 881,35 руб.");
-        var html = Assert.IsType<string>(renderer!.Invoke(null, [order, context]));
+        var html = Assert.IsType<string>(renderer!.Invoke(null, [order, context, null]));
         Assert.Contains("class=\"line-field order-received\"", html, StringComparison.Ordinal);
         Assert.Contains("class=\"amount-words order-amount\"", html, StringComparison.Ordinal);
 

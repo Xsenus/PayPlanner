@@ -818,6 +818,7 @@ describe('MoneyOperations integration', () => {
       payerName: 'Ахмедова Айтан Рафик Кызы',
       receiverName: 'Основная касса',
       basis: 'Оплата от клиента. счет №33',
+      printedBasis: 'Оплата от клиента. Счёт №33 от 29.04.2026. Акт №12 от 29.04.2026',
       appendix: 'Счёт №33',
       comment: null,
       cancelledAt: null,
@@ -4062,6 +4063,9 @@ describe('MoneyOperations integration', () => {
 
     await waitFor(() => expect(getCashOrderMock).toHaveBeenCalledWith(9));
     await screen.findByText('Приходный кассовый ордер ПКО-2026-0003');
+    expect(screen.getByText('Основание в печатной форме')).toBeTruthy();
+    expect(screen.getByText(/Акт №12 от 29.04.2026/)).toBeTruthy();
+    expect(screen.getByLabelText('Основание')).toHaveProperty('value', 'Оплата от клиента. счет №33');
     await screen.findByText('Связанный счёт');
     await waitFor(() => expect(screen.getAllByText('#33').length).toBeGreaterThan(0));
     await waitFor(() => expect(screen.getAllByDisplayValue('Основная касса').length).toBeGreaterThan(0));
@@ -4079,6 +4083,7 @@ describe('MoneyOperations integration', () => {
         expect.objectContaining({ amount: 30000, appendix: 'Квитанция к счёту №33' }),
       ),
     );
+    expect(updateCashOrderMock.mock.lastCall?.[1]).not.toHaveProperty('printedBasis');
 
     await user.click(screen.getByRole('button', { name: 'PDF' }));
     await waitFor(() => expect(downloadCashOrderPdfMock).toHaveBeenCalledWith(9));

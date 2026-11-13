@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -10,6 +12,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Invoices;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -76,7 +79,8 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
             await db.SaveChangesAsync();
             db.ChangeTracker.Clear();
 
-            var controller = CreateController(db, cashier.Id);
+            var pdf = new CapturePdf();
+            var controller = CreateController(db, cashier.Id, pdf);
             async Task<string> PreviewAsync() => System.Net.WebUtility.HtmlDecode(
                 Assert.IsType<ContentResult>(await controller.PrintForPayment(payment.Id, default)).Content!);
             const string expected = "Оплата от клиента. Счёт №INV-10 от 01.12.2098. Акт №ACT-20 от 20.12.2098. Договор №CON-30 от 23.11.2098. Рассрочка по счету №INV-10 · платеж 2/3";
@@ -116,10 +120,37 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
             Assert.Contains(payment.Description, denied);
             Assert.Empty(await db.CashOrders.ToListAsync());
 
+            db.Acts.Remove(secondAct);
+            await db.SaveChangesAsync();
             var saved = CreatedOrder(await CreateController(db, adminId).CreateFromPayment(payment.Id, default));
+            Assert.Equal(expected, saved.PrintedBasis);
+            Assert.DoesNotContain("CON-30", saved.Basis!);
             var savedHtml = await PreviewAsync();
             Assert.Contains(saved.Basis!, savedHtml);
             Assert.DoesNotContain("CON-30", savedHtml);
+
+            await db.RolePermissions.Where(item => item.RoleId == cashier.RoleId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CanView, true));
+            await db.Contracts.Where(item => item.Id == contract.Id).ExecuteUpdateAsync(setters =>
+                setters.SetProperty(item => item.Number, "CON-EDITED"));
+            db.ChangeTracker.Clear();
+            Assert.Equal(expected, Order(await controller.GetById(saved.Id, default)).PrintedBasis);
+            Assert.Contains(expected, await PreviewAsync());
+            var html = Assert.IsType<ContentResult>(await controller.Print(saved.Id, default));
+            Assert.Contains(expected, System.Net.WebUtility.HtmlDecode(html.Content!));
+            Assert.IsType<FileContentResult>(await controller.DownloadPdf(saved.Id, default));
+            Assert.Contains(expected, System.Net.WebUtility.HtmlDecode(pdf.Html));
+            var word = Assert.IsType<FileContentResult>(await controller.DownloadWord(saved.Id, default));
+            using var archive = new ZipArchive(new MemoryStream(word.FileContents));
+            using var reader = new StreamReader(archive.GetEntry("word/document.xml")!.Open());
+            Assert.Contains(expected, System.Net.WebUtility.HtmlDecode(await reader.ReadToEndAsync()));
+
+            await actPermission.ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CanView, false));
+            var reduced = Order(await controller.GetById(saved.Id, default)).PrintedBasis!;
+            Assert.Contains("CON-30", reduced);
+            Assert.DoesNotContain("ACT-20", reduced);
+            Assert.IsType<FileContentResult>(await controller.DownloadPdf(saved.Id, default));
+            Assert.DoesNotContain("ACT-20", pdf.Html);
         });
 
     [Theory]
@@ -346,7 +377,18 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
         return (payment, user.Id);
     }
 
-    private static CashOrdersController CreateController(PaymentContext db, int userId) => new(db)
+    private sealed class CapturePdf : IInvoiceDocumentPdfService
+    {
+        public string Html { get; private set; } = string.Empty;
+
+        public Task<byte[]> RenderAsync(string html, CancellationToken ct = default)
+        {
+            Html = html;
+            return Task.FromResult(Encoding.UTF8.GetBytes("synthetic-pdf"));
+        }
+    }
+
+    private static CashOrdersController CreateController(PaymentContext db, int userId, IInvoiceDocumentPdfService? pdf = null) => new(db, pdf)
     {
         ControllerContext = new ControllerContext
         {

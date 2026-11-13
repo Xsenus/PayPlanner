@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
@@ -11,13 +12,93 @@ namespace PayPlanner.Api.Services.Documents;
 
 internal static class CashOrderBasisDocuments
 {
-    internal sealed record Basis(string? Invoice = null, string? Act = null, string? Contract = null);
+    internal const string IncomeAction = "Оплата от клиента";
+    internal const string CashReceiptAction = "Прием наличных";
 
-    private sealed record Reference(int Id, string Number, DateTime Date)
+    internal sealed record Snapshot(int PaymentId, int? InvoiceId, int? CompanyId, int? BranchId,
+        int? ClientId, int? LegalEntityId, string? LegacyAccount, Basis Documents)
+    {
+        internal bool Matches(Payment payment) => PaymentId == payment.Id && InvoiceId == payment.InvoiceId
+            && CompanyId == payment.SellerCompanyId && BranchId == payment.SellerBranchId
+            && ClientId == payment.ClientId && LegalEntityId == payment.LegalEntityId;
+    }
+
+    internal sealed record Basis(Reference? Invoice = null, Reference? Act = null, Reference? Contract = null)
+    {
+        public Basis VisibleThrough(Basis current) => new(
+            SameSource(Invoice, current.Invoice),
+            SameSource(Act, current.Act),
+            SameSource(Contract, current.Contract));
+
+        private static Reference? SameSource(Reference? saved, Reference? current)
+            => saved?.Id == current?.Id ? saved : null;
+    }
+
+    internal sealed record Reference(int Id, string Number, DateTime Date)
     {
         public string? Format(string kind) => string.IsNullOrWhiteSpace(Number) || Date == default
             ? null
             : $"{kind} №{Number.Trim()} от {Date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture)}";
+    }
+
+    internal static string? Capture(Payment payment, Basis basis)
+        => basis is { Invoice: null, Act: null, Contract: null } ? null
+            : JsonSerializer.Serialize(new Snapshot(payment.Id, payment.InvoiceId, payment.SellerCompanyId,
+                payment.SellerBranchId, payment.ClientId, payment.LegalEntityId, payment.Account?.Trim(), basis));
+
+    internal static async Task<string?> CaptureAsync(PaymentContext db, ClaimsPrincipal user, Payment payment, CancellationToken ct)
+    {
+        if (payment.Type != PaymentType.Income)
+            return null;
+
+        var access = await BankStatementImportAccess.ResolveAsync(db, user, ct);
+        if (access is null || !access.Visibility.IsAdmin && payment.SellerCompanyId is int companyId
+            && !access.AllowedCompanyIds.Contains(companyId))
+            return null;
+
+        return Capture(payment, await ResolveAsync(db, user, access, payment, ct));
+    }
+
+    internal static Snapshot? Read(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<Snapshot>(json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal static string? FormatSaved(string? basis, Snapshot snapshot, Basis current)
+    {
+        var visible = snapshot.Documents.VisibleThrough(current);
+        var invoice = visible.Invoice?.Format("Счёт");
+        var references = new[] { invoice, visible.Act?.Format("Акт"), visible.Contract?.Format("Договор") }
+            .OfType<string>().ToArray();
+        if (references.Length == 0)
+            return null;
+
+        const string separator = ". ";
+        var action = basis == CashReceiptAction || basis?.StartsWith(CashReceiptAction + separator, StringComparison.Ordinal) == true
+            ? CashReceiptAction : IncomeAction;
+        var prefix = action + separator;
+        var legacyInvoicePrefix = prefix + $"счет №{snapshot.LegacyAccount}";
+        if (invoice is not null && !string.IsNullOrWhiteSpace(snapshot.LegacyAccount))
+        {
+            if (basis == legacyInvoicePrefix)
+                basis = action;
+            else if (basis?.StartsWith(legacyInvoicePrefix + separator, StringComparison.Ordinal) == true)
+                basis = prefix + basis[(legacyInvoicePrefix.Length + separator.Length)..];
+        }
+
+        var referenceText = string.Join(separator, references);
+        if (basis == action)
+            return prefix + referenceText;
+        if (basis?.StartsWith(prefix, StringComparison.Ordinal) == true)
+            return prefix + referenceText + separator + basis[prefix.Length..];
+        return string.IsNullOrWhiteSpace(basis) ? referenceText : referenceText + separator + basis;
     }
 
     internal static async Task<Basis> ResolveAsync(
@@ -31,7 +112,7 @@ internal static class CashOrderBasisDocuments
             return new Basis();
 
         var invoice = await ResolveInvoiceAsync(db, user, access, payment, ct);
-        var basis = new Basis(Invoice: invoice?.Format("Счёт"));
+        var basis = new Basis(Invoice: invoice);
 
         if (invoice is not null)
         {
@@ -51,8 +132,7 @@ internal static class CashOrderBasisDocuments
                     acts = BankStatementImportAccess.ScopeKnownDocumentCompanies(db, acts, access.AllowedCompanyIds);
 
                 var reference = await acts.Select(act => new Reference(act.Id, act.Number, act.Date)).FirstOrDefaultAsync(ct);
-                if (reference?.Format("Акт") is { } actText)
-                    basis = basis with { Act = actText };
+                basis = basis with { Act = reference };
             }
         }
 
@@ -75,7 +155,7 @@ internal static class CashOrderBasisDocuments
 
         var contractReference = await contracts.Select(contract => new Reference(contract.Id, contract.Number, contract.Date))
             .FirstOrDefaultAsync(ct);
-        return basis with { Contract = contractReference?.Format("Договор") };
+        return basis with { Contract = contractReference };
     }
 
     private static async Task<Reference?> ResolveInvoiceAsync(

@@ -913,8 +913,10 @@ function CashOrderModal({
 
     savingRef.current = true;
     try {
+      const editableFields = { ...form };
+      delete editableFields.printedBasis;
       await onSave({
-        ...form,
+        ...editableFields,
         date: fromInputToApiDate(form.date) ?? form.date,
       });
     } catch (err) {
@@ -1072,6 +1074,12 @@ function CashOrderModal({
                 className="rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-100"
               />
             </label>
+            {order.printedBasis && (
+              <div className="text-sm text-slate-600 md:col-span-2">
+                <div className="font-medium">Основание в печатной форме</div>
+                <p className="mt-1 break-words">{order.printedBasis}</p>
+              </div>
+            )}
           </fieldset>
 
           {isCancelled && (

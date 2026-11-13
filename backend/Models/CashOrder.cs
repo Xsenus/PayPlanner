@@ -29,6 +29,8 @@ public class CashOrder : System.Text.Json.Serialization.IJsonOnDeserializing
     public string? PayerName { get; set; }
     public string? ReceiverName { get; set; }
     public string? Basis { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? BasisDocumentsSnapshotJson { get; set; }
     public string? Appendix { get; set; }
     public string? Comment { get; set; }
     public DateTime? CancelledAt { get; set; }

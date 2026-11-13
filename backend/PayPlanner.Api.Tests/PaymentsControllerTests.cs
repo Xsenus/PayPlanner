@@ -1568,6 +1568,7 @@ public class PaymentsControllerTests
         await using var db = await CreateContextAsync();
 
         var client = new Client { Name = "Invoice client" };
+        var company = new LegalEntity { ShortName = "Синтетическая компания" };
         var invoice = new Invoice { Number = "33", Date = new DateTime(2026, 4, 3) };
         var bankSource = new PaymentSource { Name = "Bank" };
         var cashSource = new PaymentSource { Name = "Наличные" };
@@ -1581,6 +1582,7 @@ public class PaymentsControllerTests
         var completedPaymentStatus = new PaymentStatusEntity { Name = "Completed" };
         db.AddRange(
             client,
+            company,
             invoice,
             bankSource,
             cashSource,
@@ -1600,6 +1602,7 @@ public class PaymentsControllerTests
         representative.Account = invoice.Number;
         representative.AccountDate = invoice.Date;
         representative.ClientId = client.Id;
+        representative.SellerCompanyId = company.Id;
         representative.PaymentSourceId = bankSource.Id;
         representative.IncomeTypeId = parentIncomeType.Id;
         representative.DealTypeId = parentDealType.Id;
@@ -1611,6 +1614,7 @@ public class PaymentsControllerTests
         installment.Account = invoice.Number;
         installment.AccountDate = invoice.Date;
         installment.ClientId = client.Id;
+        installment.SellerCompanyId = company.Id;
         installment.SystemNotes = $"{InstallmentPaymentMarker} {{\"Sequence\":1}}";
         db.Payments.AddRange(representative, installment);
         await db.SaveChangesAsync();
@@ -1667,6 +1671,9 @@ public class PaymentsControllerTests
         Assert.Equal(CashOrderStatus.Posted, cashOrder.Status);
         Assert.Equal(installment.Amount, cashOrder.Amount);
         Assert.Equal(paidDate, cashOrder.Date);
+        var basisSnapshot = cashOrder.BasisDocumentsSnapshotJson;
+        Assert.NotNull(basisSnapshot);
+        Assert.Contains("\"Number\":\"33\"", basisSnapshot);
 
         db.ChangeTracker.Clear();
         var edited = CreatePayment(installment.Date, installment.Amount, "Cash installment 1/8");
@@ -1700,6 +1707,7 @@ public class PaymentsControllerTests
         Assert.Equal("ПКО-2026-0099", editedOrder.Number);
         Assert.Equal(paidDate.AddDays(1), editedOrder.Date);
         Assert.Equal(installment.Amount, editedOrder.Amount);
+        Assert.Equal(basisSnapshot, editedOrder.BasisDocumentsSnapshotJson);
     }
 
     [Theory]

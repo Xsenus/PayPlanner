@@ -20,6 +20,7 @@ public sealed class CashOrderDto
     public string? PayerName { get; init; }
     public string? ReceiverName { get; init; }
     public string? Basis { get; init; }
+    public string? PrintedBasis { get; init; }
     public string? Appendix { get; init; }
     public string? Comment { get; init; }
     public DateTime? CancelledAt { get; init; }

@@ -335,7 +335,7 @@ internal static class CashOrderOpenXmlDocumentBuilder
             PositionedAt(width, BuildTitleAndMeta(data), x, 155.85, 46.5),
             PositionedAt(width, BuildLedger(data.AmountRubKop), x, 204.05, 57.3),
             PositionedAt(width, Field("Принято от", data.Payer, 39, width - 39, FitSize(data.Payer, 6.5, 55, 4.75), before: 2, valueWidthScale: 96), x, 264.9, 14),
-            PositionedAt(width, Field("Основание:", data.Basis, 39, width - 39, FitSize(data.Basis, 6, 75, 4.5)), x, 280.6, 15),
+            PositionedAt(width, IncomingBasisField(data.Basis, width, 21), x, 280.6, 21),
             PositionedAt(width, EmptyParagraph(1), x, 303.9, 10, BottomBorder()),
             PositionedAt(width, BuildAmountWordsRow(data.AmountWords), x, 302.5, 14),
             PositionedAt(161, Paragraph("(прописью)", 5, align: "center", line: 5), x + 28, 315.6, 8),
@@ -417,6 +417,16 @@ internal static class CashOrderOpenXmlDocumentBuilder
             Cell(labelWidth, Paragraph(label, labelSize, before: before, line: Math.Max(6, labelSize))) +
             Cell(valueWidth, Paragraph(value, valueSize, before: before, line: Math.Max(6, valueSize), left: 4, widthScale: valueWidthScale), BottomBorder()))]);
 
+    private static string IncomingBasisField(string value, double width, double height)
+    {
+        const double labelWidth = 39;
+        var valueWidth = width - labelWidth;
+        var fontSize = FitSize(value, 6, 75, 4.5);
+        return Table(width, [labelWidth, valueWidth], [Row(height,
+            Cell(labelWidth, Paragraph("Основание:", 6, line: 6)) +
+            Cell(valueWidth, Paragraph(value, fontSize, line: fontSize + 1, left: 3), BottomBorder()))]);
+    }
+
     private static string Signature(string role, string signer, double width)
     {
         double[] widths = [74.5, 75.75, 14.25, 92, width - 256.5];
@@ -471,10 +481,7 @@ internal static class CashOrderOpenXmlDocumentBuilder
             PositionedAt(width, ReceiptDate("от", data.Day, data.Month, data.Year), x, 152.2, 12),
             PositionedAt(width, ReceiptField("Принято от", string.Empty, 39, before: 4), x, 168.825, 12),
             PositionedAt(width, EmptyParagraph(1), x, 182.1, 10, BottomBorder()),
-            PositionedAt(width, ReceiptField("Основание:", data.Basis, 39, before: 4), x, 194.825, 12),
-            PositionedAt(width, EmptyParagraph(1), x, 208.475, 10, BottomBorder()),
-            PositionedAt(width, EmptyParagraph(1), x, 220.45, 10, BottomBorder()),
-            PositionedAt(width, EmptyParagraph(1), x, 231.3, 10, BottomBorder()),
+            PositionedAt(width, IncomingBasisField(data.Basis, width, 43), x, 194.825, 43),
             PositionedAt(width, ReceiptDigits(data.Rubles, data.Kopecks), x, 247.15, 20),
             PositionedAt(width, Paragraph(data.AmountWords, FitSize(data.AmountWords, 6.5, 52, 4.75), before: 6, left: 2.25, line: 6.5, widthScale: 95), x, 262.8, 14, BottomBorder()),
             PositionedAt(width, Paragraph("(прописью)", 5, align: "center", line: 5), x, 278.425, 8),

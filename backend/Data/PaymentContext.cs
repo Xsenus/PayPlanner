@@ -56,6 +56,7 @@ public class PaymentContext : DbContext
         "LogoDataUrl",
         "SealDataUrl",
         "DirectorSignatureDataUrl",
+        nameof(CashOrder.BasisDocumentsSnapshotJson),
     };
 
     private static readonly HashSet<(Type EntityType, string PropertyName)> SensitiveAuditProperties = new()

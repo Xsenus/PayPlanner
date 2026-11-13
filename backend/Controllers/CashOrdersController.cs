@@ -691,7 +691,7 @@ public class CashOrdersController : ControllerBase
             .ApplyCashOrderVisibility(visibility)
             .FirstOrDefaultAsync(item => item.Id == id, ct);
 
-        return order is null ? NotFound() : Ok(Map(order));
+        return order is null ? NotFound() : Ok(Map(order, await ResolvePrintedBasisAsync(order, ct)));
     }
 
     [HttpPost("from-payment/{paymentId:int}")]
@@ -735,11 +735,12 @@ public class CashOrdersController : ControllerBase
             .FirstOrDefaultAsync(ct);
         if (existing is not null)
         {
-            return Ok(Map(existing));
+            return Ok(Map(existing, await ResolvePrintedBasisAsync(existing, ct)));
         }
 
         var orderType = payment.Type == PaymentType.Expense ? CashOrderType.Outgoing : CashOrderType.Incoming;
         var orderDate = (payment.PaymentDocumentDate ?? payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date).Date;
+        var documents = await CashOrderBasisDocuments.ResolveAsync(_db, User, _companyAccess!, payment, ct);
         var order = new CashOrder
         {
             Number = await GenerateNumberAsync(orderType, orderDate, ct),
@@ -755,6 +756,7 @@ public class CashOrdersController : ControllerBase
             PayerName = payment.CounterpartyName ?? payment.Client?.Name,
             ReceiverName = payment.Type == PaymentType.Expense ? payment.CounterpartyName ?? payment.Client?.Name : null,
             Basis = BuildBasis(payment),
+            BasisDocumentsSnapshotJson = CashOrderBasisDocuments.Capture(payment, documents),
             CreatedAt = DateTime.UtcNow,
             CreatedByUserId = User.GetUserId(),
             CreatedByUserName = User.GetDisplayName(),
@@ -763,7 +765,7 @@ public class CashOrdersController : ControllerBase
         _db.CashOrders.Add(order);
         await _db.SaveChangesAsync(ct);
 
-        return Created($"/api/cash-orders/{order.Id}", Map(order));
+        return Created($"/api/cash-orders/{order.Id}", Map(order, await ResolvePrintedBasisAsync(order, ct)));
     }
 
     [HttpPost("from-money-operation/{operationId:int}")]
@@ -1006,6 +1008,10 @@ public class CashOrdersController : ControllerBase
         if (order.MoneyAccountId.HasValue && !string.Equals(Normalize(model.Currency), Normalize(order.Currency), StringComparison.OrdinalIgnoreCase))
             return BadRequest("Нельзя изменить валюту ордера с подтверждённой кассой.");
 
+        if (order.BasisDocumentsSnapshotJson is not null && (model.Type != order.Type || model.ClientId != order.ClientId
+            || model.PaymentId != order.PaymentId || model.InvoiceId != order.InvoiceId || model.MoneyOperationId != order.MoneyOperationId))
+            return BadRequest("Нельзя изменить вид ордера или его связи после сохранения реквизитов документов.");
+
         order.Type = model.Type;
         order.Date = model.Date == default ? order.Date : model.Date.Date;
         order.Amount = model.Amount;
@@ -1026,7 +1032,7 @@ public class CashOrdersController : ControllerBase
 
         await _db.SaveChangesAsync(ct);
 
-        return Ok(Map(order));
+        return Ok(Map(order, await ResolvePrintedBasisAsync(order, ct)));
     }
 
     [HttpDelete("{id:int}")]
@@ -1145,7 +1151,7 @@ public class CashOrdersController : ControllerBase
             if (transaction is not null) await transaction.CommitAsync(ct);
         }
 
-        return Ok(Map(order));
+        return Ok(Map(order, await ResolvePrintedBasisAsync(order, ct)));
     }
 
     [HttpPost("{id:int}/cancel")]
@@ -1182,7 +1188,7 @@ public class CashOrdersController : ControllerBase
             await _db.SaveChangesAsync(ct);
         }
 
-        return Ok(Map(order));
+        return Ok(Map(order, await ResolvePrintedBasisAsync(order, ct)));
     }
 
     [HttpPost("{id:int}/copy")]
@@ -1303,7 +1309,7 @@ public class CashOrdersController : ControllerBase
         }
 
         var printContext = await ResolvePrintContextAsync(order, ct);
-        return Content(BuildPrintHtml(order, printContext), "text/html; charset=utf-8", Encoding.UTF8);
+        return Content(BuildPrintHtml(order, printContext, await ResolvePrintedBasisAsync(order, ct)), "text/html; charset=utf-8", Encoding.UTF8);
     }
 
     [HttpGet("payment/{paymentId:int}/print")]
@@ -1350,7 +1356,7 @@ public class CashOrdersController : ControllerBase
         }
 
         var printContext = await ResolvePrintContextAsync(order, ct);
-        return Content(BuildPrintHtml(order, printContext), "text/html; charset=utf-8", Encoding.UTF8);
+        return Content(BuildPrintHtml(order, printContext, await ResolvePrintedBasisAsync(order, ct)), "text/html; charset=utf-8", Encoding.UTF8);
     }
 
     [HttpGet("{id:int}/pdf")]
@@ -1382,7 +1388,7 @@ public class CashOrdersController : ControllerBase
         try
         {
             var printContext = await ResolvePrintContextAsync(order, ct);
-            var pdfBytes = await RenderPdfAsync(BuildPrintHtml(order, printContext), ct);
+            var pdfBytes = await RenderPdfAsync(BuildPrintHtml(order, printContext, await ResolvePrintedBasisAsync(order, ct)), ct);
             return File(pdfBytes, "application/pdf", $"cash-order-{SanitizeFilePart(order.Number)}.pdf");
         }
         catch (InvalidOperationException ex)
@@ -1418,7 +1424,7 @@ public class CashOrdersController : ControllerBase
         }
 
         var printContext = await ResolvePrintContextAsync(order, ct);
-        var html = BuildPrintHtml(order, printContext);
+        var html = BuildPrintHtml(order, printContext, await ResolvePrintedBasisAsync(order, ct));
         var bytes = order.Type == CashOrderType.Incoming
             ? PayPlanner.Api.Services.Documents.CashOrderWordDocumentRenderer.RenderIncoming(html)
             : PayPlanner.Api.Services.Documents.CashOrderWordDocumentRenderer.RenderOutgoing(html);
@@ -1431,6 +1437,30 @@ public class CashOrdersController : ControllerBase
     private static bool IsCashPayment(Payment payment)
         => payment.PaymentSource?.Name?.Contains(CashSourceToken, StringComparison.OrdinalIgnoreCase) == true ||
            payment.PaymentSource?.Name?.Contains(CashRegisterSourceToken, StringComparison.OrdinalIgnoreCase) == true;
+
+    private async Task<string?> ResolvePrintedBasisAsync(CashOrder order, CancellationToken ct)
+    {
+        if (order.BasisDocumentsSnapshotJson is not { } json)
+            return null;
+
+        Response.Headers.CacheControl = "no-store";
+        if (order.Type != CashOrderType.Incoming || order.PaymentId is not int paymentId
+            || CashOrderBasisDocuments.Read(json) is not { Documents: not null } snapshot
+            || snapshot.PaymentId != paymentId || snapshot.InvoiceId != order.InvoiceId)
+            return null;
+
+        var visibility = await ResolvePaymentsVisibilityAsync(ct);
+        if (visibility is null)
+            return null;
+
+        var payment = await CompanyPayments.AsNoTracking().ApplyPaymentVisibility(visibility)
+            .FirstOrDefaultAsync(item => item.Id == paymentId, ct);
+        if (payment is null || !snapshot.Matches(payment))
+            return null;
+
+        var current = await CashOrderBasisDocuments.ResolveAsync(_db, User, _companyAccess!, payment, ct);
+        return CashOrderBasisDocuments.FormatSaved(order.Basis, snapshot, current);
+    }
 
     private static CashOrder BuildCashOrderPrintPreview(Payment payment, CashOrderBasisDocuments.Basis documents)
     {
@@ -1843,8 +1873,9 @@ public class CashOrdersController : ControllerBase
     {
         var account = string.IsNullOrWhiteSpace(payment.Account) ? null : $"счет №{payment.Account.Trim()}";
         var description = string.IsNullOrWhiteSpace(payment.Description) ? null : payment.Description.Trim();
-        var action = payment.Type == PaymentType.Expense ? "Выдача наличных" : "Оплата от клиента";
-        return string.Join(". ", new[] { action, documents?.Invoice ?? account, documents?.Act, documents?.Contract, description }
+        var action = payment.Type == PaymentType.Expense ? "Выдача наличных" : CashOrderBasisDocuments.IncomeAction;
+        return string.Join(". ", new[] { action, documents?.Invoice?.Format("Счёт") ?? account,
+                documents?.Act?.Format("Акт"), documents?.Contract?.Format("Договор"), description }
             .Where(item => item is not null));
     }
 
@@ -1925,7 +1956,7 @@ public class CashOrdersController : ControllerBase
         UpdatedByUserName = order.UpdatedByUserName,
     };
 
-    private static CashOrderDto Map(CashOrder order)
+    private static CashOrderDto Map(CashOrder order, string? printedBasis = null)
         => new()
         {
             Id = order.Id,
@@ -1946,6 +1977,7 @@ public class CashOrdersController : ControllerBase
             PayerName = order.PayerName,
             ReceiverName = order.ReceiverName,
             Basis = order.Basis,
+            PrintedBasis = printedBasis,
             Appendix = order.Appendix,
             Comment = order.Comment,
             CancelledAt = order.CancelledAt,
@@ -2045,12 +2077,12 @@ public class CashOrdersController : ControllerBase
             "Без налога (НДС) 0,00 руб.");
     }
 
-    private static string BuildIncomingCashOrderPrintHtml(CashOrder order, CashOrderPrintContext context)
+    private static string BuildIncomingCashOrderPrintHtml(CashOrder order, CashOrderPrintContext context, string? printedBasis)
     {
         var number = Html(order.Number);
         var organization = Html(context.OrganizationName);
         var payerText = order.PayerName ?? order.Client?.Name ?? string.Empty;
-        var basisText = order.Basis ?? string.Empty;
+        var basisText = printedBasis ?? order.Basis ?? string.Empty;
         var appendixText = order.Appendix ?? string.Empty;
         var payer = Html(payerText);
         var basis = Html(basisText);
@@ -2409,11 +2441,11 @@ public class CashOrdersController : ControllerBase
 """;
     }
 
-    private static string BuildPrintHtml(CashOrder order, CashOrderPrintContext context)
+    private static string BuildPrintHtml(CashOrder order, CashOrderPrintContext context, string? printedBasis)
     {
         if (order.Type == CashOrderType.Incoming)
         {
-            return BuildIncomingCashOrderPrintHtml(order, context);
+            return BuildIncomingCashOrderPrintHtml(order, context, printedBasis);
         }
 
         if (order.Type == CashOrderType.Outgoing)
