@@ -113,7 +113,18 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
   const hasCases = selected.length > 0 && selected.every(task => Boolean(task.clientCaseId));
   const invoiceCases = new Set([invoice?.clientCaseId, ...(invoice?.clientCaseIds ?? []), ...(invoice?.clientCases ?? []).map(item => item.id)]
     .filter((id): id is number => typeof id === 'number' && id > 0));
-  const matchesInvoice = hasCases && (!invoiceCases.size || selected.every(task => invoiceCases.has(task.clientCaseId!)));
+  const linkBlockReason = (task: TaskJournalItem) => {
+    if (!canEditTask(task)) return 'Нет права менять учёт этой задачи.';
+    if (!task.clientCaseId) return 'У задачи не указано дело.';
+    if (invoiceCases.size > 0 && !invoiceCases.has(task.clientCaseId)) return 'Дело задачи не входит в выбранный счёт.';
+    return null;
+  };
+  const linkBlocks = new Map<number, string>();
+  for (const task of selected) {
+    const reason = linkBlockReason(task);
+    if (reason) linkBlocks.set(task.id, reason);
+  }
+  const canLinkSelection = selected.length > 0 && linkBlocks.size === 0;
   const pageGroups = new Map<string, TaskJournalItem[]>();
   for (const task of tasks?.items ?? []) {
     const key = JSON.stringify([task.clientCaseId ?? null, task.billingContractId ?? null]);
@@ -214,7 +225,7 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
     setReload(value => value + 1);
   };
   const linkSelected = async () => {
-    if (saving.current || !canLink || !allEditable || !matchesInvoice || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
+    if (saving.current || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
     saving.current = true;
     setBusy(true);
     setResult('');
@@ -301,6 +312,9 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
                           <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
                         </span>
                       </label>
+                      {canLink && linkBlocks.has(task.id) && (
+                        <p className="mb-2 ml-5 text-xs text-amber-800">{linkBlocks.get(task.id)}</p>
+                      )}
                       {task.description || task.result ? <details className="mb-2 ml-5 text-xs text-slate-700">
                         <summary className="cursor-pointer">Описание и результат</summary>
                         {task.description ? <p className="mt-1 whitespace-pre-wrap">{task.description}</p> : null}
@@ -345,13 +359,21 @@ export function TaskBillingReconciliation({ owner, ownerOptions, onOwnerChange, 
           </section>
         </div>
         {selected.length > 0 && !hasCases ? <p className="text-sm text-amber-800">Для работы со счётом у каждой выбранной задачи должно быть указано дело.</p> : null}
-        {selected.length > 0 && invoice && hasCases && !matchesInvoice ? <p className="text-sm text-amber-800">Выбранный счёт относится к другому делу.</p> : null}
+        {canLink && invoice && linkBlocks.size > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">
+            <p>Для привязки снимите отметки с задач, рядом с которыми указана причина.</p>
+            <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
+              disabled={busy} onClick={() => setTaskSelection([...linkBlocks.keys()], false)}>
+              Снять отметки с неподходящих задач ({linkBlocks.size})
+            </button>
+          </div>
+        )}
         {writeError || bulk.error ? <p role="alert" className="text-sm text-rose-700">{writeError || bulk.error}</p> : null}
         {result ? <p role="status" className="text-sm text-emerald-800">{result}</p> : null}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="mr-auto">Выбрано задач: {selected.length}</span>
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={busy || !invoice || !allEditable || !matchesInvoice || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
+            disabled={busy || !invoice || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || !hasCases} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
           {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || !allEditable} onClick={bulk.begin}>Отметить как внутренние</button> : null}

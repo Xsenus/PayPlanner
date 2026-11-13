@@ -407,7 +407,9 @@ describe('TaskJournal', () => {
       updatedAt: '2026-10-24T01:02:03.1234567Z' });
     const second = createTask({ ...first, id: 342, title: 'Подача заявления', status: 'done', updatedAt: undefined });
     const other = createTask({ id: 343, title: 'Работа другого клиента', clientId: 11, billingStatus: 'unbilled' });
-    const tasks = [first, second, other];
+    const wrongCase = createTask({ ...first, id: 344, title: 'Работа по другому делу', clientCaseId: 104, clientCaseTitle: 'Другое дело' });
+    const noCase = createTask({ ...first, id: 345, title: 'Работа без дела', clientCaseId: null, clientCaseTitle: undefined });
+    const tasks = [first, second, other, wrongCase, noCase];
     const invoice = { id: 987, number: 'SYNTHETIC-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Processing',
       paidAmount: 250, outstandingAmount: 750, description: 'Работы за октябрь по соглашению',
       clientId: first.clientId, clientCaseId: first.clientCaseId, clientCaseTitle: first.clientCaseTitle, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
@@ -420,7 +422,7 @@ describe('TaskJournal', () => {
       return tasks.slice(0, 2);
     });
     await renderJournal(tasks, { billingAnalysisMode: true });
-    fireEvent.click(screen.getByRole('button', { name: '3 задачи без счёта у 2 клиентов' }));
+    fireEvent.click(screen.getByRole('button', { name: '5 задач без счёта у 2 клиентов' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Подготовка заявления' }));
     fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
@@ -439,6 +441,14 @@ describe('TaskJournal', () => {
     expect(dialog.getByText(/Цена за единицу 500,00/)).toBeTruthy();
 
     const linkButton = dialog.getByRole('button', { name: 'Привязать к счёту' });
+    fireEvent.click(dialog.getByRole('checkbox', { name: /Работа по другому делу/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: /Работа без дела/ }));
+    expect((linkButton as HTMLButtonElement).disabled).toBe(true);
+    expect(dialog.getByText('Дело задачи не входит в выбранный счёт.').closest('li')?.textContent).toContain(wrongCase.title);
+    expect(dialog.getByText('У задачи не указано дело.').closest('li')?.textContent).toContain(noCase.title);
+    fireEvent.click(dialog.getByRole('button', { name: 'Снять отметки с неподходящих задач (2)' }));
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
     dialogMock.confirm.mockResolvedValueOnce(false);
     fireEvent.click(linkButton);
     await waitFor(() => expect((linkButton as HTMLButtonElement).disabled).toBe(false));
