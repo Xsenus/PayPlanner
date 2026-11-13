@@ -18,7 +18,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
   busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; refreshedTaskIds: ReadonlySet<number> | null; readErrors: Record<number, string>; canReplace: boolean;
-  excludedRetryIds: ReadonlySet<number>; onRetrySelection: (id: number, selected: boolean) => void;
+  excludedRetryIds: ReadonlySet<number>; onRetrySelection: (ids: number[], selected: boolean) => void;
   onNarrowRetry: (ids: number[]) => void;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
@@ -87,9 +87,11 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const activeContract = scopeCurrent && contractFilter?.snapshot === snapshot && contractGroups.has(contractFilter.key)
     ? contractFilter.key : '';
   const visibleTasks = activeContract ? tasksForReview.filter(task => getContractGroup(task).key === activeContract) : tasksForReview;
-  const visibleRetryIds = activeContract && activeContract !== 'unconfirmed'
-    ? visibleTasks.filter(task => isRefreshed(task.id) && !excludedRetryIds.has(task.id)).map(task => task.id)
+  const visibleRefreshedIds = activeContract && activeContract !== 'unconfirmed'
+    ? visibleTasks.filter(task => isRefreshed(task.id)).map(task => task.id)
     : [];
+  const visibleRetryIds = visibleRefreshedIds.filter(id => !excludedRetryIds.has(id));
+  const visibleExcludedIds = visibleRefreshedIds.filter(id => excludedRetryIds.has(id));
   const protectedPreviewIds = new Set(previewGroups.protected.map(task => task.id));
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
   return <div className="fixed inset-0 z-[2300] flex items-center justify-center bg-slate-950/50 p-3">
@@ -184,6 +186,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
                 Оставить для повтора только показанные задачи ({visibleRetryIds.length})
               </button>
             )}
+            {visibleExcludedIds.length > 0 && (
+              <button type="button" disabled={busy} onClick={() => onRetrySelection(visibleExcludedIds, true)}
+                className="rounded border border-blue-200 px-2 py-1 text-sm font-medium text-blue-700 disabled:opacity-50">
+                Включить показанные задачи в повтор ({visibleExcludedIds.length})
+              </button>
+            )}
           </div>
         ) : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
@@ -206,7 +214,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               {refreshed && <label className="mt-1 flex items-center gap-2">
                 <input type="checkbox" checked={!excludedRetryIds.has(task.id)} disabled={busy}
                   aria-label={`Включить в повтор задачу №${task.id}: ${task.title}`}
-                  onChange={event => onRetrySelection(task.id, event.target.checked)} />
+                  onChange={event => onRetrySelection([task.id], event.target.checked)} />
                 Включить в повтор
               </label>}
               {showInvoiceLink ? (

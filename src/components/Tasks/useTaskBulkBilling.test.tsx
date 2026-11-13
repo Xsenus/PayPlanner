@@ -282,6 +282,16 @@ describe('shared safe bulk billing dialog', () => {
     await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
     expect(mocks.bulk.mock.calls[1][0]).toMatchObject({ ids: [2], expectedUpdatedAtById: { '2': updatedAt } });
     expect(screen.getByText('#3 · Выбранная 3')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText('Готово к повтору после свежего чтения: 0.');
+    fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Включить показанные задачи в повтор (1)' }));
+    expect(screen.getByText('Готово к повтору после свежего чтения: 1.')).toBeTruthy();
+    expect(mocks.bulk).toHaveBeenCalledTimes(2);
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(3));
+    expect(mocks.bulk.mock.calls[2][0]).toMatchObject({ ids: [3], expectedUpdatedAtById: { '3': updatedAt } });
   });
 
   it('lets the operator leave a refreshed task for manual review without losing it from the result', async () => {
