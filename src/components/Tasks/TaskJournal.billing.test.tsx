@@ -1299,13 +1299,14 @@ describe('TaskJournal', () => {
     ));
   });
 
-  it.each(['partial', 'all', 'mixed', 'retry check', 'other invoice check failed'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
+  it.each(['partial', 'all', 'mixed', 'retry check', 'other invoice check failed', 'case changed'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
     const allLinked = outcome === 'all';
     const mixed = outcome === 'mixed' || outcome === 'other invoice check failed';
     const first = createTask({ id: 341, title: 'Работа для сверки', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа уже учтена' });
     const third = createTask({ ...first, id: 343, title: 'Работа в другом счёте' });
-    const tasks = mixed ? [first, second, third] : [first, second];
+    const caseChanged = outcome === 'case changed';
+    const tasks = mixed || caseChanged ? [first, second, third] : [first, second];
     const original = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
       description: 'Старый состав' };
@@ -1319,6 +1320,7 @@ describe('TaskJournal', () => {
         : { ...first, updatedAt: taskVersion };
       tasks[1] = { ...second, billingStatus: 'invoiced', billingInvoiceId: original.id };
       if (mixed) tasks[2] = { ...third, billingStatus: 'invoiced', billingInvoiceId: 988 };
+      if (caseChanged) tasks[2] = { ...third, clientCaseId: 104, clientCaseTitle: 'Другое дело' };
       throw new Error('Ответ сервера не получен.');
     });
     if (!allLinked) apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...first, billingInvoiceId: original.id }]);
@@ -1327,7 +1329,14 @@ describe('TaskJournal', () => {
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
     fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
-    fireEvent.click(await dialog.findByRole('button', { name: 'Выбрать все задачи: Сверяемое дело на странице' }));
+    if (caseChanged) {
+      const filter = await dialog.findByRole('button', { name: 'Сверить задачи и счета по делу: Сверяемое дело' });
+      await waitFor(() => expect(filter).toHaveProperty('disabled', false));
+      fireEvent.click(filter);
+    }
+    const select = await dialog.findByRole('button', { name: 'Выбрать все задачи: Сверяемое дело на странице' });
+    await waitFor(() => expect(select).toHaveProperty('disabled', false));
+    fireEvent.click(select);
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
     await dialog.findByText('Старый состав');
@@ -1369,7 +1378,7 @@ describe('TaskJournal', () => {
     }
     fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи и счёт' }));
     expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
-    const checkedIds = allLinked ? [first.id, second.id] : mixed ? [second.id, third.id] : [second.id];
+    const checkedIds = allLinked ? [first.id, second.id] : mixed || caseChanged ? [second.id, third.id] : [second.id];
     const confirmedLink = await dialog.findByRole('link', { name: 'Открыть задачу №342 в новой вкладке' });
     expect(confirmedLink.getAttribute('href')).toBe('/tasks/342');
     expect(confirmedLink.getAttribute('target')).toBe('_blank');
@@ -1386,7 +1395,11 @@ describe('TaskJournal', () => {
     expect(recoveredNotice.textContent?.includes('Уже включены в другой счёт задачи: №343.')).toBe(outcome === 'mixed');
     expect(recoveredNotice.textContent?.includes('Нужно проверить отдельно задачи: №343.')).toBe(outcome === 'other invoice check failed');
     const otherInvoiceLink = within(recoveredNotice as HTMLElement).queryByRole('link', { name: 'Открыть задачу №343 в новой вкладке' });
-    expect(otherInvoiceLink?.getAttribute('href') ?? null).toBe(outcome === 'mixed' ? '/tasks/343' : null);
+    expect(otherInvoiceLink?.getAttribute('href') ?? null).toBe(outcome === 'mixed' || caseChanged ? '/tasks/343' : null);
+    if (caseChanged) {
+      expect(recoveredNotice.textContent).toContain('Задачи без счёта вне проверенного отбора: №343.');
+      expect(dialog.queryByRole('button', { name: 'Повторить проверку привязки' })).toBeNull();
+    }
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
       billingInvoiceId: original.id, clientId: first.clientId, status: 'all', taskIds: checkedIds,
       page: 1, pageSize: checkedIds.length,
