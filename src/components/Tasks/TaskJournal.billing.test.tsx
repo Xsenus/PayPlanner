@@ -354,7 +354,7 @@ describe('TaskJournal', () => {
     expect(within(analysis).getByText('Неоплачиваемые: 1')).toBeTruthy();
     expect(within(analysis).getByText('Уже включены в счёт: 1')).toBeTruthy();
     expect(within(analysis).getByText('Нужно распределить: 1')).toBeTruthy();
-    fireEvent.click(within(analysis).getByRole('button', { name: '4 задачи без счёта · 2 клиента · 1 задача без клиента' }));
+    fireEvent.click(within(analysis).getByRole('button', { name: '4 задачи без счёта: 3 задачи у 2 клиентов, 1 задача без клиента' }));
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
       expect.objectContaining({ billingStatus: 'unbilled', sortBy: 'counterparty', sortDir: 'asc' }),
       expect.anything(),
@@ -498,9 +498,9 @@ describe('TaskJournal', () => {
     const withoutOwner = createTask({ ...first, id: 343, title: 'Задача без клиента', clientId: null, legalEntityId: null });
     apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
     await renderJournal([first, organization, second, withoutOwner], { billingAnalysisMode: true });
-    const picker = await screen.findByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
-    fireEvent.change(picker, { target: { value: 'Ромашка' } });
-    fireEvent.click(await screen.findByRole('option', { name: 'ООО Ромашка · 2' }));
+    const firstInQueue = await screen.findByRole('button', { name: 'Начать с первого в очереди: ООО Ромашка · 2' });
+    expect(screen.getByRole('combobox', { name: 'Контрагенты с задачами без счёта' })).toBeTruthy();
+    fireEvent.click(firstInQueue);
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     expect(await dialog.findByText(organization.title)).toBeTruthy();
     expect(dialog.getByText(second.title)).toBeTruthy();

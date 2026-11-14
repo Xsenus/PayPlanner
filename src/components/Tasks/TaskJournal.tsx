@@ -5224,7 +5224,8 @@ export function TaskJournal({
     return filterCounterpartyOptions.flatMap(option => {
       const count = counts.get(option.value);
       return count ? [{ ...option, count }] : [];
-    }).sort((left, right) => right.count - left.count).map(({ value, label, count }) => ({
+    }).sort((left, right) => right.count - left.count || left.label.localeCompare(right.label, 'ru')
+      || left.value.localeCompare(right.value)).map(({ value, label, count }) => ({
       value, label: `${label} · ${count}`,
     }));
   }, [canViewClients, canViewLegalEntities, filterCounterpartyOptions, taskListSummary?.unbilledOwners]);
@@ -7547,6 +7548,7 @@ export function TaskJournal({
             canFilterWithoutClient={typeof taskListSummary?.unbilledWithoutClient === 'number'}
             responsibleName={taskSettings.financialDocumentsResponsibleUserName}
             selectedCount={selectedTasksForInvoice.length}
+            hasSelection={selectedTasks.length > 0}
             invoiceSelectionError={selectedTasksForInvoice.length ? getTaskInvoiceSelectionError(selectedTasks) : null}
             canCreateInvoice={Boolean(onCreateInvoiceDraft)}
             canReconcile={canReconcile}
