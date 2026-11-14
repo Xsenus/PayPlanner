@@ -1091,8 +1091,12 @@ describe('TaskJournal', () => {
     expect(reviewList.getAllByRole('listitem')).toHaveLength(2);
     expect(reviewList.getByText(`№${first.id} ${first.title}`)).toBeTruthy();
     expect(reviewList.getByText(`№${second.id} ${second.title}`)).toBeTruthy();
-    expect(within(reviewList.getByText(`№${second.id} ${second.title}`).closest('li')!)
-      .getByText('Совпадение по названию с позицией №3')).toBeTruthy();
+    const matchingWork = within(reviewList.getByText(`№${second.id} ${second.title}`).closest('li')!);
+    expect(matchingWork.getByText('Совпадение по названию с позицией №3')).toBeTruthy();
+    expect(matchingWork.getByText('№3 ПОДАЧА заявления')).toBeTruthy();
+    expect(matchingWork.getByText(/1 шт.*Цена за единицу 0,00/)).toBeTruthy();
+    const manuallyCheckedWork = within(reviewList.getByText(`№${first.id} ${first.title}`).closest('li')!);
+    expect(manuallyCheckedWork.getByText('Позиция с таким названием не найдена. Проверьте, входит ли работа в счёт.')).toBeTruthy();
     review.unmount();
     await waitFor(() => expect((linkButton as HTMLButtonElement).disabled).toBe(false));
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();

@@ -1184,11 +1184,21 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                   {task.clientCaseTitle || `Дело №${task.clientCaseId}`}
                   {task.billingContractId != null && ` · Договор №${task.billingContractNumber || task.billingContractId}`}
                 </span>
-                {positions && <span className="block text-xs text-indigo-800">
-                  {positions.length === 1 ? 'Совпадение по названию с позицией' : 'Совпадения по названию с позициями'}{' '}
-                  {positions.map(({ position }) => `№${position}`).join(', ')}
-                  {ambiguous && ' · название повторяется, проверьте работу вручную'}
-                </span>}
+                {positions ? (
+                  <div className="mt-1 text-xs text-indigo-800">
+                    <p>
+                      {positions.length === 1 ? 'Совпадение по названию с позицией' : 'Совпадения по названию с позициями'}{' '}
+                      {positions.map(({ position }) => `№${position}`).join(', ')}
+                      {ambiguous && ' · название повторяется, проверьте работу вручную'}
+                    </p>
+                    <dl className="border-l border-indigo-200 pl-2">
+                      {positions.map(({ item, position }) => <div key={position} className="py-0.5">
+                        <dt className="whitespace-pre-wrap">№{position} {item.name.trim()}</dt>
+                        <dd><InvoiceLineQuantity item={item} /></dd>
+                      </div>)}
+                    </dl>
+                  </div>
+                ) : <p className="mt-1 text-xs text-slate-600">Позиция с таким названием не найдена. Проверьте, входит ли работа в счёт.</p>}
               </li>;
             })}
           </ul>
