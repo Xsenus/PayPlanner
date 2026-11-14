@@ -342,13 +342,13 @@ describe('TaskJournal', () => {
     const completeButtons = screen.getAllByRole('button', { name: 'Завершить' });
     fireEvent.click(completeButtons[completeButtons.length - 1]);
 
-    expect(screen.getByText('Добавьте результат по задаче перед завершением.')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Добавить результат по задаче' })).toBeTruthy();
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByPlaceholderText('Опишите подробно, что было сделано и какой результат был достигнут.'), {
+    fireEvent.change(screen.getByLabelText('Результат (обязательно)'), {
       target: { value: 'Согласованная задача выполнена, результат передан клиенту.' },
     });
-    fireEvent.click(completeButtons[completeButtons.length - 1]);
+    fireEvent.click(screen.getByRole('button', { name: 'Завершить задачу' }));
 
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
     expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
@@ -357,8 +357,8 @@ describe('TaskJournal', () => {
     }));
   });
 
-  it('requires a result when a task is saved as done manually', async () => {
-    await renderJournal([createTask({ status: 'approved', result: '' })], { waitForTitle: null });
+  it.each(['legacy', 'modern'] as const)('requires a result when a task is saved as done manually in the %s editor', async (taskCardWindowMode) => {
+    await renderJournal([createTask({ status: 'approved', result: '' })], { waitForTitle: null, settings: { taskCardWindowMode } });
     fireEvent.click(screen.getByTestId('task-quick-filter-all'));
     fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'all' } });
     await screen.findAllByText('Тестовая задача');
@@ -368,13 +368,20 @@ describe('TaskJournal', () => {
     fireEvent.change(screen.getByTestId('task-editor-status-select'), { target: { value: 'done' } });
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 
-    expect(screen.getByText('Добавьте результат по задаче перед завершением.')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Добавить результат по задаче' })).toBeTruthy();
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByPlaceholderText('Опишите подробно, что было сделано и какой результат был достигнут.'), {
+    const prompt = screen.getByRole('dialog', { name: 'Добавить результат по задаче' });
+    const result = within(prompt).getByLabelText('Результат (обязательно)');
+    expect(document.activeElement).toBe(result);
+    fireEvent.keyDown(result, { key: 'Escape' });
+    expect(screen.getByTestId('task-editor-status-select')).toHaveProperty('value', 'done');
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    fireEvent.change(await screen.findByLabelText('Результат (обязательно)'), {
       target: { value: 'Задача закрыта после проверки документов.' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Завершить задачу' }));
 
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
     expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({

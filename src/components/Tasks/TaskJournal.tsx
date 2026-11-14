@@ -7903,6 +7903,10 @@ function TaskCompletionResultPrompt({
   onClose: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const resultRef = useRef<HTMLTextAreaElement>(null);
+  const titleId = useId();
+  const handleDialogKeyDown = useModalFocusTrap(dialogRef, true, () => { if (!saving) onClose(); }, resultRef);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
   const resultMissing = requireCompletionResult && !result.trim();
@@ -7934,11 +7938,13 @@ function TaskCompletionResultPrompt({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-slate-900/40 px-3 py-4 backdrop-blur-sm sm:items-center sm:px-4 sm:py-6">
-      <div className="max-h-[calc(100vh-2rem)] w-full max-w-[min(42rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-6">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
+        onKeyDown={handleDialogKeyDown}
+        className="max-h-[calc(100vh-2rem)] w-full max-w-[min(42rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-6">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-600">{eyebrow}</p>
-            <h2 className="mt-2 text-xl font-semibold text-slate-900">Добавить результат по задаче</h2>
+            <h2 id={titleId} className="mt-2 text-xl font-semibold text-slate-900">Добавить результат по задаче</h2>
             <p className="mt-2 line-clamp-2 text-sm text-slate-500">{task?.title ?? taskTitle}</p>
           </div>
           <button
@@ -7966,13 +7972,13 @@ function TaskCompletionResultPrompt({
           Результат{requireCompletionResult && ' (обязательно)'}
         </label>
         <textarea
+          ref={resultRef}
           id="task-completion-result"
           value={result}
           onChange={(event) => onResultChange(event.target.value)}
           className="mt-2 block w-full max-h-[40vh] min-h-[120px] resize-y rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm leading-6 text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-wait disabled:bg-slate-50 sm:min-h-[160px]"
           rows={7}
           placeholder={TASK_COMPLETION_RESULT_HINT}
-          autoFocus
           aria-required={requireCompletionResult}
           aria-describedby="task-completion-result-hint"
           disabled={saving}
@@ -12521,12 +12527,7 @@ function TaskModal({
     }
 
     if (status === 'done' && requireCompletionResult && !nextForm.result.trim()) {
-      if (isReadOnly && task) {
-        openApprovalResultPrompt(nextForm, task.id);
-        return;
-      }
-      setForm(nextForm);
-      setResultError(TASK_COMPLETION_RESULT_REQUIRED_MESSAGE);
+      openApprovalResultPrompt(nextForm, task?.id);
       return;
     }
 
@@ -12568,15 +12569,15 @@ function TaskModal({
     changeComment: changeComment.trim() || null,
   });
 
+  const needsBillingWizard = (nextForm: TaskForm) => Boolean(state?.task && !state.task.clientId && !state.task.legalEntityId
+    && !nextForm.isInternal && (nextForm.clientId || nextForm.legalEntityId));
+
   const isApprovalResultPromptRequired = (nextForm: TaskForm) =>
     requireCompletionResult
     && (nextForm.status === 'onApproval' || nextForm.status === 'overdueApproval')
     && !nextForm.result.trim();
 
   const openApprovalResultPrompt = (nextForm: TaskForm, taskId?: number) => {
-    if (!isReadOnly) {
-      setForm(nextForm);
-    }
     setResultError(null);
     setApprovalResultPrompt({ form: nextForm, taskId });
     setApprovalResultPromptResult(nextForm.result.trim());
@@ -12591,7 +12592,7 @@ function TaskModal({
   };
 
   const submitApprovalResultPrompt = async (files: File[]) => {
-    if (!approvalResultPrompt || approvalResultPromptSaving) return;
+    if (!approvalResultPrompt || taskSavingRef.current) return;
 
     const normalizedResult = approvalResultPromptResult.trim();
     if (requireCompletionResult && !normalizedResult) {
@@ -12608,9 +12609,10 @@ function TaskModal({
       result: normalizedResult,
     };
 
+    taskSavingRef.current = true;
     setApprovalResultPromptSaving(true);
+    setTaskSaving(true);
     setResultError(null);
-    setForm(nextForm);
     try {
       const existingTaskId = approvalResultPrompt.taskId ?? state?.task?.id;
       if (files.length > 0) {
@@ -12620,7 +12622,12 @@ function TaskModal({
         }
         await uploadTaskCompletionFiles(existingTaskId, files);
       }
-      const saved = isReadOnly && state?.task
+      const goToBillingWizard = needsBillingWizard(nextForm);
+      if (goToBillingWizard) {
+        setForm(nextForm);
+        setBillingWizardForm(nextForm);
+      }
+      const saved = goToBillingWizard ? true : isReadOnly && state?.task
         ? await onResultSave(state.task, nextForm.status, nextForm.result)
         : await onSave(nextForm, approvalResultPrompt.taskId, getCreationMaterials());
       if (!saved) {
@@ -12634,6 +12641,8 @@ function TaskModal({
       setApprovalResultPromptError(extractDisplayErrorMessage(error, 'Не удалось прикрепить файл или сохранить результат задачи.'));
       if (error instanceof TaskFileUploadWaitingError) setUploadStatusRevision((value) => value + 1);
     } finally {
+      taskSavingRef.current = false;
+      setTaskSaving(false);
       setApprovalResultPromptSaving(false);
     }
   };
@@ -12658,8 +12667,7 @@ function TaskModal({
     }
 
     if (nextForm.status === 'done' && requireCompletionResult && !nextForm.result.trim()) {
-      setForm(nextForm);
-      setResultError(TASK_COMPLETION_RESULT_REQUIRED_MESSAGE);
+      openApprovalResultPrompt(nextForm, state?.task?.id);
       return;
     }
 
@@ -12668,8 +12676,7 @@ function TaskModal({
       return;
     }
 
-    if (state?.task && !state.task.clientId && !state.task.legalEntityId
-        && !nextForm.isInternal && (nextForm.clientId || nextForm.legalEntityId)) {
+    if (needsBillingWizard(nextForm)) {
       setBillingWizardForm(nextForm);
       return;
     }
