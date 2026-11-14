@@ -813,6 +813,40 @@ public class CashOrdersControllerTests
     }
 
     [Fact]
+    public async Task Create_ContinuesAnnualSeriesAfterManualAndCancelledNumbers()
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2027, 2, 1);
+        var actor = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canCreate: true);
+        var controller = CreateController(db, actor, isAdminClaim: false);
+        CashOrder Draft(string number, DateTime documentDate, CashOrderType type = CashOrderType.Incoming) => new()
+        {
+            Number = number, Date = documentDate, Type = type, Status = CashOrderStatus.Draft, Amount = 100m,
+        };
+        var cancelled = Draft("ПКО-2027-0042", date);
+        cancelled.Status = CashOrderStatus.Cancelled;
+        cancelled.CancelledAt = DateTime.UtcNow;
+        db.CashOrders.Add(cancelled);
+        db.CashOrders.Add(Draft("ПКО-2027-номер из архива", date));
+        db.CashOrders.Add(Draft("ПКО-2026-0090", date.AddYears(-1)));
+        await db.SaveChangesAsync();
+
+        var preview = Assert.IsType<OkObjectResult>(await controller.GetNextNumber(CashOrderType.Incoming, date, default)).Value;
+        Assert.Equal("ПКО-2027-0043", preview?.GetType().GetProperty("number")?.GetValue(preview));
+        Assert.IsType<CreatedResult>(await controller.Create(Draft("", date), default));
+        Assert.IsType<CreatedResult>(await controller.Create(Draft("ПКО-2027-0070", date), default));
+        Assert.IsType<CreatedResult>(await controller.Create(Draft("", date.AddMonths(1)), default));
+        Assert.IsType<CreatedResult>(await controller.Create(Draft("", date, CashOrderType.Outgoing), default));
+        Assert.IsType<CreatedResult>(await controller.Create(Draft("", new DateTime(2028, 1, 1)), default));
+
+        var orders = await db.CashOrders.ToListAsync();
+        Assert.Contains(orders, order => order.Number == "ПКО-2027-0043" && order.Date == date);
+        Assert.Contains(orders, order => order.Number == "ПКО-2027-0071" && order.Date == date.AddMonths(1));
+        Assert.Contains(orders, order => order.Number == "РКО-2027-0001" && order.Date == date);
+        Assert.Contains(orders, order => order.Number == "ПКО-2028-0001" && order.Date == new DateTime(2028, 1, 1));
+    }
+
+    [Fact]
     public async Task DefaultDates_UseProfileTimeZoneForCashOrderToday()
     {
         await using var db = await CreateContextAsync();
