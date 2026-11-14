@@ -362,11 +362,14 @@ vi.mock('./components/Money/MoneyOperations', () => ({
 }));
 
 vi.mock('./components/Accounts/AccountingOverview', () => ({
-  default: ({ onOpenContracts, onOpenInvoiceJournal, onOpenActJournal, onOpenMoneyJournal }: {
+  default: ({ onOpenContracts, onOpenInvoiceJournal, onOpenActJournal, onOpenMoneyJournal, onOpenInvoice, view, onViewChange }: {
     onOpenContracts: (filters: { from: string; to: string; status: 'Concluded' }) => void;
     onOpenInvoiceJournal: (type: 'Income' | 'Expense', period: { from: string; to: string; workflowStatus?: 'OnApproval' }) => void;
     onOpenActJournal: (period: { from: string; to: string; workflowStatus: 'Signed' }) => void;
     onOpenMoneyJournal: (tab: 'moneyCash', period: { from: string; to: string }) => void;
+    onOpenInvoice: (id: number, type: 'Income' | 'Expense') => void;
+    view?: import('./components/Accounts/AccountingOverview').AccountingOverviewView;
+    onViewChange: (view: import('./components/Accounts/AccountingOverview').AccountingOverviewView) => void;
   }) => (
     <>
     <button type="button" onClick={() => onOpenContracts({ from: '2026-06-01', to: '2026-06-30', status: 'Concluded' })}>
@@ -381,6 +384,12 @@ vi.mock('./components/Accounts/AccountingOverview', () => ({
     <button type="button" onClick={() => onOpenMoneyJournal('moneyCash', { from: '2026-06-01', to: '2026-06-30' })}>
       open filtered cash journal
     </button>
+    <button type="button" onClick={() => onViewChange({
+      selection: { from: '2026-11-01', to: '2026-11-14' }, annualMovements: false, expandedInvoices: {},
+      debtorPage: 2, debtorDocuments: { 'client:8': 3 }, expandedDebtDocuments: { Income: ['client:8'] },
+    })}>set accounting debt view</button>
+    {view && <output data-testid="accounting-overview-state">{JSON.stringify(view)}</output>}
+    <button type="button" onClick={() => onOpenInvoice(802, 'Income')}>open receivable invoice</button>
     </>
   ),
 }));
@@ -995,6 +1004,24 @@ describe('App calendar client navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'back to accounting overview' }));
     expect(await screen.findByRole('button', { name: 'open filtered expense invoices' })).toBeTruthy();
     expect(screen.queryByTestId('invoice-journal-period')).toBeNull();
+  });
+
+  it('restores the accounting period and expanded debtor page after opening a receivable invoice', async () => {
+    window.history.replaceState({}, '', '/?ppTab=accountingOverview');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'set accounting debt view' }));
+    const accountingState = screen.getByTestId('accounting-overview-state').textContent;
+    expect(JSON.parse(accountingState ?? '')).toMatchObject({
+      selection: { from: '2026-11-01', to: '2026-11-14' },
+      debtorPage: 2, debtorDocuments: { 'client:8': 3 }, expandedDebtDocuments: { Income: ['client:8'] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'open receivable invoice' }));
+    const back = await screen.findByRole('button', { name: 'back from invoice 802' });
+    expect(window.location.pathname).toBe('/invoices/802');
+    expect(screen.queryByTestId('accounting-overview-state')).toBeNull();
+    fireEvent.click(back);
+    expect((await screen.findByTestId('accounting-overview-state')).textContent).toBe(accountingState);
+    expect(new URL(window.location.href).searchParams.get('ppTab')).toBe('accountingOverview');
   });
 
   it('opens the act journal with the accounting period and document status and returns to the overview', async () => {
