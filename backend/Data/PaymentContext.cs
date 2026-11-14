@@ -571,6 +571,12 @@ public class PaymentContext : DbContext
             entity.Property(item => item.PayloadIdentity).HasMaxLength(64).IsRequired();
         });
 
+        modelBuilder.Entity<ActCreateReceipt>(entity =>
+        {
+            entity.HasKey(item => new { item.ActorUserId, item.RequestId });
+            entity.Property(item => item.PayloadIdentity).HasMaxLength(64).IsRequired();
+        });
+
         modelBuilder.Entity<ContractAct>(entity =>
         {
             entity.HasKey(x => new { x.ContractId, x.ActId });
@@ -5504,6 +5510,7 @@ public class PaymentContext : DbContext
     public DbSet<Invoice> Invoices { get; set; }
     public DbSet<InvoiceCreateReceipt> InvoiceCreateReceipts => Set<InvoiceCreateReceipt>();
     public DbSet<ContractCreateReceipt> ContractCreateReceipts => Set<ContractCreateReceipt>();
+    public DbSet<ActCreateReceipt> ActCreateReceipts => Set<ActCreateReceipt>();
 
     public DbSet<InvoiceLineItem> InvoiceLineItems { get; set; }
 

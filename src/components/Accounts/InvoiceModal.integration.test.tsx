@@ -3573,6 +3573,7 @@ describe('InvoiceModal integration', () => {
       lineItems: [],
       createdAt: '2026-04-10T00:00:00Z',
     } as Act);
+    if (annualNumber) createActMock.mockRejectedValueOnce(new Error('Сохранение акта пока не подтверждено.'));
 
     const invoice = {
       id: 618,
@@ -3633,8 +3634,17 @@ describe('InvoiceModal integration', () => {
     }
     fireEvent.click(saveAct);
 
+    if (annualNumber) {
+      expect(await screen.findByText('Сохранение акта пока не подтверждено.')).toBeTruthy();
+      const original = createActMock.mock.calls[0][0];
+      fireEvent.click(saveAct);
+      await waitFor(() => expect(createActMock).toHaveBeenCalledTimes(2));
+      expect(createActMock.mock.calls[1][0]).toEqual(original);
+    }
+
       await waitFor(() => {
         expect(createActMock).toHaveBeenCalledWith(expect.objectContaining({
+        createRequestId: expect.stringMatching(/^[\da-f-]{36}$/i),
         number: annualNumber ? '' : 'ACT-901',
         date: annualNumber ? '2027-01-01' : '2026-04-10',
         amount: 0,

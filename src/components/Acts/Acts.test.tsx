@@ -1,9 +1,12 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { Acts } from './Acts';
 import type { Act } from '../../types';
+import { getDocumentCreationScope, setPendingDocumentCreation } from '../../utils/documentCreationRecovery';
 
-const { getInvoices, rows } = vi.hoisted(() => ({ getInvoices: vi.fn(), rows: [] as Act[] }));
+const { getInvoices, getActCreationResult, rows } = vi.hoisted(() => ({
+  getInvoices: vi.fn(), getActCreationResult: vi.fn(), rows: [] as Act[],
+}));
 
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 701 } }) }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({}) }));
@@ -17,7 +20,7 @@ vi.mock('../DateRange/DatePeriodPicker', () => ({ DatePeriodPicker: () => null }
 vi.mock('../../hooks/useActs', () => ({
   useActs: () => ({ acts: rows, pagination: { total: rows.length, pageSize: 20 } }),
 }));
-vi.mock('../../services/api', () => ({ apiService: { getInvoices } }));
+vi.mock('../../services/api', () => ({ apiService: { getInvoices, getActCreationResult } }));
 
 it('opens the saved invoice ID and keeps an unlinked invoice number as text', () => {
   const common = { number: '1', amount: 100, status: 'Created', invoiceNumber: '17', createdAt: '2027-12-31T10:00:00Z' } as const;
@@ -37,4 +40,29 @@ it('opens the saved invoice ID and keeps an unlinked invoice number as text', ()
   expect(within(historical).getByText('Связь со счётом не указана')).toBeTruthy();
   expect(within(historical).queryByRole('button', { name: '17' })).toBeNull();
   expect(getInvoices).not.toHaveBeenCalled();
+});
+
+it('keeps an unresolved act in the journal until it can open the confirmed act', async () => {
+  const requestId = '7d7841ac-ef92-4f4a-bbf9-463d5a57f2ef';
+  localStorage.setItem('pp_token', `header.${btoa(JSON.stringify({ sub: '701' }))}.signature`);
+  localStorage.setItem('pp.auth-session-epoch.v1', 'act-recovery-test');
+  const scope = getDocumentCreationScope('act');
+  setPendingDocumentCreation(scope, requestId, true);
+  getActCreationResult.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ id: 44 });
+  const openAct = vi.fn();
+  try {
+    render(<Acts onOpenAct={openAct} />);
+    const recover = screen.getByRole('button', { name: 'Проверить сохранение акта' });
+    fireEvent.click(recover);
+    expect(await screen.findByText('Сохранение пока не подтверждено. Результат можно проверить ещё раз.')).toBeTruthy();
+    expect(openAct).not.toHaveBeenCalled();
+    fireEvent.click(recover);
+    await waitFor(() => expect(openAct).toHaveBeenCalledExactlyOnceWith(44, undefined));
+    expect(getActCreationResult.mock.calls).toEqual([[requestId], [requestId]]);
+    expect(screen.queryByRole('button', { name: 'Проверить сохранение акта' })).toBeNull();
+  } finally {
+    setPendingDocumentCreation(scope, requestId, false);
+    localStorage.removeItem('pp_token');
+    localStorage.removeItem('pp.auth-session-epoch.v1');
+  }
 });

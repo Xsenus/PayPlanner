@@ -1014,7 +1014,6 @@ export function InvoiceModal({
   const [createCaseOpen, setCreateCaseOpen] = useState(false);
   const [createActOpen, setCreateActOpen] = useState(false);
   const [pageViewMode, setPageViewMode] = useState<boolean>(presentation === 'page' && mode === 'edit');
-  const [creatingAct, setCreatingAct] = useState(false);
   const [createActError, setCreateActError] = useState<string | null>(null);
   const [draftAct, setDraftAct] = useState<DraftActForm>({
     number: '',
@@ -1549,6 +1548,11 @@ export function InvoiceModal({
     invoice?.invoiceEntityId ?? invoice?.id ?? null, currentUser?.id, currentUser?.role?.id, currentUser?.role?.name,
     permissions.accounts, permissions.payments, defaultClientId, defaultLegalEntityId,
     defaultExpenseClientId, defaultExpenseLegalEntityId, defaultClientCaseId]));
+  const actCreateOwner = useDocumentDeliveryOwner(JSON.stringify([editorDraftOwner.scope, createActOpen]));
+  const actCreateRequest = useRef<{ scope: string; id: string } | null>(null);
+  useEffect(() => {
+    actCreateRequest.current = null;
+  }, [actCreateOwner.scope]);
   const actNumberHint = useAnnualActNumberHint(editorDraftOwner.scope,
     open && canReadPrint && createActOpen && !onCreateActPage ? draftAct.date : null, draftAct.number);
   const actNumberHintId = useId();
@@ -2662,12 +2666,16 @@ export function InvoiceModal({
       return;
     }
 
-    setCreatingAct(true);
+    const operation = actCreateOwner.begin('create-act');
+    if (!operation) return;
     setCreateActError(null);
     try {
+      if (actCreateRequest.current?.scope !== actCreateOwner.scope)
+        actCreateRequest.current = { scope: actCreateOwner.scope, id: createClientRequestId() };
       const linkedInvoiceId = typeof invoice?.id === 'number' && invoice.id > 0 ? invoice.id : undefined;
       const shouldBuildFromInvoice = Boolean(linkedInvoiceId && (invoice?.lineItems?.length ?? 0) > 0);
       const created = await apiService.createAct({
+        createRequestId: actCreateRequest.current.id,
         number: draftAct.number.trim(),
         title: draftAct.title.trim() || undefined,
         date: fromInputToApiDate(draftAct.date) ?? draftAct.date,
@@ -2683,6 +2691,8 @@ export function InvoiceModal({
         status: 'Created',
         comment: draftAct.comment.trim() || undefined,
       });
+      if (!operation.isCurrent()) return;
+      actCreateRequest.current = null;
 
       const option: ActOption = {
         id: created.id,
@@ -2718,9 +2728,10 @@ export function InvoiceModal({
         comment: '',
       });
     } catch (err) {
-      setCreateActError(err instanceof Error ? err.message : 'Не удалось создать акт');
+      if (operation.isCurrent())
+        setCreateActError(err instanceof Error ? err.message : 'Не удалось создать акт');
     } finally {
-      setCreatingAct(false);
+      operation.finish();
     }
   };
 
@@ -6216,8 +6227,8 @@ export function InvoiceModal({
             {createActError && <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{createActError}</div>}
             <div className="mt-4 flex items-center justify-end gap-2">
               <button type="button" onClick={() => setCreateActOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">{t('cancel') ?? 'Отмена'}</button>
-              <button type="button" onClick={() => void handleCreateAct()} disabled={creatingAct} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-60">
-                {creatingAct && <Loader2 className="h-4 w-4 animate-spin" />}
+              <button type="button" onClick={() => void handleCreateAct()} disabled={actCreateOwner.busy} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-60">
+                {actCreateOwner.busy && <Loader2 className="h-4 w-4 animate-spin" />}
                 {t('actCreate') ?? 'Создать акт'}
               </button>
             </div>

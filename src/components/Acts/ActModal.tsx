@@ -28,6 +28,7 @@ import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings
 import { fromInputToApiDate, todayYMDInTimeZone, toDateInputValue } from '../../utils/dateUtils';
 import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { createClientRequestId } from '../../utils/clientRequestId';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import { LookupSelect, type LookupSelectOption } from '../ui/LookupSelect';
@@ -526,6 +527,7 @@ export function ActModal({
   const editorScope = JSON.stringify([open, mode, act?.id, actorScope, accessScopeKey]);
   const editorScopeRef = useRef(editorScope);
   editorScopeRef.current = editorScope;
+  const createAttempt = useRef<{ scope: string; id: string; saving: boolean } | null>(null);
   const verifiedActorScopeRef = useRef(actorScope);
   const onActUnavailableRef = useRef(onActUnavailable);
   onActUnavailableRef.current = onActUnavailable;
@@ -574,6 +576,10 @@ export function ActModal({
   const [counterpartyPickerOpen, setCounterpartyPickerOpen] = useState(false);
 
   const isEdit = mode === 'edit';
+  useEffect(() => {
+    createAttempt.current = null;
+  }, [editorScope]);
+
   const automaticallyNumbered = !isEdit && form.date >= ANNUAL_ACT_NUMBER_START;
   const numberHint = useAnnualActNumberHint(editorScope, open && !isEdit ? form.date : null, form.number);
   const isPageMode = presentation === 'page';
@@ -1472,7 +1478,7 @@ export function ActModal({
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (editorScopeRef.current !== editorScope || submitting || (isEdit && (
+    if (editorScopeRef.current !== editorScope || submitting || createAttempt.current?.saving || (isEdit && (
       actReadStateRef.current.scope !== editorScope || actReadStateRef.current.kind !== 'ready'
     ))) return;
     const revision = actReadRevisionRef.current;
@@ -1607,13 +1613,24 @@ export function ActModal({
       lineItems,
     };
 
+    let attempt: typeof createAttempt.current = null;
     try {
+      if (!isEdit) {
+        if (createAttempt.current?.scope !== editorScope)
+          createAttempt.current = { scope: editorScope, id: createClientRequestId(), saving: false };
+        attempt = createAttempt.current;
+        attempt.saving = true;
+        payload.createRequestId = attempt.id;
+      }
       await onSubmit(payload);
+      if (attempt && createAttempt.current === attempt) createAttempt.current = null;
     } catch (error) {
       if (error instanceof StaleUiOperationError) return;
       if (editorScopeRef.current === editorScope && actReadRevisionRef.current === revision && error instanceof Error && !errorMessage) {
         setLocalError(error.message);
       }
+    } finally {
+      if (attempt) attempt.saving = false;
     }
   };
 

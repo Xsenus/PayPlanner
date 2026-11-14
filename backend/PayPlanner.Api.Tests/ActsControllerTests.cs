@@ -68,6 +68,52 @@ public class ActsControllerTests
     }
 
     [Fact]
+    public async Task Create_ReplaysOnlyForTheOriginalActorWithoutAllocatingAnotherNumber()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var actor = await CreateAdminUserAsync(db, "Создатель акта", "act-receipt-owner@example.com");
+        var other = await CreateAdminUserAsync(db, "Другой администратор", "act-receipt-other@example.com");
+        var controller = CreateControllerForUser(db, actor.Id);
+        var otherController = CreateControllerForUser(db, other.Id);
+        var requestId = Guid.NewGuid();
+        var request = new UpsertActRequest
+        {
+            CreateRequestId = requestId,
+            Date = new DateTime(2027, 1, 1),
+            ClientId = client.Id,
+            LineItems = [new ActLineItemRequest { SourceKey = "manual:replay", Name = "Услуги", Quantity = 1m, Price = 100m }],
+        };
+
+        var saved = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal("1", saved.Number);
+        var replay = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal(saved.Id, replay.Id);
+        Assert.Equal(saved.Number, replay.Number);
+        var recovered = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>((await controller.GetCreationResult(requestId, default)).Result).Value);
+        Assert.Equal(saved.Id, recovered.Id);
+        Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+        Assert.IsType<NoContentResult>((await otherController.GetCreationResult(requestId, default)).Result);
+
+        request.Comment = "Исправленный комментарий";
+        Assert.IsType<ConflictObjectResult>((await controller.Create(request, default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.Update(saved.Id, request, default)).Result);
+        request.Comment = null;
+        request.CreateRequestId = Guid.NewGuid();
+        var next = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal("2", next.Number);
+        Assert.Equal(2, await db.Acts.CountAsync());
+        Assert.Equal(2, await db.ActCreateReceipts.CountAsync());
+
+        Assert.IsType<NoContentResult>(await controller.Delete(saved.Id, default));
+        request.CreateRequestId = requestId;
+        Assert.IsType<NotFoundResult>((await controller.Create(request, default)).Result);
+        Assert.IsType<NotFoundResult>((await controller.GetCreationResult(requestId, default)).Result);
+        Assert.Equal(next.Id, (await db.Acts.SingleAsync()).Id);
+        Assert.Equal(2, await db.ActCreateReceipts.CountAsync());
+    }
+
+    [Fact]
     public async Task Update_RejectsOccupiedNumberWhenMovingActToAnotherYear()
     {
         await using var db = await CreateContextAsync();

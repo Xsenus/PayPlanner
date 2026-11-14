@@ -273,6 +273,27 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("Acts");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ActCreateReceipt", b =>
+                {
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ActId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PayloadIdentity")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActorUserId", "RequestId");
+
+                    b.ToTable("ActCreateReceipts");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ActLineItem", b =>
                 {
                     b.Property<int>("Id")

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -1123,6 +1124,18 @@ public class ActsController : ControllerBase
             return forbidden;
         }
 
+        var requestId = request.CreateRequestId;
+        var actorId = requestId.HasValue ? User.GetUserId() : null;
+        string? payloadIdentity = null;
+        if (requestId is { } creationId)
+        {
+            if (creationId == Guid.Empty) return BadRequest("Некорректный идентификатор создания акта.");
+            if (actorId is not > 0) return Unauthorized();
+            payloadIdentity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
+            if (await ReplayActCreateAsync(actorId.Value, creationId, payloadIdentity, ct) is { } replay)
+                return replay;
+        }
+
         var actDate = ActDomainService.NormalizeLocalDate(request.Date);
         var annualNumbering = GeneratedFinancialClaims.UsesAnnualActNumbers(actDate);
         var requestedNumber = Normalize(request.Number);
@@ -1163,6 +1176,13 @@ public class ActsController : ControllerBase
             if (await RequireActsPermissionAsync(permission => permission.CanCreate, ct) is { } changedPermission)
                 return changedPermission;
 
+            var claims = new GeneratedFinancialClaims(_db);
+            if (annualNumbering || requestId.HasValue)
+                await claims.LockNumberScopeAsync(GeneratedFinancialDocumentKind.Act, ct);
+            if (requestId is { } lockedRequestId && actorId is { } lockedActorId && payloadIdentity is not null
+                && await ReplayActCreateAsync(lockedActorId, lockedRequestId, payloadIdentity, ct) is { } committed)
+                return committed;
+
             var sources = await ResolveAvailableActSourcesAsync(request, null, ct);
             if (sources.Error is not null) return sources.Error;
             var invoice = sources.Invoice;
@@ -1179,8 +1199,6 @@ public class ActsController : ControllerBase
             var number = requestedNumber;
             if (annualNumbering)
             {
-                var claims = new GeneratedFinancialClaims(_db);
-                await claims.LockNumberScopeAsync(GeneratedFinancialDocumentKind.Act, ct);
                 if (number is null)
                     number = await claims.NextAnnualActNumberAsync(actDate, ct);
                 else if (await claims.IsAnnualActNumberTakenAsync(actDate, number, null, ct))
@@ -1214,6 +1232,17 @@ public class ActsController : ControllerBase
             SyncActLineItems(act, resolvedLineItems.LineItems);
             SyncActContractLink(act, request.ContractId);
             await _db.SaveChangesAsync(ct);
+            if (requestId is { } savedRequestId && actorId is { } savedActorId && payloadIdentity is not null)
+            {
+                _db.ActCreateReceipts.Add(new ActCreateReceipt
+                {
+                    ActorUserId = savedActorId,
+                    RequestId = savedRequestId,
+                    ActId = act.Id,
+                    PayloadIdentity = payloadIdentity,
+                });
+                await _db.SaveChangesAsync(ct);
+            }
             await lease.CommitAsync(ct);
 
             await _db.Entry(act).Reference(a => a.Client).LoadAsync(ct);
@@ -1228,6 +1257,30 @@ public class ActsController : ControllerBase
         }, ct);
     }
 
+    [HttpGet("creation-result/{requestId:guid}")]
+    public async Task<ActionResult<ActDto>> GetCreationResult(Guid requestId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var actorId = User.GetUserId();
+        if (actorId is not > 0) return Unauthorized();
+        if (await ResolveActsVisibilityAsync(ct) is null) return MissingActsVisibilityResult();
+        var receipt = await FindActCreateReceiptAsync(actorId.Value, requestId, ct);
+        return receipt is null ? NoContent() : await GetById(receipt.ActId, ct);
+    }
+
+    private Task<ActCreateReceipt?> FindActCreateReceiptAsync(int actorId, Guid requestId, CancellationToken ct)
+        => _db.ActCreateReceipts.AsNoTracking().SingleOrDefaultAsync(
+            receipt => receipt.ActorUserId == actorId && receipt.RequestId == requestId, ct);
+
+    private async Task<ActionResult<ActDto>?> ReplayActCreateAsync(int actorId, Guid requestId, string payloadIdentity, CancellationToken ct)
+    {
+        var receipt = await FindActCreateReceiptAsync(actorId, requestId, ct);
+        if (receipt is null) return null;
+        if (!string.Equals(receipt.PayloadIdentity, payloadIdentity, StringComparison.Ordinal))
+            return Conflict("Этот запрос уже создал акт. Откройте сохранённый акт или повторите сохранение с исходными данными.");
+        return await GetById(receipt.ActId, ct);
+    }
+
     [HttpPut("{id:int}")]
     public async Task<ActionResult<ActDto>> Update(int id, [FromBody] UpsertActRequest request, CancellationToken ct)
     {
@@ -1235,6 +1288,7 @@ public class ActsController : ControllerBase
         {
             return forbidden;
         }
+        if (request.CreateRequestId.HasValue) return BadRequest("Идентификатор создания нельзя передавать при изменении акта.");
 
         var missingUpdate = await _formRequirements.GetMissingFieldsAsync("acts", request, ct);
         if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });

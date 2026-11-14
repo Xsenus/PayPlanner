@@ -2,7 +2,7 @@ import { captureAuthSessionIdentity, type AuthSessionIdentity } from '../service
 
 const requestIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-export function getDocumentCreationScope(kind: 'invoice' | 'contract', session: AuthSessionIdentity = captureAuthSessionIdentity()): string | null {
+export function getDocumentCreationScope(kind: 'invoice' | 'contract' | 'act', session: AuthSessionIdentity = captureAuthSessionIdentity()): string | null {
   try {
     const { epoch, actor, authenticated } = session;
     if (!authenticated || !epoch || !actor) return null;

@@ -643,6 +643,28 @@ describe('apiService accounts registry', () => {
   });
 });
 
+describe('apiService act creation', () => {
+  it('looks up the saved act without repeating the POST after a lost response', async () => {
+    const requestId = '7d7841ac-ef92-4f4a-bbf9-463d5a57f2ef';
+    const payload = { createRequestId: requestId, number: '', date: '2027-01-01', amount: 100, status: 'Created' } as const;
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Connection interrupted'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 44, number: '1' }), {
+        headers: { 'content-type': 'application/json' },
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(apiService.createAct(payload)).resolves.toMatchObject({ id: 44, number: '1' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'POST', body: JSON.stringify(payload) });
+      expect(String(fetchMock.mock.calls[1][0])).toContain(`/acts/creation-result/${requestId}`);
+      expect(fetchMock.mock.calls[1][1]).toMatchObject({ cache: 'no-store' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('apiService contract creation', () => {
   const requestId = '7d7841ac-ef92-4f4a-bbf9-463d5a57f2ef';
   const payload = { createRequestId: requestId, number: '', date: '2027-01-02',

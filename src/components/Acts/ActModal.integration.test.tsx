@@ -744,6 +744,25 @@ describe('ActModal integration', () => {
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('suggestedLegacyNumber');
   });
 
+  it('reuses the creation identifier after an unconfirmed save', async () => {
+    const onSubmit = vi.fn<(payload: ActInput) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Сохранение пока не подтверждено.'))
+      .mockResolvedValue(undefined);
+    render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={onSubmit} submitting={false}
+      clients={[createClient(7, 'Иван Иванов')]} defaultClientId={7} responsibles={[]} lookupsLoading={false}
+      initialValues={{ date: '2027-01-01', amount: 100 }} presentation="page" />);
+
+    const save = screen.getByRole('button', { name: 'Создать' });
+    fireEvent.click(save);
+    expect(await screen.findByText('Сохранение пока не подтверждено.')).toBeTruthy();
+    const original = onSubmit.mock.calls[0][0];
+    expect(original).toMatchObject({ number: '', createRequestId: expect.stringMatching(/^[\da-f-]{36}$/i) });
+
+    fireEvent.click(save);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+    expect(onSubmit.mock.calls[1][0]).toEqual(original);
+  });
+
   it('previews the selected annual act series and ignores a late preview from the previous year', async () => {
     let resolveOld!: (value: { year: number; nextNumber: string }) => void;
     getNextActNumberMock.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve; }));

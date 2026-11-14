@@ -5,6 +5,8 @@ namespace PayPlanner.Api.Models.Requests;
 
 public class UpsertActRequest
 {
+    public Guid? CreateRequestId { get; set; }
+
     [Range(1, int.MaxValue)]
     public int? SellerCompanyId { get; set; }
     [Range(1, int.MaxValue)]

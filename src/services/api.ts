@@ -3796,7 +3796,12 @@ export class ApiService {
   }
 
   async createAct(payload: ActInput) {
-    return this.request<Act>('/acts', { method: 'POST', body: JSON.stringify(payload) });
+    return this.createRecoverableDocument('act', '/acts', payload, id => this.getActCreationResult(id),
+      'Сохранение акта пока не подтверждено. Повторите сохранение или проверьте результат в журнале актов.');
+  }
+
+  async getActCreationResult(requestId: string) {
+    return this.request<Act | undefined>(`/acts/creation-result/${encodeURIComponent(requestId)}`, { cache: 'no-store' });
   }
 
   async updateAct(id: number, payload: ActInput) {
@@ -3978,16 +3983,27 @@ export class ApiService {
   }
 
   async createContract(payload: ContractInput) {
+    return this.createRecoverableDocument('contract', '/contracts', payload, id => this.getContractCreationResult(id),
+      'Сохранение договора пока не подтверждено. Результат также можно проверить в журнале договоров.');
+  }
+
+  private async createRecoverableDocument<T extends { id: number }>(
+    kind: 'act' | 'contract',
+    endpoint: string,
+    payload: { createRequestId?: string },
+    getCreationResult: (requestId: string) => Promise<T | undefined>,
+    unconfirmedMessage: string,
+  ): Promise<T> {
     const options = { method: 'POST', body: JSON.stringify(payload) };
     const requestId = payload.createRequestId;
-    if (!requestId) return this.request<Contract>('/contracts', options);
+    if (!requestId) return this.request<T>(endpoint, options);
 
     const session = captureAuthSessionIdentity();
-    const scope = getDocumentCreationScope('contract', session);
+    const scope = getDocumentCreationScope(kind, session);
     const alreadyPending = readPendingDocumentCreations(scope).includes(requestId);
     setPendingDocumentCreation(scope, requestId, true);
     try {
-      const saved = await this.request<Contract>('/contracts', options);
+      const saved = await this.request<T>(endpoint, options);
       assertAuthSessionIdentity(session);
       if (Number.isSafeInteger(saved?.id) && saved.id > 0) {
         setPendingDocumentCreation(scope, requestId, false);
@@ -3996,19 +4012,21 @@ export class ApiService {
     } catch (error) {
       assertAuthSessionIdentity(session);
       if (error instanceof ApiHttpFailure && error.status < 500 && error.status !== 408) {
-        if (!alreadyPending && (error.status === 400 || error.status === 422))
+        const definitiveFailure = error.status === 400 || error.status === 422
+          || (kind === 'act' && [403, 404, 409].includes(error.status));
+        if (!alreadyPending && definitiveFailure)
           setPendingDocumentCreation(scope, requestId, false);
         throw error;
       }
     }
 
-    const saved = await this.getContractCreationResult(requestId);
+    const saved = await getCreationResult(requestId);
     assertAuthSessionIdentity(session);
     if (saved && Number.isSafeInteger(saved.id) && saved.id > 0) {
       setPendingDocumentCreation(scope, requestId, false);
       return saved;
     }
-    throw new Error('Сохранение договора пока не подтверждено. Результат также можно проверить в журнале договоров.');
+    throw new Error(unconfirmedMessage);
   }
 
   async getContractCreationResult(requestId: string) {

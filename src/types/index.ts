@@ -3907,6 +3907,7 @@ export interface DocumentSellerCreateSelection {
 }
 
 export interface ActInput extends DocumentSellerCreateSelection {
+  createRequestId?: string;
   number: string;
   title?: string | null;
   date: string;
@@ -3925,7 +3926,7 @@ export interface ActInput extends DocumentSellerCreateSelection {
   lineItems?: Array<Pick<ActLineItem, 'sourceKey' | 'quantity'> & Partial<Pick<ActLineItem, 'name' | 'unit' | 'price' | 'vatRate'>>>;
 }
 
-export type ActCreateInitialValues = Partial<Omit<ActInput, 'amount'>> & {
+export type ActCreateInitialValues = Partial<Omit<ActInput, 'amount' | 'createRequestId'>> & {
   amount?: number | null;
   suggestedLegacyNumber?: string | null;
 };

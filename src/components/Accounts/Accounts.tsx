@@ -2453,6 +2453,7 @@ export function Accounts({
       closeActModal();
     } catch (err) {
       setActModalError(err instanceof Error ? err.message : 'Не удалось создать акт');
+      throw err;
     } finally {
       setActModalSubmitting(false);
     }

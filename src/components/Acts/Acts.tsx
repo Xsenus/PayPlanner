@@ -10,11 +10,13 @@ import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useActs, type ActsSortKey } from '../../hooks/useActs';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { apiService } from '../../services/api';
 import type { Act, ActCreateInitialValues, ActInput, ActResponsible, ActStatus, ActWorkflowStatus, Client, PaymentKind } from '../../types';
 import { toDateInputValue } from '../../utils/dateUtils';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { getDocumentCreationScope, readPendingDocumentCreations, setPendingDocumentCreation } from '../../utils/documentCreationRecovery';
 import { normalizeStoredPeriod, resolvePeriod, type PeriodFilter } from '../../utils/periodUtils';
 import { readSessionViewState, writeSessionViewState } from '../../utils/sessionViewState';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
@@ -166,6 +168,39 @@ export function Acts({
   const [columnsOpen, setColumnsOpen] = useState(false);
   const effectiveTypeFilter = lockType && defaultType ? defaultType : typeFilter;
   const canOpenActPage = typeof onOpenAct === 'function';
+  const creationScope = getDocumentCreationScope('act');
+  const recoveryOwner = useDocumentDeliveryOwner(JSON.stringify([creationScope, user?.id, user?.role?.id, actsPermissions.canView, canOpenActPage]));
+  const [, refreshRecovery] = useState(0);
+  const [recoveryMessage, setRecoveryMessage] = useState<{ scope: string | null; text: string } | null>(null);
+  const pendingCreations = actsPermissions.canView && canOpenActPage ? readPendingDocumentCreations(creationScope) : [];
+
+  const dismissActCreation = (requestId: string) => {
+    setPendingDocumentCreation(creationScope, requestId, false);
+    setRecoveryMessage(null);
+    refreshRecovery(revision => revision + 1);
+  };
+
+  const recoverActCreation = async (requestId: string) => {
+    if (!onOpenAct) return;
+    const operation = recoveryOwner.begin('recover');
+    if (!operation) return;
+    setRecoveryMessage(null);
+    try {
+      const saved = await apiService.getActCreationResult(requestId);
+      if (!operation.isCurrent()) return;
+      if (!saved || !Number.isSafeInteger(saved.id) || saved.id <= 0) {
+        setRecoveryMessage({ scope: creationScope, text: 'Сохранение пока не подтверждено. Результат можно проверить ещё раз.' });
+        return;
+      }
+      dismissActCreation(requestId);
+      onOpenAct(saved.id, overviewPosition);
+    } catch (error) {
+      if (operation.isCurrent())
+        setRecoveryMessage({ scope: creationScope, text: extractDisplayErrorMessage(error, 'Не удалось проверить сохранение акта.') });
+    } finally {
+      operation.finish();
+    }
+  };
 
   const tableColumnConfigs = useMemo(
     () => ACT_COLUMN_CONFIGS.filter((column) => (column.key === 'actions' ? canEdit || canDelete : true)),
@@ -774,6 +809,29 @@ export function Acts({
             </button>
           )}
         </div>
+
+        {pendingCreations.length > 0 && (
+          <div className="mb-4 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+            <p>Есть акты, сохранение которых ещё не подтверждено.</p>
+            <ul className="flex flex-wrap gap-2">
+              {pendingCreations.map((requestId, index) => (
+                <li key={requestId}>
+                  <button type="button" className="font-medium text-indigo-700 hover:underline disabled:opacity-60"
+                    disabled={recoveryOwner.busy} onClick={() => void recoverActCreation(requestId)}>
+                    {pendingCreations.length === 1 ? 'Проверить сохранение акта' : `Проверить сохранение акта ${index + 1}`}
+                  </button>
+                  <button type="button" className="ml-2 text-slate-600 hover:underline disabled:opacity-60"
+                    disabled={recoveryOwner.busy}
+                    aria-label={pendingCreations.length === 1 ? 'Скрыть напоминание' : `Скрыть напоминание ${index + 1}`}
+                    onClick={() => dismissActCreation(requestId)}>
+                    Скрыть
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {recoveryMessage?.scope === creationScope && <p role="status">{recoveryMessage?.text}</p>}
+          </div>
+        )}
 
         <div className="mb-6 grid gap-4 lg:grid-cols-3">
           {summaryLoading ? (
