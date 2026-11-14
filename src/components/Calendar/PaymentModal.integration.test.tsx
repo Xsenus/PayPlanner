@@ -2089,8 +2089,10 @@ describe('PaymentModal integration', () => {
     const number = document.querySelector<HTMLInputElement>('input[name="paymentOrderNumber"]')!;
     const date = document.querySelector<HTMLInputElement>('input[name="paymentDocumentDate"]')!;
     await waitFor(() => expect(number.value).toBe('ПКО-2026-0007'));
+    expect(number.placeholder).toBe('Например: ПКО-2026-0001');
     fireEvent.change(date, { target: { value: '2027-01-01' } });
     expect(number.value).toBe('');
+    expect(number.placeholder).toBe('Например: ПКО-2027-0001');
     const signal = getNextCashOrderNumberMock.mock.lastCall?.[2];
     expect(getNextCashOrderNumberMock).toHaveBeenLastCalledWith('Incoming', '2027-01-01', expect.any(AbortSignal));
     fireEvent.change(number, { target: { value: 'Касса-27' } });

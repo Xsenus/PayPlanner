@@ -856,7 +856,7 @@ public class PaymentsController : ControllerBase
         var invoiceBefore = await CaptureInvoiceNotificationSnapshotAsync(model, ct);
         await PaymentAdvanceReviewService.SyncBalanceAsync(_db, model, now, HttpContext, ct);
         await ApplyPaymentOverpaymentHandlingAsync(model, rawPaidAmount, now, paymentTimeZone, ct);
-        await SyncPaymentCashOrderAsync(model, now, ct);
+        if (await SyncPaymentCashOrderAsync(model, now, ct) is { } cashOrderError) return cashOrderError;
         await InvoicePaymentStateService.RefreshAfterPaymentChangeAsync(_db, model, now, ct);
         await _db.SaveChangesAsync(ct);
         scope.AfterCommit = async () =>
@@ -1148,7 +1148,7 @@ public class PaymentsController : ControllerBase
         if (e.PaidAmount + AmountTolerance < appliedCreditAmount)
             return BadRequest(new { message = "Оплата не может быть меньше зачтённого баланса контрагента." });
         await PaymentAdvanceReviewService.SyncBalanceAsync(_db, e, now, HttpContext, ct);
-        await SyncPaymentCashOrderAsync(e, now, ct);
+        if (await SyncPaymentCashOrderAsync(e, now, ct) is { } cashOrderError) return cashOrderError;
         await InvoicePaymentStateService.RefreshAfterPaymentChangeAsync(_db, e, now, ct);
         if (originalInvoiceId.HasValue
             && originalInvoiceId.Value > 0
@@ -1303,7 +1303,7 @@ public class PaymentsController : ControllerBase
         var invoiceBefore = await CaptureInvoiceNotificationSnapshotAsync(payment, ct);
         await ClientBalanceService.UpsertPaymentOverpaymentAsync(_db, payment, payment.PaidAmount, now, HttpContext, ct);
         await PaymentAdvanceReviewService.SyncBalanceAsync(_db, payment, now, HttpContext, ct);
-        await SyncPaymentCashOrderAsync(payment, now, ct);
+        if (await SyncPaymentCashOrderAsync(payment, now, ct) is { } cashOrderError) return cashOrderError;
         await InvoicePaymentStateService.RefreshAfterPaymentChangeAsync(_db, payment, now, ct);
         await _db.SaveChangesAsync(ct);
         scope.AfterCommit = async () =>
@@ -2081,7 +2081,7 @@ public class PaymentsController : ControllerBase
         await ApplyPaymentOverpaymentHandlingAsync(e, rawPaidAmount, now, paymentTimeZone, ct);
         if (e.PaidAmount + AmountTolerance < appliedCreditAmount)
             return BadRequest(new { message = "Оплата не может быть меньше зачтённого баланса контрагента." });
-        await SyncPaymentCashOrderAsync(e, now, ct);
+        if (await SyncPaymentCashOrderAsync(e, now, ct) is { } cashOrderError) return cashOrderError;
         await InvoicePaymentStateService.RefreshAfterPaymentChangeAsync(_db, e, now, ct);
         if (await PaymentRemainderWriteRules.ValidateUpdateAsync(_db, originalTransferPayment, e, ct) is { } normalizedTransferError)
             return Conflict(new { message = normalizedTransferError });
@@ -3368,11 +3368,11 @@ public class PaymentsController : ControllerBase
         orderToUpdate.UpdatedAt = now;
     }
 
-    private async Task SyncPaymentCashOrderAsync(Payment payment, DateTime now, CancellationToken ct)
+    private async Task<IActionResult?> SyncPaymentCashOrderAsync(Payment payment, DateTime now, CancellationToken ct)
     {
         if (payment.Id <= 0)
         {
-            return;
+            return null;
         }
 
         var existingOrders = await _db.CashOrders
@@ -3399,7 +3399,7 @@ public class PaymentsController : ControllerBase
                 order.UpdatedAt = now;
             }
 
-            return;
+            return null;
         }
 
         var orderType = payment.Type == PaymentType.Expense
@@ -3407,10 +3407,18 @@ public class PaymentsController : ControllerBase
             : CashOrderType.Incoming;
         var orderDate = (payment.PaymentDocumentDate ?? payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date).Date;
         var orderToUpdate = existingOrders.FirstOrDefault();
+        if (orderToUpdate is not null && CashOrderNumbering.ChangesAssignedSeries(orderToUpdate, orderType, orderDate))
+            return BadRequest(new { message = CashOrderNumbering.AssignedSeriesChangeMessage });
+
+        var requestedNumber = Normalize(payment.PaymentOrderNumber);
+        if (requestedNumber is not null && requestedNumber != orderToUpdate?.Number
+            && !CashOrderNumbering.MatchesAssignedSeries(requestedNumber, orderType, orderDate))
+            return BadRequest(new { message = CashOrderNumbering.WrongSeriesMessage });
+
         var orderNumber = await ResolveCashOrderNumberAsync(
             orderType,
             orderDate,
-            Normalize(payment.PaymentOrderNumber),
+            requestedNumber,
             orderToUpdate?.Number,
             orderToUpdate?.Id,
             ct);
@@ -3453,7 +3461,7 @@ public class PaymentsController : ControllerBase
                 Comment = payment.Notes,
                 CreatedAt = now,
             });
-            return;
+            return null;
         }
 
         orderToUpdate.Number = orderNumber;
@@ -3472,6 +3480,7 @@ public class PaymentsController : ControllerBase
             orderToUpdate.Basis = basis;
         orderToUpdate.Comment = payment.Notes;
         orderToUpdate.UpdatedAt = now;
+        return null;
     }
 
     private async Task<string> ResolveCashOrderNumberAsync(

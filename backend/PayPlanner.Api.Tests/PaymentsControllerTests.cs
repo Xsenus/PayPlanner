@@ -1708,16 +1708,33 @@ public class PaymentsControllerTests
         Assert.Equal(paidDate.AddDays(1), editedOrder.Date);
         Assert.Equal(installment.Amount, editedOrder.Amount);
         Assert.Equal(basisSnapshot, editedOrder.BasisDocumentsSnapshotJson);
+
+        edited.PaymentDocumentDate = new DateTime(2027, 1, 1);
+        edited.PaymentOrderNumber = null;
+        edited.Description = "Rejected change of cash order series";
+        await AuthenticatePaymentWriterAsync(db, controller);
+        Assert.IsType<BadRequestObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, edited, CancellationToken.None));
+
+        db.ChangeTracker.Clear();
+        var unchangedOrder = await db.CashOrders.AsNoTracking().SingleAsync(order => order.PaymentId == installment.Id);
+        Assert.Equal(editedOrder.Number, unchangedOrder.Number);
+        Assert.Equal(editedOrder.Date, unchangedOrder.Date);
+        var unchangedPayment = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id);
+        Assert.Equal(editedPayment.PaymentDocumentDate, unchangedPayment.PaymentDocumentDate);
+        Assert.Equal(editedPayment.Description, unchangedPayment.Description);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task UpdateInvoiceManaged_WhenCashOrderNumberIsAlreadyUsed_GeneratesFreeNumber(bool archived)
+    [InlineData(false, 2026, false)]
+    [InlineData(true, 2026, false)]
+    [InlineData(false, 2027, true)]
+    [InlineData(true, 2027, true)]
+    public async Task UpdateInvoiceManaged_WhenCashOrderNumberIsAlreadyUsed_GeneratesFreeNumber(bool archived, int orderYear, bool checkWrongSeries)
     {
         await using var db = await CreateContextAsync();
 
-        var occupiedNumber = "\u041f\u041a\u041e-2026-0001";
+        var occupiedNumber = $"ПКО-{orderYear}-0001";
+        var orderDate = new DateTime(orderYear, 4, 20);
         var client = new Client { Name = "Invoice client" };
         var invoice = new Invoice { Number = "34", Date = new DateTime(2026, 4, 3) };
         var cashSource = new PaymentSource { Name = "cash" };
@@ -1730,7 +1747,7 @@ public class PaymentsControllerTests
                 Number = occupiedNumber,
                 Type = CashOrderType.Incoming,
                 Status = CashOrderStatus.Posted,
-                Date = new DateTime(2026, 4, 20),
+                Date = orderDate,
                 Amount = 10_000m,
                 Currency = "RUB",
                 Account = "Main cash",
@@ -1774,15 +1791,29 @@ public class PaymentsControllerTests
         update.PaidDate = installment.Date;
         update.LastPaymentDate = installment.Date;
         update.PaymentOrderNumber = occupiedNumber;
-        update.PaymentDocumentDate = installment.Date;
+        update.PaymentDocumentDate = orderDate;
 
         await AuthenticatePaymentWriterAsync(db, controller);
+        if (checkWrongSeries)
+        {
+            foreach (var wrongNumber in new[] { "ПКО-2026-9999", "РКО-2027-9999" })
+            {
+                update.PaymentOrderNumber = wrongNumber;
+                Assert.IsType<BadRequestObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None));
+                db.ChangeTracker.Clear();
+                Assert.False(await db.CashOrders.IgnoreQueryFilters().AnyAsync(order => order.PaymentId == installment.Id));
+                var unchanged = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id);
+                Assert.Null(unchanged.PaymentOrderNumber);
+                Assert.Equal(0m, unchanged.PaidAmount);
+            }
+            update.PaymentOrderNumber = occupiedNumber;
+        }
         var actionResult = await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(actionResult);
         var updated = Assert.IsType<Payment>(ok.Value);
         Assert.NotEqual(occupiedNumber, updated.PaymentOrderNumber);
-        Assert.StartsWith("\u041f\u041a\u041e-2026-", updated.PaymentOrderNumber);
+        Assert.StartsWith($"ПКО-{orderYear}-", updated.PaymentOrderNumber);
 
         db.ChangeTracker.Clear();
         Assert.Equal(1, await db.CashOrders.IgnoreQueryFilters().CountAsync(order => order.Number == occupiedNumber));

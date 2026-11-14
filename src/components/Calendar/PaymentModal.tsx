@@ -726,9 +726,9 @@ export function PaymentModal({
       ? 'Дата расходного кассового ордера'
       : 'Дата документа';
   const paymentDocumentNumberPlaceholder = isIncomingCashPayment
-    ? 'Например: ПКО-2026-0001'
+    ? `Например: ПКО-${cashOrderDate.slice(0, 4)}-0001`
     : isOutgoingCashPayment
-      ? 'Например: РКО-2026-0001'
+      ? `Например: РКО-${cashOrderDate.slice(0, 4)}-0001`
       : 'Например: п/п 458 или ордер 17';
   const selectedInvoiceSummary = useMemo(() => {
     if (!formData.invoiceId) return null;

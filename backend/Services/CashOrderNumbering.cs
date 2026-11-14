@@ -13,6 +13,10 @@ internal static class CashOrderNumbering
     internal const int MaxNumberLength = 64;
     internal const string ConflictMessage = "Номер кассового ордера уже занят. Обновите данные, затем оставьте номер пустым для автоматической выдачи или укажите свободный номер.";
     internal const string WrongSeriesMessage = "В номере кассового ордера должны совпадать вид и год с реквизитами ордера.";
+    internal const string AssignedSeriesChangeMessage = "У сохранённого кассового ордера нельзя менять год или вид, если это затрагивает годовую серию с 2027 года.";
+
+    internal static bool ChangesAssignedSeries(CashOrder order, CashOrderType type, DateTime date)
+        => (order.Date.Year >= 2027 || date.Year >= 2027) && (date.Year != order.Date.Year || type != order.Type);
 
     internal static bool MatchesAssignedSeries(string number, CashOrderType type, DateTime date)
     {
