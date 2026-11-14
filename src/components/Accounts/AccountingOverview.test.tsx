@@ -11,6 +11,7 @@ vi.mock('../../services/api', () => ({
   apiService: {
     getMoneyOperationsPaged: vi.fn(),
     getMoneyOperation: vi.fn(),
+    getConfirmedMoneyTransferPair: vi.fn(),
     getMoneyOperationInvoiceAllocations: vi.fn(),
     getMoneyOperationDailyBalances: vi.fn(),
     getMoneyExpenseCategories: vi.fn(),
@@ -255,6 +256,34 @@ describe('AccountingOverview', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Открыть журнал операций' }));
     expect(props.onNavigate).toHaveBeenCalledWith('moneyTotal');
+  });
+
+  it('opens the confirmed second side of a transfer from the overview', async () => {
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const expense = { id: 12, source: 'Bank', direction: 'Expense', accountingType: 'Fact', amount: 400, currency: 'RUB',
+      date: '2026-11-09', isAdvancePayment: false, createdAt: '2026-11-09', isInternalTransfer: true,
+      moneyAccountName: 'Основной счёт' } as const;
+    const income = { ...expense, id: 16, direction: 'Income', moneyAccountName: 'Резервный счёт' } as const;
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [expense], total: 1, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperation).mockImplementation(async id => id === income.id ? income : expense);
+    vi.mocked(apiService.getConfirmedMoneyTransferPair).mockImplementation(async id => id === expense.id ? [income] : [expense]);
+    render(<AccountingOverview {...props} canViewMoney />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Внутренний перевод' }));
+    const pair = within(await screen.findByRole('region', { name: 'Вторая операция перевода' }));
+    expect(await pair.findByText('Резервный счёт')).toBeTruthy();
+    expect(pair.getByText('Зачисление')).toBeTruthy();
+    const [, signal] = vi.mocked(apiService.getConfirmedMoneyTransferPair).mock.calls[0];
+    fireEvent.click(pair.getByRole('button', { name: 'Открыть операцию №16' }));
+    expect(signal.aborted).toBe(true);
+    expect(await screen.findByRole('heading', { name: 'Денежная операция №16' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Открыть операцию №12' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'К обзору' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(vi.mocked(apiService.getConfirmedMoneyTransferPair).mock.calls[1][1].aborted).toBe(true);
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
   });
 
   it('pages recent operations without replacing totals and restores the page after opening a payment', async () => {

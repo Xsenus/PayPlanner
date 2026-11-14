@@ -9900,6 +9900,12 @@ export class ApiService {
     });
   }
 
+  async getConfirmedMoneyTransferPair(id: number, signal: AbortSignal) {
+    return this.request<MoneyOperation[]>(`/money-operations/${id}/confirmed-transfer-pair`, {
+      signal, cache: 'no-store',
+    });
+  }
+
   async distributeMoneyOperationInvoices(id: number, payload: {
     expectedUpdatedAt: string | null;
     shares: { invoiceId: number; amount: number; expectedOutstanding: number }[];

@@ -270,10 +270,36 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var rows = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationListItemDto>>(Assert.IsType<OkObjectResult>(candidates.Result).Value);
         Assert.Equal(income.Id, Assert.Single(rows).Id);
 
+        async Task<IReadOnlyList<MoneyOperationListItemDto>> ReadConfirmedPair(int id)
+        {
+            var response = await controller.GetConfirmedTransferPair(id, CancellationToken.None);
+            return Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationListItemDto>>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        }
+        Assert.Empty(await ReadConfirmedPair(expense.Id));
+
         Assert.IsType<BadRequestObjectResult>(await controller.ConfirmTransferPair(new(expense.Id, other.Id), CancellationToken.None));
         var request = new MoneyOperationsController.TransferPairRequest(expense.Id, income.Id);
         Assert.IsType<NoContentResult>(await controller.ConfirmTransferPair(request, CancellationToken.None));
         Assert.IsType<NoContentResult>(await controller.ConfirmTransferPair(request, CancellationToken.None));
+        Assert.Equal(income.Id, Assert.Single(await ReadConfirmedPair(expense.Id)).Id);
+        Assert.Equal(expense.Id, Assert.Single(await ReadConfirmedPair(income.Id)).Id);
+        var reader = await CreateUserAsync(db, "transfer-reader@example.test", "Читатель перевода", roleName: "transfer-reader");
+        reader.IsEmployee = true;
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = reader.RoleId, Section = RolePermissionCatalog.Payments, CanView = true, ViewScope = DataVisibilityScope.All,
+        });
+        var companyAccess = new UserCompanyAccess { UserId = reader.Id, LegalEntityId = companyId };
+        db.UserCompanyAccesses.Add(companyAccess);
+        await db.SaveChangesAsync();
+        var readOnlyController = CreateController(db, reader.Id, isAdminClaim: false);
+        var readOnlyPair = await readOnlyController.GetConfirmedTransferPair(expense.Id, CancellationToken.None);
+        Assert.Equal(income.Id, Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationListItemDto>>(
+            Assert.IsType<OkObjectResult>(readOnlyPair.Result).Value)).Id);
+        Assert.IsType<ForbidResult>((await readOnlyController.GetTransferCandidates(expense.Id, CancellationToken.None)).Result);
+        db.UserCompanyAccesses.Remove(companyAccess);
+        await db.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>((await readOnlyController.GetConfirmedTransferPair(expense.Id, CancellationToken.None)).Result);
         var result = await controller.GetPaged(day, day.AddDays(1), null, null, MoneyOperationAccountingType.Fact);
         var page = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(3, page.Total);
@@ -283,6 +309,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(0m, page.Summary.ExternalExpense);
         Assert.IsType<NoContentResult>(await controller.UnlinkTransferPair(request, CancellationToken.None));
         Assert.IsType<NoContentResult>(await controller.UnlinkTransferPair(request, CancellationToken.None));
+        Assert.Empty(await ReadConfirmedPair(expense.Id));
         result = await controller.GetPaged(day, day.AddDays(1), null, null, MoneyOperationAccountingType.Fact);
         page = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(510m, page.Summary.ExternalIncome);

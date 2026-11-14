@@ -7,7 +7,7 @@
 
 - Разделов frontend: 56.
 - Backend-контроллеров: 114.
-- HTTP endpoints: 1000; с прямой тестовой связью: 718.
+- HTTP endpoints: 1001; с прямой тестовой связью: 719.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 542.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 41; с найденной тестовой связью: 30.
@@ -254,7 +254,7 @@
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceDistribution.cs | 1 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceMutation.cs | 0 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceReversal.cs | 2 | не задано | да |
-| MoneyOperationsController | backend/Controllers/MoneyOperationsController.TransferPairs.cs | 3 | не задано | да |
+| MoneyOperationsController | backend/Controllers/MoneyOperationsController.TransferPairs.cs | 4 | не задано | да |
 | NavigationSettingsController | backend/Controllers/NavigationSettingsController.cs | 2 | [Authorize] | да |
 | NotificationInboxController | backend/Controllers/NotificationInboxController.cs | 13 | [Authorize] | да |
 | NotificationsController | backend/Controllers/NotificationsController.cs | 24 | [Authorize] | да |
@@ -1062,8 +1062,9 @@
 | GET | {id:int}/invoice-reversals | MoneyOperationsController | GetInvoiceReversals | backend/Controllers/MoneyOperationsController.InvoiceReversal.cs:20 | не задано | да | нет |
 | POST | {id:int}/reverse-invoice-distribution | MoneyOperationsController | ReverseInvoiceDistribution | backend/Controllers/MoneyOperationsController.InvoiceReversal.cs:78 | не задано | да | нет |
 | GET | {id:int}/transfer-candidates | MoneyOperationsController | GetTransferCandidates | backend/Controllers/MoneyOperationsController.TransferPairs.cs:12 | не задано | да | нет |
-| POST | transfer-pairs | MoneyOperationsController | ConfirmTransferPair | backend/Controllers/MoneyOperationsController.TransferPairs.cs:64 | не задано | да | нет |
-| POST | transfer-pairs/unlink | MoneyOperationsController | UnlinkTransferPair | backend/Controllers/MoneyOperationsController.TransferPairs.cs:68 | не задано | да | нет |
+| GET | {id:int}/confirmed-transfer-pair | MoneyOperationsController | GetConfirmedTransferPair | backend/Controllers/MoneyOperationsController.TransferPairs.cs:21 | не задано | да | нет |
+| POST | transfer-pairs | MoneyOperationsController | ConfirmTransferPair | backend/Controllers/MoneyOperationsController.TransferPairs.cs:76 | не задано | да | нет |
+| POST | transfer-pairs/unlink | MoneyOperationsController | UnlinkTransferPair | backend/Controllers/MoneyOperationsController.TransferPairs.cs:80 | не задано | да | нет |
 | GET | api/navigation-settings | NavigationSettingsController | Get | backend/Controllers/NavigationSettingsController.cs:35 | [Authorize] | да | нет |
 | PUT | api/navigation-settings | NavigationSettingsController | Update | backend/Controllers/NavigationSettingsController.cs:52 | [Authorize] | да | нет |
 | GET | api/notifications/inbox/types | NotificationInboxController | GetTypes | backend/Controllers/NotificationInboxController.cs:36 | [Authorize] | да | нет |

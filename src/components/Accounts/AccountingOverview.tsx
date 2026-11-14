@@ -504,10 +504,13 @@ const loadRecentOperation = async (id: number, signal: AbortSignal) => {
   return operation;
 };
 
-function RecentOperationDetail({ id, onClose, onOpenInvoice }: {
+const loadConfirmedTransfer = (id: number, signal: AbortSignal) => apiService.getConfirmedMoneyTransferPair(id, signal);
+
+function RecentOperationDetail({ id, onClose, onOpenInvoice, onOpenOperation }: {
   id: number;
   onClose: () => void;
   onOpenInvoice?: OverviewProps['onOpenInvoice'];
+  onOpenOperation: (id: number) => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -515,6 +518,13 @@ function RecentOperationDetail({ id, onClose, onOpenInvoice }: {
   const handleKeyDown = useModalFocusTrap(dialogRef, true, onClose, closeRef);
   const result = useOverviewData(true, id, loadRecentOperation);
   const operation = result && 'data' in result ? result.data : null;
+  const confirmedTransfer = operation?.isInternalTransfer === true
+    && (operation.direction === 'Expense' || operation.direction === 'Income');
+  const transferResult = useOverviewData(confirmedTransfer, id, loadConfirmedTransfer);
+  const otherSide = transferResult && 'data' in transferResult && Array.isArray(transferResult.data) && transferResult.data.length === 1
+    ? transferResult.data[0] : null;
+  const pairedOperation = otherSide?.isInternalTransfer && otherSide.direction === (operation?.direction === 'Income' ? 'Expense' : 'Income')
+    && Number.isSafeInteger(otherSide.id) && otherSide.id > 0 && otherSide.id !== id ? otherSide : null;
   const invoiceId = operation?.isInvoiceLinkProtected ? null : operation?.linkedInvoiceId;
   const invoiceType = operation?.direction;
   const canViewAllocation = onOpenInvoice && operation?.matchStatus === 'Matched' && invoiceId && invoiceId > 0
@@ -540,6 +550,24 @@ function RecentOperationDetail({ id, onClose, onOpenInvoice }: {
                   ['Контрагент', result.data.counterpartyName || '—'],
                   ['Назначение', result.data.purpose || '—'],
                 ]} />
+                {confirmedTransfer && (
+                  <section aria-label="Вторая операция перевода" className="mt-3 rounded border p-3 text-sm">
+                    <h3 className="font-semibold">Вторая операция перевода</h3>
+                    {!transferResult ? <p role="status">Загружаем связанную операцию…</p>
+                      : 'error' in transferResult ? <p role="alert">{transferResult.error}</p>
+                        : pairedOperation ? (
+                          <div className="mt-2 space-y-2">
+                            <Metrics rows={[
+                              ['Денежный счёт', pairedOperation.moneyAccountName || pairedOperation.accountName || '—'],
+                              ['Дата операции', toRuDate(pairedOperation.date)],
+                              ['Операция', pairedOperation.direction === 'Income' ? 'Зачисление' : 'Списание'],
+                            ]} />
+                            <button type="button" className="font-medium text-indigo-700 hover:underline"
+                              onClick={() => onOpenOperation(pairedOperation.id)}>Открыть операцию №{pairedOperation.id}</button>
+                          </div>
+                        ) : <p>Связанная операция недоступна.</p>}
+                  </section>
+                )}
                 {!canViewAllocation && onOpenInvoice && invoiceId && invoiceId > 0 && (invoiceType === 'Income' || invoiceType === 'Expense') && (
                   <button type="button" className="mt-3 text-sm font-medium text-indigo-700 hover:underline"
                     onClick={() => { onClose(); onOpenInvoice(invoiceId, invoiceType); }}>
@@ -1392,7 +1420,8 @@ export default function AccountingOverview({
       </div>
       {canViewMoney && selectedOperationId !== null && (
         <RecentOperationDetail key={selectedOperationId} id={selectedOperationId}
-          onClose={() => setSelectedOperationId(null)} onOpenInvoice={canViewAccounts ? onOpenInvoice : undefined} />
+          onClose={() => setSelectedOperationId(null)} onOpenOperation={setSelectedOperationId}
+          onOpenInvoice={canViewAccounts ? onOpenInvoice : undefined} />
       )}
     </div>
   );

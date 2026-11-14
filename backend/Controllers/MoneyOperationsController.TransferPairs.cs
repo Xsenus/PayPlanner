@@ -15,8 +15,19 @@ public partial class MoneyOperationsController
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanEdit, ct) is { } forbidden)
             return forbidden;
+        return await ReadTransferOperationsAsync(id, candidateId, confirmedOnly: false, ct);
+    }
+
+    [HttpGet("{id:int}/confirmed-transfer-pair")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<IReadOnlyList<MoneyOperationListItemDto>>> GetConfirmedTransferPair(int id, CancellationToken ct)
+        => ReadTransferOperationsAsync(id, null, confirmedOnly: true, ct);
+
+    private async Task<ActionResult<IReadOnlyList<MoneyOperationListItemDto>>> ReadTransferOperationsAsync(
+        int id, int? candidateId, bool confirmedOnly, CancellationToken ct)
+    {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
-        if (visibility is null) return Forbid();
+        if (visibility is null || moneyAccess?.Permission.CanView != true) return Forbid();
         if (!await CanAccessCustomMoneyOperationAsync(id, visibility, ct)) return NotFound();
         var operation = await _db.MoneyOperations.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, ct);
         if (operation is null) return NotFound();
@@ -24,7 +35,7 @@ public partial class MoneyOperationsController
             return Ok(Array.Empty<MoneyOperationListItemDto>());
 
         var opposite = operation.Direction == MoneyOperationDirection.Expense ? MoneyOperationDirection.Income : MoneyOperationDirection.Expense;
-        var allowedAccounts = CompanyMoneyAccounts(moneyAccess!, forNewOperations: false);
+        var allowedAccounts = CompanyMoneyAccounts(moneyAccess, forNewOperations: false);
         var accounts = allowedAccounts.Where(account => allowedAccounts.Any(anchor =>
             anchor.Id == operation.MoneyAccountId && anchor.CompanyId == account.CompanyId));
         var candidates = ScopeCompanyMoneyOperations(_db.MoneyOperations.AsNoTracking())
@@ -32,11 +43,12 @@ public partial class MoneyOperationsController
                 && accounts.Any(account => account.Id == item.MoneyAccountId));
         if (operation.InternalTransferId.HasValue)
         {
-            candidates = candidates.Where(item => item.InternalTransferId == operation.InternalTransferId);
+            candidates = candidates.Where(item => item.InternalTransferId == operation.InternalTransferId
+                && _db.MoneyOperations.Any(anchor => anchor.Id == id && anchor.InternalTransferId == item.InternalTransferId));
         }
         else
         {
-            if (operation.AccountingType != MoneyOperationAccountingType.Fact || operation.Amount <= 0
+            if (confirmedOnly || operation.AccountingType != MoneyOperationAccountingType.Fact || operation.Amount <= 0
                 || string.IsNullOrWhiteSpace(operation.Currency) || operation.LinkedInvoiceId.HasValue
                 || operation.MatchStatus == MoneyOperationMatchStatus.Matched || operation.IsAdvancePayment)
                 return Ok(Array.Empty<MoneyOperationListItemDto>());
