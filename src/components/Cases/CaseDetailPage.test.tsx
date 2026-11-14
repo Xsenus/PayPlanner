@@ -4502,10 +4502,14 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
     fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
     await waitFor(() => expect(finishFirstPage).toBeDefined());
-    const notify = () => window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, {
-      detail: { source: 'realtime', reason: 'created', notificationType: 'chatMessage', taskJournalItemId: 42 },
-    }));
-    act(() => { notify(); notify(); });
+    const notify = (detail: { notificationType: string; taskJournalItemId?: number; clientCaseId?: number }) =>
+      window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+        detail: { source: 'realtime', reason: 'created', ...detail },
+      }));
+    act(() => {
+      notify({ notificationType: 'chatMessage', taskJournalItemId: 42 });
+      notify({ notificationType: 'caseConversation', clientCaseId: 15 });
+    });
     expect(apiService.getCaseConversationFeed).toHaveBeenCalledTimes(1);
     await act(async () => finishFirstPage({ items: [] }));
     await screen.findByText(message.text);
@@ -4513,7 +4517,7 @@ describe('CaseDetailPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
     await waitFor(() => expect(finishOlderPage).toBeDefined());
-    act(() => { notify(); notify(); });
+    act(() => notify({ notificationType: 'caseConversation', clientCaseId: 15 }));
     expect(screen.queryByRole('button', { name: 'Проверить новые сообщения' })).toBeNull();
     await act(async () => finishOlderPage({
       items: [{ id: 4, caseMessage: { ...message, id: 4, text: 'Прежнее сообщение' } }],
@@ -4525,6 +4529,38 @@ describe('CaseDetailPage', () => {
     await screen.findByText('Следующее сообщение');
     expect(screen.queryByText('Прежнее сообщение')).toBeNull();
     expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
+  });
+
+  it('refreshes the open case-only conversation for its case without discarding the search or draft', async () => {
+    const latest = { id: 8, clientCaseId: 15, text: 'Акт подписали', kind: 'message' };
+    const read = vi.mocked(apiService.getCaseConversation);
+    read.mockResolvedValueOnce([{ ...latest, id: 7, text: 'Акт на подписи' }])
+      .mockResolvedValueOnce([latest]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    await screen.findByText('Акт на подписи');
+    const search = screen.getByRole('searchbox', { name: 'Поиск по переписке дела' });
+    const draft = screen.getByLabelText('Сообщение во внутреннюю переписку дела');
+    fireEvent.change(search, { target: { value: 'акт' } });
+    fireEvent.change(draft, { target: { value: 'Черновик ответа' } });
+    const notify = (clientCaseId: number) => fireEvent(window, new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+      detail: { source: 'realtime', reason: 'created', notificationType: 'caseConversation', clientCaseId },
+    }));
+    vi.useFakeTimers();
+    try {
+      notify(16);
+      act(() => vi.advanceTimersByTime(300));
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+    notify(15);
+    notify(15);
+    expect(await screen.findByText(latest.text)).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(search).toHaveProperty('value', 'акт');
+    expect(draft).toHaveProperty('value', 'Черновик ответа');
   });
 
   it('discards a pending task conversation after the case tab closes', async () => {

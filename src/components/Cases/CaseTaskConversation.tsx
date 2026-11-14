@@ -4,7 +4,7 @@ import { internalChatApi } from '../../services/internalChatApi';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import type { CaseConversationFeedPage, CaseTaskConversationMessage, ClientCaseConversationAttachment } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
-import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
+import { isCaseConversationRealtimeChange, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 
 const CHAT_NOTIFICATION_TYPES = new Set(['chatMessage', 'chatMention', 'chatReply']);
@@ -117,10 +117,11 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     const onNotification = (event: Event) => {
       const detail = (event as CustomEvent<UserNotificationsChangedDetail>).detail;
       if (detail?.source !== 'realtime') return;
+      const caseMessageChanged = allSources && !request.unreadOnly && isCaseConversationRealtimeChange(detail, caseId);
       if (detail.reason === 'reconnected' || (
         detail.taskJournalItemId && CHAT_NOTIFICATION_TYPES.has(detail.notificationType ?? '')
         && (!request.task || request.task.taskId === detail.taskJournalItemId)
-      )) schedule();
+      ) || caseMessageChanged) schedule();
     };
     const interval = window.setInterval(() => {
       if (!before) schedule();
@@ -136,7 +137,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       window.removeEventListener('online', schedule);
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [before, capture, loading, readError, request]);
+  }, [allSources, before, capture, caseId, loading, readError, request]);
 
   const loadFirstPage = (filters: TaskConversationRequest) => {
     queuedRefresh.current = false;

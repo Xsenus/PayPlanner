@@ -45,6 +45,12 @@ export function isTaskJournalRealtimeChange(detail?: UserNotificationsChangedDet
   );
 }
 
+export function isCaseConversationRealtimeChange(detail: UserNotificationsChangedDetail | undefined, caseId: number): boolean {
+  return detail?.source === 'realtime'
+    && detail.notificationType === 'caseConversation'
+    && detail.clientCaseId === caseId;
+}
+
 export function emitUserNotificationsChanged(detail: UserNotificationsChangedDetail = {}) {
   if (typeof window === 'undefined') {
     return;

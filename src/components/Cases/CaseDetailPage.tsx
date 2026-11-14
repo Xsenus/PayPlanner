@@ -65,7 +65,7 @@ import { ApiHttpFailure, apiService, type ContactDirectoryItemDto, type LegalEnt
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentDeliveryOwner, type DocumentDeliveryOperation, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { captureAuthSessionIdentity } from '../../services/authService';
-import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
+import { isCaseConversationRealtimeChange, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import { useDialog } from '../../hooks/useDialog';
 import { useNestedCaseOperationOwner, type CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
@@ -1647,6 +1647,7 @@ function CaseDetailScreen({
   const [lastCourtSyncResult, setLastCourtSyncResult] = useState<ClientCaseCourtSyncRun | null>(null);
   const [timeline, setTimeline] = useState<ClientCaseTimelineEntry[]>([]);
   const [conversation, setConversation] = useState<ClientCaseConversationEntry[]>([]);
+  const [conversationSearch, setConversationSearch] = useState('');
   const [conversationSource, setConversationSource] = useState<'case' | 'tasks' | 'all'>('case');
   const [financeDetail, setFinanceDetail] = useState<ClientCaseFinanceDetail | null>(null);
   const [workOrder, setWorkOrder] = useState<ClientCaseWorkOrder | null>(null);
@@ -2744,27 +2745,48 @@ function CaseDetailScreen({
 
     const owner = captureScreen();
     if (!owner) return;
-    const readController = new AbortController();
-    const sequence = ++conversationReadSequence.current;
-    const isReadCurrent = () => sequence === conversationReadSequence.current && !readController.signal.aborted && owner.isCurrent();
+    let activeRead: AbortController | undefined;
+    let refresh: number | undefined;
     setConversationLoading(true);
     setConversationLoadError(null);
-    apiService.getCaseConversation(caseId, { signal: readController.signal })
-      .then((items) => {
-        if (isReadCurrent()) setConversation(items ?? []);
-      })
-      .catch((error) => {
-        if (isReadCurrent()) {
-          setConversation([]);
-          setConversationLoadError(extractDisplayErrorMessage(error, 'Не удалось загрузить переписку по делу.'));
-        }
-      })
-      .finally(() => {
-        if (isReadCurrent()) setConversationLoading(false);
-      });
+    const readConversation = () => {
+      activeRead?.abort();
+      const readController = new AbortController();
+      activeRead = readController;
+      const sequence = ++conversationReadSequence.current;
+      const isReadCurrent = () => sequence === conversationReadSequence.current && !readController.signal.aborted && owner.isCurrent();
+      void apiService.getCaseConversation(caseId, { signal: readController.signal })
+        .then((items) => {
+          if (isReadCurrent()) {
+            setConversation(items ?? []);
+            setConversationLoadError(null);
+          }
+        })
+        .catch((error) => {
+          if (isReadCurrent()) {
+            setConversation([]);
+            setConversationLoadError(extractDisplayErrorMessage(error, 'Не удалось загрузить переписку по делу.'));
+          }
+        })
+        .finally(() => {
+          if (isReadCurrent()) setConversationLoading(false);
+        });
+    };
+    const onConversationNotification = (event: Event) => {
+      const detail = (event as CustomEvent<UserNotificationsChangedDetail>).detail;
+      if (!isCaseConversationRealtimeChange(detail, caseId) || refresh !== undefined) return;
+      refresh = window.setTimeout(() => {
+        refresh = undefined;
+        if (owner.isCurrent()) readConversation();
+      }, 300);
+    };
+    readConversation();
+    window.addEventListener(USER_NOTIFICATIONS_EVENT, onConversationNotification);
 
     return () => {
-      readController.abort();
+      window.removeEventListener(USER_NOTIFICATIONS_EVENT, onConversationNotification);
+      window.clearTimeout(refresh);
+      activeRead?.abort();
     };
   }, [captureScreen, activeTab, canViewTasks, caseId, reloadToken, headerReloadToken, conversationReadAttempt, conversationSource]);
 
@@ -5615,7 +5637,8 @@ function CaseDetailScreen({
               ) : conversation.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Внутренней переписки по делу пока нет.</div>
               ) : (
-                <ConversationTimeline entries={conversation} downloadingDocumentId={downloadingDocumentId} onDownload={(attachment) => void downloadConversationAttachment(attachment)} />
+                <ConversationTimeline entries={conversation} search={conversationSearch} onSearchChange={setConversationSearch}
+                  downloadingDocumentId={downloadingDocumentId} onDownload={(attachment) => void downloadConversationAttachment(attachment)} />
               )}
             </div>
           ) : null}
@@ -6050,14 +6073,17 @@ function HistoryTimeline({ entries }: { entries: ClientCaseTimelineEntry[] }) {
 
 function ConversationTimeline({
   entries,
+  search,
+  onSearchChange,
   downloadingDocumentId,
   onDownload,
 }: {
   entries: ClientCaseConversationEntry[];
+  search: string;
+  onSearchChange: (value: string) => void;
   downloadingDocumentId?: number | null;
   onDownload: (attachment: ClientCaseConversationAttachment) => void;
 }) {
-  const [search, setSearch] = useState('');
   const query = search.trim().toLocaleLowerCase('ru');
   const filteredEntries = useMemo(() => query ? entries.filter((entry) =>
     [entry.text, entry.authorName, ...(entry.attachments ?? []).map((attachment) => attachment.fileName)]
@@ -6076,7 +6102,7 @@ function ConversationTimeline({
         aria-label="Поиск по переписке дела"
         placeholder="Текст, автор или имя файла"
         value={search}
-        onChange={(event) => setSearch(event.target.value)}
+        onChange={(event) => onSearchChange(event.target.value)}
         className="mb-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
       />
       {filteredEntries.length === 0 ? <p role="status" className="text-sm text-slate-500">Сообщения по запросу не найдены.</p> : null}
