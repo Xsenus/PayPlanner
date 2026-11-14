@@ -309,6 +309,9 @@ export function useTaskBulkBilling(params: Params) {
       onIncludeCompletedAndContractTasks={includeCompletedAndContractTasks}
       onReconcileContract={params.onReconcileContract ? task => {
         if (saving.current || !currentScope() || !live.current.onReconcileContract?.(task)) return;
+        // Reconciliation may change billing links before this draft is reopened.
+        setRefreshRequired(true);
+        setFreshRetryIds(null);
         policyRequest.current += 1;
         setPolicy(null);
         setOpen(false);

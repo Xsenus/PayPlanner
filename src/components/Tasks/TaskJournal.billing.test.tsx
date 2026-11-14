@@ -468,6 +468,11 @@ describe('TaskJournal', () => {
     const submit = bulk.getByRole('button', { name: 'Изменить учёт' });
     await waitFor(() => expect(submit).toHaveProperty('disabled', false));
     fireEvent.click(submit);
+    apiMock.getTaskJournalItem.mockResolvedValueOnce(task);
+    const initialRefresh = await bulk.findByRole('button', { name: 'Обновить оставшиеся задачи' });
+    await waitFor(() => expect(initialRefresh).toHaveProperty('disabled', false));
+    fireEvent.click(initialRefresh);
+    await waitFor(() => expect(bulk.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', false));
     fireEvent.click(await bulk.findByRole('button', { name: 'Сверить задачи и счета по договору' }));
     const reconciliation = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     expect(screen.queryByRole('dialog', { name: 'Массовая смена учёта задач' })).toBeNull();
@@ -478,7 +483,16 @@ describe('TaskJournal', () => {
     ));
     fireEvent.click(reconciliation.getByRole('button', { name: 'Закрыть' }));
     fireEvent.click(screen.getByRole('button', { name: 'Открыть зафиксированный учёт задач' }));
-    expect(await screen.findByText(/Пропущено: 1/)).toBeTruthy();
+    const returned = within(await screen.findByRole('dialog', { name: 'Массовая смена учёта задач' }));
+    expect(returned.getByText(/Пропущено: 1/)).toBeTruthy();
+    expect(returned.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
+    apiMock.getTaskJournalItem.mockResolvedValueOnce({ ...task, billingStatus: 'invoiced', billingInvoiceId: 87,
+      updatedAt: '2026-10-24T03:04:05.1111111Z' });
+    const refresh = returned.getByRole('button', { name: 'Обновить оставшиеся задачи' });
+    await waitFor(() => expect(refresh).toHaveProperty('disabled', false));
+    fireEvent.click(refresh);
+    expect((await returned.findByRole('link', { name: 'Открыть связанный счёт в новой вкладке' })).getAttribute('href')).toBe('/invoices/87');
+    expect(returned.queryByRole('button', { name: 'Сверить задачи и счета по договору' })).toBeNull();
     expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledOnce();
   });
 
