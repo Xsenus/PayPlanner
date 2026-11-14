@@ -2099,9 +2099,9 @@ public class ContractsControllerTests
         await using var db = await CreateContextAsync();
         var date = new DateTime(2026, 5, 1);
         var contract = new Contract { Number = "REVIEW-INVOICE-LINKS", Date = date };
-        var invoice = new Invoice { Number = "EXTERNAL", Date = date };
-        db.AddRange(contract, invoice);
+        db.Add(contract);
         await db.SaveChangesAsync();
+        var invoice = await CreateInvoicePaymentAsync(db, "EXTERNAL", date, 500m);
 
         var accountReference = await CreateStandalonePaymentAsync(db, date, 120m);
         accountReference.ContractId = contract.Id;
@@ -2111,7 +2111,7 @@ public class ContractsControllerTests
         legacyReference.LegacyAccountNumber = "OLD-NUMBER";
         var externalReference = await CreateStandalonePaymentAsync(db, date, 360m);
         externalReference.ContractId = contract.Id;
-        externalReference.InvoiceId = invoice.Id;
+        externalReference.InvoiceId = invoice.InvoiceId;
         await db.SaveChangesAsync();
 
         var read = await CreateAdminController(db).GetTerminationCheck(contract.Id, CancellationToken.None);
@@ -2121,6 +2121,25 @@ public class ContractsControllerTests
         Assert.Equal(new[] { accountReference.Id, legacyReference.Id, externalReference.Id },
             check.StandalonePayments.Select(payment => payment.Id));
         Assert.All(check.StandalonePayments, payment => Assert.True(payment.RequiresInvoiceLinkReview));
+        Assert.All(check.StandalonePayments.Where(payment => payment.Id != externalReference.Id),
+            payment => Assert.Null(payment.ReferencedInvoice));
+        Assert.Equal(new ContractTerminationPaymentInvoiceDto(invoice.Id, "Income"),
+            Assert.Single(check.StandalonePayments, payment => payment.Id == externalReference.Id).ReferencedInvoice);
+
+        var viewer = await CreateContractUserAsync(db, "contracts-review-payment-links", canCreate: false, canEdit: false, canDelete: false);
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = viewer.RoleId,
+            Section = RolePermissionCatalog.Payments,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        await db.SaveChangesAsync();
+        var restricted = await CreateControllerForUser(db, viewer.Id).GetTerminationCheck(contract.Id, CancellationToken.None);
+        var restrictedCheck = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(restricted.Result).Value);
+        var restrictedPayment = Assert.Single(restrictedCheck.StandalonePayments, payment => payment.Id == externalReference.Id);
+        Assert.True(restrictedPayment.RequiresInvoiceLinkReview);
+        Assert.Null(restrictedPayment.ReferencedInvoice);
     }
 
     [Theory]

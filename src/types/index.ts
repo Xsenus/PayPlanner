@@ -4053,6 +4053,7 @@ export interface ContractTerminationCheck {
     paid: number;
     outstanding: number;
     requiresInvoiceLinkReview?: boolean;
+    referencedInvoice?: { id: number; direction: 'Income' | 'Expense' } | null;
   }[];
   settlementVersion?: string | null;
   invoices?: {

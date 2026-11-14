@@ -1270,7 +1270,7 @@ public class ContractsController : ControllerBase
         if (contract is null) return NotFound();
 
         var check = BuildTerminationCheck(contract);
-        await RestrictTerminationFinancialDetailsAsync(contract, check, ct);
+        await RestrictTerminationFinancialDetailsAsync(contract, check, ct, includeReferencedInvoices: true);
         await CheckPriorTerminationCompensationAsync(contract, check, ct);
         if (CanCalculateTerminationSettlement(check))
             check.SettlementVersion = BuildTerminationSettlementVersion(contract, check);
@@ -1278,7 +1278,27 @@ public class ContractsController : ControllerBase
         return Ok(check);
     }
 
-    private async Task RestrictTerminationFinancialDetailsAsync(Contract contract, ContractTerminationCheckDto check, CancellationToken ct)
+    private async Task AddTerminationPaymentInvoiceLinksAsync(ContractTerminationCheckDto check, DataVisibilityAccess invoiceVisibility,
+        DataVisibilityAccess paymentVisibility, CancellationToken ct)
+    {
+        var paymentIds = check.StandalonePayments.Where(payment => payment.RequiresInvoiceLinkReview)
+            .Select(payment => payment.Id).ToArray();
+        if (paymentIds.Length == 0) return;
+        var invoices = _db.Payments.AsNoTracking().ApplyPaymentVisibility(invoiceVisibility)
+            .ApplyUnambiguousInvoiceLinks().ApplyInvoiceRepresentativeFilter(_db.Payments)
+            .Where(invoice => invoice.DocumentKind == DocumentKind.Invoice && invoice.InvoiceId.HasValue);
+        var links = await (from payment in _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentVisibility)
+                           where paymentIds.Contains(payment.Id) && payment.InvoiceId.HasValue
+                           join invoice in invoices on payment.InvoiceId equals invoice.InvoiceId
+                           select new { PaymentId = payment.Id, InvoiceId = invoice.Id, invoice.Type })
+            .ToDictionaryAsync(row => row.PaymentId, row => new ContractTerminationPaymentInvoiceDto(row.InvoiceId, row.Type.ToString()), ct);
+        if (links.Count > 0)
+            check.StandalonePayments = check.StandalonePayments.Select(payment => links.TryGetValue(payment.Id, out var invoice)
+                ? payment with { ReferencedInvoice = invoice } : payment).ToList();
+    }
+
+    private async Task RestrictTerminationFinancialDetailsAsync(Contract contract, ContractTerminationCheckDto check,
+        CancellationToken ct, bool includeReferencedInvoices = false)
     {
         var invoiceVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (invoiceVisibility is null)
@@ -1313,6 +1333,8 @@ public class ContractsController : ControllerBase
             var visibleSet = visibleIds.ToHashSet();
             check.StandalonePayments = check.StandalonePayments.Where(payment => visibleSet.Contains(payment.Id)).ToList();
         }
+        if (includeReferencedInvoices && invoiceVisibility is not null && paymentVisibility is not null)
+            await AddTerminationPaymentInvoiceLinksAsync(check, invoiceVisibility, paymentVisibility, ct);
     }
 
     private async Task CheckPriorTerminationCompensationAsync(Contract contract, ContractTerminationCheckDto check, CancellationToken ct)

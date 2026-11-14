@@ -3167,10 +3167,18 @@ export function ContractDetailPage({
                         : <ul className="divide-y divide-slate-100 rounded border border-slate-200">
                           {outstandingPaymentsResult.map(payment => (
                             <li key={payment.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1 p-2">
-                              <a href={`/payments/${payment.id}?ppTab=${payment.direction === 'Expense' ? 'paymentsExpense' : 'paymentsIncome'}`}
-                                target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 hover:underline">
-                                {payment.reference || `Платёж №${payment.id}`}
-                              </a>
+                              <div className="grid min-w-0 gap-1">
+                                <a href={`/payments/${payment.id}?ppTab=${payment.direction === 'Expense' ? 'paymentsExpense' : 'paymentsIncome'}`}
+                                  target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 hover:underline">
+                                  {payment.reference || `Платёж №${payment.id}`}
+                                </a>
+                                {canViewInvoices && payment.referencedInvoice && (
+                                  <a href={`/invoices/${payment.referencedInvoice.id}?ppTab=${payment.referencedInvoice.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}`}
+                                    target="_blank" rel="noopener noreferrer" className="text-sm font-medium text-blue-700 hover:underline">
+                                    Открыть указанный счёт для сверки
+                                  </a>
+                                )}
+                              </div>
                               {payment.requiresInvoiceLinkReview ? (
                                 <span className="text-amber-900">
                                   Проверьте связь со счётом{payment.paid > 0 ? ` · оплачено ${formatAmount(payment.paid)} ₽` : ''}

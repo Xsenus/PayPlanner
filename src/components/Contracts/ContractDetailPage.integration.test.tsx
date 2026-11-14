@@ -2089,7 +2089,7 @@ describe('ContractDetailPage integration', () => {
           { id: 55, reference: 'Платёж со старым номером счёта', direction: 'Income', dueDate: '2026-06-18',
             paid: 50, outstanding: 80, requiresInvoiceLinkReview: true },
           { id: 56, reference: 'Оплата без подтверждённого счёта', direction: 'Income', dueDate: '2026-06-18',
-            paid: 200, outstanding: 0, requiresInvoiceLinkReview: true },
+            paid: 200, outstanding: 0, requiresInvoiceLinkReview: true, referencedInvoice: { id: 97, direction: 'Income' } },
         ],
       });
       fireEvent.click(outstandingPayments!);
@@ -2101,6 +2101,7 @@ describe('ContractDetailPage integration', () => {
       expect(reconciliation.getByText('Проверьте связь со счётом · оплачено 50 ₽ · остаток 80 ₽')).toBeTruthy();
       expect(reconciliation.getByText('Проверьте связь со счётом · оплачено 200 ₽')).toBeTruthy();
       expect(reconciliation.getByRole('link', { name: 'Оплата без подтверждённого счёта' }).getAttribute('href')).toBe('/payments/56?ppTab=paymentsIncome');
+      expect(reconciliation.queryByRole('link', { name: 'Открыть указанный счёт для сверки' })).toBeNull();
       expect(reconciliation.queryByText('Осталось получить 80 ₽')).toBeNull();
       expect(reconciliation.queryByRole('link', { name: 'Проведённый платёж' })).toBeNull();
       expect(reconciliation.queryByText('999 ₽')).toBeNull();
@@ -2158,18 +2159,42 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
+  it('opens an accessible referenced invoice from the saved termination agreement', async () => {
+    rolePermissionsResult.accounts.canView = true;
+    rolePermissionsResult.payments.canView = true;
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture, status: 'Terminated', terminationDate: '2026-06-18', terminationTerms: 'Согласовано',
+      terminationFinancialTerms: 'Оплаты сверены.',
+    } as Contract);
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
+      standalonePayments: [{ id: 56, reference: 'Оплата клиента', direction: 'Income', dueDate: '2026-06-18',
+        paid: 200, outstanding: 0, requiresInvoiceLinkReview: true, referencedInvoice: { id: 97, direction: 'Income' } }],
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть соглашение о расторжении' }));
+    const reconciliation = within(screen.getByRole('region', { name: 'Сверка оплат по соглашению' }));
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Проверить платежи вне счетов' }));
+    const invoice = await reconciliation.findByRole('link', { name: 'Открыть указанный счёт для сверки' });
+    expect(invoice.getAttribute('href')).toBe('/invoices/97?ppTab=accountsIncome');
+    expect(invoice.getAttribute('target')).toBe('_blank');
+  });
+
   it('rechecks a flagged paid payment after reconciliation without clearing the termination draft', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0 };
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce({
       ...check, hasStandalonePayments: true,
       standalonePayments: [{ id: 56, reference: 'Оплата клиента', direction: 'Income', dueDate: '2026-06-18',
-        paid: 200, outstanding: 0, requiresInvoiceLinkReview: true }],
+        paid: 200, outstanding: 0, requiresInvoiceLinkReview: true, referencedInvoice: { id: 97, direction: 'Expense' } }],
     }).mockResolvedValueOnce(check);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
     await dialog.findByRole('link', { name: 'Оплата клиента' });
+    const invoice = dialog.getByRole('link', { name: 'Открыть указанный счёт для сверки' });
+    expect(invoice.getAttribute('href')).toBe('/invoices/97?ppTab=accountsExpense');
+    expect(invoice.getAttribute('target')).toBe('_blank');
     fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });
     fireEvent.change(dialog.getByLabelText(/Финансовые условия/), { target: { value: 'Оплату сверили' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Перепроверить после сверки' }));

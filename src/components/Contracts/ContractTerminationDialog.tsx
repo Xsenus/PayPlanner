@@ -674,6 +674,10 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                         </a>
                         <span className="block text-xs text-slate-600">{payment.direction === 'Expense' ? 'Расходный' : 'Доходный'}</span>
                         {payment.requiresInvoiceLinkReview && <span className="block text-xs text-amber-900">Проверьте связь со счётом</span>}
+                        {payment.referencedInvoice && (
+                          <a href={invoiceHref(payment.referencedInvoice)} target="_blank" rel="noopener noreferrer"
+                            className={`block text-xs ${documentLinkClass}`}>Открыть указанный счёт для сверки</a>
+                        )}
                       </th>
                       <td className="px-3 py-2">{toRuDate(payment.dueDate)}</td>
                       <td className="px-3 py-2">{money(payment.paid)}</td>

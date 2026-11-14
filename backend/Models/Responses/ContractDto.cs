@@ -88,7 +88,12 @@ public sealed class ContractTerminationCheckDto
 
 public sealed record ContractTerminationPaymentDto(
     int Id, string? Reference, string Direction, DateOnly DueDate, decimal Paid, decimal Outstanding,
-    bool RequiresInvoiceLinkReview = false);
+    bool RequiresInvoiceLinkReview = false)
+{
+    public ContractTerminationPaymentInvoiceDto? ReferencedInvoice { get; init; }
+}
+
+public sealed record ContractTerminationPaymentInvoiceDto(int Id, string Direction);
 
 public sealed record ContractTerminationInvoiceDto(
     int Id, string? Number, string Direction, decimal Amount, decimal Paid, decimal Outstanding, bool OwnershipConfirmed,
