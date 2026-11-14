@@ -171,6 +171,22 @@ describe('журнал доставки', () => {
       expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
       expect(toast.error).toHaveBeenCalledWith('Сервер не применил фильтр журнала MAX.', 'MAX');
       expect(screen.queryByText('future-reason')).toBeNull();
+      expect(screen.queryByText('Сотрудник №4')).toBeNull();
+
+      const cancelled = { ...sent, status: 'cancelled', publicId: 'not-sent', sentAt: null,
+        createdAt: new Date(2026, 10, 13, 6).toISOString(), lastErrorCode: 'task-reminder-no-longer-current' };
+      getMessages.mockResolvedValueOnce([cancelled]);
+      fireEvent.click(screen.getByRole('combobox', { name: /^По какой дате искать/ }));
+      fireEvent.click(screen.getByRole('option', { name: 'По созданию записи' }));
+      expect(screen.getByLabelText('Дата создания записи')).toHaveProperty('value', '2026-11-13');
+      fireEvent.click(screen.getByRole('combobox', { name: /^Статус доставки/ }));
+      fireEvent.click(screen.getByRole('option', { name: 'Отменено' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+      expect(await screen.findByText('Напоминание больше не актуально или задача недоступна получателю.')).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(20, {
+        recipientUserId: 4, taskId: 71, status: 'cancelled', signal: expect.any(AbortSignal),
+        createdFrom: new Date(2026, 10, 13).toISOString(), createdBefore: new Date(2026, 10, 14).toISOString(),
+      });
     } finally {
       getMessages.mockRestore();
     }

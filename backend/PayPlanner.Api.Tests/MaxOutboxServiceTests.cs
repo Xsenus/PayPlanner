@@ -63,6 +63,29 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Fact]
+    public async Task AdminDeliveryJournalFiltersByCreationTimeBeforeLimitIncludingCancelledRows()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var from = new DateTimeOffset(2026, 11, 13, 0, 0, 0, TimeSpan.FromHours(7));
+        var before = from.AddDays(1);
+        fixture.MoveTimeTo(from);
+        var match = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:dailyOverdue:20261113" }, default);
+        match.Status = MaxOutboxStatuses.Cancelled;
+        await fixture.Db.SaveChangesAsync();
+        fixture.MoveTimeTo(before);
+        var later = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:dailyOverdue:20261114" }, default);
+        later.Status = MaxOutboxStatuses.Cancelled;
+        await fixture.Db.SaveChangesAsync();
+
+        var controller = fixture.JournalController();
+        var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, taskId: 7,
+            status: MaxOutboxStatuses.Cancelled, createdFrom: from, createdBefore: before));
+        var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
+        Assert.Equal(match.PublicId, row.GetProperty("PublicId").GetGuid());
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(createdFrom: before, createdBefore: from));
+    }
+
+    [Fact]
     public async Task AdminDeliveryJournalFindsTaskWithHashedEventKey()
     {
         await using var fixture = await Fixture.CreateAsync();

@@ -68,19 +68,26 @@ public sealed class MaxMessengerController(
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> GetMessages([FromQuery] int take = 50, CancellationToken ct = default,
         [FromQuery] int? recipientUserId = null, [FromQuery] int? taskId = null, [FromQuery] string? status = null,
-        [FromQuery] DateTimeOffset? sentFrom = null, [FromQuery] DateTimeOffset? sentBefore = null)
+        [FromQuery] DateTimeOffset? sentFrom = null, [FromQuery] DateTimeOffset? sentBefore = null,
+        [FromQuery] DateTimeOffset? createdFrom = null, [FromQuery] DateTimeOffset? createdBefore = null)
     {
         if (recipientUserId is <= 0 || taskId is <= 0)
             return BadRequest(new { message = "Укажите положительный номер сотрудника или задачи." });
 
         if (sentFrom.HasValue && sentBefore.HasValue && sentFrom.Value >= sentBefore.Value)
             return BadRequest(new { message = "Проверьте период отправки MAX." });
+        if (createdFrom.HasValue && createdBefore.HasValue && createdFrom.Value >= createdBefore.Value)
+            return BadRequest(new { message = "Проверьте период создания записи MAX." });
 
         var query = db.MaxOutboxMessages.AsNoTracking();
         if (sentFrom is { } first)
             query = query.Where(item => item.SentAt >= first.UtcDateTime);
         if (sentBefore is { } last)
             query = query.Where(item => item.SentAt < last.UtcDateTime);
+        if (createdFrom is { } createdStart)
+            query = query.Where(item => item.CreatedAt >= createdStart.UtcDateTime);
+        if (createdBefore is { } createdEnd)
+            query = query.Where(item => item.CreatedAt < createdEnd.UtcDateTime);
         if (status is not null)
         {
             if (status is not (MaxOutboxStatuses.Queued or MaxOutboxStatuses.Processing or MaxOutboxStatuses.Sent
