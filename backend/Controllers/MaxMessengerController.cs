@@ -123,6 +123,7 @@ public sealed class MaxMessengerController(
                 item.LastErrorCode,
                 item.ProtectedText,
                 item.CreatedAt,
+                item.UpdatedAt,
                 item.SentAt,
             })
             .ToListAsync(ct);
@@ -143,6 +144,8 @@ public sealed class MaxMessengerController(
             DeliveryUnconfirmed = item.Status == MaxOutboxStatuses.Failed && MaxOutboxService.HasUnconfirmedDelivery(
                 item.Scenario, item.EventKey, item.ProtectedText, item.LastErrorCode, protector),
             CreatedAt = DateTime.SpecifyKind(item.CreatedAt, DateTimeKind.Utc),
+            CancelledAt = item.Status == MaxOutboxStatuses.Cancelled
+                ? DateTime.SpecifyKind(item.UpdatedAt, DateTimeKind.Utc) : (DateTime?)null,
             SentAt = item.SentAt.HasValue ? DateTime.SpecifyKind(item.SentAt.Value, DateTimeKind.Utc) : (DateTime?)null,
         }).ToList());
     }

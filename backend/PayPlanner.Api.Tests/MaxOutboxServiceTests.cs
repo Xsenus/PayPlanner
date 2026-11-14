@@ -59,6 +59,7 @@ public sealed partial class MaxOutboxServiceTests
         var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, taskId: 7, sentFrom: from, sentBefore: before));
         var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
         Assert.Equal(match.PublicId, row.GetProperty("PublicId").GetGuid());
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("CancelledAt").ValueKind);
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(sentFrom: before, sentBefore: from));
     }
 
@@ -71,6 +72,7 @@ public sealed partial class MaxOutboxServiceTests
         fixture.MoveTimeTo(from);
         var match = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:dailyOverdue:20261113" }, default);
         match.Status = MaxOutboxStatuses.Cancelled;
+        match.UpdatedAt = from.AddMinutes(3).AddSeconds(12).UtcDateTime;
         await fixture.Db.SaveChangesAsync();
         fixture.MoveTimeTo(before);
         var later = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:dailyOverdue:20261114" }, default);
@@ -82,6 +84,9 @@ public sealed partial class MaxOutboxServiceTests
             status: MaxOutboxStatuses.Cancelled, createdFrom: from, createdBefore: before));
         var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
         Assert.Equal(match.PublicId, row.GetProperty("PublicId").GetGuid());
+        Assert.Equal(from.UtcDateTime, row.GetProperty("CreatedAt").GetDateTime());
+        Assert.Equal(match.UpdatedAt, row.GetProperty("CancelledAt").GetDateTime());
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("SentAt").ValueKind);
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(createdFrom: before, createdBefore: from));
     }
 

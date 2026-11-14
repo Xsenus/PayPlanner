@@ -1443,6 +1443,7 @@ export interface MaxOutboxMessageDto {
   lastErrorCode?: string | null;
   deliveryUnconfirmed?: boolean;
   createdAt: string;
+  cancelledAt?: string | null;
   sentAt?: string | null;
 }
 

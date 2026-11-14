@@ -2716,11 +2716,12 @@ export function MaxDiagnosticsPanel({
                 <span className="font-semibold text-gray-800">{maxReminderLabel(item) ?? item.scenario}</span>
                 {item.taskId != null && <span>Задача №{item.taskId}</span>}
                 {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
-                <span>Создано {formatDeliveryDate(item.createdAt)}</span>
+                <span>Создано {formatDeliveryDate(item.createdAt, true)}</span>
                 <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
-                {item.status === 'sent' && item.sentAt && <span>Отправлено {formatDeliveryDate(item.sentAt)}</span>}
+                {item.status === 'sent' && item.sentAt && <span>Отправлено {formatDeliveryDate(item.sentAt, true)}</span>}
+                {item.status === 'cancelled' && item.cancelledAt && <span>Отменено {formatDeliveryDate(item.cancelledAt, true)}</span>}
                 {item.nextAttemptAt && (item.status === 'queued' || canRetry)
-                  && <span>Следующая попытка {formatDeliveryDate(item.nextAttemptAt)}</span>}
+                  && <span>Следующая попытка {formatDeliveryDate(item.nextAttemptAt, true)}</span>}
                 <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
                 {counts && counts.total > 1 && (
                   <span className={counts.sent > 1 ? 'font-semibold text-amber-800' : 'text-slate-600'}>
@@ -2792,7 +2793,7 @@ function maxReminderGroupKey(item: MaxOutboxMessageDto) {
     : undefined;
 }
 
-function formatDeliveryDate(value?: string | null) {
+function formatDeliveryDate(value?: string | null, includeSeconds = false) {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
@@ -2802,6 +2803,7 @@ function formatDeliveryDate(value?: string | null) {
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    second: includeSeconds ? '2-digit' : undefined,
   }).format(date);
 }
 

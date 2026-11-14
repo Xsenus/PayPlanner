@@ -168,6 +168,7 @@ describe('журнал доставки', () => {
       expect(screen.getAllByText('Задача №71')).toHaveLength(3);
       expect(screen.getAllByText('Ежедневное напоминание о просрочке')).toHaveLength(2);
       expect(screen.getAllByText(/^Отправлено \d/)).toHaveLength(3);
+      expect(screen.getAllByText(/^Отправлено \d.*:\d{2}:\d{2}$/)).toHaveLength(3);
       expect(screen.getAllByText('По этому напоминанию в выдаче 2 · отправлено 2')).toHaveLength(2);
       expect(screen.getByText('Напоминание в срок').parentElement?.textContent).not.toContain('По этому напоминанию');
       expect(getMessages).toHaveBeenLastCalledWith(20, {
@@ -184,7 +185,8 @@ describe('журнал доставки', () => {
       expect(screen.queryByText('Сотрудник №4')).toBeNull();
 
       const cancelled = { ...sent, status: 'cancelled', publicId: 'not-sent', sentAt: null,
-        createdAt: new Date(2026, 10, 13, 6).toISOString(), lastErrorCode: 'task-reminder-no-longer-current' };
+        createdAt: new Date(2026, 10, 13, 6).toISOString(), cancelledAt: new Date(2026, 10, 13, 6, 3, 12).toISOString(),
+        lastErrorCode: 'task-reminder-no-longer-current' };
       getMessages.mockResolvedValueOnce([cancelled]);
       fireEvent.click(screen.getByRole('combobox', { name: /^По какой дате искать/ }));
       fireEvent.click(screen.getByRole('option', { name: 'По созданию записи' }));
@@ -193,6 +195,9 @@ describe('журнал доставки', () => {
       fireEvent.click(screen.getByRole('option', { name: 'Отменено' }));
       fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
       expect(await screen.findByText('Напоминание больше не актуально или задача недоступна получателю.')).toBeTruthy();
+      expect(screen.getByText(/^Отменено .*06:03:12$/)).toBeTruthy();
+      expect(screen.getByText(/^Создано .*06:00:00$/)).toBeTruthy();
+      expect(screen.queryByText(/^Отправлено \d/)).toBeNull();
       expect(getMessages).toHaveBeenLastCalledWith(20, {
         recipientUserId: 4, taskId: 71, status: 'cancelled', signal: expect.any(AbortSignal),
         createdFrom: new Date(2026, 10, 13).toISOString(), createdBefore: new Date(2026, 10, 14).toISOString(),
