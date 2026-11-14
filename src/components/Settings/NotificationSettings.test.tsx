@@ -110,6 +110,7 @@ describe('журнал доставки', () => {
       ['cancelled', 'task-reminder-settings-changed'],
       ['cancelled', 'task-reminder-outside-current-schedule'],
       ['cancelled', 'task-reminder-schedule-unconfirmed'],
+      ['cancelled', 'task-approval-no-longer-current'],
       ['failed', 'delivery-outcome-unknown'],
       ['failed', 'provider-timeout'],
       ['cancelled', 'future-reason'],
@@ -142,6 +143,7 @@ describe('журнал доставки', () => {
       expect(screen.getByText('Этот вид напоминания или уведомления в CRM выключены в задаче.')).toBeTruthy();
       expect(screen.getByText('Напоминание не соответствует текущему сроку или времени отправки.')).toBeTruthy();
       expect(screen.getByText('Не удалось подтвердить время или задачу исходного напоминания.')).toBeTruthy();
+      expect(screen.getByText('Согласование, срок или получатель изменились либо задача недоступна.')).toBeTruthy();
       expect(screen.getByText('future-reason')).toBeTruthy();
       expect(screen.getAllByText('MAX не подтвердил доставку')).toHaveLength(2);
       expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();

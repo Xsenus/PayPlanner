@@ -228,7 +228,6 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData(UserNotificationTypes.TaskChanged)]
     [InlineData(UserNotificationTypes.TaskComment)]
     [InlineData(UserNotificationTypes.TaskCompleted)]
-    [InlineData(UserNotificationTypes.TaskApprovalRequested)]
     [InlineData(UserNotificationTypes.TaskDeadlineChangeRejected)]
     public async Task TaskNotification_RendersFreshTitleEventAndCanonicalLink(string type)
     {
@@ -376,6 +375,74 @@ public sealed partial class MaxOutboxServiceTests
             "long-missing-key" => "task-source-unresolved",
             _ => "task-completion-no-longer-current",
         }, message.LastErrorCode);
+    }
+
+    [Theory]
+    [InlineData("current-request", true)]
+    [InlineData("other-stage", false)]
+    [InlineData("closed", false)]
+    [InlineData("reopened", false)]
+    [InlineData("current-overdue", true)]
+    [InlineData("overdue-new-cycle", false)]
+    [InlineData("moved-deadline", false)]
+    [InlineData("previous-day", false)]
+    [InlineData("missing-source", false)]
+    public async Task ApprovalDeliveryRechecksStageRecipientAndDeadline(string state, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        task.AssigneeUserId = null;
+        task.Status = "onApproval";
+        task.ApprovalDueAt = fixture.Now.AddMinutes(-1);
+        var approver = new TaskJournalParticipant { UserId = fixture.UserId, Role = "approver", SortOrder = 0 };
+        task.Participants.Add(approver);
+        task.Participants.Add(new TaskJournalParticipant { Role = "approver", SortOrder = 1 });
+        await fixture.Db.SaveChangesAsync();
+
+        var overdue = state is "current-overdue" or "overdue-new-cycle" or "moved-deadline" or "missing-source" or "previous-day";
+        var type = overdue ? UserNotificationTypes.TaskApprovalOverdue : UserNotificationTypes.TaskApprovalRequested;
+        var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(fixture.Db, fixture.UserId, default);
+        var day = CalendarTimeZoneHelper.ToUserLocal(fixture.Now, zone).AddDays(state == "previous-day" ? -1 : 0);
+        var key = overdue ? FormattableString.Invariant($"task:{task.Id}:approval-overdue:{day:yyyyMMdd}") : $"task:{task.Id}:status:{Guid.NewGuid():N}";
+        if (!overdue)
+        {
+            fixture.Db.TaskStatusNotificationOutboxes.Add(new TaskStatusNotificationOutbox
+            {
+                TaskJournalItemId = task.Id, EventKey = key, EventType = "approval",
+                StatusTransitionToken = task.StatusTransitionToken, ApprovalParticipantId = approver.Id,
+            });
+        }
+        else if (state != "missing-source")
+        {
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId, Type = type, EventKey = key, ObjectType = "task", ObjectId = task.Id,
+                MetadataJson = JsonSerializer.Serialize(new
+                {
+                    currentApproverId = approver.Id, approvalDueAt = task.ApprovalDueAt,
+                    statusTransitionToken = task.StatusTransitionToken,
+                }),
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type) with { EventKey = key, TaskId = task.Id }, default);
+
+        if (state == "other-stage") approver.ApprovalStatus = "approved";
+        if (state is "closed" or "reopened" or "overdue-new-cycle") task.Status = "done";
+        if (state == "moved-deadline") task.ApprovalDueAt = fixture.Now.AddSeconds(-10);
+        await fixture.Db.SaveChangesAsync();
+        if (state is "reopened" or "overdue-new-cycle")
+        {
+            task.Status = "onApproval";
+            await fixture.Db.SaveChangesAsync();
+        }
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
+        Assert.Equal(shouldSend ? null : "task-approval-no-longer-current", message.LastErrorCode);
+        Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
     }
 
     [Theory]

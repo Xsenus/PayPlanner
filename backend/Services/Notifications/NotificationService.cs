@@ -4092,7 +4092,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     {
                         currentApproverId = currentApprover.Id,
                         currentApproverUserId = currentApprover.UserId,
-                        approvalDueAt = task.ApprovalDueAt
+                        approvalDueAt = task.ApprovalDueAt,
+                        statusTransitionToken = task.StatusTransitionToken,
                     },
                     cancellationToken,
                     recipientNotificationChannels[userId]);
