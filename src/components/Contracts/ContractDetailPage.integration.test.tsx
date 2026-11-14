@@ -2028,6 +2028,12 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByText(/к оплате по счетам останется 400 ₽/)).toBeTruthy();
     expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'DirectInvoiceRemainder',
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct', installmentAmountToClose: 60 });
+    const terminate = dialog.getByRole('button', { name: 'Оформить расторжение' });
+    expect(terminate).toHaveProperty('disabled', true);
+    expect(dialog.getByRole('button', { name: 'Закрыть остаток счёта' })).toHaveProperty('disabled', true);
+    fireEvent.submit(terminate.closest('form')!);
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить новый расчёт' }));
     fireEvent.click(await dialog.findByRole('button', { name: 'Закрыть остаток счёта' }));
     expect(dialog.getByLabelText('Сумма к закрытию по счёту Д-41')).toHaveProperty('value', '40');
     expect(apiService.terminateContract).not.toHaveBeenCalled();

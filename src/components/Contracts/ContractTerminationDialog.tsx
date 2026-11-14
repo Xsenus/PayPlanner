@@ -116,6 +116,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
           ...(partialClose ? { installmentAmountToClose: amountToClose / 100 } : {}) });
       if (updated?.id !== cancellation.id) throw new Error('CRM не подтвердила результат закрытия остатка.');
       if (owner.isCurrent()) {
+        setSettlementVersionBeforeRefresh(agreedAmount.trim() ? check?.settlementVersion ?? null : null);
         setCancellationInvoiceId(null);
         setCancellationReason('');
         setNotice(partialClose
