@@ -119,6 +119,7 @@ vi.mock('../../services/api', () => ({
     downloadCaseDocument: vi.fn(),
     uploadCaseDocumentToYandexDisk: vi.fn(),
     uploadCaseDocumentToBoundDiskFolder: vi.fn(),
+    downloadCaseDiskFile: vi.fn(),
     getMessengerDocumentDeliveryConfiguration: vi.fn(),
     updateCaseDocument: vi.fn(),
     deleteCaseDocument: vi.fn(),
@@ -5228,6 +5229,27 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Документ «second.pdf» сохранён в CRM и в папке дела на Яндекс.Диске.')).toBeTruthy();
     expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9, '"bound"');
     expect(checkbox).toHaveProperty('checked', false);
+
+    const download = vi.mocked(apiService.downloadCaseDiskFile);
+    const blob = new Blob(['second']);
+    download.mockResolvedValueOnce({ blob, fileName: second.name })
+      .mockRejectedValueOnce(new ApiHttpFailure(412, 'Настройки папки уже изменились.'));
+    const old = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    const createUrl = vi.fn(() => 'blob:saved-disk-copy');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
+    onTestFinished(() => { if (old) Object.defineProperty(URL, 'createObjectURL', old); else Reflect.deleteProperty(URL, 'createObjectURL'); });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => click.mockRestore());
+    expect(screen.getByText('Копия в папке дела: second.pdf')).toBeTruthy();
+    const downloadCopy = screen.getByRole('button', { name: 'Скачать копию с Яндекс.Диска' });
+    fireEvent.click(downloadCopy);
+    await waitFor(() => expect(createUrl).toHaveBeenCalledExactlyOnceWith(blob));
+    expect(download).toHaveBeenCalledExactlyOnceWith(15, 'second.pdf', '"bound"');
+    await waitFor(() => expect(downloadCopy).toHaveProperty('disabled', false));
+    fireEvent.click(downloadCopy);
+    await screen.findByRole('button', { name: 'Проверить папку ещё раз' });
+    expect(screen.queryByRole('button', { name: 'Скачать копию с Яндекс.Диска' })).toBeNull();
+    expect(createUrl).toHaveBeenCalledTimes(1);
 
     const third = new File(['third'], 'third.pdf');
     fireEvent.change(fileInput, { target: { files: [third] } });

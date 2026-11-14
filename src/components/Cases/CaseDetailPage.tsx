@@ -1871,9 +1871,13 @@ function CaseDetailScreen({
   const [pendingDiskCopies, setPendingDiskCopies] = useState<{
     id: number; fileName: string; error: string; version: string; outcomeUnknown: boolean;
   }[]>([]);
+  const [diskCopyReceipt, setDiskCopyReceipt] = useState<{ version: string; path: string } | null>(null);
+  const savedDiskCopyPath = diskCopyReceipt?.version === diskCopyVersion ? diskCopyReceipt?.path : undefined;
   const handleCaseDiskBindingStatus = useCallback((status: CaseDiskBindingStatus) => {
     setCaseDiskBindingStatus(status);
     setDiskCopySelection(null);
+    setDiskCopyReceipt(receipt => status.kind === 'ready' && status.folder.linked
+      && receipt?.version === status.folder.version ? receipt : null);
   }, []);
   const recheckCaseDiskFolder = () => {
     handleCaseDiskBindingStatus({ kind: 'loading' });
@@ -3225,6 +3229,10 @@ function CaseDetailScreen({
     try {
       const result = await awaitOwnedUiResult(() => apiService.uploadCaseDocumentToBoundDiskFolder(id, documentId, version), isCurrent);
       if (!result.success) throw new Error('не удалось подтвердить выгрузку.');
+      if (currentDiskCopyVersion.current === version) {
+        const path = result.path;
+        setDiskCopyReceipt(path && path !== '.' && path !== '..' && !/[/\\]/.test(path) ? { version, path } : null);
+      }
       setDiskFolderRevision(value => value + 1);
       clearPendingDiskCopy(documentId);
       setNotice(`Документ «${fileName}» сохранён в CRM и в папке дела на Яндекс.Диске.`);
@@ -3264,6 +3272,29 @@ function CaseDetailScreen({
       await copyDocumentToBoundFolder(caseItem.id, copy.id, copy.fileName, diskCopyVersion, operation.isCurrent);
     } finally {
       if (diskCopyRetryPrompt.current === controller) diskCopyRetryPrompt.current = null;
+      operation.finish();
+    }
+  };
+
+  const downloadSavedDiskCopy = async () => {
+    if (!caseItem || !savedDiskCopyPath || !diskCopyVersion) return;
+    const operation = childCaseOwner.begin('document:downloadDiskCopy');
+    if (!operation) return;
+    const isCurrent = () => operation.isCurrent() && currentDiskCopyVersion.current === diskCopyVersion;
+    setError(null);
+    try {
+      const result = await awaitOwnedUiResult(
+        () => apiService.downloadCaseDiskFile(caseItem.id, savedDiskCopyPath, diskCopyVersion), isCurrent);
+      downloadBlob(result.blob, result.fileName);
+    } catch (failure) {
+      if (!isCurrent() || failure instanceof StaleUiOperationError) return;
+      const message = extractDisplayErrorMessage(failure, 'Не удалось скачать копию с Яндекс.Диска.');
+      if (failure instanceof ApiHttpFailure && failure.status === 412) {
+        handleCaseDiskBindingStatus({ kind: 'unavailable', message });
+      } else {
+        setError(message);
+      }
+    } finally {
       operation.finish();
     }
   };
@@ -5641,6 +5672,13 @@ function CaseDetailScreen({
                     : 'Для повторной отправки привяжите папку дела на Яндекс.Диске.'}</p>
                 )}
               </section>}
+              {savedDiskCopyPath && (
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+                  <p className="break-all">Копия в папке дела: {savedDiskCopyPath}</p>
+                  <button type="button" disabled={childCaseOwner.busy} onClick={() => void downloadSavedDiskCopy()}
+                    className="font-medium text-indigo-700 underline disabled:opacity-50">Скачать копию с Яндекс.Диска</button>
+                </div>
+              )}
               <CaseDiskFolder caseId={caseItem.id} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
                 documents={documents} owner={childCaseOwner} revision={diskFolderRevision} bindingRevision={diskBindingRevision}
                 bindingStatus={caseDiskBindingStatus} onBindingStatus={handleCaseDiskBindingStatus} onCopied={clearPendingDiskCopy} />
