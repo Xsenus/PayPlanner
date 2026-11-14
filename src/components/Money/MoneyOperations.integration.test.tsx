@@ -3345,18 +3345,53 @@ describe('MoneyOperations integration', () => {
     await user.click(getLastButton('Сохранить'));
 
     await screen.findByText(message);
+    expect(screen.getByText(/Остаток при выборе 35\s000,00 ₽/)).toBeTruthy();
     const refreshed = await screen.findByRole('button', { name: /Переплата 5\s000,00 ₽/ });
+    expect(getMoneyOperationInvoiceCandidatePageMock).toHaveBeenLastCalledWith(
+      8, 'id:33', undefined, expect.any(AbortSignal),
+    );
     expect(refreshed.getAttribute('aria-pressed')).toBe('false');
     expect(getLastButton('Сохранить')).toHaveProperty('disabled', true);
     expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(8, expect.objectContaining({
       linkedInvoiceId: 33, expectedInvoiceOutstanding: 35000,
     }));
     await user.click(refreshed);
+    expect(screen.queryByText(/Остаток при выборе/)).toBeNull();
     expect(getLastButton('Сохранить')).toHaveProperty('disabled', false);
     await user.click(getLastButton('Сохранить'));
     await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenLastCalledWith(8, expect.objectContaining({
       linkedInvoiceId: 33, expectedInvoiceOutstanding: 20000,
     })));
+  }, 15000);
+
+  it('keeps a conflicting invoice unconfirmed when it is no longer available', async () => {
+    const user = userEvent.setup();
+    operations = [createOperation({
+      id: 8, moneyAccountId: 101, direction: 'Income', amount: 25000, matchStatus: 'ClarificationRequired',
+    })];
+    const candidate = {
+      invoiceId: 33, paymentId: 330, invoiceNumber: '33', amount: 35000, paidAmount: 0,
+      outstandingAmount: 35000, status: 'Pending', clientId: 74, score: 180,
+    };
+    getMoneyOperationInvoiceCandidatesMock.mockResolvedValueOnce([candidate])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ...candidate, invoiceId: 34, paymentId: 340, invoiceNumber: '34' }]);
+    updateMoneyOperationMock.mockRejectedValueOnce(new Error('HTTP 412 Precondition Failed - Остаток по счёту изменился.'));
+    render(<MoneyOperations source="Bank" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    await user.click(await screen.findByRole('button', { name: /Счёт 33/ }));
+    await user.click(getLastButton('Сохранить'));
+    await screen.findByText('Счёт больше недоступен для сверки. Сбросьте поиск и выберите другой.');
+    expect(getLastButton('Сохранить')).toHaveProperty('disabled', true);
+    expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Сбросить поиск счетов' }));
+    await user.click(await screen.findByRole('button', { name: /Счёт 34/ }));
+    await user.click(getLastButton('Сохранить'));
+    await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenLastCalledWith(
+      8, expect.objectContaining({ linkedInvoiceId: 34, expectedInvoiceOutstanding: 35000 }),
+    ));
   }, 15000);
 
   it.each(['Income', 'Expense'] as const)('requires an explicit invoice choice before saving multiple candidates (%s)', async (direction) => {

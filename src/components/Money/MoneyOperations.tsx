@@ -2073,10 +2073,13 @@ function MoneyOperationModal({
       .getMoneyOperationInvoiceCandidatePage(initialData.id, appliedInvoiceCandidateSearch || undefined, invoiceCandidatePageRequest.cursor || undefined, cancellation.signal)
       .then((page) => {
         if (cancelled) return;
+        const exactId = /^id:(\d+)$/.exec(appliedInvoiceCandidateSearch)?.[1];
         if (!page || !Array.isArray(page.items) || page.items.length > 10 || typeof page.hasMore !== 'boolean'
             || (page.search ?? null) !== (appliedInvoiceCandidateSearch || null)
             || (page.cursor ?? null) !== invoiceCandidatePageRequest.cursor
-            || (page.hasMore && (!page.nextCursor || page.nextCursor === page.cursor))) {
+            || (page.hasMore && (!page.nextCursor || page.nextCursor === page.cursor))
+            || (exactId && (page.hasMore || page.items.length > 1
+              || page.items.some(candidate => candidate.invoiceId !== Number(exactId))))) {
           throw new Error('Unsupported invoice candidate page response');
         }
         setInvoiceCandidates(page.items);
@@ -2301,7 +2304,13 @@ function MoneyOperationModal({
     } catch (err) {
       if (isHttpErrorStatus(err, 412)) {
         setInvoiceSelectionNeedsConfirmation(true);
-        searchInvoiceCandidates(appliedInvoiceCandidateSearch);
+        if (selectedInvoiceCandidate) {
+          const query = `id:${selectedInvoiceCandidate.invoiceId}`;
+          setInvoiceCandidateSearch(query);
+          searchInvoiceCandidates(query);
+        } else {
+          searchInvoiceCandidates(appliedInvoiceCandidateSearch);
+        }
       }
       const message = extractDisplayErrorMessage(err, 'Не удалось сохранить операцию.');
       setError(message);
@@ -2324,6 +2333,7 @@ function MoneyOperationModal({
       return;
     }
     setSelectedInvoiceCandidate(candidate);
+    if (invoiceSelectionNeedsConfirmation) setError(null);
     setInvoiceSelectionNeedsConfirmation(false);
     setForm((prev) => ({
       ...prev,
@@ -2868,6 +2878,12 @@ function MoneyOperationModal({
                     </div>
                   )}
                   <p className="text-xs text-blue-700">На странице до 10 счетов. Используйте страницы или уточните поисковый запрос. Выберите счёт вручную.</p>
+                  {!distributionActive && invoiceSelectionNeedsConfirmation && selectedInvoiceCandidate && (
+                    <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      <p>Счёт {selectedInvoiceCandidate.invoiceNumber}. Остаток при выборе {formatMoney(selectedInvoiceCandidate.outstandingAmount)} ₽.</p>
+                      <p>Проверьте текущий остаток и выберите счёт заново.</p>
+                    </div>
+                  )}
                   {invoiceCandidatesError && <p role="alert" className="text-xs text-red-700">{invoiceCandidatesError}</p>}
                   {(invoiceCandidatePageShown || invoiceCandidatesError) && invoiceCandidatesMatchContext && (
                     <div role="group" aria-label="Страницы счетов для сверки" className="flex flex-wrap items-center gap-2 text-xs text-blue-800">
@@ -2893,8 +2909,10 @@ function MoneyOperationModal({
                   )}
                   {invoiceCurrencyConfirmed && invoiceCandidatesMatchContext && !invoiceCandidatesLoading && !invoiceCandidatesError && invoiceCandidates.length === 0 && (
                     <p className="rounded-lg border border-dashed border-blue-200 bg-white/70 px-3 py-2 text-xs text-blue-700">
-                      {appliedInvoiceCandidateSearch ? 'По запросу счета не найдены.' : 'Подходящих счетов не найдено.'}
-                      {' '}{initialData ? 'Можно найти счёт по ID.' : 'Можно указать ID вручную.'}
+                      {invoiceSelectionNeedsConfirmation && selectedInvoiceCandidate
+                        && appliedInvoiceCandidateSearch === `id:${selectedInvoiceCandidate.invoiceId}`
+                        ? 'Счёт больше недоступен для сверки. Сбросьте поиск и выберите другой.'
+                        : `${appliedInvoiceCandidateSearch ? 'По запросу счета не найдены.' : 'Подходящих счетов не найдено.'} ${initialData ? 'Можно найти счёт по ID.' : 'Можно указать ID вручную.'}`}
                     </p>
                   )}
                   {invoiceCandidatesMatchContext && invoiceCandidates.map((candidate) => {
