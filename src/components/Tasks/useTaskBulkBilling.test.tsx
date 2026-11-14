@@ -891,5 +891,22 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.list).toHaveBeenCalledTimes(2);
     expect(mocks.bulk).toHaveBeenCalledOnce();
   });
+  it.each(['scope', 'permission', 'actor'])('invalidates already refreshed versions after a %s change', async change => {
+    mocks.bulk.mockResolvedValueOnce(result([1, 2], 'conflict'));
+    const { rerender } = render(<Harness />);
+    await open(); submit(); await screen.findByText(/Конфликтов: 2/);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText('Готово к повтору после свежего чтения: 2.');
+    rerender(<Harness scope={change === 'scope' ? 'company2:page1' : undefined}
+      canEdit={change !== 'permission'} actor={change === 'actor' ? '8' : '7'} />);
+    rerender(<Harness />);
+    expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
+    expect(screen.queryByText('Готово к повтору после свежего чтения: 2.')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Конфликтов: 2');
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText('Готово к повтору после свежего чтения: 2.');
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+  });
 
 });

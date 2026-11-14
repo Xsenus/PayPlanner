@@ -39,11 +39,11 @@ export function useTaskBulkBilling(params: Params) {
   const [allowContracts, setAllowContracts] = useState(false);
   const [policy, setPolicy] = useState<ContractPolicy | null>(null);
   const [outcomes, setOutcomes] = useState<TaskBillingBulkItemResult[]>([]);
-  const [refreshRequired, setRefreshRequired] = useState(false);
+  const [needsRefresh, setRefreshRequired] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [freshRetryIds, setFreshRetryIds] = useState<number[] | null>(null);
+  const [freshRetry, setFreshRetry] = useState<{ ids: number[]; revision: number } | null>(null);
   const [excludedRetryIds, setExcludedRetryIds] = useState<ReadonlySet<number>>(() => new Set());
   const [readErrors, setReadErrors] = useState<Record<number, string>>({});
   const mounted = useRef(false);
@@ -111,7 +111,9 @@ export function useTaskBulkBilling(params: Params) {
 
   const settled = new Set(outcomes.filter((item) => item.outcome === 'updated' || item.outcome === 'unchanged').map((item) => item.id));
   const remaining = snapshot?.tasks.filter((task) => !settled.has(task.id)) ?? [];
-  const retryIds = freshRetryIds === null ? null : new Set(freshRetryIds);
+  const retryAccessChanged = freshRetry !== null && freshRetry.revision !== authorityRef.current.revision;
+  const refreshRequired = needsRefresh || retryAccessChanged;
+  const retryIds = freshRetry && !retryAccessChanged ? new Set(freshRetry.ids) : null;
   const candidates = retryIds === null ? remaining : remaining.filter((task) => retryIds.has(task.id) && !excludedRetryIds.has(task.id));
   // A row may legitimately disappear from the filtered page during realtime. Its membership is not an authority check.
   const currentOrigin = () => Boolean(snapshot && mounted.current && live.current.identityKey === snapshot.identityKey
@@ -124,7 +126,7 @@ export function useTaskBulkBilling(params: Params) {
       setSnapshot({ ...freezeBillingSelection(params.tasks, params.scopeKey, params.scopeLabel), identityKey: params.identityKey, operationId: ++operationId.current });
       setAllowContracts(false);
       setTarget('internal'); setIncludeCompleted(false); setOutcomes([]); setAttempted(false);
-      setRefreshRequired(false); setFreshRetryIds(null); setExcludedRetryIds(new Set()); setReadErrors({});
+      setRefreshRequired(false); setFreshRetry(null); setExcludedRetryIds(new Set()); setReadErrors({});
       setOpen(true); setError('');
     } catch (reason) { setError(extractDisplayErrorMessage(reason, 'Не удалось зафиксировать выбор.')); }
   };
@@ -150,7 +152,7 @@ export function useTaskBulkBilling(params: Params) {
       setSnapshot({ ...next, identityKey: initial.identityKey, operationId: ++operationId.current }); setAllowContracts(false); setOutcomes([]); setRefreshRequired(false);
       if (params.internalOnly) setIncludeCompleted(false);
       setAttempted(false); setError('');
-      setFreshRetryIds(null); setExcludedRetryIds(new Set()); setReadErrors({}); setOpen(true);
+      setFreshRetry(null); setExcludedRetryIds(new Set()); setReadErrors({}); setOpen(true);
     } catch (reason) { if (mounted.current) setError(extractDisplayErrorMessage(reason, 'Не удалось заменить выбор.')); }
     finally { pendingConfirmation.current = null; saving.current = false; if (mounted.current) setBusy(false); }
   };
@@ -225,7 +227,7 @@ export function useTaskBulkBilling(params: Params) {
       const merged = new Map(outcomes.map((item) => [item.id, item]));
       result.items.forEach((item) => merged.set(item.id, item));
       const confirmed = [...merged.values()];
-      setOutcomes(confirmed); setFreshRetryIds(null);
+      setOutcomes(confirmed); setFreshRetry(null);
       setRefreshRequired(Boolean(snapshot?.tasks.some((task) => !['updated', 'unchanged'].includes(merged.get(task.id)?.outcome ?? ''))));
       // Refresh only the originating visible scope. The frozen result remains available after navigation.
       if (currentOrigin() && revision === authorityRef.current.revision) {
@@ -245,7 +247,7 @@ export function useTaskBulkBilling(params: Params) {
     if (saving.current || !remaining.length || !currentScope()) return;
     saving.current = true; setBusy(true); setError('');
     setRefreshRequired(true);
-    setFreshRetryIds(null);
+    setFreshRetry(null);
     const request = new AbortController();
     pendingRefresh.current = request;
     const owner = snapshot!; const revision = authorityRef.current.revision;
@@ -296,7 +298,7 @@ export function useTaskBulkBilling(params: Params) {
       if (!isCurrent()) return;
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
-      setFreshRetryIds([...fetched.keys()]); setReadErrors(failures); setRefreshRequired(fetched.size === 0);
+      setFreshRetry({ ids: [...fetched.keys()], revision }); setReadErrors(failures); setRefreshRequired(fetched.size === 0);
       if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки; остальные сохранены в списке.`);
     } catch (reason) {
       if (isCurrent()) setError(`${extractDisplayErrorMessage(reason, 'Не удалось обновить выбранные задачи.')} Повтор не отправлен; набор сохранён.`);
@@ -316,7 +318,7 @@ export function useTaskBulkBilling(params: Params) {
       onPolicyRetry={() => { if (!saving.current && snapshot && currentScope()) void loadPolicy(snapshot); }}
       busy={busy} attempted={attempted} error={visibleIdentity ? error : snapshot.identityKey !== params.identityKey
         ? 'Сотрудник изменился. Исходный набор недоступен в этой сессии.' : 'Право редактирования отозвано. Исходный набор сохранён, отправка заблокирована.'}
-      scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} candidateIds={new Set(candidates.map(task => task.id))} refreshedTaskIds={retryIds} readErrors={readErrors}
+      scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} candidateIds={new Set(candidates.map(task => task.id))} refreshedTaskIds={retryIds} readErrors={retryAccessChanged ? {} : readErrors}
       excludedRetryIds={excludedRetryIds} onRetrySelection={(ids, selected) => {
         if (saving.current || !currentScope() || refreshRequired || !retryIds
           || ids.some(id => !retryIds.has(id) || settled.has(id) || readErrors[id])) return;
@@ -349,7 +351,7 @@ export function useTaskBulkBilling(params: Params) {
         if (saving.current || !currentScope() || !live.current.onReconcileContract?.(task)) return;
         // Reconciliation may change billing links before this draft is reopened.
         setRefreshRequired(true);
-        setFreshRetryIds(null);
+        setFreshRetry(null);
         policyRequest.current?.abort();
         setPolicy(null);
         setOpen(false);
@@ -364,7 +366,7 @@ export function useTaskBulkBilling(params: Params) {
           return;
         }
         setRefreshRequired(true);
-        setFreshRetryIds(null);
+        setFreshRetry(null);
       }} /> : null,
     error: (!snapshot || (params.internalOnly && !open)) && visibleIdentity ? error : '',
   };
