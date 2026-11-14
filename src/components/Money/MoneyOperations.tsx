@@ -5597,6 +5597,19 @@ export function MoneyOperations({
         </div>
       </div>
 
+      {source === 'Bank' && canImportBankStatements && (
+        <details className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
+          <summary className="cursor-pointer font-medium">Как загрузить и сверить выписку</summary>
+          <ol className="mt-2 list-decimal space-y-1 pl-5">
+            <li>Выберите банковский счёт нужной компании вверху страницы.</li>
+            <li>Нажмите «Загрузить выписку» и выберите файл банка. CRM покажет, сколько операций создано, сколько строк пропущено и где есть ошибки.</li>
+            <li>Откройте нужную загрузку в «Журнале импортов» или продолжите в окне, которое открылось после загрузки. Включите «Только операции к сверке».</li>
+            <li>Нажмите «Сверить со счётом» в нужной строке. Для поступления выберите доходный счёт, для списания — расходный.</li>
+            <li>Сверьте контрагента, дату движения денег и сумму. Нажмите «Подтвердить сверку» или распределите сумму по нескольким счетам, если платежом оплачено несколько документов.</li>
+          </ol>
+        </details>
+      )}
+
       {source === 'Bank' && bankAutoImportSettings.enabled && (
         <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/70 px-4 py-3">
           <div className="grid gap-3 md:grid-cols-[1fr_220px_auto_auto]">
@@ -7154,8 +7167,8 @@ export function MoneyOperations({
                   <p className="text-xs text-slate-600">Проверьте статус и причину в строке. Для сверки со счётом сначала нужна денежная операция.</p>
                 ) : canEditMoneyOperations && (
                   <p className="text-xs text-slate-600">
-                    Включите отбор и нажмите «Сверить со счётом» в нужной строке.
-                    Для поступления выберите доходный счёт, для списания — расходный.
+                    Нажмите «Сверить со счётом» в нужной строке. Для поступления выберите доходный счёт, для списания — расходный.
+                    Дата в строке взята из выписки. В списке подходящих счетов рядом с номером показана дата самого счёта.
                   </p>
                 )}
                 {selectedBankImport.rowsSearch ? <p className="break-words text-xs text-slate-500">

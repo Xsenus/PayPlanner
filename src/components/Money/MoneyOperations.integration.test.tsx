@@ -4827,6 +4827,23 @@ describe('MoneyOperations integration', () => {
       const dialog = await screen.findByRole('dialog', { name: 'statement.csv' });
       return { ...rendered, dialog };
     };
+
+    it('explains the import and reconciliation steps in the bank journal and the imported batch', async () => {
+      const user = userEvent.setup();
+      prepare();
+      const { dialog } = await openBatch(user);
+      expect(within(dialog).getByText(/Дата в строке взята из выписки/)).toBeTruthy();
+      await user.click(within(dialog).getByRole('button', { name: 'Закрыть импорт' }));
+      const summary = screen.getByText('Как загрузить и сверить выписку');
+      const help = summary.closest('details')!;
+      expect(help.open).toBe(false);
+      await user.click(summary);
+      expect(help.open).toBe(true);
+      expect(within(help).getByRole('list').children).toHaveLength(5);
+      expect(within(help).getByText(/Для поступления выберите доходный счёт/)).toBeTruthy();
+      expect(within(help).getByText(/Нажмите «Подтвердить сверку»/)).toBeTruthy();
+      expect(getMoneyOperationMock).not.toHaveBeenCalled();
+    });
     const filteredSecondPage = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) => {
       fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'ёжик' } });
       await user.click(within(dialog).getByRole('button', { name: 'Найти' }));
