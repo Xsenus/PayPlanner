@@ -1280,6 +1280,86 @@ public class AccountsControllerTests
             supplier.OutstandingPayments.Select(payment => payment.Id).OrderBy(id => id));
     }
 
+    [Theory]
+    [InlineData(700, false, 0)]
+    [InlineData(300, false, 400)]
+    [InlineData(300, true, 0)]
+    public async Task GetPayablesDashboard_UsesEarlierSettlementBeforeCountingOpenInstallments(
+        int paidAmount, bool cancelled, int expectedInvoiceDebt)
+    {
+        await using var db = await CreateContextAsync();
+        var due = DateTime.UtcNow.Date.AddDays(2);
+        var invoice = new Invoice { Number = "EXP-SETTLEMENT", Date = due.AddMonths(-2) };
+        db.Invoices.Add(invoice);
+        await db.SaveChangesAsync();
+
+        var representative = CreateLinkedPayment(invoice, invoice.Date, 700m,
+            cancelled ? PaymentStatus.Cancelled : PaymentStatus.Processing);
+        representative.DocumentKind = DocumentKind.Invoice;
+        var paid = CreateLinkedPayment(invoice, due.AddMonths(-1), paidAmount, PaymentStatus.Completed);
+        paid.PaidAmount = paidAmount;
+        paid.SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker;
+        var open = CreateLinkedPayment(invoice, due, 400m, PaymentStatus.Pending);
+        open.SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker;
+        var separate = CreatePayment(due, 55m, "Separate open expense");
+        foreach (var payment in new[] { representative, paid, open, separate })
+        {
+            payment.Type = PaymentType.Expense;
+            payment.CounterpartyName = "Supplier";
+            db.Payments.Add(payment);
+        }
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        var action = await controller.GetPayablesDashboard(due, due, null, includeOutstandingPayments: true);
+        var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal(55m + expectedInvoiceDebt, dashboard.TotalOutstanding);
+        Assert.Equal(55m + expectedInvoiceDebt, dashboard.UpcomingOutstanding);
+        var supplier = Assert.Single(dashboard.Suppliers);
+        Assert.Equal(dashboard.TotalOutstanding, supplier.TotalOutstanding);
+        Assert.Contains(supplier.OutstandingPayments, payment => payment.Id == separate.Id);
+        Assert.Equal(expectedInvoiceDebt > 0, supplier.OutstandingPayments.Any(payment => payment.Id == open.Id));
+        Assert.Equal(expectedInvoiceDebt > 0, dashboard.UpcomingPayments.Any(payment => payment.Id == open.Id));
+        Assert.Equal(PaymentStatus.Pending, (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == open.Id)).Status);
+    }
+
+    [Theory]
+    [InlineData(200, 400)]
+    [InlineData(600, 0)]
+    public async Task GetPayablesDashboard_UsesTheUnclosedPartOfADirectInvoice(int amountClosed, int expectedDebt)
+    {
+        await using var db = await CreateContextAsync();
+        var due = DateTime.UtcNow.Date.AddDays(-2);
+        var invoice = new Invoice { Number = "EXP-DIRECT", Date = due };
+        db.Invoices.Add(invoice);
+        await db.SaveChangesAsync();
+        var representative = CreateLinkedPayment(invoice, due, 1000m, PaymentStatus.Processing);
+        representative.DocumentKind = DocumentKind.Invoice;
+        representative.Type = PaymentType.Expense;
+        representative.PaidAmount = 400m;
+        var closure = CreateLinkedPayment(invoice, due, amountClosed, PaymentStatus.Cancelled);
+        closure.Type = PaymentType.Expense;
+        closure.SystemNotes = InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker;
+        db.Payments.AddRange(representative, closure);
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        var action = await controller.GetPayablesDashboard(null, null, null, includeOutstandingPayments: true);
+        var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal((decimal)expectedDebt, dashboard.TotalOutstanding);
+        Assert.Equal((decimal)expectedDebt, dashboard.OverdueOutstanding);
+        if (expectedDebt == 0)
+        {
+            Assert.Empty(dashboard.Suppliers);
+        }
+        else
+        {
+            var payment = Assert.Single(Assert.Single(dashboard.Suppliers).OutstandingPayments);
+            Assert.Equal(representative.Id, payment.Id);
+            Assert.Equal((decimal)expectedDebt, payment.OverdueOutstanding);
+        }
+    }
+
     private static async Task<PaymentContext> CreateContextAsync()
     {
         var connection = new SqliteConnection("Data Source=:memory:");

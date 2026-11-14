@@ -696,7 +696,14 @@ public class AccountsController : ControllerBase
         }
 
         var payments = await query.ToListAsync(ct);
-        var invoiceIds = payments.Where(payment => payment.DocumentKind == DocumentKind.Invoice && payment.InvoiceId.HasValue)
+        var today = await ResolveAccountsTodayAsync(ct);
+        var candidateInvoiceIds = payments.Where(payment => payment.InvoiceId is > 0)
+            .Select(payment => payment.InvoiceId!.Value).Distinct().ToArray();
+        var settledInvoiceIds = await ReadSettledPayableInvoiceIdsAsync(candidateInvoiceIds, visibility, today, ct);
+        var openPayments = settledInvoiceIds.Count == 0
+            ? payments
+            : payments.Where(payment => payment.InvoiceId is not int id || !settledInvoiceIds.Contains(id)).ToList();
+        var invoiceIds = openPayments.Where(payment => payment.DocumentKind == DocumentKind.Invoice && payment.InvoiceId.HasValue)
             .Select(payment => payment.InvoiceId!.Value).Distinct().ToArray();
         var closedAmounts = await _db.Payments.AsNoTracking()
             .Where(payment => payment.InvoiceId.HasValue && invoiceIds.Contains(payment.InvoiceId.Value)
@@ -705,12 +712,11 @@ public class AccountsController : ControllerBase
             .GroupBy(payment => payment.InvoiceId!.Value)
             .Select(group => new { InvoiceId = group.Key, Amount = group.Sum(payment => payment.Amount) })
             .ToDictionaryAsync(item => item.InvoiceId, item => item.Amount, ct);
-        var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(payments)
+        var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(openPayments)
             .Where(payment => payment.Amount > payment.PaidAmount)
             .Where(payment => payment.Status is not PaymentStatus.Completed and not PaymentStatus.Cancelled)
             .ToList();
 
-        var today = await ResolveAccountsTodayAsync(ct);
         var upcomingLimit = today.AddDays(upcomingDays);
         var rows = visiblePayments
             .Select(payment =>
@@ -885,6 +891,46 @@ public class AccountsController : ControllerBase
 
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
         return Ok(response);
+    }
+
+    private async Task<HashSet<int>> ReadSettledPayableInvoiceIdsAsync(int[] invoiceIds,
+        DataVisibilityAccess visibility, DateTime today, CancellationToken ct)
+    {
+        if (invoiceIds.Length == 0) return [];
+
+        // Filters on the dashboard can hide the paid installments that settled an invoice.
+        // Read their state before deciding whether the candidate rows still represent debt.
+        var linkedPayments = await _db.Payments.AsNoTracking()
+            .ApplyPaymentVisibility(visibility)
+            .ApplyUnambiguousInvoiceLinks()
+            .Where(payment => payment.Type == PaymentType.Expense && payment.InvoiceId.HasValue
+                && invoiceIds.Contains(payment.InvoiceId.Value))
+            .Select(payment => new Payment
+            {
+                Id = payment.Id,
+                InvoiceId = payment.InvoiceId,
+                Date = payment.Date,
+                PlannedDate = payment.PlannedDate,
+                Amount = payment.Amount,
+                PaidAmount = payment.PaidAmount,
+                Status = payment.Status,
+                DocumentKind = payment.DocumentKind,
+                SystemNotes = payment.SystemNotes,
+            }).ToListAsync(ct);
+
+        var settled = new HashSet<int>();
+        foreach (var group in linkedPayments.GroupBy(payment => payment.InvoiceId!.Value))
+        {
+            var members = group.ToArray();
+            var invoiceRows = members.Where(payment => payment.DocumentKind == DocumentKind.Invoice).Take(2).ToArray();
+            if (invoiceRows.Length != 1) continue;
+            var invoice = invoiceRows[0];
+            var sources = InvoicePaymentStateService.SelectStatusSourcePayments(members, invoice.Id, invoice.Amount);
+            var status = InvoicePaymentStateService.DeriveInvoiceStatus(sources, invoice.Amount, invoice.Status,
+                InvoicePaymentStateService.EffectivePlannedDate(invoice), today);
+            if (status is PaymentStatus.Completed or PaymentStatus.Cancelled) settled.Add(group.Key);
+        }
+        return settled;
     }
 
     [HttpGet]
