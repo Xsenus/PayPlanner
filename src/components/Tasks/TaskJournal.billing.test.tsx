@@ -821,10 +821,11 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(1);
     if (!hasUpdates) {
       const retryVersion = '2026-10-24T03:04:05.7654321Z';
-      apiMock.getTaskJournalItem.mockImplementationOnce(async () => ({ ...task, updatedAt: retryVersion }));
-      apiMock.getTaskJournalItem.mockImplementationOnce(async () => ({
-        ...remaining, clientId: 11, title: 'Работа другого клиента после переноса', updatedAt: retryVersion,
-      }));
+      apiMock.getTaskJournalItems.mockImplementation(async (...args) => args[0]?.taskIds?.includes(remaining.id) && args[0]?.status === 'all'
+        ? { items: [{ ...task, updatedAt: retryVersion },
+          { ...remaining, clientId: 11, title: 'Работа другого клиента после переноса', updatedAt: retryVersion }],
+        total: 2, page: 1, pageSize: 2 }
+        : readTasks(...args));
       apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({
         requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
         items: [{ id: task.id, outcome: 'updated', reason: null, updatedAt: retryVersion }],

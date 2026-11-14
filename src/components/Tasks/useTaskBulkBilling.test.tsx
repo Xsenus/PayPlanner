@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskJournalBulkUpdatePayload, TaskJournalItem } from '../../utils/taskJournalStore';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn(), bulk: vi.fn(), get: vi.fn(), settings: vi.fn(), applied: vi.fn() }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), bulk: vi.fn(), get: vi.fn(), list: vi.fn(), settings: vi.fn(), applied: vi.fn() }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: mocks.confirm }) }));
-vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: mocks.bulk, getTaskJournalItem: mocks.get, getTaskJournalSettings: mocks.settings } }));
+vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: mocks.bulk, getTaskJournalItem: mocks.get,
+  getTaskJournalItems: mocks.list, getTaskJournalSettings: mocks.settings } }));
 const rows = [1, 2].map((id) => ({ id, title: `Выбранная ${id}`, status: 'new', updatedAt: id === 1 ? '2026-10-24T01:02:03.1234567Z' : null })) as TaskJournalItem[];
 function Harness({ tasks = rows, scope = 'company1:page1', actor = '7', canEdit = true, loading = false }) {
   const action = useTaskBulkBilling({ tasks, scopeKey: scope, scopeLabel: scope, identityKey: actor, canEdit, loading, onApplied: mocks.applied });
@@ -27,6 +28,15 @@ beforeEach(() => {
   mocks.settings.mockReset(); mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'retainContractTasks' });
   mocks.bulk.mockImplementation(async (payload: TaskJournalBulkUpdatePayload) => result(payload.ids));
   mocks.get.mockImplementation(async (id: number) => ({ ...rows.find((task) => task.id === id), id, updatedAt: '2026-10-24T03:04:05.1111111Z' }));
+  mocks.list.mockReset().mockImplementation(async ({ taskIds, pageSize }: { taskIds: number[]; pageSize: number }) => {
+    const results = await Promise.allSettled(taskIds.map(id => mocks.get(id)));
+    const items = results.flatMap(result => {
+      if (result.status === 'fulfilled') return [result.value];
+      if (/HTTP (403|404)/.test(String(result.reason))) return [];
+      throw result.reason;
+    });
+    return { items, total: items.length, page: 1, pageSize };
+  });
 });
 
 describe('shared safe bulk billing dialog', () => {
@@ -612,7 +622,7 @@ describe('shared safe bulk billing dialog', () => {
     await screen.findByText(/Готово к повтору после свежего чтения: 1/);
     expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', false);
     expect(mocks.get).toHaveBeenCalledTimes(4);
-    expect(mocks.get).toHaveBeenLastCalledWith(2, { cache: 'no-store' });
+    expect(mocks.list).toHaveBeenLastCalledWith({ taskIds: [1, 2], status: 'all', page: 1, pageSize: 2 });
     expect(mocks.bulk).toHaveBeenCalledOnce();
   });
   it('refreshes readable frozen rows even when another row disappears from the current page or returns 403', async () => {
@@ -632,6 +642,15 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.bulk.mock.calls[1][0].expectedUpdatedAtById).toEqual({ '2': '2026-10-24T03:04:05.1111111Z' });
     expect(screen.getByLabelText('Построчный итог смены учёта').textContent).toContain('#1');
   });
+  it('rejects a batch with duplicate IDs or tasks outside the frozen selection', async () => {
+    mocks.bulk.mockResolvedValueOnce(result([1, 2], 'conflict'));
+    mocks.list.mockResolvedValueOnce({ items: [rows[0], rows[0], { ...rows[1], id: 3 }], total: 3, page: 1, pageSize: 2 });
+    render(<Harness />); await open(); submit(); await screen.findByText(/Конфликтов: 2/);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText(/Обновлены сведения 0 из 2/);
+    expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+  });
   it('retries over 50 frozen tasks with bounded reads and never resends successful or inaccessible rows', async () => {
     const many = Array.from({ length: 60 }, (_, index) => ({ id: index + 1, title: `Задача ${index + 1}`,
       status: 'new', updatedAt: '2026-10-24T01:02:03.1234567Z' })) as TaskJournalItem[];
@@ -639,21 +658,16 @@ describe('shared safe bulk billing dialog', () => {
     const remainingIds = many.slice(5).map((task) => task.id);
     mocks.bulk.mockResolvedValueOnce({ requested: 60, updated: 5, unchanged: 0, skipped: 0, conflicted: 55,
       items: [...result(updated).items, ...result(remainingIds, 'conflict').items] });
-    let active = 0; let peak = 0;
     mocks.get.mockImplementation(async (id: number) => {
-      active++; peak = Math.max(peak, active);
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        if (id === 6) throw new Error('HTTP 403 - Forbidden');
-        return { ...many[id - 1], updatedAt: '2026-10-24T03:04:05.1111111Z' };
-      } finally { active--; }
+      if (id === 6) throw new Error('HTTP 403 - Forbidden');
+      return { ...many[id - 1], updatedAt: '2026-10-24T03:04:05.1111111Z' };
     });
     render(<Harness tasks={many} />); await open(); submit();
     await screen.findByText(/Изменено: 5.*Конфликтов: 55/);
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
     await screen.findByText(/Готово к повтору после свежего чтения: 54/);
     expect(mocks.get).toHaveBeenCalledTimes(55);
-    expect(peak).toBeGreaterThan(1); expect(peak).toBeLessThanOrEqual(4);
+    expect(mocks.list.mock.calls.map(([query]) => query.taskIds.length)).toEqual([25, 25, 5]);
     expect(mocks.get.mock.calls.map(([id]) => id).sort((a, b) => a - b)).toEqual(remainingIds);
     submit(); await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
     const retried = mocks.bulk.mock.calls[1][0];
@@ -671,26 +685,26 @@ describe('shared safe bulk billing dialog', () => {
       items: [...result(completedIds).items, ...result(conflictIds, 'conflict').items] });
     mocks.get.mockImplementation(async (id: number) => {
       await new Promise((resolve) => setTimeout(resolve, 1));
-      if (id === 6) throw new Error('HTTP 503 - Unavailable');
+      if (id === 31) throw new Error('HTTP 503 - Unavailable');
       return { ...many[id - 1], updatedAt: '2026-10-24T03:04:05.1111111Z' };
     });
     render(<Harness tasks={many} />); await open(); submit();
     await screen.findByText(/Изменено: 5.*Конфликтов: 55/);
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
-    await screen.findByText(/Готово к повтору после свежего чтения: 3/);
-    expect(mocks.get.mock.calls.map(([id]) => id).sort((a, b) => a - b)).toEqual([6, 7, 8, 9]);
+    await screen.findByText(/Готово к повтору после свежего чтения: 25/);
+    expect(mocks.list.mock.calls.map(([query]) => query.taskIds)).toEqual([conflictIds.slice(0, 25), conflictIds.slice(25, 50)]);
     expect(screen.getByLabelText('Построчный итог смены учёта').textContent).toContain('Свежие сведения не получены');
     submit(); await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
-    expect(mocks.bulk.mock.calls[1][0].ids).toEqual([7, 8, 9]);
-    await screen.findByText(/Перед повтором оставшихся 52 задач/);
+    expect(mocks.bulk.mock.calls[1][0].ids).toEqual(conflictIds.slice(0, 25));
+    await screen.findByText(/Перед повтором оставшихся 30 задач/);
     mocks.get.mockImplementation(async (id: number) => ({ ...many[id - 1], updatedAt: '2026-10-24T04:04:05.1111111Z' }));
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
     submit(); await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(3));
     const finalIds = mocks.bulk.mock.calls[2][0].ids as number[];
-    expect(finalIds).toEqual(conflictIds.filter((id) => ![7, 8, 9].includes(id)));
+    expect(finalIds).toEqual(conflictIds.slice(25));
     expect(finalIds).not.toContain(1); expect(finalIds).not.toContain(7);
-    expect(mocks.bulk.mock.calls[2][0].expectedUpdatedAtById['6']).toBe('2026-10-24T04:04:05.1111111Z');
+    expect(mocks.bulk.mock.calls[2][0].expectedUpdatedAtById['31']).toBe('2026-10-24T04:04:05.1111111Z');
   });
   it('requires explicit confirmation before replacing the fixed operation with a new selection', async () => {
     const { rerender } = render(<Harness />); await open();

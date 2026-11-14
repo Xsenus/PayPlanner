@@ -27,6 +27,7 @@ type ActiveSnapshot = BillingSnapshot & {
   originalTasks?: TaskJournalItem[];
 };
 type ContractPolicy = { operationId: number; authorityRevision: number; status: 'loading' | 'ready' | 'failed'; mode: ContractTaskBillingMode; error: string };
+const retryReadBatchSize = 25;
 
 /** The controller survives hiding its dialog and changing the visible page. No financial draft is persisted to storage. */
 export function useTaskBulkBilling(params: Params) {
@@ -227,36 +228,45 @@ export function useTaskBulkBilling(params: Params) {
     const ids = remaining.map((task) => task.id);
     const fetched = new Map<number, TaskJournalItem>();
     const failures: Record<number, string> = {};
-    let cursor = 0;
-    let stopReads = false;
     try {
       const freshPolicy = await loadPolicy(owner);
       if (!freshPolicy || !currentScope() || revision !== authorityRef.current.revision) return;
       if (allowContracts && freshPolicy.mode !== 'allowFutureClassification') {
         setError('Включение договорных задач отключено в настройках. Повтор не отправлен; параметры сохранены.'); return;
       }
-      // Check the frozen remainder through the task detail permissions, with at most four requests in flight.
-      const reads = await Promise.allSettled(Array.from({ length: Math.min(4, ids.length) }, async () => {
-        while (cursor < ids.length) {
-          if (!currentScope() || revision !== authorityRef.current.revision || stopReads) return;
-          const id = ids[cursor++];
-          try {
-            const task = await apiService.getTaskJournalItem(id, { cache: 'no-store' });
-            if (!task || task.id !== id) throw new Error('Не удалось подтвердить свежие сведения выбранной задачи.');
+      for (let start = 0; start < ids.length; start += retryReadBatchSize) {
+        if (!currentScope() || revision !== authorityRef.current.revision) return;
+        const taskIds = ids.slice(start, start + retryReadBatchSize);
+        const requested = new Set(taskIds);
+        try {
+          let items: TaskJournalItem[];
+          if (taskIds.length === 1) {
+            items = [await apiService.getTaskJournalItem(taskIds[0], { cache: 'no-store' })];
+          } else {
+            const page = await apiService.getTaskJournalItems({ taskIds, status: 'all', page: 1, pageSize: taskIds.length });
+            if (!Array.isArray(page?.items) || page.total !== page.items.length || page.page !== 1 || page.pageSize !== taskIds.length) {
+              throw new Error('Не удалось подтвердить свежие сведения выбранных задач.');
+            }
+            items = page.items;
+          }
+          if (!currentScope() || revision !== authorityRef.current.revision) return;
+          if (!items.every(task => task && requested.delete(task.id))) {
+            throw new Error('Не удалось подтвердить свежие сведения выбранных задач.');
+          }
+          for (const task of items) {
             if (live.current.canRetryTask && !live.current.canRetryTask(task)) {
-              failures[id] = 'Задача больше не относится к этому клиенту или недоступна для редактирования. В повтор не включена.';
+              failures[task.id] = 'Задача больше не относится к этому клиенту или недоступна для редактирования. В повтор не включена.';
               continue;
             }
-            fetched.set(id, task);
-          } catch (reason) {
-            const unavailable = isHttpErrorStatus(reason, 403) || isHttpErrorStatus(reason, 404);
-            failures[id] = unavailable ? 'Задача недоступна для свежего чтения; в повтор не включена.' : 'Не удалось обновить сведения; в повтор не включена.';
-            if (!unavailable) stopReads = true;
+            fetched.set(task.id, task);
           }
+          for (const id of requested) failures[id] = 'Задача недоступна для свежего чтения; в повтор не включена.';
+        } catch (reason) {
+          const unavailable = isHttpErrorStatus(reason, 403) || isHttpErrorStatus(reason, 404);
+          for (const id of taskIds) failures[id] = unavailable ? 'Задача недоступна для свежего чтения; в повтор не включена.' : 'Не удалось обновить сведения; в повтор не включена.';
+          if (!unavailable || taskIds.length > 1) break;
         }
-      }));
-      const failure = reads.find((read) => read.status === 'rejected');
-      if (failure?.status === 'rejected') throw failure.reason;
+      }
       if (!currentScope() || revision !== authorityRef.current.revision) return;
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
