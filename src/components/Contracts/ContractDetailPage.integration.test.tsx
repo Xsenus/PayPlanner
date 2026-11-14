@@ -619,6 +619,7 @@ describe('ContractDetailPage integration', () => {
     expect(preview.getByText('Показано 3 из 4')).toBeTruthy();
     fireEvent.click(preview.getByRole('button', { name: 'Все документы' }));
     const documents = within(await screen.findByRole('region', { name: 'Вложения к договору' }));
+    expect(document.activeElement).toBe(documents.getByRole('heading', { name: 'Вложения к договору' }));
     expect(await documents.findByText('Вложение 1.pdf')).toBeTruthy();
     expect(documents.getAllByRole('listitem')).toHaveLength(4);
     expect(screen.queryByRole('region', { name: 'Последние вложения договора' })).toBeNull();

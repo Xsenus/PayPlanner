@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type Ref } from 'react';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { apiService, type ContractAttachmentDto, type PagedResult } from '../../services/api';
 import { createClientRequestId } from '../../utils/clientRequestId';
@@ -7,12 +7,13 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 
 const MAXIMUM_BYTES = 25 * 1024 * 1024;
 
-export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocuments, savedAddendum }: {
+export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocuments, savedAddendum, headingRef }: {
   contractId: number;
   canEdit: boolean;
   canExport: boolean;
   onOpenDocuments?: () => void;
   savedAddendum?: ContractAttachmentDto;
+  headingRef?: Ref<HTMLHeadingElement>;
 }) {
   const preview = onOpenDocuments !== undefined;
   const [page, setPage] = useState(1);
@@ -90,7 +91,9 @@ export function ContractAttachments({ contractId, canEdit, canExport, onOpenDocu
       ? 'space-y-2 rounded border bg-white p-3 text-sm'
       : 'space-y-2 border-t border-slate-100 pt-3 text-sm'}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="contract-attachments-heading" className="font-medium">{preview ? 'Последние вложения договора' : 'Вложения к договору'}</h3>
+        <h3 id="contract-attachments-heading" ref={headingRef} tabIndex={headingRef ? -1 : undefined} className="font-medium">
+          {preview ? 'Последние вложения договора' : 'Вложения к договору'}
+        </h3>
         {preview && (
           <button type="button" onClick={onOpenDocuments} className="font-medium text-blue-700 hover:underline">
             Все документы

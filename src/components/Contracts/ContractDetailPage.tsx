@@ -525,8 +525,9 @@ export function ContractDetailPage({
   };
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
   const financialListHeading = useRef<HTMLHeadingElement>(null);
-  const focusOpenedSection = useRef<Tab | null>(null);
+  const focusOpenedSection = useRef<Tab | 'attachments' | null>(null);
   const terminationAgreementHeading = useRef<HTMLHeadingElement>(null);
+  const attachmentsHeading = useRef<HTMLHeadingElement>(null);
 
   const showContractActs = (signedWithDateOnly = false) => {
     if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts' || signedActsOnly !== signedWithDateOnly) {
@@ -537,7 +538,9 @@ export function ContractDetailPage({
   };
 
   useEffect(() => {
-    if (focusOpenedSection.current === activeTab) {
+    if (focusOpenedSection.current === 'attachments' && activeTab === 'documents') {
+      attachmentsHeading.current?.focus();
+    } else if (focusOpenedSection.current === activeTab) {
       if (activeTab === 'documents') terminationAgreementHeading.current?.focus();
       else financialListHeading.current?.focus();
     }
@@ -1911,7 +1914,10 @@ export function ContractDetailPage({
         ) : null}
         {activeTab === 'overview' && !editMode && canView && contract.id === contractId && (
           <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id}
-            canEdit={false} canExport={canExport} onOpenDocuments={() => setActiveTab('documents')} />
+            canEdit={false} canExport={canExport} onOpenDocuments={() => {
+              focusOpenedSection.current = 'attachments';
+              setActiveTab('documents');
+            }} />
         )}
         {activeTab === 'overview' && !editMode && contract.id === contractId && (
           <ContractCommentsPanel key={editOwner.scope} contractId={contract.id} canPost={canEditContract}
@@ -2896,7 +2902,7 @@ export function ContractDetailPage({
             </div>
           )}
           <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id}
-            canEdit={canEditContract} canExport={canExport}
+            canEdit={canEditContract} canExport={canExport} headingRef={attachmentsHeading}
             savedAddendum={savedAddendum?.scope === printScope ? savedAddendum.attachment : undefined} />
           {rolePermissions.cases?.canView && onOpenCaseDocuments && (
             <ContractDocumentCases
