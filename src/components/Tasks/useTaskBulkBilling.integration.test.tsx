@@ -26,6 +26,8 @@ describe('bulk billing with the real confirmation provider', () => {
       let caller = screen.getByRole('dialog', { name: 'Массовая смена учёта задач' });
       fireEvent.click(within(caller).getByRole('button', { name: 'Изменить учёт' }));
       let confirmation = await screen.findByRole('dialog', { name: 'Изменить учёт выбранных задач (1)?' });
+      expect(within(confirmation).getByRole('list', { name: 'Задачи в запросе смены учёта' }).textContent)
+        .toBe('№1 Исходная задача');
       expect(caller.parentElement?.className).toContain('z-[2300]');
       expect(confirmation.parentElement?.className).toContain('z-[2400]');
       fireEvent.keyDown(within(confirmation).getByRole('button', { name: 'Отмена' }), { key: 'Escape' });

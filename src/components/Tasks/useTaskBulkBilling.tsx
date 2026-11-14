@@ -176,9 +176,11 @@ export function useTaskBulkBilling(params: Params) {
     const preview = groupBillingPreview(fixed, fixedTarget, fixedCompleted, fixedAllowContracts ? policy!.mode : 'retainContractTasks');
     const previewText = BILLING_PREVIEW_GROUPS.filter(([key]) => key !== 'unchanged' || preview.unchanged.length > 0)
       .map(([key, label]) => `${label}: ${preview[key].length}.`).join(' ');
+    const deferredCount = remaining.length - fixed.length;
     const description = [
       `Новый тип учёта: ${fixedTarget === 'billable' ? 'платная' : 'неоплачиваемая / внутренняя'}.`,
       previewText,
+      deferredCount > 0 ? `Останутся на проверку: ${deferredCount}.` : '',
       fixed.some(task => task.status === 'done') ? completedNote : '',
       fixedAllowContracts || fixed.some(task => task.billingContractId != null || task.billingMode) ? contractNote : '',
       'Сервер проверит права, версии задач, счета и выплаты перед сохранением.',
@@ -187,6 +189,10 @@ export function useTaskBulkBilling(params: Params) {
       if (!await confirm({
         title: internalOnly ? `Отметить выбранные задачи как внутренние (${fixed.length})?` : `Изменить учёт выбранных задач (${fixed.length})?`,
         description,
+        content: <ul aria-label="Задачи в запросе смены учёта" tabIndex={0}
+          className="max-h-40 list-disc space-y-1 overflow-auto rounded border border-slate-200 py-2 pl-7 pr-2 text-sm text-slate-700">
+          {fixed.map(task => <li key={task.id} className="break-words">№{task.id} {task.title}</li>)}
+        </ul>,
         confirmLabel: internalOnly ? 'Отметить как внутренние' : 'Изменить учёт',
       })) return;
       if (!currentScope() || revision !== authorityRef.current.revision) return;

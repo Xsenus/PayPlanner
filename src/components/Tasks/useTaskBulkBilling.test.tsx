@@ -650,6 +650,12 @@ describe('shared safe bulk billing dialog', () => {
     expect(list.textContent).not.toContain('#1');
     fireEvent.click(ready);
     submit(); await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
+    const confirmation = mocks.confirm.mock.lastCall?.[0];
+    expect(confirmation.description).toContain('Останутся на проверку: 1.');
+    const review = render(confirmation.content);
+    const requestedTasks = within(review.getByRole('list', { name: 'Задачи в запросе смены учёта' }));
+    expect(requestedTasks.getAllByRole('listitem').map(item => item.textContent)).toEqual(['№2 Выбранная 2']);
+    review.unmount();
     expect(mocks.bulk.mock.calls[1][0].ids).toEqual([2]);
     expect(mocks.bulk.mock.calls[1][0].expectedUpdatedAtById).toEqual({ '2': '2026-10-24T03:04:05.1111111Z' });
     expect(screen.getByLabelText('Построчный итог смены учёта').textContent).toContain('#1');
