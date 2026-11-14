@@ -1907,7 +1907,8 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it.each(['switch', 'unavailable'] as const)('keeps only manual selections when the invoice is replaced or unavailable (%s)', async scenario => {
+  it.each(['switch', 'unavailable', 'missing from list', 'detail denied', 'list denied', 'temporary detail failure', 'concurrent refresh'] as const)(
+    'rechecks quick selections when the invoice is replaced or refreshed (%s)', async scenario => {
     const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
     const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
@@ -1938,14 +1939,54 @@ describe('TaskJournal', () => {
     if (scenario === 'switch') {
       fireEvent.click(picker);
       fireEvent.click(await screen.findByRole('option', { name: /СВ-988/ }));
-    } else {
+    } else if (scenario === 'unavailable') {
       fireEvent.click(dialog.getByRole('button', { name: 'Привязать к счёту' }));
       await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
       expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
       expect(dialog.getByText('Счёт изменился или недоступен. Выберите счёт заново.')).toBeTruthy();
+    } else if (scenario === 'concurrent refresh') {
+      const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+      let finishSelectionRefresh: (() => void) | undefined;
+      apiMock.getTaskJournalItems.mockImplementation((params, options) => {
+        if (!params?.taskIds?.includes(automatic.id) || !params.taskIds.includes(manual.id)) {
+          return readTasks(params, options);
+        }
+        return new Promise(resolve => {
+          finishSelectionRefresh = () => resolve(readTasks(params, options));
+        });
+      });
+      apiMock.getInvoices.mockResolvedValueOnce({ items: [other], total: 1 });
+      const refresh = dialog.getByRole('button', { name: /^Обновить$/ });
+      fireEvent.click(refresh);
+      await waitFor(() => expect(finishSelectionRefresh).toBeDefined());
+      await dialog.findByText('Сняты быстрые отметки по прежнему счёту: 1. Ручные отметки сохранены.');
+      await act(async () => finishSelectionRefresh?.());
+      await dialog.findByText('Выбрано задач: 1');
+      await waitFor(() => expect(refresh).toHaveProperty('disabled', false));
+    } else {
+      if (scenario === 'missing from list') {
+        apiMock.getInvoices.mockResolvedValueOnce({ items: [other], total: 1 });
+      } else if (scenario === 'list denied') {
+        apiMock.getInvoices.mockRejectedValueOnce(new ApiHttpFailure(403, 'Список счетов недоступен.'));
+      } else {
+        apiMock.getInvoice.mockRejectedValueOnce(scenario === 'detail denied'
+          ? new ApiHttpFailure(403, 'Счёт недоступен.') : new Error('Счёт временно недоступен.'));
+      }
+      fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета' }));
+      expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
+      if (scenario === 'temporary detail failure') {
+        const retry = await dialog.findByRole('button', { name: 'Повторить загрузку состава счёта' });
+        expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', true);
+        expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
+        apiMock.getInvoice.mockResolvedValueOnce(invoice);
+        fireEvent.click(retry);
+        await waitFor(() => expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', false));
+      }
     }
-    expect(await dialog.findByText('Сняты быстрые отметки по прежнему счёту: 1. Ручные отметки сохранены.')).toBeTruthy();
-    expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
+    if (scenario !== 'temporary detail failure') {
+      expect(await dialog.findByText('Сняты быстрые отметки по прежнему счёту: 1. Ручные отметки сохранены.')).toBeTruthy();
+      expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
+    }
     expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
     expect(dialogMock.confirm).not.toHaveBeenCalled();
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();

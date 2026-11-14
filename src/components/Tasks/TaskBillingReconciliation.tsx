@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiHttpFailure, apiService, type TaskJournalListParams } from '../../services/api';
 import type { Invoice, InvoiceLineItem, PaymentStatus } from '../../types';
 import type { TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
@@ -479,6 +479,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(() =>
     initialSelection.current.length ? initialSelection.current : null);
   const [refreshNotice, setRefreshNotice] = useState<ReactNode>(null);
+  const [removedQuickCount, setRemovedQuickCount] = useState(0);
   const [linkCheckResult, setLinkCheckResult] = useState<LinkCheckResult | null>(null);
   const [linkCheckDetailsCollapsed, setLinkCheckDetailsCollapsed] = useState(false);
 
@@ -514,6 +515,25 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const invoiceListed = invoices?.items.some(item => item.id === invoiceId);
   const invoiceMissing = invoiceId !== null && invoiceListed === false;
   const invoiceReady = invoice !== null && invoice.id === invoiceId && hasOwner(invoice) && invoiceListed === true;
+  const unselectTasks = useCallback((ids: number[]) => {
+    for (const id of ids) quickSelections.current.delete(id);
+    setSelection(previous => {
+      const next = new Map(previous);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  }, []);
+  const removeQuickSelectionsForChangedInvoice = useCallback(() => {
+    const ids = [...quickSelections.current.keys()];
+    if (!ids.length) return;
+    unselectTasks(ids);
+    setRemovedQuickCount(ids.length);
+  }, [unselectTasks]);
+  const markInvoiceUnavailable = useCallback(() => {
+    removeQuickSelectionsForChangedInvoice();
+    setInvoice(null);
+    setDetailError('Счёт изменился или недоступен. Выберите счёт заново.');
+  }, [removeQuickSelectionsForChangedInvoice]);
   const linkCheckIncomplete = pendingLinkCheck.current !== null || Boolean(linkCheckResult?.attempt);
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit && !linkCheckIncomplete;
@@ -813,9 +833,10 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         partialLinkCheck.current = null;
         setLinkCheckRequested(false);
       }
-      setSelection(new Map(selectionToRefresh.flatMap(id => {
+      const importedIds = new Set(initialSelection.current);
+      setSelection(previous => new Map(selectionToRefresh.flatMap(id => {
         const task = refreshed.get(id);
-        return task ? [[id, task] as const] : [];
+        return task && (previous.has(id) || importedIds.has(id)) ? [[id, task] as const] : [];
       })));
       for (const id of selectionToRefresh) {
         if (!refreshed.has(id)) quickSelections.current.delete(id);
@@ -866,13 +887,24 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           && (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null));
         setInvoices({ items, total: page.total });
       })
-      .catch(error => { if (!controller.signal.aborted) setInvoiceError(extractDisplayErrorMessage(error, 'Не удалось загрузить счета.')); });
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiHttpFailure && (error.status === 403 || error.status === 404)) {
+          markInvoiceUnavailable();
+        }
+        setInvoiceError(extractDisplayErrorMessage(error, 'Не удалось загрузить счета.'));
+      });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoiceCaseFilter?.id, invoicePage, invoiceFilters, reload, invoiceListRetry]);
+  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoiceCaseFilter?.id, invoicePage, invoiceFilters, reload, invoiceListRetry, markInvoiceUnavailable]);
+
+  useEffect(() => {
+    if (invoiceMissing) markInvoiceUnavailable();
+  }, [invoiceMissing, markInvoiceUnavailable]);
 
   useEffect(() => {
     if (invoiceId === null || !invoiceListed) return;
     const controller = new AbortController();
+    setInvoice(null);
     setDetailError('');
     void apiService.getInvoice(invoiceId, { signal: controller.signal }).then(item => {
       if (controller.signal.aborted) return;
@@ -882,13 +914,20 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           || (invoiceCaseFilter && item.clientCaseId !== invoiceCaseFilter.id
             && !item.clientCaseIds?.includes(invoiceCaseFilter.id)
             && !item.clientCases?.some(link => link.id === invoiceCaseFilter.id))) {
-        setDetailError('Счёт изменился или недоступен. Выберите счёт заново.');
+        markInvoiceUnavailable();
         return;
       }
       setInvoice(item);
-    }).catch(error => { if (!controller.signal.aborted) setDetailError(extractDisplayErrorMessage(error, 'Не удалось загрузить состав счёта.')); });
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiHttpFailure && (error.status === 403 || error.status === 404)) {
+        markInvoiceUnavailable();
+      } else {
+        setDetailError(extractDisplayErrorMessage(error, 'Не удалось загрузить состав счёта.'));
+      }
+    });
     return () => controller.abort();
-  }, [clientId, legalEntityId, invoiceId, invoiceListed, invoiceCaseFilter, invoiceFilters.status, reload, invoiceDetailRetry]);
+  }, [clientId, legalEntityId, invoiceId, invoiceListed, invoiceCaseFilter, invoiceFilters.status, reload, invoiceDetailRetry, markInvoiceUnavailable]);
 
   const selectTasks = (items: TaskJournalItem[]) => setSelection(previous => {
     const next = new Map(previous);
@@ -899,6 +938,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   });
   const selectMatchingTasks = async () => {
     if (saving.current || bulk.busy || !invoiceReady || !canAddMatchingPageTasks || !matchingPageTasks.length) return;
+    setRemovedQuickCount(0);
     if (!onlyNamedMatches) {
       selectTasks(matchingPageTasks);
       return;
@@ -932,25 +972,6 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       saving.current = false;
       if (active.current) setBusy(false);
     }
-  };
-  const unselectTasks = (ids: number[]) => {
-    for (const id of ids) quickSelections.current.delete(id);
-    setSelection(previous => {
-      const next = new Map(previous);
-      for (const id of ids) next.delete(id);
-      return next;
-    });
-  };
-  const removeQuickSelectionsForChangedInvoice = () => {
-    const ids = [...quickSelections.current.keys()];
-    if (!ids.length) return;
-    unselectTasks(ids);
-    setRefreshNotice(`Сняты быстрые отметки по прежнему счёту: ${ids.length}. Ручные отметки сохранены.`);
-  };
-  const markInvoiceUnavailable = () => {
-    removeQuickSelectionsForChangedInvoice();
-    setInvoice(null);
-    setDetailError('Счёт изменился или недоступен. Выберите счёт заново.');
   };
   const changeTaskPage = (page: number) => {
     setRefreshNotice('');
@@ -1287,6 +1308,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       });
       pendingLinkConfirmation.current = null;
       if (!accepted || confirmation.signal.aborted || !active.current) return;
+      setRemovedQuickCount(0);
       setRefreshNotice('');
       setResult(null);
       setLinkCheckResult(null);
@@ -1724,6 +1746,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             </button>}
           </div>
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
+        {removedQuickCount > 0 && <p role="status" className="text-sm text-slate-700">
+          {`Сняты быстрые отметки по прежнему счёту: ${removedQuickCount}. Ручные отметки сохранены.`}
+        </p>}
         {refreshNotice && <div role="status" className="text-sm text-slate-700">{refreshNotice}</div>}
         {draftError && <p role="alert" className="text-sm text-rose-700">{draftError}</p>}
         {linkCheckResult && (
