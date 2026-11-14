@@ -1499,6 +1499,13 @@ describe('TaskJournal', () => {
     fireEvent.click(link);
 
     expect(await dialog.findByText(/Выбранные задачи изменились. Снято отметок: 1/)).toBeTruthy();
+    const changes = dialog.getByText('Какие задачи изменились (2)').closest('details')!;
+    changes.open = true;
+    expect(within(changes).getByText(/Уточнённая работа.*Ручная отметка сохранена/)).toBeTruthy();
+    expect(within(changes).getByRole('link', { name: 'Открыть задачу №341 в новой вкладке' }).getAttribute('href')).toBe('/tasks/341');
+    expect(within(changes).getByText(/№342.*Задача больше недоступна для сверки. Отметка снята/)).toBeTruthy();
+    expect(within(changes).queryByText(/Работа для проверки счёта/)).toBeNull();
+    expect(within(changes).queryByRole('link', { name: /№342/ })).toBeNull();
     expect(await dialog.findByRole('checkbox', { name: /^Уточнённая работа/ })).toHaveProperty('checked', true);
     expect(dialog.queryByRole('checkbox', { name: /Работа для проверки счёта/ })).toBeNull();
     expect(dialogMock.confirm).not.toHaveBeenCalled();

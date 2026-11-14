@@ -1145,21 +1145,40 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
       if (confirmation.signal.aborted || !active.current) return;
       const refreshed = new Map(freshTasks.map(task => [task.id, task]));
-      const changed = selected.filter(task => {
+      const review = selected.flatMap<{ id: number; title?: string; removed: boolean; reason: string }>(task => {
         const fresh = refreshed.get(task.id);
-        return !fresh || taskChangedSinceSelection(task, fresh) || Boolean(linkBlockReason(fresh));
-      });
-      if (changed.length > 0) {
-        for (const task of changed) {
-          if (quickSelections.current.delete(task.id)) refreshed.delete(task.id);
+        if (!fresh) {
+          quickSelections.current.delete(task.id);
+          return [{ id: task.id, removed: true, reason: 'Задача больше недоступна для сверки.' }];
         }
+        const block = linkBlockReason(fresh);
+        if (!block && !taskChangedSinceSelection(task, fresh)) return [];
+        const removed = quickSelections.current.delete(task.id);
+        if (removed) refreshed.delete(task.id);
+        return [{
+          id: task.id,
+          title: fresh.title,
+          removed,
+          reason: block ?? (removed ? 'Данные изменились. Проверьте совпадение с позицией счёта вручную.' : 'Данные обновлены. Ручная отметка сохранена.'),
+        }];
+      });
+      if (review.length > 0) {
         setSelection(refreshed);
         setTasks(null);
         setTaskListRetry(value => value + 1);
-        const removed = selected.length - refreshed.size;
-        setRefreshNotice(removed > 0
-          ? `Выбранные задачи изменились. Снято отметок: ${removed}. Проверьте обновлённый список перед привязкой.`
-          : 'Выбранные задачи изменились. Проверьте обновлённый список и снова нажмите «Привязать к счёту».');
+        const removed = review.filter(task => task.removed).length;
+        setRefreshNotice(<>
+          <p>Выбранные задачи изменились. {removed > 0 && `Снято отметок: ${removed}. `}Проверьте обновлённый список перед привязкой.</p>
+          <details className="mt-1 rounded border px-2 py-1">
+            <summary className="cursor-pointer font-medium">Какие задачи изменились ({review.length})</summary>
+            <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto">
+              {review.map(task => <li key={task.id} className="break-words">
+                {task.title !== undefined ? <><CheckedTaskLinks ids={[task.id]} /> {task.title}</> : `№${task.id}`}
+                {'. '}{task.reason}{task.removed && ' Отметка снята.'}
+              </li>)}
+            </ul>
+          </details>
+        </>);
         return;
       }
 
