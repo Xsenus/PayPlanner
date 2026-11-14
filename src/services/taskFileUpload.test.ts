@@ -54,6 +54,20 @@ describe('submitTaskFileUpload', () => {
     expect(api.getTaskJournalFiles).not.toHaveBeenCalled();
   });
 
+  it('does not resend a file when the card changes during the retry status read', async () => {
+    const initial = new TaskFileUploadAcceptedError(101, 'exact-key');
+    api.uploadTaskJournalFile.mockRejectedValue(initial);
+    const file = new File(['test'], 'result.pdf');
+    expect((await submitTaskFileUpload(101, file)).status).toBe('waiting');
+    let current = true;
+    api.getTaskFileUploadStates.mockImplementation(async () => {
+      current = false;
+      return [{ uploadKey: 'exact-key', status: 'manualRetry', fileId: null }];
+    });
+    await expect(submitTaskFileUpload(101, file, undefined, undefined, () => current)).rejects.toThrow('Карточка задачи уже изменилась');
+    expect(api.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
+  });
+
   it('verifies the published file instead of retransmitting it after a later task-save failure', async () => {
     api.uploadTaskJournalFile.mockResolvedValue(saved);
     api.getTaskJournalFiles.mockResolvedValue([saved]);

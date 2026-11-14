@@ -884,6 +884,47 @@ describe('TaskJournal', () => {
     cleanup();
   });
 
+  it.each(['legacy', 'modern', 'journal'] as const)('stops a pending completion when another task opens from %s', async (entry) => {
+    const first = createTask({ id: 101, title: 'Исходная задача', result: '', status: 'inProgress' });
+    const next = createTask({ id: 102, title: 'Другая задача', result: '', status: 'inProgress' });
+    const uploadedFile = {
+      id: 600, taskJournalItemId: first.id, documentKey: 'first', version: 1, originalFileName: 'first.pdf',
+      contentType: 'application/pdf', sizeBytes: 5, uploadedByName: 'Исполнитель', uploadedAt: todayAt(12), isLatestVersion: true,
+    };
+    let finishUpload!: (file: typeof uploadedFile) => void;
+    apiMock.uploadTaskJournalFile.mockImplementationOnce(() => new Promise<typeof uploadedFile>((resolve) => { finishUpload = resolve; }));
+    const mode = entry === 'journal' ? 'legacy' : entry;
+    const view = await renderJournal([first], { waitForTitle: first.title, settings: { taskCardWindowMode: mode } });
+    apiMock.getTaskJournalItem.mockImplementation(async (id: number) => id === first.id ? first : next);
+    if (entry === 'journal') {
+      fireEvent.click(screen.getAllByTitle('Завершить')[0]);
+    } else {
+      view.rerender(<TaskJournal routeTaskId={first.id} />);
+      const card = await screen.findByTestId(`task-${mode}-card-window`);
+      fireEvent.click(within(card).getAllByRole('button', { name: 'Завершить', exact: true }).at(-1)!);
+    }
+    const prompt = await screen.findByRole('dialog', { name: 'Добавить результат по задаче' });
+    fireEvent.change(within(prompt).getByLabelText('Результат (обязательно)'), { target: { value: 'Готовый результат' } });
+    const selected = ['first.pdf', 'second.pdf'].map((name) => new File(['abcde'], name, { type: 'application/pdf' }));
+    fireEvent.change(within(prompt).getByTestId('task-completion-file-input'), { target: { files: selected } });
+    const submit = within(prompt).getByRole('button', { name: 'Завершить задачу' });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    await waitFor(() => expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledExactlyOnceWith(first.id, selected[0], undefined));
+
+    view.rerender(<TaskJournal routeTaskId={next.id} />);
+    const nextCard = await screen.findByTestId(`task-${mode}-card-window`);
+    await within(nextCard).findByDisplayValue(next.title);
+    expect(screen.queryByRole('dialog', { name: 'Добавить результат по задаче' })).toBeNull();
+    await act(async () => { finishUpload(uploadedFile); });
+
+    expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(within(nextCard).getByDisplayValue(next.title)).toBeTruthy();
+  });
+
   it.each(['legacy', 'modern'] as const)('sends an executor result to approval from the %s read-only task card', async (taskCardWindowMode) => {
     authState.isAdmin = false;
     authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };

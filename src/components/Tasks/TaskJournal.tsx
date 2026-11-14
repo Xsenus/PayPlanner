@@ -968,12 +968,13 @@ function formatFileSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} МБ`;
 }
 
-async function uploadTaskCompletionFiles(taskId: number, files: readonly File[]) {
+async function uploadTaskCompletionFiles(taskId: number, files: readonly File[], operation: DocumentDeliveryRead) {
   // A retry with several published attachments needs one fresh files read, not one per file.
   let publishedFiles: Promise<TaskJournalFile[]> | undefined;
   const readPublishedFiles = () => publishedFiles ??= apiService.getTaskJournalFiles(taskId);
   for (const file of files) {
-    const result = await submitTaskFileUpload(taskId, file, undefined, readPublishedFiles);
+    if (!operation.isCurrent()) return;
+    const result = await submitTaskFileUpload(taskId, file, undefined, readPublishedFiles, operation.isCurrent);
     if (result.status === 'waiting') {
       throw new TaskFileUploadWaitingError(result.state);
     }
@@ -2791,11 +2792,22 @@ export function TaskJournal({
   const [completionPromptResult, setCompletionPromptResult] = useState('');
   const [completionPromptError, setCompletionPromptError] = useState<string | null>(null);
   const [externalUploadStatusRevision, setExternalUploadStatusRevision] = useState(0);
-  const [completionPromptSaving, setCompletionPromptSaving] = useState(false);
   const [quickApprovalPromptTask, setQuickApprovalPromptTask] = useState<TaskJournalItem | null>(null);
   const [quickApprovalPromptResult, setQuickApprovalPromptResult] = useState('');
   const [quickApprovalPromptError, setQuickApprovalPromptError] = useState<string | null>(null);
-  const [quickApprovalPromptSaving, setQuickApprovalPromptSaving] = useState(false);
+  const quickResultOwner = useDocumentDeliveryOwner(JSON.stringify([
+    currentUserId, routeTaskId, modal?.task?.id, modal?.mode, permissions.tasks, requireCompletionResult,
+  ]));
+  const completionPromptSaving = quickResultOwner.kind === 'done';
+  const quickApprovalPromptSaving = quickResultOwner.kind === 'onApproval';
+  useLayoutEffect(() => {
+    setCompletionPromptTask(null);
+    setCompletionPromptResult('');
+    setCompletionPromptError(null);
+    setQuickApprovalPromptTask(null);
+    setQuickApprovalPromptResult('');
+    setQuickApprovalPromptError(null);
+  }, [quickResultOwner.scope]);
   const [deadlineChangeDecisionPrompt, setDeadlineChangeDecisionPrompt] = useState<DeadlineChangeDecisionPromptState>(null);
   const [deadlineChangeDecisionDueAt, setDeadlineChangeDecisionDueAt] = useState('');
   const [deadlineChangeDecisionComment, setDeadlineChangeDecisionComment] = useState('');
@@ -5652,7 +5664,8 @@ export function TaskJournal({
     }
   };
 
-  const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials): Promise<boolean> => {
+  const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials,
+    operation?: DocumentDeliveryRead): Promise<boolean> => {
     if (!taskId && !canCreateTasks) {
       toast.error('У роли нет права на создание задач.', 'Журнал задач');
       return false;
@@ -5743,6 +5756,7 @@ export function TaskJournal({
       let retainedCreatedCard = false;
       if (taskId) {
         const updated = await apiService.updateTaskJournalItem(taskId, normalized);
+        if (operation && !operation.isCurrent()) return false;
         toast.success('Задача обновлена.', 'Журнал задач');
         if (routeTaskId === taskId) {
           setModal({ mode: 'view', task: updated });
@@ -5752,6 +5766,7 @@ export function TaskJournal({
         }
       } else {
         const created = await apiService.createTaskJournalItem(normalized);
+        if (operation && !operation.isCurrent()) return false;
         const materialOperations: Promise<unknown>[] = [];
         const materialLabels: string[] = [];
         const waitingMaterials: string[] = [];
@@ -5772,6 +5787,7 @@ export function TaskJournal({
         }
 
         const materialResults = await Promise.allSettled(materialOperations);
+        if (operation && !operation.isCurrent()) return false;
         const failedMaterials = materialResults.flatMap((result, index) => result.status === 'rejected' ? [materialLabels[index] ?? 'материал'] : []);
         if (failedMaterials.length > 0) {
           const failedNames = failedMaterials.slice(0, 2).join(', ');
@@ -5799,6 +5815,7 @@ export function TaskJournal({
       if (!retainedCreatedCard || !onRouteTaskChange || isApprovalsMode) await refreshTasks();
       emitTaskChange();
     } catch (error) {
+      if (operation && !operation.isCurrent()) return false;
       toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить задачу.'), 'Журнал задач');
       return false;
     }
@@ -5863,12 +5880,14 @@ export function TaskJournal({
     }
   };
 
-  const saveResultWithReadback = async (task: TaskJournalItem, status: TaskJournalStatus, result?: string) => {
+  const saveResultWithReadback = async (task: TaskJournalItem, status: TaskJournalStatus, result?: string,
+    operation?: DocumentDeliveryRead) => {
     const session = captureAuthSessionIdentity();
     try {
       return await apiService.updateTaskJournalStatus(task.id, status, result);
     } catch (error) {
-      if (error instanceof AuthSessionChangedError || (error instanceof Error && /^HTTP 4(?!08)\d{2}\b/.test(error.message))) throw error;
+      if ((operation && !operation.isCurrent()) || error instanceof AuthSessionChangedError
+        || (error instanceof Error && /^HTTP 4(?!08)\d{2}\b/.test(error.message))) throw error;
       assertAuthSessionIdentity(session);
       const saved = await apiService.getTaskJournalItem(task.id, { cache: 'no-store' }).catch(() => null);
       assertAuthSessionIdentity(session);
@@ -5879,7 +5898,8 @@ export function TaskJournal({
     }
   };
 
-  const handleResultSave = async (task: TaskJournalItem, status: TaskJournalStatus, result: string): Promise<boolean> => {
+  const handleResultSave = async (task: TaskJournalItem, status: TaskJournalStatus, result: string,
+    operation?: DocumentDeliveryRead): Promise<boolean> => {
     const normalizedResult = result.trim();
     if (status === 'done' && requireCompletionResult && !normalizedResult) {
       toast.error(TASK_COMPLETION_RESULT_REQUIRED_MESSAGE, 'Журнал задач');
@@ -5887,7 +5907,8 @@ export function TaskJournal({
     }
 
     try {
-      const updated = await saveResultWithReadback(task, status, normalizedResult);
+      const updated = await saveResultWithReadback(task, status, normalizedResult, operation);
+      if (operation && !operation.isCurrent()) return false;
       toast.success(
         status === 'onApproval' || status === 'overdueApproval'
           ? 'Задача отправлена на согласование.'
@@ -5902,6 +5923,7 @@ export function TaskJournal({
       await refreshTasks();
       emitTaskChange();
     } catch (error) {
+      if (operation && !operation.isCurrent()) return false;
       toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить результат по задаче.'), 'Журнал задач');
       return false;
     }
@@ -5916,6 +5938,7 @@ export function TaskJournal({
   };
 
   const openCompletionPrompt = (task: TaskJournalItem) => {
+    if (completionPromptTask || quickApprovalPromptTask || quickResultOwner.busy) return;
     setCompletionPromptTask(task);
     setCompletionPromptResult(task.result.trim());
     setCompletionPromptError(null);
@@ -5929,6 +5952,7 @@ export function TaskJournal({
   };
 
   const openQuickApprovalPrompt = (task: TaskJournalItem) => {
+    if (completionPromptTask || quickApprovalPromptTask || quickResultOwner.busy) return;
     setQuickApprovalPromptTask(task);
     setQuickApprovalPromptResult(task.result.trim());
     setQuickApprovalPromptError(null);
@@ -5943,21 +5967,25 @@ export function TaskJournal({
       return;
     }
 
-    setCompletionPromptSaving(true);
+    const operation = quickResultOwner.begin('done');
+    if (!operation) return;
     try {
-      await uploadTaskCompletionFiles(completionPromptTask.id, files);
-      await saveResultWithReadback(completionPromptTask, 'done', normalizedResult || undefined);
+      await uploadTaskCompletionFiles(completionPromptTask.id, files, operation);
+      if (!operation.isCurrent()) return;
+      await saveResultWithReadback(completionPromptTask, 'done', normalizedResult || undefined, operation);
+      if (!operation.isCurrent()) return;
       toast.success('Задача завершена, результат сохранен.', 'Журнал задач');
       setCompletionPromptTask(null);
       setCompletionPromptResult('');
       setCompletionPromptError(null);
       await refreshTasks();
-      emitTaskChange();
+      if (operation.isCurrent()) emitTaskChange();
     } catch (error) {
+      if (!operation.isCurrent()) return;
       setCompletionPromptError(extractDisplayErrorMessage(error, 'Не удалось прикрепить файл или завершить задачу.'));
       if (error instanceof TaskFileUploadWaitingError) setExternalUploadStatusRevision((value) => value + 1);
     } finally {
-      setCompletionPromptSaving(false);
+      operation.finish();
     }
   };
 
@@ -5970,21 +5998,25 @@ export function TaskJournal({
       return;
     }
 
-    setQuickApprovalPromptSaving(true);
+    const operation = quickResultOwner.begin('onApproval');
+    if (!operation) return;
     try {
-      await uploadTaskCompletionFiles(quickApprovalPromptTask.id, files);
-      await saveResultWithReadback(quickApprovalPromptTask, 'onApproval', normalizedResult || undefined);
+      await uploadTaskCompletionFiles(quickApprovalPromptTask.id, files, operation);
+      if (!operation.isCurrent()) return;
+      await saveResultWithReadback(quickApprovalPromptTask, 'onApproval', normalizedResult || undefined, operation);
+      if (!operation.isCurrent()) return;
       toast.success('Задача отправлена на согласование.', 'Журнал задач');
       setQuickApprovalPromptTask(null);
       setQuickApprovalPromptResult('');
       setQuickApprovalPromptError(null);
       await refreshTasks();
-      emitTaskChange();
+      if (operation.isCurrent()) emitTaskChange();
     } catch (error) {
+      if (!operation.isCurrent()) return;
       setQuickApprovalPromptError(extractDisplayErrorMessage(error, 'Не удалось прикрепить файл или отправить задачу на согласование.'));
       if (error instanceof TaskFileUploadWaitingError) setExternalUploadStatusRevision((value) => value + 1);
     } finally {
-      setQuickApprovalPromptSaving(false);
+      operation.finish();
     }
   };
 
@@ -6166,6 +6198,7 @@ export function TaskJournal({
   };
 
   const setTaskStatus = async (task: TaskJournalItem, status: TaskJournalStatus) => {
+    if (completionPromptTask || quickApprovalPromptTask || quickResultOwner.busy) return;
     const shouldSendToApproval = status === 'done'
       && hasPendingApprovers(task)
       && !(isAdminUser && taskSettings.allowAdminCompleteAnyTask);
@@ -12014,12 +12047,12 @@ type TaskModalProps = {
   canCopyFilesToCaseDisk: boolean;
   onClose: () => void;
   onEnableEdit: () => void;
-  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials) => Promise<boolean>;
+  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, operation?: DocumentDeliveryRead) => Promise<boolean>;
   onBillingUpdated: (task: TaskJournalItem) => void | Promise<void>;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
   onOpenLegalEntity?: (legalEntityId: number) => void | Promise<void>;
-  onResultSave: (task: TaskJournalItem, status: TaskJournalStatus, result: string) => Promise<boolean>;
+  onResultSave: (task: TaskJournalItem, status: TaskJournalStatus, result: string, operation?: DocumentDeliveryRead) => Promise<boolean>;
   onApprovalDecision: (
     taskId: number,
     decision: 'approved' | 'revisionRequested',
@@ -12125,6 +12158,9 @@ function TaskModal({
   const isPage = presentation === 'page';
   const isModernChrome = chrome === 'modern';
   const taskId = state?.task?.id ?? null;
+  const resultOwner = useDocumentDeliveryOwner(JSON.stringify([
+    currentUserId, taskId, state?.mode, canCompleteTask, canSwitchToEdit, taskSettings.requireCompletionResult,
+  ]));
   const savedCaseId = state?.task?.clientCaseId ?? null;
   const savedCaseTitle = state?.task?.clientCaseTitle || `Дело №${savedCaseId}`;
   const caseFileCopyOwner = useDocumentDeliveryOwner(JSON.stringify([caseReferenceScope, taskId, savedCaseId, canCopyFilesToCaseDisk]));
@@ -12226,7 +12262,12 @@ function TaskModal({
   const [approvalResultPrompt, setApprovalResultPrompt] = useState<{ form: TaskForm; taskId?: number } | null>(null);
   const [approvalResultPromptResult, setApprovalResultPromptResult] = useState('');
   const [approvalResultPromptError, setApprovalResultPromptError] = useState<string | null>(null);
-  const [approvalResultPromptSaving, setApprovalResultPromptSaving] = useState(false);
+  const approvalResultPromptSaving = resultOwner.kind === 'prompt';
+  useLayoutEffect(() => {
+    setApprovalResultPrompt(null);
+    setApprovalResultPromptResult('');
+    setApprovalResultPromptError(null);
+  }, [resultOwner.scope]);
   const approvalResultTrigger = useRef<HTMLElement | null>(null);
   const restoreApprovalResultFocus = useRef(false);
   useEffect(() => {
@@ -12609,7 +12650,7 @@ function TaskModal({
   };
 
   const saveWithStatus = async (status: TaskJournalStatus) => {
-    if (approvalResultPrompt || taskSavingRef.current) return;
+    if (approvalResultPrompt || taskSavingRef.current || resultOwner.busy) return;
     const task = state?.task;
     let nextForm = withChangeComment({ ...form, status });
     if ((status === 'onApproval' || status === 'overdueApproval') && !nextForm.approvalDueAt) {
@@ -12626,13 +12667,20 @@ function TaskModal({
       return;
     }
 
-    setResultError(null);
-    setForm(nextForm);
     if (isReadOnly && task) {
-      await onResultSave(task, status, nextForm.result);
+      const operation = resultOwner.begin();
+      if (!operation) return;
+      setResultError(null);
+      try {
+        await onResultSave(task, status, nextForm.result, operation);
+      } finally {
+        operation.finish();
+      }
       return;
     }
 
+    setResultError(null);
+    setForm(nextForm);
     await saveTask(nextForm, task?.id);
   };
 
@@ -12643,14 +12691,17 @@ function TaskModal({
       setResultError(TASK_COMPLETION_RESULT_REQUIRED_MESSAGE);
       return;
     }
+    const operation = resultOwner.begin();
+    if (!operation) return;
     taskSavingRef.current = true;
     setTaskSaving(true);
     setResultError(null);
     try {
-      await onResultSave(task, 'done', form.result);
+      await onResultSave(task, 'done', form.result, operation);
     } finally {
       taskSavingRef.current = false;
       setTaskSaving(false);
+      operation.finish();
     }
   };
 
@@ -12676,7 +12727,7 @@ function TaskModal({
   };
 
   const closeApprovalResultPrompt = () => {
-    if (!approvalResultPrompt || taskSavingRef.current) return;
+    if (!approvalResultPrompt || taskSavingRef.current || resultOwner.busy) return;
     const pendingStatus = approvalResultPrompt.form.status;
     const originalStatus = state?.task?.status ?? state?.defaults?.status ?? 'new';
     setForm((current) => current.status === pendingStatus && current.status !== originalStatus
@@ -12706,9 +12757,8 @@ function TaskModal({
       result: normalizedResult,
     };
 
-    taskSavingRef.current = true;
-    setApprovalResultPromptSaving(true);
-    setTaskSaving(true);
+    const operation = resultOwner.begin('prompt');
+    if (!operation) return;
     setResultError(null);
     try {
       const existingTaskId = approvalResultPrompt.taskId ?? state?.task?.id;
@@ -12717,7 +12767,8 @@ function TaskModal({
           setApprovalResultPromptError('Сначала сохраните задачу, затем прикрепите файл к результату.');
           return;
         }
-        await uploadTaskCompletionFiles(existingTaskId, files);
+        await uploadTaskCompletionFiles(existingTaskId, files, operation);
+        if (!operation.isCurrent()) return;
       }
       const goToBillingWizard = needsBillingWizard(nextForm);
       if (goToBillingWizard) {
@@ -12725,8 +12776,9 @@ function TaskModal({
         setBillingWizardForm(nextForm);
       }
       const saved = goToBillingWizard ? true : isReadOnly && state?.task
-        ? await onResultSave(state.task, nextForm.status, nextForm.result)
-        : await onSave(nextForm, approvalResultPrompt.taskId, getCreationMaterials());
+        ? await onResultSave(state.task, nextForm.status, nextForm.result, operation)
+        : await onSave(nextForm, approvalResultPrompt.taskId, getCreationMaterials(), operation);
+      if (!operation.isCurrent()) return;
       if (!saved) {
         setApprovalResultPromptError('Не удалось подтвердить сохранение результата задачи. Введённый текст и выбранные файлы остаются в окне; повторите действие позже.');
         return;
@@ -12735,17 +12787,16 @@ function TaskModal({
       setApprovalResultPromptResult('');
       setApprovalResultPromptError(null);
     } catch (error) {
+      if (!operation.isCurrent()) return;
       setApprovalResultPromptError(extractDisplayErrorMessage(error, 'Не удалось прикрепить файл или сохранить результат задачи.'));
       if (error instanceof TaskFileUploadWaitingError) setUploadStatusRevision((value) => value + 1);
     } finally {
-      taskSavingRef.current = false;
-      setTaskSaving(false);
-      setApprovalResultPromptSaving(false);
+      operation.finish();
     }
   };
 
   const handleSaveForm = async () => {
-    if (approvalResultPrompt || taskSavingRef.current) return;
+    if (approvalResultPrompt || taskSavingRef.current || resultOwner.busy) return;
     let nextForm = withChangeComment();
     const removedAllApproversFromActiveApproval = Boolean(
       state?.task
@@ -12831,7 +12882,7 @@ function TaskModal({
   };
 
   const handleCompletionAction = async () => {
-    if (approvalResultPrompt || taskSavingRef.current) return;
+    if (approvalResultPrompt || taskSavingRef.current || resultOwner.busy) return;
     const task = state?.task;
     if (task && isTaskAwaitingApproval(task)) {
       if (taskSettings.approvalQuickActionMode === 'completionButton' && currentApprovalParticipant) {

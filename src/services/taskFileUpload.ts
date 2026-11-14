@@ -44,7 +44,8 @@ async function readAccepted(taskId: number, key: string, requireRetryDecision = 
 // A failed HTTP response does not prove that an accepted upload failed.
 // Recover only an exact existing upload key, never by a matching file name.
 export async function submitTaskFileUpload(taskId: number, file: File, documentKey?: string,
-  readPublishedFiles?: () => Promise<TaskJournalFile[]>): Promise<TaskFileUploadAttempt> {
+  readPublishedFiles?: () => Promise<TaskJournalFile[]>, isCurrent?: () => boolean): Promise<TaskFileUploadAttempt> {
+  if (isCurrent && !isCurrent()) throw new Error('Карточка задачи уже изменилась.');
   const scope = `${taskId}:${documentKey ?? ''}`;
   const previous = published.get(file)?.get(scope);
   if (previous) {
@@ -69,6 +70,7 @@ export async function submitTaskFileUpload(taskId: number, file: File, documentK
       return accepted;
     }
   }
+  if (isCurrent && !isCurrent()) throw new Error('Карточка задачи уже изменилась.');
   try {
     const saved = await apiService.uploadTaskJournalFile(taskId, file, documentKey);
     rememberPublished(file, scope, saved);
@@ -86,6 +88,7 @@ export async function submitTaskFileUpload(taskId: number, file: File, documentK
     const scopes = unresolved.get(file) ?? new Map<string, boolean>();
     scopes.set(scope, scopes.get(scope) ?? false);
     unresolved.set(file, scopes);
+    if (isCurrent && !isCurrent()) throw original;
     try {
       const accepted = await readAccepted(taskId, key, false, () => scopes.set(scope, true));
       if (accepted) {
