@@ -1607,6 +1607,17 @@ describe('AccountingOverview', () => {
     expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(4, 2025, 2, 10, expect.any(Object));
     returned.unmount();
 
+    // The saved page no longer exists. Totals and rows are still scoped to the chosen book.
+    vi.mocked(apiService.getTaxRegisterBook).mockImplementation(async (id, year, page, pageSize) => {
+      const response = book(id, year, true, page, pageSize);
+      return { ...response, totals: { ...response.totals, entries: 10 }, entries: page === 1 ? response.entries : [] };
+    });
+    const recovered = renderOverview();
+    expect(await screen.findByRole('cell', { name: 'Документ компании 4, страница 1' })).toBeTruthy();
+    expect(savedView?.taxRegister).toEqual({ companyId: 4, year: '2025', expanded: true, page: 1 });
+    expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(4, 2025, 1, 10, expect.any(Object));
+    recovered.unmount();
+
     vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValue([
       { id: 8, shortName: 'Основная компания', isDefault: true, branches: [] },
     ]);

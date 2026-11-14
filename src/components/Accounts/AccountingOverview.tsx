@@ -549,6 +549,15 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
   const bookKey = useMemo(() => ({ companyId, year, refreshCount, retry, page, pageSize: expanded ? taxEntriesPageSize : 1 }),
     [companyId, year, refreshCount, retry, page, expanded]);
   const result = useOverviewData(companyId !== null && validYear, bookKey, loadTaxBook);
+  const book = result && 'data' in result ? result.data : null;
+  const lastPage = book ? Math.max(1, Math.ceil(book.totals.entries / taxEntriesPageSize)) : page;
+  // The server reads totals and rows separately. Keep a page that still contains records.
+  const recoverPage = expanded && book?.entries.length === 0 && page > lastPage;
+  useEffect(() => {
+    if (recoverPage && companyId !== null) {
+      onViewChange({ companyId, year: yearValue, expanded, page: lastPage });
+    }
+  }, [recoverPage, companyId, yearValue, expanded, lastPage, onViewChange]);
   if (companyId === null) return <p className="text-sm text-slate-600">В настройках пока нет активных собственных компаний.</p>;
 
   return (
@@ -591,9 +600,9 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
             {expanded ? 'Скрыть записи регистра' : 'Показать записи регистра'}
           </button>
           <div id={entriesId} hidden={!expanded} className="mt-3">
-            {expanded && result && 'data' in result && (
+            {expanded && book && !recoverPage && (
               <>
-                {result.data.entries.length ? <div className="overflow-x-auto">
+                {book.entries.length ? <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">
                     <caption className="sr-only">Утверждённые записи налогового регистра за {year} год</caption>
                     <thead><tr>
@@ -603,7 +612,7 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
                       <th scope="col" className="px-1 py-2 text-right">Сумма</th>
                     </tr></thead>
                     <tbody className="divide-y">
-                      {result.data.entries.map(entry => <tr key={entry.id}>
+                      {book.entries.map(entry => <tr key={entry.id}>
                         <td className="whitespace-nowrap px-1 py-2"><time dateTime={entry.operationDate}>{toRuDate(entry.operationDate)}</time></td>
                         <td className="break-words px-1 py-2">{entry.documentRef || entry.description || `Запись №${entry.id}`}</td>
                         <td className="px-1 py-2">{entry.direction === 'Income' ? 'Доход' : 'Расход'}
@@ -614,7 +623,7 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
                   </table>
                 </div> : <p className="text-sm text-slate-600">{page === 1
                   ? 'За выбранный год нет утверждённых записей.' : 'На этой странице записей нет.'}</p>}
-                <OverviewPagination label="Страницы налогового регистра" page={page} total={result.data.totals.entries}
+                <OverviewPagination label="Страницы налогового регистра" page={page} total={book.totals.entries}
                   pageSize={taxEntriesPageSize} onPageChange={page => updateView({ page })} />
               </>
             )}
