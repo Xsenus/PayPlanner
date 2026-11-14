@@ -331,8 +331,23 @@ export function ContractDetailPage({
     key: string; result: OutstandingStandalonePayments | { error: string };
   } | null>(null);
   const showOutstandingPayments = showAgreementSettlement && canViewPayments && outstandingPaymentsScope === paymentListScope;
-  const outstandingPaymentsResult = showOutstandingPayments && outstandingPayments?.key === standaloneKey
+  const outstandingPaymentsKey = JSON.stringify([standaloneKey, rolePermissions.accounts]);
+  const outstandingPaymentsResult = showOutstandingPayments && outstandingPayments?.key === outstandingPaymentsKey
     ? outstandingPayments.result : null;
+  const reconciliationReturn = useRef<string | null>(null);
+  useEffect(() => {
+    if (!showOutstandingPayments) return;
+    const refreshOnReturn = () => {
+      if (reconciliationReturn.current !== outstandingPaymentsKey) return;
+      reconciliationReturn.current = null;
+      setSettlementRevision(value => value + 1);
+    };
+    window.addEventListener('focus', refreshOnReturn);
+    return () => {
+      window.removeEventListener('focus', refreshOnReturn);
+      reconciliationReturn.current = null;
+    };
+  }, [showOutstandingPayments, outstandingPaymentsKey]);
   useEffect(() => {
     if (!showOutstandingPayments) {
       setOutstandingPayments(null);
@@ -341,15 +356,15 @@ export function ContractDetailPage({
     const controller = new AbortController();
     void apiService.getContractTerminationCheck(contractId, controller.signal).then(check => {
       if (!controller.signal.aborted) {
-        setOutstandingPayments({ key: standaloneKey,
+        setOutstandingPayments({ key: outstandingPaymentsKey,
           result: (check.standalonePayments ?? []).filter(payment => payment.outstanding > 0 || payment.requiresInvoiceLinkReview) });
       }
     }).catch(error => {
-      if (!controller.signal.aborted) setOutstandingPayments({ key: standaloneKey,
-        result: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить остатки платежей вне счетов.') } });
+      if (!controller.signal.aborted) setOutstandingPayments({ key: outstandingPaymentsKey,
+        result: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить платежи для сверки.') } });
     });
     return () => controller.abort();
-  }, [contractId, showOutstandingPayments, standaloneKey]);
+  }, [contractId, showOutstandingPayments, outstandingPaymentsKey]);
   useEffect(() => {
     if (!showStandaloneSettlement) return;
     const controller = new AbortController();
@@ -3161,7 +3176,7 @@ export function ContractDetailPage({
                     </button>}
                   </div>
                   {showOutstandingPayments && (!outstandingPaymentsResult
-                    ? <p role="status">Загрузка остатков платежей вне счетов…</p>
+                    ? <p role="status">Загрузка платежей для сверки…</p>
                     : 'error' in outstandingPaymentsResult ? <p role="alert">{outstandingPaymentsResult.error}</p>
                       : outstandingPaymentsResult.length === 0 ? <p>Среди доступных платежей вне счетов нет остатков и связей, требующих проверки.</p>
                         : <ul className="divide-y divide-slate-100 rounded border border-slate-200">
@@ -3169,11 +3184,13 @@ export function ContractDetailPage({
                             <li key={payment.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1 p-2">
                               <div className="grid min-w-0 gap-1">
                                 <a href={`/payments/${payment.id}?ppTab=${payment.direction === 'Expense' ? 'paymentsExpense' : 'paymentsIncome'}`}
+                                  onClick={() => { reconciliationReturn.current = outstandingPaymentsKey; }}
                                   target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 hover:underline">
                                   {payment.reference || `Платёж №${payment.id}`}
                                 </a>
                                 {canViewInvoices && payment.referencedInvoice && (
                                   <a href={`/invoices/${payment.referencedInvoice.id}?ppTab=${payment.referencedInvoice.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}`}
+                                    onClick={() => { reconciliationReturn.current = outstandingPaymentsKey; }}
                                     target="_blank" rel="noopener noreferrer" className="text-sm font-medium text-blue-700 hover:underline">
                                     Открыть указанный счёт для сверки
                                   </a>

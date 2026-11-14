@@ -2159,7 +2159,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
-  it('opens an accessible referenced invoice from the saved termination agreement', async () => {
+  it('refreshes the expanded saved agreement reconciliation on return from an invoice', async () => {
     rolePermissionsResult.accounts.canView = true;
     rolePermissionsResult.payments.canView = true;
     vi.mocked(apiService.getContract).mockResolvedValue({
@@ -2178,6 +2178,19 @@ describe('ContractDetailPage integration', () => {
     const invoice = await reconciliation.findByRole('link', { name: 'Открыть указанный счёт для сверки' });
     expect(invoice.getAttribute('href')).toBe('/invoices/97?ppTab=accountsIncome');
     expect(invoice.getAttribute('target')).toBe('_blank');
+    fireEvent.focus(window);
+    expect(apiService.getContractTerminationCheck).toHaveBeenCalledTimes(1);
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce({
+      hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, standalonePayments: [],
+    });
+    invoice.addEventListener('click', event => event.preventDefault(), { once: true });
+    fireEvent.click(invoice);
+    fireEvent.focus(window);
+    expect(await reconciliation.findByText('Среди доступных платежей вне счетов нет остатков и связей, требующих проверки.')).toBeTruthy();
+    expect(reconciliation.getByRole('button', { name: 'Скрыть платежи для сверки' }).getAttribute('aria-expanded')).toBe('true');
+    expect(reconciliation.queryByRole('link', { name: 'Открыть указанный счёт для сверки' })).toBeNull();
+    fireEvent.focus(window);
+    expect(apiService.getContractTerminationCheck).toHaveBeenCalledTimes(2);
   });
 
   it('rechecks a flagged paid payment after reconciliation without clearing the termination draft', async () => {
