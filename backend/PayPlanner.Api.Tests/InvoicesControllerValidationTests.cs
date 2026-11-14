@@ -1179,6 +1179,35 @@ public class InvoicesControllerValidationTests
     }
 
     [Fact]
+    public async Task Update_RejectsOccupiedNumberWhenInvoiceMovesToAnotherYear()
+    {
+        await using var db = await CreateContextAsync();
+        var clientId = await CreateClientAsync(db, "Annual Update Client");
+        var december = new DateTime(2027, 12, 31);
+        var january = new DateTime(2028, 1, 1);
+        var invoiceId = await CreateInvoiceAsync(db, clientId, "1", request =>
+        {
+            request.Date = december;
+            request.DueDate = december;
+        });
+        await CreateActiveInvoiceAsync(db, "1", january, clientId);
+        var controller = CreateController(db, isAdmin: true, userId: null);
+        var request = CreateRequest("1", clientId, january);
+
+        var rejected = Assert.IsType<BadRequestObjectResult>((await controller.Update(invoiceId, request, default)).Result);
+        Assert.Equal("Номер счета '1' уже занят в 2028 году.", rejected.Value);
+        var original = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoiceId);
+        Assert.Equal(december, original.AccountDate);
+        Assert.Equal("1", original.Account);
+
+        request.Number = "2";
+        Assert.IsType<OkObjectResult>((await controller.Update(invoiceId, request, default)).Result);
+        var moved = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoiceId);
+        Assert.Equal(january, moved.AccountDate);
+        Assert.Equal("2", moved.Account);
+    }
+
+    [Fact]
     public async Task Update_RejectsMutatingProtectedInstallmentPayment()
     {
         await using var db = await CreateContextAsync();

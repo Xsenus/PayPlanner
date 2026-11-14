@@ -1047,6 +1047,9 @@ export function InvoiceModal({
   const [invoiceRules, setInvoiceRules] = useState({ maxClientCasesPerInvoice: 1, maxActsPerInvoice: 1 });
   const [invoiceNumberHint, setInvoiceNumberHint] = useState<{ request: object; number: string } | null>(null);
   const invoiceNumberHelpId = useId();
+  const invoiceDateYear = form.date.slice(0, 4);
+  const movingInvoiceToAnotherYear = mode === 'edit' && Boolean(invoice?.date && form.date)
+    && invoice?.date.slice(0, 4) !== invoiceDateYear;
   const contractPreviewRequestRef = useRef(0);
   const paymentPreviewRequestRef = useRef(0);
   const visibleRelatedPayments = useMemo(
@@ -4672,10 +4675,13 @@ export function InvoiceModal({
                                       : undefined}
                                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
                                     required={mode === 'edit'}
-                                    aria-describedby={mode === 'create' ? invoiceNumberHelpId : undefined}
+                                    aria-describedby={mode === 'create' || movingInvoiceToAnotherYear ? invoiceNumberHelpId : undefined}
                                   />
                                 </label>
                                 {mode === 'create' && <p id={invoiceNumberHelpId} className="text-xs text-slate-500">Оставьте поле пустым, чтобы присвоить номер при сохранении.</p>}
+                                {movingInvoiceToAnotherYear && <p id={invoiceNumberHelpId} className="text-xs text-slate-600">
+                                  При сохранении CRM проверит, свободен ли этот номер в {invoiceDateYear} году.
+                                </p>}
                               </div>
                               <label className="flex flex-col gap-1 text-sm">
                                 <span className="flex min-h-7 items-center justify-between gap-2 font-medium text-slate-700">

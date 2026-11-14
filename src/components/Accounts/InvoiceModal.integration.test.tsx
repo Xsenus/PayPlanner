@@ -1103,6 +1103,35 @@ describe('InvoiceModal integration', () => {
     }
   });
 
+  it('preserves the invoice draft if its number is taken in the new year', async () => {
+    const invoice = {
+      id: 689, number: '1', date: '2027-12-31', dueDate: '2028-01-02',
+      amount: 11000, type: 'Income', status: 'Pending', clientId: 69,
+      lineItems: [{ name: 'Юридические услуги', quantity: 1, unit: 'усл.', price: 11000 }],
+    } as unknown as Invoice;
+    const submit = vi.fn().mockRejectedValueOnce(new Error("Номер счета '1' уже занят в 2028 году."))
+      .mockResolvedValueOnce(undefined);
+    const { container } = render(<InvoiceModal open mode="edit" invoice={invoice} onClose={vi.fn()}
+      onSubmit={submit} submitting={false} clients={[createTestClient(69, 'Клиент')]} responsibles={[]}
+      lookupsLoading={false} relatedPayments={[]} />);
+    const date = screen.getByLabelText('Дата выставления', { selector: 'input[type="date"]' });
+    expect(date).toHaveProperty('value', '2027-12-31');
+    const number = screen.getByLabelText('Номер счёта');
+    fireEvent.change(date, { target: { value: '2028-01-01' } });
+    const help = screen.getByText(/свободен ли этот номер в 2028 году/);
+    expect(number.getAttribute('aria-describedby')).toBe(help.id);
+    await act(async () => { fireEvent.submit(container.querySelector('form')!); });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(toastErrorMock).toHaveBeenCalledWith("Номер счета '1' уже занят в 2028 году.", 'Проверьте данные счета');
+    expect(date).toHaveProperty('value', '2028-01-01');
+    expect(number).toHaveProperty('value', '1');
+    fireEvent.change(number, { target: { value: '2' } });
+    fireEvent.submit(container.querySelector('form')!);
+    await waitFor(() => expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({
+      number: '2', date: expect.stringMatching(/^2028-01-01/), amount: 11000,
+    })));
+  });
+
   it('shows available client balance in the invoice form', async () => {
     vi.mocked(apiService.getClientBalance).mockResolvedValue({ clientId: 69, balance: 7_100 });
 
