@@ -174,12 +174,24 @@ const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSumm
 const loadContracts = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getContractStatusSummary({ from, to }, { signal });
 const loadTaxCompanies = (_refreshCount: number, signal: AbortSignal) => apiService.getOwnCompanyOptions({ signal });
-const loadTaxBook = async ({ companyId, year }: { companyId: number | null; year: number }, signal: AbortSignal) => {
+const taxEntriesPageSize = 10;
+const loadTaxBook = async ({ companyId, year, page, pageSize }: {
+  companyId: number | null; year: number; page: number; pageSize: number;
+}, signal: AbortSignal) => {
   if (companyId === null) throw new Error('Выберите компанию.');
-  const book = await apiService.getTaxRegisterBook(companyId, year, 1, 1, { signal });
+  const book = await apiService.getTaxRegisterBook(companyId, year, page, pageSize, { signal });
   if (book?.legalEntityId !== companyId || book.year !== year || typeof book.isClosed !== 'boolean'
-    || !book.totals || ![book.totals.income, book.totals.expense, book.totals.taxBase].every(Number.isFinite)) {
+    || !book.totals || ![book.totals.income, book.totals.expense, book.totals.taxBase].every(Number.isFinite)
+    || !Number.isSafeInteger(book.totals.entries) || book.totals.entries < 0) {
     throw new Error('Не удалось подтвердить данные налогового регистра.');
+  }
+  if (pageSize > 1 && (book.page !== page || book.pageSize !== pageSize || !Array.isArray(book.entries)
+    || book.entries.length > pageSize || new Set(book.entries.map(entry => entry?.id)).size !== book.entries.length
+    || book.entries.some(entry => !entry || !Number.isSafeInteger(entry.id) || entry.id <= 0 || entry.legalEntityId !== companyId
+      || entry.status !== 'Approved' || typeof entry.operationDate !== 'string' || !entry.operationDate.startsWith(`${year}-`)
+      || !Number.isFinite(entry.amount) || (entry.direction !== 'Income' && entry.direction !== 'Expense')
+      || (entry.sign !== 1 && entry.sign !== -1)))) {
+    throw new Error('Не удалось подтвердить записи налогового регистра.');
   }
   return book;
 };
@@ -349,12 +361,17 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
 }) {
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(null);
   const [selectedYear, setSelectedYear] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const entriesId = useId();
   const companyId = companies.find(company => company.id === selectedCompanyId)?.id
     ?? companies.find(company => company.isDefault)?.id ?? companies[0]?.id ?? null;
   const yearValue = selectedYear ?? String(initialYear);
   const year = Number(yearValue);
   const validYear = /^\d{4}$/.test(yearValue) && year >= 2000 && year <= 2100;
-  const bookKey = useMemo(() => ({ companyId, year, refreshCount }), [companyId, year, refreshCount]);
+  const bookKey = useMemo(() => ({ companyId, year, refreshCount, retry, page, pageSize: expanded ? taxEntriesPageSize : 1 }),
+    [companyId, year, refreshCount, retry, page, expanded]);
   const result = useOverviewData(companyId !== null && validYear, bookKey, loadTaxBook);
   if (companyId === null) return <p className="text-sm text-slate-600">В настройках пока нет активных собственных компаний.</p>;
 
@@ -362,18 +379,24 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
     <>
       <div className="mb-4 flex flex-wrap gap-3">
         <label className="grid min-w-0 gap-1 text-sm text-slate-700">Компания
-          <select className="max-w-full rounded-lg border border-slate-300 px-3 py-2" value={companyId} onChange={event => setSelectedCompanyId(Number(event.target.value))}>
+          <select className="max-w-full rounded-lg border border-slate-300 px-3 py-2" value={companyId} onChange={event => {
+            setSelectedCompanyId(Number(event.target.value));
+            setPage(1);
+          }}>
             {companies.map(company => <option key={company.id} value={company.id}>{company.shortName}</option>)}
           </select>
         </label>
         <label className="grid gap-1 text-sm text-slate-700">Год налогового регистра
           <input type="number" min={2000} max={2100} step={1} className="w-32 rounded-lg border border-slate-300 px-3 py-2"
-            value={yearValue} onChange={event => setSelectedYear(event.target.value)} />
+            value={yearValue} onChange={event => { setSelectedYear(event.target.value); setPage(1); }} />
         </label>
       </div>
       {!validYear ? <p role="alert" className="text-sm text-red-700">Укажите год от 2000 до 2100.</p>
         : !result ? <p role="status" className="text-sm text-slate-500">Загрузка налогового регистра…</p>
-          : 'error' in result ? <p role="alert" className="text-sm text-red-700">{result.error}</p>
+          : 'error' in result ? <div className="flex flex-wrap items-center gap-2 text-sm">
+              <p role="alert" className="text-red-700">{result.error}</p>
+              <button type="button" className="font-medium text-indigo-700 underline" onClick={() => setRetry(value => value + 1)}>Повторить</button>
+            </div>
             : <>
                 <p className="mb-3 text-sm text-slate-600">Данные утверждённых записей за {year} год.</p>
                 <Metrics rows={[
@@ -383,6 +406,44 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
                   ['Статус года', result.data.isClosed ? 'Закрыт' : 'Открыт'],
                 ]} />
               </>}
+      {validYear && (
+        <>
+          <button type="button" aria-expanded={expanded} aria-controls={entriesId}
+            className="mt-3 text-sm font-medium text-indigo-700 underline"
+            onClick={() => { setExpanded(value => !value); setPage(1); }}>
+            {expanded ? 'Скрыть записи регистра' : 'Показать записи регистра'}
+          </button>
+          <div id={entriesId} hidden={!expanded} className="mt-3">
+            {expanded && result && 'data' in result && (
+              <>
+                {result.data.entries.length ? <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <caption className="sr-only">Утверждённые записи налогового регистра за {year} год</caption>
+                    <thead><tr>
+                      <th scope="col" className="px-1 py-2">Дата</th>
+                      <th scope="col" className="px-1 py-2">Документ или описание</th>
+                      <th scope="col" className="px-1 py-2">Графа</th>
+                      <th scope="col" className="px-1 py-2 text-right">Сумма</th>
+                    </tr></thead>
+                    <tbody className="divide-y">
+                      {result.data.entries.map(entry => <tr key={entry.id}>
+                        <td className="whitespace-nowrap px-1 py-2"><time dateTime={entry.operationDate}>{toRuDate(entry.operationDate)}</time></td>
+                        <td className="break-words px-1 py-2">{entry.documentRef || entry.description || `Запись №${entry.id}`}</td>
+                        <td className="px-1 py-2">{entry.direction === 'Income' ? 'Доход' : 'Расход'}
+                          {entry.type === 'Correction' && ' (корректировка)'}</td>
+                        <td className="whitespace-nowrap px-1 py-2 text-right">{money(entry.sign * entry.amount, 'RUB')}</td>
+                      </tr>)}
+                    </tbody>
+                  </table>
+                </div> : <p className="text-sm text-slate-600">{page === 1
+                  ? 'За выбранный год нет утверждённых записей.' : 'На этой странице записей нет.'}</p>}
+                <OverviewPagination label="Страницы налогового регистра" page={page} total={result.data.totals.entries}
+                  pageSize={taxEntriesPageSize} onPageChange={setPage} />
+              </>
+            )}
+          </div>
+        </>
+      )}
     </>
   );
 }

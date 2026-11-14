@@ -895,14 +895,16 @@ describe('AccountingOverview', () => {
       { id: 8, shortName: 'Основная компания', isDefault: true, branches: [] },
     ]);
     type Book = Awaited<ReturnType<typeof apiService.getTaxRegisterBook>>;
-    const book = (id: number, year: number, isClosed: boolean): Book => ({
-      legalEntityId: id, year, isClosed, totals: { income: 10, expense: 3, taxBase: 7, entries: 2 },
-      entries: [], page: 1, pageSize: 1,
+    const book = (id: number, year: number, isClosed: boolean, page = 1, pageSize = 1): Book => ({
+      legalEntityId: id, year, isClosed, totals: { income: 10, expense: 3, taxBase: 7, entries: 11 },
+      entries: [{ id: page, legalEntityId: id, operationDate: `${year}-01-03`, direction: 'Expense',
+        type: 'Correction', status: 'Approved', sign: -1, amount: 5, documentRef: `Документ компании ${id}, страница ${page}` }],
+      page, pageSize,
     });
     let finish: (value: Book) => void = () => {};
     vi.mocked(apiService.getTaxRegisterBook)
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
-      .mockImplementation(async (id, year) => book(id, year, true));
+      .mockImplementation(async (id, year, page, pageSize) => book(id, year, true, page, pageSize));
     render(<AccountingOverview {...props} canViewTaxRegister />);
 
     const company = await screen.findByLabelText('Компания');
@@ -917,5 +919,21 @@ describe('AccountingOverview', () => {
     await waitFor(() => expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(4, 2025, 1, 1, expect.any(Object)));
     expect(await screen.findByText(/утверждённых записей за 2025 год/)).toBeTruthy();
     expect(screen.queryByText('Открыт')).toBeNull();
+    expect(screen.queryByText('Документ компании 4, страница 1')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Показать записи регистра' }));
+    const entry = await screen.findByRole('cell', { name: 'Документ компании 4, страница 1' });
+    const row = within(entry.closest('tr')!);
+    expect(row.getByText('03.01.2025')).toBeTruthy();
+    expect(row.getByText('Расход (корректировка)')).toBeTruthy();
+    expect(row.getByText(/-5/)).toBeTruthy();
+    expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(4, 2025, 1, 10, expect.any(Object));
+    const pages = within(screen.getByRole('navigation', { name: 'Страницы налогового регистра' }));
+    fireEvent.click(pages.getByRole('button', { name: 'Следующая страница' }));
+    expect(await screen.findByRole('cell', { name: 'Документ компании 4, страница 2' })).toBeTruthy();
+    expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(4, 2025, 2, 10, expect.any(Object));
+    fireEvent.change(company, { target: { value: '8' } });
+    expect(screen.queryByText('Документ компании 4, страница 2')).toBeNull();
+    expect(await screen.findByRole('cell', { name: 'Документ компании 8, страница 1' })).toBeTruthy();
+    expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(8, 2025, 1, 10, expect.any(Object));
   });
 });
