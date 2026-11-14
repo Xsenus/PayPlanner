@@ -365,9 +365,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     return null;
   };
   const linkBlocks = new Map<number, string>();
+  const linkBlockCounts = new Map<string, number>();
   for (const task of selected) {
     const reason = linkBlockReason(task);
-    if (reason) linkBlocks.set(task.id, reason);
+    if (reason) {
+      linkBlocks.set(task.id, reason);
+      linkBlockCounts.set(reason, (linkBlockCounts.get(reason) ?? 0) + 1);
+    }
   }
   const invoiceReady = invoice !== null && invoice.id === invoiceId && hasOwner(invoice)
     && invoices?.items.some(item => item.id === invoiceId) === true;
@@ -1312,8 +1316,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           </div>
         )}
         {canLink && invoiceReady && linkBlocks.size > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">
-            <p>Для привязки снимите отметки с задач, рядом с которыми указана причина.</p>
+          <div className="space-y-2 text-sm text-amber-800">
+            <details>
+              <summary className="cursor-pointer font-medium">Почему выбранные задачи не подходят ({linkBlocks.size})</summary>
+              <ul className="ml-5 mt-1 list-disc">
+                {[...linkBlockCounts].map(([reason, count]) => <li key={reason}>{`${count} — ${reason}`}</li>)}
+              </ul>
+            </details>
             <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
               disabled={taskActionsDisabled} onClick={() => unselectTasks([...linkBlocks.keys()])}>
               Снять отметки с неподходящих задач ({linkBlocks.size})

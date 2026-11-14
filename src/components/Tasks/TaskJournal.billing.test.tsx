@@ -1023,7 +1023,12 @@ describe('TaskJournal', () => {
     expect((linkButton as HTMLButtonElement).disabled).toBe(true);
     expect(dialog.getByText('Дело задачи не входит в выбранный счёт.').closest('li')?.textContent).toContain(wrongCase.title);
     expect(dialog.getByText('У задачи не указано дело.').closest('li')?.textContent).toContain(noCase.title);
+    const blockedSummary = dialog.getByText('Почему выбранные задачи не подходят (2)').closest('details')!;
+    blockedSummary.open = true;
+    expect(within(blockedSummary).getByText('1 — Дело задачи не входит в выбранный счёт.')).toBeTruthy();
+    expect(within(blockedSummary).getByText('1 — У задачи не указано дело.')).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: 'Снять отметки с неподходящих задач (2)' }));
+    expect(dialog.queryByText(/Почему выбранные задачи не подходят/)).toBeNull();
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
     dialogMock.confirm.mockResolvedValueOnce(false);
@@ -1617,6 +1622,9 @@ describe('TaskJournal', () => {
     fireEvent.click(await screen.findByRole('option', { name: /СВ-987.*Другое дело.*ID 988/ }));
     expect(await dialog.findByText('Для счёта №СВ-987 по делу и правам подходят 0 из 101 выбранных задач.')).toBeTruthy();
     expect(dialog.getByText('Не подходят к счёту: 100').closest('summary')).toBeTruthy();
+    const blockedSummary = dialog.getByText('Почему выбранные задачи не подходят (101)').closest('details')!;
+    blockedSummary.open = true;
+    expect(within(blockedSummary).getByText('101 — Дело задачи не входит в выбранный счёт.')).toBeTruthy();
     expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
 
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
