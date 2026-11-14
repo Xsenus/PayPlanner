@@ -860,14 +860,17 @@ describe('AccountingOverview', () => {
       if (query?.from === query?.to) return {
         total: { amount: 0, count: 0 }, paid: { amount: 0, count: 0 },
         pending: { amount: 0, count: 0 }, overdue: { amount: 0, count: 0 },
+        outstandingInvoiceCount: 0,
       };
       if (query?.type === 'Income') return {
         total: { amount: 8500.15, count: 3 }, paid: { amount: 3000, count: 1 },
         pending: { amount: 1240, count: 1 }, overdue: { amount: 500, count: 1 },
+        outstandingInvoiceCount: 2,
       };
       return {
         total: { amount: 4200, count: 2 }, paid: { amount: 2000, count: 1 },
-        pending: { amount: 700, count: 1 }, overdue: { amount: 0, count: 0 },
+        pending: { amount: 0, count: 0 }, overdue: { amount: 700, count: 1 },
+        outstandingInvoiceCount: 1,
       };
     });
     const openJournal = vi.fn();
@@ -879,11 +882,15 @@ describe('AccountingOverview', () => {
     expect(within(issued as HTMLElement).getByText('3')).toBeTruthy();
     expect(within(issued as HTMLElement).getByText(/^8 500,15 ₽$/)).toBeTruthy();
     expect(income.getByText('Остаток к получению').nextElementSibling?.textContent).toBe(formatCurrencySmart(1740).full);
+    expect(income.getByText('Просрочено к получению').nextElementSibling?.textContent).toBe(formatCurrencySmart(500).full);
+    expect(income.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('2');
     expect(income.getByText('Полностью оплачено счетов').nextElementSibling?.textContent).toBe('1');
     const received = (await expense.findByText('Получено счетов')).nextElementSibling!;
     expect(within(received as HTMLElement).getByText('2')).toBeTruthy();
     expect(within(received as HTMLElement).getByText(/^4 200 ₽$/)).toBeTruthy();
     expect(expense.getByText('Остаток к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(700).full);
+    expect(expense.getByText('Просрочено к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(700).full);
+    expect(expense.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('1');
 
     fireEvent.click(expense.getByRole('button', { name: 'Открыть расходные счета' }));
     expect(openJournal).toHaveBeenCalledExactlyOnceWith('Expense', { from: '2026-11-01', to: '2026-11-13' });
@@ -892,6 +899,7 @@ describe('AccountingOverview', () => {
     expect(expense.queryByText(/^4 200 ₽$/)).toBeNull();
     const emptyIssued = (await income.findByText('Выставлено счетов')).nextElementSibling!;
     expect(within(emptyIssued as HTMLElement).getByText(/^0 ₽$/)).toBeTruthy();
+    expect(income.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('0');
     expect(apiService.getInvoicesSummary).toHaveBeenCalledTimes(4);
     expect(apiService.getInvoices).not.toHaveBeenCalled();
   });

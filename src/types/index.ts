@@ -4458,6 +4458,7 @@ export interface InvoiceSummary {
   pending: InvoiceSummaryBucket;
   paid: InvoiceSummaryBucket;
   overdue: InvoiceSummaryBucket;
+  outstandingInvoiceCount?: number;
   incomeSettlement?: InvoiceSettlementSummary;
   expenseSettlement?: InvoiceSettlementSummary;
   byWorkflowStatus?: DocumentWorkflowStatusCount<InvoiceWorkflowStatus>[];

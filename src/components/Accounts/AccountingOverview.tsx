@@ -1866,6 +1866,7 @@ export default function AccountingOverview({
                 <Metrics rows={[
                   ['Выставлено счетов', <InvoiceTotal {...summary.total} />],
                   ['Полностью оплачено счетов', summary.paid.count],
+                  ['Счетов с остатком', summary.outstandingInvoiceCount ?? 'Нет данных'],
                   ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
                 ]} />
@@ -1881,6 +1882,7 @@ export default function AccountingOverview({
                 <Metrics rows={[
                   ['Получено счетов', <InvoiceTotal {...summary.total} />],
                   ['Полностью оплачено счетов', summary.paid.count],
+                  ['Счетов с остатком', summary.outstandingInvoiceCount ?? 'Нет данных'],
                   ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
                 ]} />

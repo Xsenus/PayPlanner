@@ -238,6 +238,7 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(200m, summary.Paid.Amount);
         Assert.Equal(5, summary.Overdue.Count);
         Assert.Equal(2_500m, summary.Overdue.Amount);
+        Assert.Equal(6, summary.OutstandingInvoiceCount);
         Assert.Equal(300m, summary.OverdueAging.Day0To10);
         Assert.Equal(400m, summary.OverdueAging.Day11To30);
         Assert.Equal(500m, summary.OverdueAging.Day31To60);
@@ -361,6 +362,7 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(0m, summary.Pending.Amount);
         Assert.Equal(0, summary.Pending.Count);
         Assert.Equal(0m, summary.Overdue.Amount);
+        Assert.Equal(0, summary.OutstandingInvoiceCount);
 
         var dueId = await CreateInvoicePaymentAsync(db, "SUM-ACTUAL-DEBT", clientId, date.AddDays(-1), 100m,
             PaymentStatus.Pending, PaymentType.Income);

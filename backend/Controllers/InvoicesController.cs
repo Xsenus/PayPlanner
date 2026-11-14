@@ -528,6 +528,7 @@ public class InvoicesController : ControllerBase
                 Amount = overdueItems.Sum(item => item.OutstandingAmount),
                 Count = overdueItems.Count,
             },
+            OutstandingInvoiceCount = pendingItems.Count + overdueItems.Count(item => item.OutstandingAmount > 0m),
             OverdueAging = new InvoiceOverdueAgingDto
             {
                 Day0To10 = overdue0To10,
