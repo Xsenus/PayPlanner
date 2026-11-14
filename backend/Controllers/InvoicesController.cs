@@ -48,6 +48,7 @@ public class InvoicesController : ControllerBase
     private readonly IInvoiceDocumentPdfService? _invoiceDocumentPdfService;
     private readonly IYandexDiskService? _yandexDiskService;
     private readonly INotificationService? _notificationService;
+    private readonly TimeProvider _timeProvider;
     private const string InstallmentPaymentMarker = "[pp:installment-payment]";
     private const string ExistingCancellationCompensationMessage = "По счёту уже есть аванс или возврат при аннулировании. Сначала сверьте историю отмены; прежние операции не изменены.";
     private static readonly CultureInfo RuCulture = CultureInfo.GetCultureInfo("ru-RU");
@@ -63,7 +64,8 @@ public class InvoicesController : ControllerBase
         IInvoiceDocumentPdfService? invoiceDocumentPdfService = null,
         IYandexDiskService? yandexDiskService = null,
         INotificationService? notificationService = null,
-        IDocumentSellerService? documentSellerService = null)
+        IDocumentSellerService? documentSellerService = null,
+        TimeProvider? timeProvider = null)
     {
         _db = db;
         _documentSeller = documentSellerService ?? new DocumentSellerService(db);
@@ -72,6 +74,7 @@ public class InvoicesController : ControllerBase
         _invoiceDocumentPdfService = invoiceDocumentPdfService;
         _yandexDiskService = yandexDiskService;
         _notificationService = notificationService;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     [HttpGet("reference-dictionaries")]
@@ -109,7 +112,7 @@ public class InvoicesController : ControllerBase
     private async Task<DateTime> ResolveInvoiceTodayAsync(CancellationToken ct)
     {
         var timeZone = await ResolveInvoiceTimeZoneAsync(ct);
-        return CalendarTimeZoneHelper.ToUserLocal(DateTime.UtcNow, timeZone).Date;
+        return CalendarTimeZoneHelper.ToUserLocal(_timeProvider.GetUtcNow().UtcDateTime, timeZone).Date;
     }
 
     private async Task<ActionResult?> RequireAccountsPermissionAsync(
@@ -608,6 +611,7 @@ public class InvoicesController : ControllerBase
                 }).ToList())
         {
             DebtorPage = debtorPage,
+            AsOfDate = DateOnly.FromDateTime(today),
             OverdueOutstanding = debts.Sum(debtor => debtor.Summary.OverdueOutstanding),
         });
     }
@@ -5310,7 +5314,7 @@ public class InvoicesController : ControllerBase
                 group => group.Select(entry => entry.Payment).ToList(),
                 StringComparer.OrdinalIgnoreCase);
 
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         foreach (var item in items)
         {
             var relatedPayments = new List<Payment>();

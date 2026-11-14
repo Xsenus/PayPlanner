@@ -66,6 +66,55 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(300m, installment.OverdueOutstanding);
     }
 
+    [Theory]
+    [InlineData("Europe/Moscow", 13, 300)]
+    [InlineData("Asia/Novosibirsk", 14, 500)]
+    public async Task GetReceivables_UsesProfileDateForOutstandingInstallments(string timeZone, int localDay, int overdue)
+    {
+        await using var db = await CreateContextAsync();
+        var clock = new FixedReceivablesClock(new DateTimeOffset(2026, 11, 13, 20, 0, 0, TimeSpan.Zero));
+        var userId = await CreateUserAsync(db, "Receivables Admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Клиент с рассрочкой");
+        db.UserSettings.Add(new UserSetting
+        {
+            UserId = userId,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = timeZone,
+        });
+        var issued = new DateTime(2026, 11, 10);
+        var paymentId = await CreateInvoicePaymentAsync(db, "DEBT-ZONE", clientId, issued, 900m,
+            PaymentStatus.Processing, PaymentType.Income);
+        var invoice = await db.Payments.SingleAsync(payment => payment.Id == paymentId);
+        db.Payments.AddRange(
+            Installment(12, 400m, 100m, PaymentStatus.Processing),
+            Installment(13, 200m, 0m, PaymentStatus.Pending),
+            Installment(14, 100m, 0m, PaymentStatus.Pending),
+            Installment(11, 200m, 0m, PaymentStatus.Cancelled));
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db, isAdmin: true, userId: userId, timeProvider: clock);
+        var response = await controller.GetReceivables(default);
+        var report = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal(new DateOnly(2026, 11, localDay), report.AsOfDate);
+        Assert.Equal(600m, report.TotalOutstanding);
+        Assert.Equal((decimal)overdue, report.OverdueOutstanding);
+        Assert.Equal((decimal)overdue, Assert.Single(Assert.Single(report.Debtors).Invoices).OverdueOutstanding);
+
+        Payment Installment(int day, decimal amount, decimal paid, PaymentStatus status) => new()
+        {
+            InvoiceId = invoice.InvoiceId,
+            ClientId = clientId,
+            Date = issued,
+            PlannedDate = new DateTime(2026, 11, day),
+            Type = PaymentType.Income,
+            DocumentKind = DocumentKind.Payment,
+            Amount = amount,
+            PaidAmount = paid,
+            Status = status,
+            SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+        };
+    }
+
     [Fact]
     public async Task GetReceivables_PagesDebtorsWithoutChangingTotals()
     {
@@ -2070,7 +2119,12 @@ public class InvoicesControllerCoverageTests
         return db;
     }
 
-    private static InvoicesController CreateController(PaymentContext db, bool isAdmin, int? userId)
+    private sealed class FixedReceivablesClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private static InvoicesController CreateController(PaymentContext db, bool isAdmin, int? userId, TimeProvider? timeProvider = null)
     {
         var claims = new List<Claim>();
         if (isAdmin)
@@ -2083,7 +2137,7 @@ public class InvoicesControllerCoverageTests
             claims.Add(new Claim(ClaimTypes.NameIdentifier, userId.Value.ToString()));
         }
 
-        var controller = new InvoicesController(db, new NoopEmailService(), new NoopFormRequirementsService());
+        var controller = new InvoicesController(db, new NoopEmailService(), new NoopFormRequirementsService(), timeProvider: timeProvider);
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext

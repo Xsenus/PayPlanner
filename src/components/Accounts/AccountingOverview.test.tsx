@@ -816,7 +816,7 @@ describe('AccountingOverview', () => {
       totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
     });
     vi.mocked(apiService.getInvoiceReceivables).mockResolvedValue({
-      totalOutstanding: 5200, overdueOutstanding: 1900, invoiceCount: 7, counterpartyCount: 6, debtorPage: 1,
+      totalOutstanding: 5200, asOfDate: '2026-11-14', overdueOutstanding: 1900, invoiceCount: 7, counterpartyCount: 6, debtorPage: 1,
       debtors: [{ name: 'Клиент по договору', outstanding: 1400, overdueOutstanding: 500, invoiceCount: 2,
         invoices: [{ id: 71, number: 'Д-71', date: '2026-11-01', outstandingAmount: 900 }] }],
     });
@@ -833,6 +833,7 @@ describe('AccountingOverview', () => {
     fireEvent.click(receivablesTotal);
     expect(document.activeElement).toBe(debtHeading);
     expect(await panel.findByText(/^5 200 ₽$/)).toBeTruthy();
+    expect(panel.getByText(/счетам на 14\.11\.2026\. Платежи со сроком на эту дату ещё не просрочены/)).toBeTruthy();
     expect(panel.getByText('Клиент по договору')).toBeTruthy();
     expect(panel.getByText(/^1 400 ₽$/)).toBeTruthy();
     expect(panel.getByText('Просрочено к получению').nextElementSibling?.textContent)
@@ -845,7 +846,7 @@ describe('AccountingOverview', () => {
     expect(panel.getByText('Показано 1 из 2.')).toBeTruthy();
     expect(apiService.getInvoiceReceivables).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
     vi.mocked(apiService.getInvoiceReceivables).mockResolvedValueOnce({
-      totalOutstanding: 5200, overdueOutstanding: 1900, invoiceCount: 7, counterpartyCount: 6, debtorPage: 2,
+      totalOutstanding: 5200, asOfDate: '2026-11-14', overdueOutstanding: 1900, invoiceCount: 7, counterpartyCount: 6, debtorPage: 2,
       debtors: [{ name: 'Клиент на второй странице', outstanding: 400, overdueOutstanding: 0, invoiceCount: 1 }],
     });
     fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));

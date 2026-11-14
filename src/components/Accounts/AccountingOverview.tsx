@@ -1532,7 +1532,11 @@ export default function AccountingOverview({
               onPageChange={page => setView({ debtorPage: page })} />
           }>{summary => (
             <>
-              <p className="mb-3 text-sm text-slate-600">Текущий остаток по доступным доходным счетам с датой до сегодня включительно.</p>
+              <p className="mb-3 text-sm text-slate-600">
+                {summary.asOfDate
+                  ? `Остаток по доступным доходным счетам на ${toRuDate(summary.asOfDate)}. Платежи со сроком на эту дату ещё не просрочены.`
+                  : 'Текущий остаток по доступным доходным счетам с датой до сегодня включительно.'}
+              </p>
               <Metrics rows={[
                 ['Всего к получению', money(summary.totalOutstanding, 'RUB')],
                 ...(summary.overdueOutstanding === undefined ? [] : [
