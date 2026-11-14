@@ -644,6 +644,8 @@ describe('TaskJournal', () => {
       lineItems: [
         { id: 1, name: 'Подготовка и подача заявления', quantity: 1, unit: 'шт', price: 500 },
         { id: 2, name: 'Участие в заседании', quantity: 1, unit: 'шт', price: 500 },
+        { id: 3, name: '  ПОДАЧА   заявления  ', quantity: 1, unit: 'шт', price: 0 },
+        { id: 4, name: wrongCase.title, quantity: 1, unit: 'шт', price: 0 },
       ] };
     apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
     apiMock.getInvoice.mockResolvedValue(invoice);
@@ -664,11 +666,15 @@ describe('TaskJournal', () => {
     }), expect.anything());
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     const invoiceOption = await screen.findByRole('option', {
-      name: /SYNTHETIC-987.*Частично оплачен.*Остаток 750,00\s*₽.*Подготовка и подача заявления \(\+1\)/,
+      name: /SYNTHETIC-987.*Частично оплачен.*Остаток 750,00\s*₽.*Подготовка и подача заявления \(\+3\)/,
     });
     expect(apiMock.getInvoice).not.toHaveBeenCalled();
     fireEvent.click(invoiceOption);
     expect(await dialog.findByText('Подготовка и подача заявления', { selector: 'li span' })).toBeTruthy();
+    const match = dialog.getByText('Название совпадает с позицией счёта').closest('li')!;
+    expect(within(match).getByRole('checkbox')).toHaveProperty('checked', false);
+    expect(match.textContent).toContain(second.title);
+    expect(match.textContent).not.toContain(wrongCase.title);
     expect(dialog.getByText('Состав счёта №SYNTHETIC-987 от 30.10.2026')).toBeTruthy();
     const invoiceLink = dialog.getByRole('link', { name: 'Открыть счёт в новой вкладке' });
     expect(invoiceLink.getAttribute('href')).toBe('/invoices/987');
@@ -702,9 +708,9 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Сбросить поиск задач в счёте' }));
     expect(await dialog.findByText('Доступно связанных задач: 1')).toBeTruthy();
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceReads);
-    fireEvent.click(dialog.getByRole('button', { name: 'Добавить подходящие задачи на странице (1)' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить по делу и правам (1)' }));
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
-    expect(dialog.queryByRole('button', { name: /Добавить подходящие задачи на странице/ })).toBeNull();
+    expect(dialog.queryByRole('button', { name: /Отметить по делу и правам/ })).toBeNull();
     expect(dialog.getByText('Частично оплачен', { selector: 'dd' })).toBeTruthy();
     expect(dialog.getByText('Оплачено').nextElementSibling?.textContent).toMatch(/250,00\s*₽/);
     expect(dialog.getByText('Остаток к оплате').nextElementSibling?.textContent).toMatch(/750,00\s*₽/);

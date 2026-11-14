@@ -77,6 +77,8 @@ function getInvoiceWorkPreview(invoice: Invoice) {
   return firstLine && otherLines > 0 ? `${preview} (+${otherLines})` : preview;
 }
 
+const normalizeWorkName = (value: string) => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru-RU');
+
 export type BillingReconciliationOwner = {
   clientId?: number | null;
   legalEntityId?: number | null;
@@ -335,6 +337,10 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
   const matchingPageTasks = canLink && invoiceReady
     ? (tasks?.items ?? []).filter(task => !selection.has(task.id) && !linkBlockReason(task)) : [];
+  const invoiceWorkNames = new Set(invoiceReady
+    ? (invoice.lineItems ?? []).map(item => normalizeWorkName(item.name)).filter(Boolean) : []);
+  const namedPageTaskIds = new Set((tasks?.items ?? []).filter(task => !linkBlockReason(task)
+    && invoiceWorkNames.has(normalizeWorkName(task.title))).map(task => task.id));
   const blockedOnOtherPages = selectedOnOtherPages.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
@@ -846,11 +852,16 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                 <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
                   disabled={taskActionsDisabled || !canAddMatchingPageTasks || Boolean(writeError)}
                   onClick={() => selectTasks(matchingPageTasks)}>
-                  Добавить подходящие задачи на странице ({matchingPageTasks.length})
+                  Отметить по делу и правам ({matchingPageTasks.length})
                 </button>
                 {!canAddMatchingPageTasks && <span>За одну привязку можно выбрать до {invoiceLinkTaskLimit} задач.</span>}
               </div>
             ) : null}
+            {namedPageTaskIds.size > 0 && (
+              <p className="text-sm text-slate-600">
+                На этой странице совпало названий задач с позициями счёта: {namedPageTaskIds.size}. Перед привязкой сверьте, что это те же работы.
+              </p>
+            )}
             {pageGroups.size ? <div className="max-h-80 space-y-2 overflow-y-auto">
               {[...pageGroups].map(([key, group]) => {
                 const { clientCaseId, clientCaseTitle, billingContractId, billingContractNumber } = group[0];
@@ -892,6 +903,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                           onChange={event => event.target.checked ? selectTasks([task]) : unselectTasks([task.id])} />
                         <span><span className="block font-medium">{task.title}</span>
                           <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
+                          {namedPageTaskIds.has(task.id) && <span className="block text-xs font-medium text-indigo-700">Название совпадает с позицией счёта</span>}
                         </span>
                       </label>
                       {canLink && linkBlocks.has(task.id) && (
