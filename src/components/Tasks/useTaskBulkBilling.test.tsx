@@ -637,6 +637,18 @@ describe('shared safe bulk billing dialog', () => {
     await screen.findByText(/Готово к повтору после свежего чтения: 1/);
     expect(mocks.get.mock.calls.map(([id]) => id).sort()).toEqual([1, 2]);
     expect(screen.getByText(/Задача недоступна для свежего чтения/)).toBeTruthy();
+    const failed = screen.getByRole('button', { name: 'Не удалось обновить (1)' });
+    const ready = screen.getByRole('button', { name: 'Задачи к отправке (1)' });
+    const list = screen.getByLabelText('Построчный итог смены учёта');
+    fireEvent.click(failed);
+    expect(failed.getAttribute('aria-pressed')).toBe('true');
+    expect(list.textContent).toContain('#1');
+    expect(list.textContent).not.toContain('#2');
+    fireEvent.click(ready);
+    expect(failed.getAttribute('aria-pressed')).toBe('false');
+    expect(list.textContent).toContain('#2');
+    expect(list.textContent).not.toContain('#1');
+    fireEvent.click(ready);
     submit(); await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
     expect(mocks.bulk.mock.calls[1][0].ids).toEqual([2]);
     expect(mocks.bulk.mock.calls[1][0].expectedUpdatedAtById).toEqual({ '2': '2026-10-24T03:04:05.1111111Z' });

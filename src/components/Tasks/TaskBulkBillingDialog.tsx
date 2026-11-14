@@ -25,7 +25,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const completedOption = useRef<HTMLInputElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
   const [showOnlyUnresolved, setShowOnlyUnresolved] = useState(false);
-  const [showOnlyCandidates, setShowOnlyCandidates] = useState(false);
+  const [retryView, setRetryView] = useState<'candidates' | 'readErrors' | null>(null);
   const [resultFilter, setResultFilter] = useState<TaskBillingBulkReason | ''>('');
   const [previewFilter, setPreviewFilter] = useState<{ snapshot: BillingSnapshot; group: BillingPreviewGroup } | null>(null);
   const [contractFilter, setContractFilter] = useState<{ snapshot: BillingSnapshot; key: string } | null>(null);
@@ -34,11 +34,14 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const tasks = snapshot?.tasks ?? [];
   const readyCount = candidateIds.size;
   const canReviewCandidates = scopeCurrent && !refreshRequired && (!attempted || refreshedTaskIds !== null);
-  const candidateView = canReviewCandidates && showOnlyCandidates;
+  const candidateView = canReviewCandidates && retryView === 'candidates';
   const unresolved = tasks.filter((task) => {
     const outcome = byId.get(task.id)?.outcome;
     return outcome !== 'updated' && outcome !== 'unchanged';
   });
+  const tasksWithReadErrors = scopeCurrent ? unresolved.filter(task => readErrors[task.id]) : [];
+  const readErrorView = retryView === 'readErrors' && tasksWithReadErrors.length > 0;
+  const defaultResultView = !candidateView && !readErrorView;
   const reasonCounts = new Map<TaskBillingBulkReason, number>();
   for (const task of unresolved) {
     const reason = byId.get(task.id)?.reason;
@@ -67,7 +70,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
       && task.clientBillingClassification !== target
       && getBillingPreviewReason(task, target, true, contractMode) === null).length
     : 0;
-  const selectedPreviewGroup = showPreview && !candidateView && previewFilter?.snapshot === snapshot ? previewFilter.group : null;
+  const selectedPreviewGroup = showPreview && defaultResultView && previewFilter?.snapshot === snapshot ? previewFilter.group : null;
   const tasksForReview = selectedPreviewGroup ? previewGroups[selectedPreviewGroup]
     : activeResultFilter ? unresolved.filter(task => byId.get(task.id)?.reason === activeResultFilter)
     : isFiltered ? unresolved : tasks;
@@ -99,7 +102,8 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const taskNumber = /^#?(\d+)$/.exec(query)?.[1];
   const matchesSearch = (task: typeof tasks[number]) => !query || (taskNumber !== undefined
     ? task.id === Number(taskNumber) : task.title.toLocaleLowerCase('ru-RU').includes(query));
-  const visibleTasks = (candidateView ? tasks.filter(task => candidateIds.has(task.id)) : filteredTasks).filter(matchesSearch);
+  const visibleTasks = (candidateView ? tasks.filter(task => candidateIds.has(task.id))
+    : readErrorView ? tasksWithReadErrors : filteredTasks).filter(matchesSearch);
   const eligibleIds = new Set(previewGroups.eligible.map(task => task.id));
   const visibleEligibleTasks = visibleTasks.filter(task => eligibleIds.has(task.id));
   const hiddenCandidateCount = readyCount - visibleTasks.filter(task => candidateIds.has(task.id)).length;
@@ -167,7 +171,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
                     <button type="button" aria-label={`${label}: ${previewGroups[group].length}`}
                       aria-pressed={selectedPreviewGroup === group}
                       onClick={() => {
-                        setShowOnlyCandidates(false);
+                        setRetryView(null);
                         setPreviewFilter(selectedPreviewGroup === group ? null : { snapshot, group });
                       }}
                       className="min-w-8 rounded border border-slate-300 px-2 py-0.5 font-semibold text-blue-700 aria-pressed:border-blue-600 aria-pressed:bg-blue-100">
@@ -192,13 +196,13 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         ) : null}
         {!scopeCurrent ? <p role="alert" className="text-sm text-amber-800">Изменилась страница, компания или право редактирования. Отправка исходного набора заблокирована. Вернитесь к исходной области либо явно замените выбор.</p> : null}
         {outcomes.length ? <p role="status" className="text-sm font-semibold">{billingSummary(outcomes)}</p> : null}
-        {!candidateView && outcomes.length > 0 && !activeResultFilter && unresolved.length < tasks.length && (unresolved.length > 0 || isFiltered) ? (
+        {defaultResultView && outcomes.length > 0 && !activeResultFilter && unresolved.length < tasks.length && (unresolved.length > 0 || isFiltered) ? (
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={showOnlyUnresolved} onChange={(event) => setShowOnlyUnresolved(event.target.checked)} />
             Только задачи, требующие проверки ({unresolved.length})
           </label>
         ) : null}
-        {!candidateView && scopeCurrent && (reasonCounts.size > 1 || activeResultFilter) ? (
+        {defaultResultView && scopeCurrent && (reasonCounts.size > 1 || activeResultFilter) ? (
           <label className="block text-sm">
             Причина пропуска или конфликта
             <SystemSelect aria-label="Причина пропуска или конфликта" value={activeResultFilter}
@@ -210,7 +214,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             </SystemSelect>
           </label>
         ) : null}
-        {!candidateView && scopeCurrent && snapshot && (contractGroups.size > 1 || activeContract) ? (
+        {defaultResultView && scopeCurrent && snapshot && (contractGroups.size > 1 || activeContract) ? (
           <div className="space-y-1">
             <label className="block text-sm">
               Показать задачи по договору
@@ -262,13 +266,19 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             Исключить из повтора задачи со счётом ({retryIdsWithInvoice.length})
           </button>
         )}
-        {canReviewCandidates && (readyCount > 0 || candidateView) && (
+        {((canReviewCandidates && (readyCount > 0 || candidateView)) || tasksWithReadErrors.length > 0) && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <button type="button" aria-pressed={candidateView} onClick={() => setShowOnlyCandidates(!candidateView)}
+            {canReviewCandidates && (readyCount > 0 || candidateView) && <button type="button" aria-pressed={candidateView}
+              onClick={() => setRetryView(candidateView ? null : 'candidates')}
               className="rounded border border-blue-200 px-2 py-1 font-medium text-blue-700 aria-pressed:bg-blue-100">
               Задачи к отправке ({readyCount})
-            </button>
-            {hiddenCandidateCount > 0 && (
+            </button>}
+            {tasksWithReadErrors.length > 0 && <button type="button" aria-pressed={readErrorView}
+              onClick={() => setRetryView(readErrorView ? null : 'readErrors')}
+              className="rounded border border-amber-300 px-2 py-1 font-medium text-amber-900 aria-pressed:bg-amber-100">
+              Не удалось обновить ({tasksWithReadErrors.length})
+            </button>}
+            {canReviewCandidates && !readErrorView && hiddenCandidateCount > 0 && (
               <span className="text-amber-800">Текущими фильтрами скрыто задач к отправке: {hiddenCandidateCount}.</span>
             )}
           </div>
@@ -330,7 +340,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         </ul>
         {query && !visibleTasks.length ? <p role="status" className="text-sm text-slate-600">По этому запросу задач нет.</p> : null}
         {!query && candidateView && !visibleTasks.length ? <p className="text-sm text-slate-600">Для отправки задачи не выбраны.</p> : null}
-        {!query && !candidateView && isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
+        {!query && defaultResultView && isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
         {!query && selectedPreviewGroup && !visibleTasks.length ? <p className="text-sm text-slate-600">В этой группе нет задач.</p> : null}
       </> : null}
       {error ? <p role="alert" className="text-sm text-rose-700">{error}</p> : null}
