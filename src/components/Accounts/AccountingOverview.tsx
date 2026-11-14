@@ -1429,14 +1429,14 @@ export default function AccountingOverview({
               const currency = summary.periodTurnover
                 ? periodCurrency ?? (hasEmptyTurnover(periodTurnover) ? balanceCurrency : null)
                 : balanceCurrency;
-              const income = externalTurnover ? periodTurnover.income : summary.periodTurnover ? null : summary.income;
-              const expense = externalTurnover ? periodTurnover.expense : summary.periodTurnover ? null : summary.expense;
+              const income = externalTurnover ? periodTurnover.income ?? null : summary.periodTurnover ? null : summary.income;
+              const expense = externalTurnover ? periodTurnover.expense ?? null : summary.periodTurnover ? null : summary.expense;
               const turnover = (value: number | null, direction: 'Income' | 'Expense') => {
                 const amount = money(value, currency);
                 if (!externalTurnover || value == null || !periodCurrency || !onOpenMoneyJournal) return amount;
                 return <button type="button" className="text-left text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
                   aria-label={direction === 'Income' ? 'Открыть поступления за период' : 'Открыть расходы за период'}
-                  onClick={() => onOpenMoneyJournal('moneyTotal', { from, to, turnoverCurrency: currency, direction })}>
+                  onClick={() => onOpenMoneyJournal('moneyTotal', { from, to, turnoverCurrency: periodCurrency, direction })}>
                   {amount}
                 </button>;
               };
