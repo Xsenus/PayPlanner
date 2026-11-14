@@ -1064,6 +1064,33 @@ describe('TaskJournal', () => {
     expect(screen.queryByText(/Иван Иванов: активных 2/)).toBeNull();
   });
 
+  it('counts shared tasks once for each selected assignee and limits workload to the selected calendar', async () => {
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Юрист', email: 'lawyer@example.com', departmentId: 2, department: 'Юристы' },
+    ];
+    const secondary = { userId: 8, role: 'assignee' as const, displayName: 'Юрист', approvalStatus: 'pending' as const };
+    await renderJournal([
+      createTask({ id: 101, title: 'Совместная задача', assigneeUserId: 7, assigneeName: 'Администратор',
+        dueAt: todayAt(10), plannedDurationMinutes: 60, participants: [secondary] }),
+      createTask({ id: 102, title: 'Вторая совместная задача', assigneeUserId: 7, assigneeName: 'Администратор',
+        dueAt: todayAt(11), plannedDurationMinutes: 60, participants: [secondary, { ...secondary, userId: 7, displayName: 'Администратор' }] }),
+    ], { initialView: 'timeline', assignees, waitForTitle: null });
+    const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(selector).findByText('Офис (отдел)');
+    expect(await screen.findByText(/Администратор: активных 2/)).toBeTruthy();
+    expect(screen.getByText(/Юрист: активных 2/)).toBeTruthy();
+    fireEvent.change(selector, { target: { value: 'department:1' } });
+    expect(await screen.findByText(/Администратор: активных 2/)).toBeTruthy();
+    expect(screen.queryByText(/Юрист: активных/)).toBeNull();
+    expect(screen.getByTestId('task-timeline-task-101')).toBeTruthy();
+    fireEvent.change(selector, { target: { value: '8' } });
+    expect(await screen.findByText(/Юрист: активных 2/)).toBeTruthy();
+    expect(screen.queryByText(/Администратор: активных/)).toBeNull();
+    expect(screen.getByTestId('task-timeline-task-101')).toBeTruthy();
+    expect(screen.getByTestId('task-timeline-task-102')).toBeTruthy();
+  });
+
   it('reveals remaining employee workloads on demand', async () => {
     const tasks = Array.from({ length: 9 }, (_, index) => createTask({
       id: 201 + index, title: `Задача ${index + 1}`, dueAt: todayAt(10),
