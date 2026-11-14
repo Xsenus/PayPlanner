@@ -102,6 +102,7 @@ describe('AccountingOverview', () => {
   });
 
   it('shows confirmed balances by source and currency even when the journal totals are mixed', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
       items: [], total: 4, page: 1, pageSize: 5,
       summary: { startBalance: null, endBalance: null, income: null, expense: null, currencyStatus: 'mixed', incomeCount: 4, expenseCount: 0, bySource: [] },
@@ -115,7 +116,12 @@ describe('AccountingOverview', () => {
       account,
       { ...account, moneyAccountId: 11, endBalance: 100 },
       { ...account, moneyAccountId: 12, currency: 'USD', endBalance: 45 },
+      { ...account, source: 'Cash', moneyAccountId: 13, endBalance: -40.75 },
+      { ...account, source: 'Card', moneyAccountId: 14, currency: 'USD', endBalance: -5 },
+      { ...account, source: 'EMoney', moneyAccountId: 15, endBalance: 0 },
       { ...account, moneyAccountId: null, currencyStatus: 'unattributed', endBalance: 999 },
+      { ...account, companyId: null, endBalance: 888 },
+      { ...account, moneyAccountId: 17, currency: null, currencyStatus: 'unknown', endBalance: 777 },
     ]);
     render(<AccountingOverview {...props} canViewMoney />);
     const bank = await screen.findByRole('button', { name: 'Банк' });
@@ -124,12 +130,28 @@ describe('AccountingOverview', () => {
       formatCurrencySmart(300, { currency: 'RUB' }).full,
       formatCurrencySmart(45, { currency: 'USD' }).full,
     ]);
-    expect(row.queryByText(/999/)).toBeNull();
+    const balances = within(screen.getByRole('heading', { name: 'Остатки по источникам' }).closest('section')!);
+    expect(balances.getByText('13.11.2026', { selector: 'time' }).getAttribute('datetime')).toBe('2026-11-13');
+    expect(balances.getByRole('button', { name: 'Электронные деньги' })).toBeTruthy();
+    const total = within(balances.getByRole('list', { name: 'Итого по валютам' }));
+    expect(total.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      formatCurrencySmart(259.25, { currency: 'RUB' }).full,
+      formatCurrencySmart(40, { currency: 'USD' }).full,
+    ]);
+    expect(balances.queryByText(/999|888|777/)).toBeNull();
     expect(screen.getByText(/Строки без подтверждённой валюты/)).toBeTruthy();
     expect(apiService.getMoneyOperationAccountSummaries).toHaveBeenCalledWith(
-      { from: expect.any(String), to: expect.any(String) }, { signal: expect.any(AbortSignal) });
+      { from: '2026-11-01', to: '2026-11-13' }, { signal: expect.any(AbortSignal) });
     fireEvent.click(bank);
     expect(props.onNavigate).toHaveBeenCalledWith('moneyBank');
+
+    vi.mocked(apiService.getMoneyOperationAccountSummaries).mockResolvedValueOnce([
+      { ...account, currencyStatus: 'unknown', currency: null, endBalance: null },
+    ]);
+    fireEvent.change(screen.getByLabelText('Конец периода'), { target: { value: '2026-11-12' } });
+    expect(balances.queryByRole('list', { name: 'Итого по валютам' })).toBeNull();
+    expect(await balances.findByText('Нет остатков с подтверждённой валютой.')).toBeTruthy();
+    expect(balances.getByText('12.11.2026', { selector: 'time' })).toBeTruthy();
   });
 
   it('keeps unrelated panels usable when one request fails and never displays mixed-currency totals', async () => {

@@ -463,14 +463,18 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
   );
 }
 
-function BalancesBySource({ rows, onNavigate }: {
+function BalancesBySource({ rows, endDate, onNavigate }: {
   rows: MoneyOperationAccountSummary[];
+  endDate: string;
   onNavigate: (tab: AccountingMoneyTab) => void;
 }) {
   const grouped = new Map<MoneyOperationSource, Map<string, number>>();
+  const totals = new Map<string, number>();
   let excluded = false;
   for (const row of rows) {
-    if (row.currencyStatus !== 'single' || !row.currency || !/^[A-Z]{3}$/.test(row.currency)
+    if (!Object.hasOwn(sources, row.source) || row.currencyStatus !== 'single'
+      || row.moneyAccountId == null || row.companyId == null
+      || !row.currency || !/^[A-Z]{3}$/.test(row.currency)
       || row.endBalance == null || !Number.isFinite(row.endBalance)) {
       excluded = true;
       continue;
@@ -478,12 +482,13 @@ function BalancesBySource({ rows, onNavigate }: {
     const amounts = grouped.get(row.source) ?? new Map<string, number>();
     amounts.set(row.currency, (amounts.get(row.currency) ?? 0) + row.endBalance);
     grouped.set(row.source, amounts);
+    totals.set(row.currency, (totals.get(row.currency) ?? 0) + row.endBalance);
   }
 
   return (
     <>
-      <p className="mb-2 text-sm text-slate-600">Остатки на конец периода по операциям, привязанным к денежным счетам.</p>
-      {excluded && <p className="mb-2 text-sm text-amber-800">Строки без подтверждённой валюты или привязки к счёту и компании исключены.</p>}
+      <p className="mb-2 text-sm text-slate-600">Остатки по привязанным денежным счетам на конец дня <time dateTime={endDate}>{toRuDate(endDate)}</time>.</p>
+      {excluded && <p className="mb-2 text-sm text-amber-800">Строки без подтверждённой валюты, источника, остатка или привязки к счёту и компании исключены.</p>}
       {grouped.size === 0 ? <p className="text-sm text-slate-600">Нет остатков с подтверждённой валютой.</p> : (
         <ul className="divide-y divide-slate-100 text-sm">
           {(Object.keys(sources) as MoneyOperationSource[]).map(source => {
@@ -502,6 +507,14 @@ function BalancesBySource({ rows, onNavigate }: {
               </li>
             );
           })}
+          <li className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-b-lg bg-slate-50 px-2 py-2 font-semibold text-slate-900">
+            <span>Итого по показанным счетам</span>
+            <ul aria-label="Итого по валютам" className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+              {Array.from(totals).sort(([left], [right]) => left.localeCompare(right)).map(([currency, amount]) => (
+                <li key={currency}>{money(amount, currency)}</li>
+              ))}
+            </ul>
+          </li>
         </ul>
       )}
     </>
@@ -1265,7 +1278,7 @@ export default function AccountingOverview({
                 : <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
             )}</Panel>
             <Panel title="Остатки по источникам" result={accountBalances}>
-              {rows => <BalancesBySource rows={rows} onNavigate={openMoney} />}
+              {rows => <BalancesBySource rows={rows} endDate={to} onNavigate={openMoney} />}
             </Panel>
           </>
         )}
