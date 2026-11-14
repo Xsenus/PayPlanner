@@ -157,7 +157,6 @@ export function Acts({
   const [sortState, setSortState] = useState<SortState>(() => savedViewState?.sortState ?? { key: 'date', direction: 'desc' });
   const [page, setPage] = useState(() => savedViewState?.page ?? 1);
   const [columnsOpen, setColumnsOpen] = useState(false);
-  const filtersResetReadyRef = useRef(false);
   const effectiveTypeFilter = lockType && defaultType ? defaultType : typeFilter;
   const canOpenActPage = typeof onOpenAct === 'function';
 
@@ -200,6 +199,7 @@ export function Acts({
     summary,
     summaryLoading,
     pagination,
+    totalConfirmed,
     refresh,
     createAct,
   } = useActs({
@@ -434,18 +434,19 @@ export function Acts({
     return Math.max(1, Math.ceil((pagination.total ?? 0) / effectivePageSize));
   }, [effectivePageSize, pagination.total]);
 
+  const pageFiltersKey = JSON.stringify([
+    debouncedSearch, effectiveTypeFilter, statusFilter, workflowStatusFilter, periodRange.from, periodRange.to, pageSize,
+  ]);
+  const previousPageFilters = useRef(pageFiltersKey);
   useEffect(() => {
-    if (!filtersResetReadyRef.current) {
-      filtersResetReadyRef.current = true;
-      return;
-    }
-
+    if (previousPageFilters.current === pageFiltersKey) return;
+    previousPageFilters.current = pageFiltersKey;
     setPage(1);
-  }, [debouncedSearch, effectiveTypeFilter, statusFilter, workflowStatusFilter, periodRange.from, periodRange.to, pageSize]);
+  }, [pageFiltersKey]);
 
   useEffect(() => {
-    setPage((prev) => Math.min(prev, totalPages));
-  }, [totalPages]);
+    if (totalConfirmed && page > totalPages) setPage(totalPages);
+  }, [page, totalConfirmed, totalPages]);
 
   useEffect(() => {
     if (!error) return;

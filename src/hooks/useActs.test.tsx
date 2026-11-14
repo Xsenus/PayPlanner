@@ -84,6 +84,7 @@ describe('useActs', () => {
     await waitFor(() => expect(getActsSummaryMock).toHaveBeenCalledTimes(2));
     expect(oldListSignal.aborted).toBe(true);
     expect(oldSummarySignal.aborted).toBe(true);
+    expect(result.current.totalConfirmed).toBe(false);
 
     await act(async () => {
       newList.resolve({ items: [createAct(2, 'NEW')], total: 2, page: 1, pageSize: 20 });
@@ -91,6 +92,7 @@ describe('useActs', () => {
     });
     await waitFor(() => expect(result.current.acts[0]?.number).toBe('NEW'));
     expect(result.current.pagination.total).toBe(2);
+    expect(result.current.totalConfirmed).toBe(true);
     expect(result.current.summary?.totalAmount).toBe(200);
 
     await act(async () => {
@@ -99,6 +101,37 @@ describe('useActs', () => {
     });
     expect(result.current.acts[0]?.number).toBe('NEW');
     expect(result.current.summary?.totalAmount).toBe(200);
+  });
+
+  it('confirms pagination only for a successful list request with the current filters', async () => {
+    getActsSummaryMock.mockResolvedValue(createSummary(100));
+    const savedPage = deferred<ActsResponse>();
+    getActsMock.mockReturnValueOnce(savedPage.promise)
+      .mockRejectedValueOnce(new Error('Акты временно недоступны.'))
+      .mockResolvedValueOnce({ items: [], total: 0, page: 4, pageSize: 20 });
+    const { result, rerender } = renderHook(
+      ({ workflowStatus }) => useActs({ workflowStatus, page: 4, pageSize: 20 }),
+      { initialProps: { workflowStatus: 'Signed' as 'Signed' | 'Draft' } },
+    );
+    expect(result.current.pagination.page).toBe(4);
+    expect(result.current.totalConfirmed).toBe(false);
+
+    await act(async () => {
+      savedPage.resolve({ items: [createAct(77, 'SIGNED')], total: 72, page: 4, pageSize: 20 });
+    });
+    expect(result.current.totalConfirmed).toBe(true);
+    expect(result.current.pagination.total).toBe(72);
+
+    rerender({ workflowStatus: 'Draft' });
+    expect(result.current.totalConfirmed).toBe(false);
+    await waitFor(() => expect(result.current.error).toBe('Акты временно недоступны.'));
+    expect(result.current.totalConfirmed).toBe(false);
+
+    await act(() => result.current.refresh());
+    expect(result.current.totalConfirmed).toBe(true);
+    expect(result.current.pagination).toEqual({ total: 0, page: 4, pageSize: 20 });
+    expect(getActsMock).toHaveBeenLastCalledWith(expect.objectContaining({ page: 4, workflowStatus: 'Draft' }),
+      { signal: expect.any(AbortSignal) });
   });
 
   it('aborts both active requests when the hook unmounts', async () => {

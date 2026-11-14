@@ -52,6 +52,7 @@ interface UseActsResult {
   summary: ActsSummary | null;
   summaryLoading: boolean;
   pagination: ActsPagination;
+  totalConfirmed: boolean;
   refresh: () => Promise<void>;
   refreshOwned: (isCurrent: () => boolean) => Promise<void>;
   createAct: (payload: ActInput, isCurrent?: () => boolean) => Promise<Act>;
@@ -89,6 +90,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
     pageSize: filters.pageSize ?? 20,
     total: 0,
   });
+  const [confirmedFiltersKey, setConfirmedFiltersKey] = useState<string | null>(null);
 
   const hasLoadedRef = useRef(false);
   const hasSummaryLoadedRef = useRef(false);
@@ -105,6 +107,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
     hasLoadedRef.current = false; hasSummaryLoadedRef.current = false;
     setActs([]); setSummary(null); setError(null); setLoading(enabled); setRefreshing(false); setSummaryLoading(enabled);
     setPagination({ page: filters.page ?? 1, pageSize: filters.pageSize ?? 20, total: 0 });
+    setConfirmedFiltersKey(null);
     setDataScope(readScope);
   };
   useLayoutEffect(() => {
@@ -124,6 +127,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
       if (!isCurrent()) return;
       actsAbortRef.current?.abort();
       actsAbortRef.current = null;
+      setConfirmedFiltersKey(null);
       if (!enabled) {
         setActs([]);
         setPagination({ page: filters.page ?? 1, pageSize: filters.pageSize ?? 20, total: 0 });
@@ -173,6 +177,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
           pageSize: Number(response?.pageSize ?? filters.pageSize ?? 20) || 20,
           total: Number(response?.total ?? 0) || 0,
         });
+        setConfirmedFiltersKey(filtersKey);
         hasLoadedRef.current = true;
       } catch (err) {
         if (controller.signal.aborted || !isCurrent()) return;
@@ -192,7 +197,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
         }
       }
     },
-    [enabled, filters.from, filters.to, filters.status, filters.workflowStatus, filters.type, filters.clientId, filters.legalEntityId, filters.contractId, filters.invoiceId, filters.paymentId, filters.caseId, filters.responsibleId, filters.search, filters.sortBy, filters.sortDir, filters.page, filters.pageSize, captureReadOwner],
+    [enabled, filters.from, filters.to, filters.status, filters.workflowStatus, filters.type, filters.clientId, filters.legalEntityId, filters.contractId, filters.invoiceId, filters.paymentId, filters.caseId, filters.responsibleId, filters.search, filters.sortBy, filters.sortDir, filters.page, filters.pageSize, filtersKey, captureReadOwner],
   );
 
   const fetchSummary = useCallback(
@@ -314,6 +319,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
     summary: visible ? summary : null,
     summaryLoading: visible ? summaryLoading : enabled,
     pagination: visible ? pagination : { page: filters.page ?? 1, pageSize: filters.pageSize ?? 20, total: 0 },
+    totalConfirmed: visible && enabled && confirmedFiltersKey === filtersKey,
     refresh,
     refreshOwned,
     createAct,
