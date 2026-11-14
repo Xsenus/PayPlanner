@@ -1415,7 +1415,7 @@ describe('TaskJournal', () => {
     expect(link).toHaveProperty('disabled', false);
   });
 
-  it('retries a failed task page, removes work already invoiced, and keeps the open invoice', async () => {
+  it.each(['valid', 'wrong page', 'wrong page size'] as const)('checks the selected work page before removing an invoiced task (%s)', async response => {
     const first = createTask({ id: 700, title: 'Работа уже учтена', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 701, title: 'Работа ещё без счёта' });
     const tasks = [first, second, ...Array.from({ length: 99 }, (_, i) => ({ ...first, id: 702 + i, title: `Работа ${i + 1}` }))];
@@ -1440,6 +1440,27 @@ describe('TaskJournal', () => {
     expect(link).toHaveProperty('disabled', true);
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
     tasks[0] = { ...first, billingStatus: 'invoiced', billingInvoiceId: invoice.id };
+    if (response !== 'valid') {
+      const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+      let rejectedPage = false;
+      apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
+        const page = await readTasks(...args);
+        const params = args[0];
+        if (rejectedPage || params?.billingStatus !== 'unbilled' || !params.taskIds?.includes(first.id)) return page;
+        rejectedPage = true;
+        return { ...page, page: response === 'wrong page' ? 2 : page.page, pageSize: response === 'wrong page size' ? 1 : page.pageSize };
+      });
+      fireEvent.click(retry);
+      await dialog.findByText('Получен неполный или неожиданный список выбранных задач.');
+      expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+      expect(link).toHaveProperty('disabled', true);
+      expect(dialog.queryByText(/Сняты отметки с задач/)).toBeNull();
+      fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи и счёт' }));
+      await dialog.findByText(/Сняты отметки с задач, которых больше нет в сверке: 1/);
+      expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+      expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+      return;
+    }
     fireEvent.click(retry);
     expect(await dialog.findByText(/Сняты отметки с задач, которых больше нет в сверке: 1/)).toBeTruthy();
     const changes = dialog.getByText('Какие задачи изменились (1)').closest('details')!;
@@ -1668,16 +1689,23 @@ describe('TaskJournal', () => {
       expect(dialog.getByRole('button', { name: 'Обновить задачи и счёт' })).toBe(reload);
       expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
       const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
-      let failed = false;
+      let invalidReads = 0;
       apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
-        if (!failed && args[0]?.billingInvoiceId === original.id) {
-          failed = true;
-          throw new Error('Список связей временно недоступен.');
+        if (args[0]?.billingInvoiceId === original.id) {
+          invalidReads += 1;
+          if (invalidReads === 1) throw new Error('Список связей временно недоступен.');
+          if (invalidReads === 2) return { ...await readTasks(...args), page: 2 };
         }
         return readTasks(...args);
       });
       fireEvent.click(reload);
       await dialog.findByText('Не удалось проверить связи со счётом №СВ-987. Обновите задачи и счёт ещё раз.');
+      expect(link.disabled).toBe(true);
+      expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+      fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи и счёт' }));
+      await dialog.findByText('Не удалось проверить связи со счётом №СВ-987. Обновите задачи и счёт ещё раз.');
+      expect(invalidReads).toBe(2);
       expect(link.disabled).toBe(true);
       expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
       expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);

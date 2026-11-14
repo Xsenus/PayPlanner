@@ -207,6 +207,17 @@ function indexInvoiceWork(invoice: Invoice | null) {
   return index;
 }
 
+function isCompleteRequestedTaskPage(
+  response: Awaited<ReturnType<typeof apiService.getTaskJournalItems>>,
+  taskIds: number[],
+  matchesScope: (task: TaskJournalItem) => boolean,
+) {
+  const requested = new Set(taskIds);
+  return response.page === 1 && response.pageSize === taskIds.length
+    && response.total === response.items.length
+    && response.items.every(task => requested.delete(task.id) && matchesScope(task));
+}
+
 function confirmLinkedTaskPage(
   response: Awaited<ReturnType<typeof apiService.getTaskJournalItems>>,
   invoiceId: number,
@@ -525,11 +536,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       status: 'all', taskIds, page: 1, pageSize: taskIds.length,
     }, { signal });
     signal.throwIfAborted();
-    const requested = new Set(taskIds);
-    if (page.page !== 1 || page.pageSize !== taskIds.length || page.total !== page.items.length
-      || !page.items.every(task => requested.delete(task.id)
-        && (task.clientId ?? null) === (clientId ?? null)
-        && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
+    if (!isCompleteRequestedTaskPage(page, taskIds, task =>
+      (task.clientId ?? null) === (clientId ?? null) && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
       throw new Error('Получен неожиданный список задач контрагента.');
     }
     return page.items;
@@ -821,9 +829,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           taskIds, page: 1, pageSize: taskIds.length,
         }, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        const requested = new Set(taskIds);
-        if (page.total !== page.items.length || !page.items.every(task => requested.delete(task.id)
-          && (task.clientId ?? null) === (clientId ?? null) && (task.legalEntityId ?? null) === (legalEntityId ?? null)
+        if (!isCompleteRequestedTaskPage(page, taskIds, task =>
+          (task.clientId ?? null) === (clientId ?? null) && (task.legalEntityId ?? null) === (legalEntityId ?? null)
           && task.billingStatus === 'unbilled' && task.billingInvoiceId == null && task.status !== 'cancelled'
           && (!contractFilter || task.billingContractId === contractFilter.id)
           && (taskCaseId === undefined || task.clientCaseId === taskCaseId))) {
@@ -846,9 +853,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               legalEntityId: legalEntityId ?? undefined, status: 'all', taskIds, page: 1, pageSize: taskIds.length,
             }, { signal: controller.signal });
             if (controller.signal.aborted) return;
-            const requested = new Set(taskIds);
-            if (page.total !== page.items.length || !page.items.every(task => requested.delete(task.id)
-              && task.billingInvoiceId === attempt.invoiceId && (task.clientId ?? null) === (clientId ?? null)
+            if (!isCompleteRequestedTaskPage(page, taskIds, task =>
+              task.billingInvoiceId === attempt.invoiceId && (task.clientId ?? null) === (clientId ?? null)
               && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
               throw new Error('Получен неожиданный список связанных задач.');
             }
@@ -1158,15 +1164,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     const refreshed = new Map<number, TaskJournalItem>();
     for (let index = 0; index < selected.length; index += taskRefreshBatchSize) {
       const taskIds = selected.slice(index, index + taskRefreshBatchSize).map(task => task.id);
-      const requested = new Set(taskIds);
       const page = await apiService.getTaskJournalItems({
         ...queueFilters, clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
         billingStatus: 'unbilled', status: 'all', billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
         taskIds, page: 1, pageSize: taskIds.length,
       }, { signal });
       signal.throwIfAborted();
-      if (page.page !== 1 || page.pageSize !== taskIds.length || page.total !== page.items.length
-        || !page.items.every(task => requested.delete(task.id) && hasOwner(task)
+      if (!isCompleteRequestedTaskPage(page, taskIds, task => hasOwner(task)
           && task.billingStatus === 'unbilled' && (!contractFilter || task.billingContractId === contractFilter.id)
           && (taskCaseId === undefined || task.clientCaseId === taskCaseId))) {
         throw new Error('Получен неполный или неожиданный список выбранных задач.');
