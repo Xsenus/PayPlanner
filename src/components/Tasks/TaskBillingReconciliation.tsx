@@ -381,6 +381,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const pendingLinkConfirmation = useRef<AbortController | null>(null);
   const pendingNavigationConfirmation = useRef<AbortController | null>(null);
   const pendingLinkCheck = useRef<InvoiceLinkAttempt | null>(null);
+  const partialLinkCheck = useRef<LinkCheckResult | null>(null);
   const [linkCheckRequested, setLinkCheckRequested] = useState(false);
   const notifyChanged = useRef(onChanged);
   const [selection, setSelection] = useState(() => new Map<number, TaskJournalItem>());
@@ -665,6 +666,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     const controller = new AbortController();
     const refreshSelection = async () => {
       const attempt = linkCheckRequested ? pendingLinkCheck.current : null;
+      const previousCheck = attempt ? partialLinkCheck.current : null;
       const idsToRead = attempt ? [...new Set([...selectionToRefresh, ...attempt.taskIds])] : selectionToRefresh;
       const refreshed = new Map<number, TaskJournalItem>();
       for (let index = 0; index < idsToRead.length; index += taskRefreshBatchSize) {
@@ -752,13 +754,24 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             // Keep the confirmed results if the optional check of other tasks fails.
           }
         }
+        const otherInvoices = new Map(previousCheck?.otherInvoiceTasks);
+        for (const [id, tasks] of otherInvoiceTasks) {
+          otherInvoices.set(id, [...(otherInvoices.get(id) ?? []), ...tasks]);
+        }
+        const unconfirmedIds = [...unconfirmed];
         setLinkCheckResult({
-          attempt: unconfirmed.size ? attempt : undefined,
+          attempt: unconfirmed.size ? { ...attempt, taskIds: unconfirmedIds } : undefined,
           invoiceId: attempt.invoiceId, invoiceNumber: attempt.invoiceNumber,
-          linkedIds, remainingIds, otherInvoiceTasks, outsideSelectionIds, changedBilling, unconfirmedIds: [...unconfirmed],
+          linkedIds: [...(previousCheck?.linkedIds ?? []), ...linkedIds],
+          remainingIds: [...(previousCheck?.remainingIds ?? []), ...remainingIds],
+          otherInvoiceTasks: otherInvoices,
+          outsideSelectionIds: [...(previousCheck?.outsideSelectionIds ?? []), ...outsideSelectionIds],
+          changedBilling: [...(previousCheck?.changedBilling ?? []), ...changedBilling],
+          unconfirmedIds,
         });
         if (linkedIds.length > 0) notifyChanged.current(linkedIds);
         pendingLinkCheck.current = null;
+        partialLinkCheck.current = null;
         setLinkCheckRequested(false);
       }
       setSelection(new Map(selectionToRefresh.flatMap(id => {
@@ -971,6 +984,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const retryLinkCheck = (attempt: InvoiceLinkAttempt) => {
     if (taskActionsDisabled || saving.current || bulk.busy || pendingLinkCheck.current) return;
     pendingLinkCheck.current = attempt;
+    partialLinkCheck.current = linkCheckResult;
     setLinkCheckDetailsCollapsed(false);
     refresh();
   };
@@ -1132,6 +1146,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       setResult(null);
       setLinkCheckResult(null);
       setLinkCheckDetailsCollapsed(false);
+      partialLinkCheck.current = null;
       pendingLinkCheck.current = { invoiceId: invoice.id, invoiceNumber: invoice.number, taskIds: selected.map(task => task.id) };
       const versions = Object.fromEntries(selected.map(task => [task.id, task.updatedAt ?? null]));
       const linked = await apiService.bulkLinkTaskBillingInvoice(invoice.id, invoice.billingReconciliationUpdatedAt ?? null, versions);
