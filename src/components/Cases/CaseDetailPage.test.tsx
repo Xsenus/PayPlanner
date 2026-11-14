@@ -4507,6 +4507,25 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseTaskConversation).toHaveBeenLastCalledWith(15, expect.objectContaining({
       search: 'Проверить акт', taskId: 42, beforeId: undefined,
     }));
+    const numberField = screen.getByRole('textbox', { name: 'Номер задачи' });
+    expect(numberField).toHaveProperty('value', '42');
+    const taskFeed = vi.mocked(apiService.getCaseTaskConversation);
+    fireEvent.change(numberField, { target: { value: '2147483648' } });
+    expect(screen.getByRole('button', { name: 'Найти' })).toHaveProperty('disabled', true);
+    expect(taskFeed).toHaveBeenCalledTimes(1);
+
+    const secondTaskMessage = { ...taskMessage, id: 18, taskId: 84, taskTitle: 'Проверить акт повторно', text: 'Сообщение другой задачи' };
+    taskFeed.mockResolvedValueOnce({ items: [secondTaskMessage] });
+    fireEvent.change(numberField, { target: { value: '84' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    expect(await screen.findByText(secondTaskMessage.text)).toBeTruthy();
+    expect(screen.queryByText(taskMessage.text)).toBeNull();
+    expect(taskFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: 'Проверить акт', taskId: 84, beforeId: undefined }));
+
+    vi.mocked(apiService.getCaseConversationFeed).mockResolvedValueOnce({ items: [{ id: 17, taskMessage }] });
+    fireEvent.click(screen.getByRole('button', { name: 'Показать всю переписку' }));
+    expect(await screen.findByText(taskMessage.text)).toBeTruthy();
+    expect(numberField).toHaveProperty('value', '');
   });
 
   it('validates the conversation period and keeps it when opening the older page', async () => {

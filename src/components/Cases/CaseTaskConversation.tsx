@@ -46,9 +46,13 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     ...(initialPosition?.taskId ? { task: { taskId: initialPosition.taskId, taskTitle: 'Выбранная задача' } } : {}),
   }));
   const [searchInput, setSearchInput] = useState(request.search ?? '');
+  const [taskNumber, setTaskNumber] = useState(request.task ? String(request.task.taskId) : '');
   const [fromDate, setFromDate] = useState(request.fromDate ?? '');
   const [toDate, setToDate] = useState(request.toDate ?? '');
   const invalidPeriod = Boolean(fromDate && toDate && fromDate > toDate);
+  const taskNumberText = taskNumber.trim();
+  const taskId = taskNumberText ? Number(taskNumberText) : undefined;
+  const invalidTaskNumber = taskId !== undefined && (!/^\d+$/.test(taskNumberText) || taskId < 1 || taskId > 2147483647);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState<{ message: string; retrySameRequest: boolean } | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
@@ -241,8 +245,10 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       <form role="search" aria-label="Поиск в переписке" className="flex flex-wrap gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!invalidPeriod) loadFirstPage({
+          if (!invalidPeriod && !invalidTaskNumber) loadFirstPage({
             ...request, search: searchInput.trim() || undefined, fromDate: fromDate || undefined, toDate: toDate || undefined,
+            task: taskId === undefined ? undefined : request.task?.taskId === taskId
+              ? request.task : { taskId, taskTitle: `Задача №${taskId}` },
           });
         }}>
         <input type="search" value={searchInput} maxLength={120}
@@ -250,6 +256,10 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
           placeholder="Текст, задача, автор или имя файла"
           onChange={(event) => setSearchInput(event.target.value)}
           className="min-w-0 flex-1 basis-48 rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+        <label className="grid gap-1 text-xs text-slate-700">Номер задачи
+          <input type="text" inputMode="numeric" maxLength={10} value={taskNumber} aria-invalid={invalidTaskNumber || undefined}
+            onChange={event => setTaskNumber(event.target.value)} className="w-28 rounded-lg border border-slate-200 px-2 py-1 text-sm" />
+        </label>
         <label className="grid gap-1 text-xs text-slate-700">С даты
           <input type="date" value={fromDate} min="0001-01-02" max={toDate || '9999-12-30'}
             onChange={event => setFromDate(event.target.value)} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" />
@@ -258,7 +268,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
           <input type="date" value={toDate} min={fromDate || '0001-01-02'} max="9999-12-30"
             onChange={event => setToDate(event.target.value)} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" />
         </label>
-        <button type="submit" disabled={invalidPeriod}
+        <button type="submit" disabled={invalidPeriod || invalidTaskNumber}
           className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium disabled:opacity-50">Найти</button>
         {request.search || request.fromDate || request.toDate ? <button type="button" className="px-2 text-sm text-blue-700 hover:underline"
           onClick={() => {
@@ -269,6 +279,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
           }}>Сбросить поиск</button> : null}
       </form>
       {invalidPeriod && <p role="alert" className="text-sm text-amber-900">Дата начала должна быть не позже даты окончания.</p>}
+      {invalidTaskNumber && <p role="alert" className="text-sm text-amber-900">Укажите положительный номер задачи.</p>}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className="inline-flex items-center gap-2 text-sm text-slate-700">
           <input type="checkbox" checked={request.unreadOnly ?? false}
@@ -283,7 +294,10 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       {request.task ? <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">{messages[0]?.taskMessage?.taskTitle ?? request.task.taskTitle}</span>
         <button type="button" className="text-blue-700 hover:underline"
-          onClick={() => loadFirstPage({ ...request, task: undefined })}>{includeCaseMessages ? 'Показать всю переписку' : 'Показать все задачи'}</button>
+          onClick={() => {
+            setTaskNumber('');
+            loadFirstPage({ ...request, task: undefined });
+          }}>{includeCaseMessages ? 'Показать всю переписку' : 'Показать все задачи'}</button>
       </div> : null}
       {downloadFailed ? <p role="alert" className="text-sm text-amber-900">Не удалось скачать вложение.</p> : null}
       {returnMessageMissing ? <p role="status" className="text-sm text-slate-500">Не удалось вернуться к сообщению. Показана доступная переписка по текущему фильтру.</p> : null}
@@ -312,7 +326,10 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
                 taskId: request.task?.taskId,
               })} className="text-xs text-blue-700 hover:underline">Открыть чат</button> : null}
             {!request.task ? <button type="button" aria-label={`Только сообщения задачи «${message.taskTitle}»`}
-              onClick={() => loadFirstPage({ ...request, task: { taskId: message.taskId, taskTitle: message.taskTitle } })}
+              onClick={() => {
+                setTaskNumber(String(message.taskId));
+                loadFirstPage({ ...request, task: { taskId: message.taskId, taskTitle: message.taskTitle } });
+              }}
               className="text-xs text-blue-700 hover:underline">Только эта задача</button> : null}
           </div> : null}
         </article>
