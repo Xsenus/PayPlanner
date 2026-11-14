@@ -13286,7 +13286,7 @@ function TaskModal({
   };
 
   const handleCopyFileToCaseDisk = async (file: TaskJournalFile) => {
-    if (!taskId || !savedCaseId || !canCopyFilesToCaseDisk || !file.clientCaseDocumentId) return;
+    if (!taskId || !savedCaseId || !canCopyFilesToCaseDisk) return;
     const operation = caseFileCopyOwner.begin(String(file.id));
     if (!operation) return;
     try {
@@ -13320,7 +13320,7 @@ function TaskModal({
   };
 
   const renderCopyFileToCaseDisk = (file: TaskJournalFile) => (
-    canCopyFilesToCaseDisk && savedCaseId && file.clientCaseDocumentId ? (
+    canCopyFilesToCaseDisk && savedCaseId ? (
       <button
         type="button"
         onClick={() => void handleCopyFileToCaseDisk(file)}
@@ -14411,6 +14411,26 @@ function TaskModal({
                                   <button type="button" onClick={() => void handleDownloadFile(group.latest)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-white text-blue-600 ring-1 ring-slate-200" title="Скачать" aria-label="Скачать файл"><Download className="h-4 w-4" /></button>
                                   {renderCopyFileToCaseDisk(group.latest)}
                                 </div>
+                                {group.versions.length > 1 ? (
+                                  <details className="mt-2 border-t border-slate-200 pt-2 text-xs text-slate-600">
+                                    <summary className="cursor-pointer font-medium">Предыдущие версии</summary>
+                                    <ul className="mt-2 space-y-2">
+                                      {group.versions.filter((file) => file.id !== group.latest.id).map((file) => (
+                                        <li key={file.id} className="flex items-center justify-between gap-2">
+                                          <span className="min-w-0 truncate">{file.originalFileName} · v{file.version}</span>
+                                          <div className="flex shrink-0 gap-2">
+                                            <button type="button" onClick={() => void handleDownloadFile(file)}
+                                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-white text-blue-600 ring-1 ring-slate-200"
+                                              aria-label={`Скачать ${file.originalFileName}, версия ${file.version}`}>
+                                              <Download className="h-4 w-4" />
+                                            </button>
+                                            {renderCopyFileToCaseDisk(file)}
+                                          </div>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </details>
+                                ) : null}
                               </article>
                             ))}
                           </div>

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -663,6 +664,56 @@ public sealed class YandexDiskControllerTests
         Assert.Equal("report.pdf", copied.Value.Path);
         Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
         Assert.Equal(1, service.BoundUploadCount);
+
+        attachment.ClientCaseDocument = null;
+        attachment.ClientCaseDocumentId = null;
+        await db.SaveChangesAsync(ct);
+        var taskReader = new BoundFolderProductReader(attachment.Id, LegacyStorageSources.TaskFiles);
+        var storageRoot = Directory.CreateTempSubdirectory("payplanner-disk-task-");
+        try
+        {
+            var filePath = Path.Combine(storageRoot.FullName, "task-files", attachment.StoragePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
+            await File.WriteAllBytesAsync(filePath, new byte[] { 4, 5, 6 }, ct);
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [ApplicationFileStoragePaths.RootPathConfigurationKey] = storageRoot.FullName,
+            }).Build();
+            employee = CreateController(db, service, CreateUserPrincipal(lawyer.Id), taskReader, configuration);
+
+            Assert.Equal(503, Assert.IsType<ObjectResult>((await employee.UploadBoundTaskFile(
+                clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result).StatusCode);
+            taskReader.Status = ProductStorageReadStatus.Deleted;
+            Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result);
+            Assert.Equal(1, service.BoundUploadCount);
+
+            taskReader.Status = ProductStorageReadStatus.Available;
+            taskReader.BeforeReadReturns = async () =>
+            {
+                task.ClientCaseId = null;
+                await db.SaveChangesAsync(ct);
+            };
+            Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result);
+            Assert.False(taskReader.Stream!.CanRead);
+            Assert.Equal(1, service.BoundUploadCount);
+            task.ClientCaseId = clientCase.Id;
+            await db.SaveChangesAsync(ct);
+            taskReader.BeforeReadReturns = null;
+            Assert.True((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Value!.Success);
+            Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
+
+            taskReader.Status = ProductStorageReadStatus.Legacy;
+            Assert.True((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Value!.Success);
+            Assert.Equal(new byte[] { 4, 5, 6 }, service.BoundUploadContent);
+            Assert.Equal(3, service.BoundUploadCount);
+            File.Delete(filePath);
+            Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result);
+            Assert.Equal(3, service.BoundUploadCount);
+        }
+        finally
+        {
+            storageRoot.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -981,8 +1032,8 @@ public sealed class YandexDiskControllerTests
     }
 
     private static YandexDiskController CreateController(PaymentContext db, IYandexDiskService service, ClaimsPrincipal user,
-        IProductStorageReader? productStorageReader = null)
-        => new(service, db, productStorageReader: productStorageReader)
+        IProductStorageReader? productStorageReader = null, IConfiguration? configuration = null)
+        => new(service, db, configuration: configuration, productStorageReader: productStorageReader)
         {
             ControllerContext = new ControllerContext
             {
@@ -1066,7 +1117,7 @@ public sealed class YandexDiskControllerTests
         return new TestDbScope(connection, db);
     }
 
-    private sealed class BoundFolderProductReader(int documentId) : IProductStorageReader
+    private sealed class BoundFolderProductReader(int documentId, string expectedSource = LegacyStorageSources.CaseDocuments) : IProductStorageReader
     {
         public ProductStorageReadStatus Status { get; set; } = ProductStorageReadStatus.Unavailable;
         public MemoryStream? Stream { get; private set; }
@@ -1075,7 +1126,7 @@ public sealed class YandexDiskControllerTests
         public async Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
             string contentType, CancellationToken cancellationToken)
         {
-            Assert.Equal(LegacyStorageSources.CaseDocuments, source);
+            Assert.Equal(expectedSource, source);
             Assert.Equal((long)documentId, fileId);
             if (Status != ProductStorageReadStatus.Available) return new(Status);
             if (BeforeReadReturns is { } beforeReadReturns) await beforeReadReturns();

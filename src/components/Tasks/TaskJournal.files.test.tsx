@@ -37,8 +37,8 @@ describe('TaskJournal', () => {
     { taskCardWindowMode: 'modern' as const, caseDocumentId: 42 },
     { taskCardWindowMode: 'legacy' as const, caseDocumentId: null },
     { taskCardWindowMode: 'modern' as const, caseDocumentId: null },
-  ])('shows only the persisted case document reference in the $taskCardWindowMode card ($caseDocumentId)', async ({ taskCardWindowMode, caseDocumentId }) => {
-    apiMock.getTaskJournalFiles.mockResolvedValueOnce([{
+  ])('copies the selected file in the $taskCardWindowMode card ($caseDocumentId)', async ({ taskCardWindowMode, caseDocumentId }) => {
+    const olderFile = {
       id: 600,
       taskJournalItemId: 101,
       documentKey: 'late-case-file',
@@ -49,22 +49,25 @@ describe('TaskJournal', () => {
       uploadedByUserId: 7,
       uploadedByName: 'Автор',
       uploadedAt: todayAt(10),
-      isLatestVersion: true,
+      isLatestVersion: false,
       clientCaseDocumentId: caseDocumentId,
-    }]);
+    };
+    apiMock.getTaskJournalFiles.mockResolvedValueOnce([
+      olderFile,
+      { ...olderFile, id: 601, version: 3, originalFileName: 'current-case.pdf', isLatestVersion: true },
+    ]);
     await renderJournal([createTask()], { settings: { taskCardWindowMode } });
     await openFirstTaskForEdit();
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     if (taskCardWindowMode === 'modern') fireEvent.click(within(card).getByRole('tab', { name: 'Файлы 1' }));
+    if (taskCardWindowMode === 'modern') fireEvent.click(await within(card).findByText('Предыдущие версии'));
     expect((await within(card).findAllByText('late-case.pdf')).length).toBeGreaterThan(0);
     const copyAction = { name: 'Скопировать в папку дела на Яндекс.Диске: late-case.pdf, версия 2' };
     if (caseDocumentId === null) {
       expect(within(card).queryByText(/Документ дела #/u)).toBeNull();
-      expect(within(card).queryByRole('button', copyAction)).toBeNull();
-      expect(apiMock.getCaseDiskFolder).not.toHaveBeenCalled();
-      return;
+    } else {
+      expect((await within(card).findAllByText(/Документ дела #42/u)).length).toBeGreaterThan(0);
     }
-    expect(await within(card).findByText(/Документ дела #42/u)).toBeTruthy();
     const copy = within(card).getByRole('button', copyAction);
     expect(apiMock.getCaseDiskFolder).not.toHaveBeenCalled();
 
@@ -174,6 +177,7 @@ describe('TaskJournal', () => {
     expect((await screen.findAllByText('document.pdf')).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('button', { name: 'Скачать файл' }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Отправить файл на Я.Диск' })).toBeNull();
+    expect(Boolean(within(taskCard).queryByRole('button', { name: /^Скопировать в папку дела на Яндекс.Диске/u }))).toBe(taskCanExport);
     expect(apiMock.uploadTaskJournalFileToYandexDisk).not.toHaveBeenCalled();
   });
 });
