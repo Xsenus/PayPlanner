@@ -54,6 +54,7 @@ export type ContractDocumentListPosition = {
   openedDocumentId?: number;
 } & ({
   tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type']; fromTerminationAgreement?: boolean;
+  settlementOrigin?: 'overview' | 'analytics';
 } | { tab: 'acts'; signedWithDateOnly?: boolean });
 
 interface Props {
@@ -607,6 +608,13 @@ export function ContractDetailPage({
   const invoicePage = invoicePosition.scope === invoiceListScope ? invoicePosition.page : 1;
   const invoiceScope = invoicePosition.scope === invoiceListScope ? invoicePosition.relatedScope : 'contract';
   const outstandingInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.outstandingType : null;
+  const [settlementOrigin, setSettlementOrigin] = useState(() => invoiceReturn?.outstandingType && invoiceReturn.settlementOrigin
+    ? { scope: invoiceListScope, tab: invoiceReturn.settlementOrigin } : null);
+  const returnToSettlement = activeTab === 'invoices' && canViewInvoices && outstandingInvoiceType
+    && settlementOrigin?.scope === invoiceListScope ? settlementOrigin.tab : null;
+  useEffect(() => {
+    if (settlementOrigin && !returnToSettlement) setSettlementOrigin(null);
+  }, [settlementOrigin, returnToSettlement]);
   const settlementInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.settlementType : undefined;
   const invoiceSearch = invoicePosition.scope === invoiceListScope ? invoicePosition.search : '';
   const setInvoicePage = (page: number) => setInvoicePosition({
@@ -651,7 +659,8 @@ export function ContractDetailPage({
   const focusDocumentId = pendingDocument?.tab === activeTab && pendingDocument.scope === (
     activeTab === 'invoices' ? invoiceListScope : actListScope
   ) ? pendingDocument.openedDocumentId : undefined;
-  const focusOpenedSection = useRef<Tab | 'attachments' | 'accountingDocuments' | null>(null);
+  const focusOpenedSection = useRef<Tab | 'attachments' | 'accountingDocuments' | 'settlement' | null>(null);
+  const settlementHeading = useRef<HTMLHeadingElement>(null);
   const accountingDocumentsHeading = useRef<HTMLHeadingElement>(null);
   const terminationAgreementHeading = useRef<HTMLHeadingElement>(null);
   const terminationAgreementTerms = useRef<HTMLDetailsElement>(null);
@@ -694,6 +703,8 @@ export function ContractDetailPage({
       accountingDocumentsHeading.current?.focus();
     } else if (focusOpenedSection.current === 'attachments' && activeTab === 'documents') {
       attachmentsHeading.current?.focus();
+    } else if (focusOpenedSection.current === 'settlement' && (activeTab === 'overview' || activeTab === 'analytics')) {
+      settlementHeading.current?.focus();
     } else if (focusOpenedSection.current === activeTab) {
       if (activeTab === 'documents') {
         if (terminationAgreementTerms.current) terminationAgreementTerms.current.open = true;
@@ -1562,7 +1573,7 @@ export function ContractDetailPage({
       {showSettlement && (
         <section aria-label="Оплаты и остатки по счетам" className="rounded border bg-white p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-semibold">Оплаты и остатки по счетам</h3>
+            <h3 ref={settlementHeading} tabIndex={-1} className="font-semibold">Оплаты и остатки по счетам</h3>
             <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
               className="text-sm font-medium text-blue-700 hover:underline">Обновить оплаты</button>
           </div>
@@ -1591,7 +1602,11 @@ export function ContractDetailPage({
                         )}
                       </dl>
                       {totals.outstanding > 0 && (
-                        <button type="button" onClick={() => openFinancialList('invoices', type)}
+                        <button type="button" onClick={() => {
+                          if (activeTab !== 'overview' && activeTab !== 'analytics') return;
+                          setSettlementOrigin({ scope: invoiceListScope, tab: activeTab });
+                          openFinancialList('invoices', type);
+                        }}
                           className="mt-1 text-sm font-medium text-blue-700 hover:underline">
                           {type === 'Income' ? 'Открыть доходные счета с остатком' : 'Открыть расходные счета с остатком'}
                         </button>
@@ -2402,6 +2417,15 @@ export function ContractDetailPage({
           Вернуться к документам договора
         </button>
       )}
+      {returnToSettlement && (
+        <button type="button" onClick={() => {
+          focusOpenedSection.current = 'settlement';
+          setSettlementRevision(value => value + 1);
+          setActiveTab(returnToSettlement);
+        }} className="mb-3 text-sm font-medium text-blue-700 hover:underline">
+          Вернуться к оплатам и остаткам
+        </button>
+      )}
       {activeTab === 'invoices' && canViewInvoices && (
         <div className="rounded border bg-white">
           <div className="flex items-center justify-between border-b px-4 py-3">
@@ -2592,6 +2616,7 @@ export function ContractDetailPage({
                                 ...(invoiceSearch && { search: invoiceSearch }),
                                 ...(canReturnToAgreement && { fromTerminationAgreement: true }),
                                 ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
+                                ...(returnToSettlement && { settlementOrigin: returnToSettlement }),
                               })}
                             >
                               {item.number}

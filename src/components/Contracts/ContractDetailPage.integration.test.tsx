@@ -1415,11 +1415,43 @@ describe('ContractDetailPage integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Сбросить фильтр по остатку' }));
     await waitFor(() => expect(apiService.getInvoices).toHaveBeenLastCalledWith({ ...listQuery, contractId: 77 }));
+    expect(screen.queryByRole('button', { name: 'Вернуться к оплатам и остаткам' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть расходные счета с остатком' }));
     fireEvent.click(screen.getByRole('button', { name: 'Все счета клиентов' }));
     await waitFor(() => expect(apiService.getInvoices).toHaveBeenLastCalledWith({ ...listQuery, clientIds: '10,20' }));
     expect(screen.queryByRole('button', { name: 'Сбросить фильтр по остатку' })).toBeNull();
+  });
+
+  it('returns from an outstanding invoice through the filtered list to its refreshed financial summary', async () => {
+    const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
+    const summary = await apiService.getInvoicesSummary();
+    const summaries = vi.mocked(apiService.getInvoicesSummary);
+    summaries.mockResolvedValue({ ...summary, expenseSettlement: { paid: 50, outstanding: 75, count: 1 } });
+    const invoices = vi.mocked(apiService.getInvoices);
+    invoices.mockResolvedValue({ items: [{
+      id: 402, number: 'Р-402', date: '2026-11-12', createdAt: '2026-11-12',
+      type: 'Expense', amount: 125, outstandingAmount: 75, status: 'Processing', isPaid: false,
+    }], total: 1, page: 1, pageSize: 10 });
+    const first = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Аналитика' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть расходные счета с остатком' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Р-402' }));
+    const position = openInvoice.mock.calls[0][1];
+    expect(position).toMatchObject({ tab: 'invoices', outstandingType: 'Expense', settlementOrigin: 'analytics' });
+    first.unmount();
+
+    invoices.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 10 });
+    summaries.mockClear().mockResolvedValue({ ...summary, expenseSettlement: { paid: 125, outstanding: 0, count: 1 } });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
+    await screen.findByText('Расходные счета договора с остатком к оплате.');
+    expect(invoices).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'Expense', outstandingOnly: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к оплатам и остаткам' }));
+    const analytics = within(await screen.findByRole('region', { name: 'Аналитика договора' }));
+    const heading = analytics.getByRole('heading', { name: 'Оплаты и остатки по счетам' });
+    expect(document.activeElement).toBe(heading);
+    expect((await analytics.findByText('Осталось оплатить')).nextElementSibling?.textContent).toBe('0 ₽');
+    expect(summaries).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
   });
 
   it('keeps contract clients as plain text when clients section is hidden', async () => {
