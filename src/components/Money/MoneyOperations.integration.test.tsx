@@ -5327,7 +5327,19 @@ describe('MoneyOperations integration', () => {
         expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
         expect(getConfirmedMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(44, expect.any(AbortSignal));
         expect(within(pair).queryByRole('button', { name: 'Подтвердить' })).toBeNull();
-        if (mode === 'lost-different') return;
+        if (mode === 'lost-different') {
+          getBankStatementImportMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+          await user.keyboard('{Escape}');
+          const statement = within(await screen.findByRole('dialog', { name: 'statement.csv' }));
+          expect(await statement.findByText(/Результат сверки не подтверждён/)).toBeTruthy();
+          expect(statement.queryByRole('button', { name: 'Сверить перевод по строке 51' })).toBeNull();
+          expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 2, 'ёжик', expect.any(AbortSignal));
+          await user.click(statement.getByRole('button', { name: 'Обновить строки выписки' }));
+          expect(await statement.findByRole('button', { name: 'Открыть перевод по строке 51' })).toBeTruthy();
+          expect(statement.getByRole('searchbox')).toHaveProperty('value', 'ёжик');
+          expect(changeMoneyTransferPairMock).toHaveBeenCalledTimes(1);
+          return;
+        }
         await user.click(within(pair).getByRole('button', { name: 'Проверить связь' }));
       }
       const statement = await screen.findByRole('dialog', { name: 'statement.csv' });

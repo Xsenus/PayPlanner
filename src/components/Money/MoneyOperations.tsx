@@ -4898,6 +4898,17 @@ export function MoneyOperations({
       editor.pendingReconciliationOnly, editor.needingAttentionOnly);
   };
 
+  const refreshAfterTransferChange = (pair: NonNullable<typeof activeTransferPair>, reason: 'saved' | 'unconfirmed') => {
+    if (!isCurrentBankImportScope(pair.scope)) return;
+    void reload();
+    const batch = pair.batch;
+    if (batch) {
+      setBankImportRefreshReason(reason);
+      void handleOpenBankImport(batch.id, pair.scope, batch.rowsPage ?? 1, batch.rowsSearch ?? '',
+        batch.rowsPendingReconciliationOnly, batch.rowsNeedingAttentionOnly);
+    }
+  };
+
   const handleRollbackBankImport = async (batchId: number) => {
     const scope = bankImportScopeRef.current;
     const beforeConfirmation = bankImportDetailRequestRef.current;
@@ -7522,18 +7533,15 @@ export function MoneyOperations({
 
       {activeTransferPair && canEditMoneyOperations && (
         <MoneyTransferPairDialog key={activeTransferPair.operation.id} operation={activeTransferPair.operation}
-          onClose={() => setTransferPair(null)}
+          onClose={resultUnconfirmed => {
+            setTransferPair(null);
+            if (resultUnconfirmed) refreshAfterTransferChange(activeTransferPair, 'unconfirmed');
+          }}
           onSaved={() => {
             if (!isCurrentBankImportScope(activeTransferPair.scope)) return;
             setTransferPair(null);
             toast.success(activeTransferPair.operation.isInternalTransfer ? 'Подтверждение снято.' : 'Внутренний перевод подтверждён.', 'Деньги');
-            void reload();
-            const batch = activeTransferPair.batch;
-            if (batch) {
-              setBankImportRefreshReason('saved');
-              void handleOpenBankImport(batch.id, activeTransferPair.scope, batch.rowsPage ?? 1, batch.rowsSearch ?? '',
-                batch.rowsPendingReconciliationOnly, batch.rowsNeedingAttentionOnly);
-            }
+            refreshAfterTransferChange(activeTransferPair, 'saved');
           }}
         />
       )}

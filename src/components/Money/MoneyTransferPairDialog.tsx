@@ -33,7 +33,7 @@ async function confirmTransferChange(operation: MoneyOperation, candidate: Money
 
 export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
   operation: MoneyOperation;
-  onClose: () => void;
+  onClose: (resultUnconfirmed: boolean) => void;
   onSaved: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -51,7 +51,7 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
   const unlink = Boolean(operation.isInternalTransfer);
   const candidates = loaded?.lookup === lookup ? loaded.items : null;
   const candidate = unlink ? candidates?.[0] : candidates?.find(item => item.id === selectedId);
-  const close = () => { if (!savingRef.current) onClose(); };
+  const close = () => { if (!savingRef.current) onClose(unconfirmedCandidate !== null); };
   const onKeyDown = useModalFocusTrap(dialogRef, true, close, closeRef);
 
   useEffect(() => () => {
