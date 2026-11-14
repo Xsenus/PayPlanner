@@ -1034,8 +1034,14 @@ public class CashOrdersController : ControllerBase
             || model.PaymentId != order.PaymentId || model.InvoiceId != order.InvoiceId || model.MoneyOperationId != order.MoneyOperationId))
             return BadRequest("Нельзя изменить вид ордера или его связи после сохранения реквизитов документов.");
 
+        var date = model.Date == default ? order.Date : model.Date.Date;
+        if ((order.Date.Year >= 2027 || date.Year >= 2027) && (date.Year != order.Date.Year || model.Type != order.Type))
+        {
+            return BadRequest("У сохранённого кассового ордера нельзя менять год или вид, если это затрагивает годовую серию с 2027 года.");
+        }
+
         order.Type = model.Type;
-        order.Date = model.Date == default ? order.Date : model.Date.Date;
+        order.Date = date;
         order.Amount = model.Amount;
         order.Currency = string.IsNullOrWhiteSpace(model.Currency) ? null : model.Currency.Trim();
         order.ClientId = model.ClientId;

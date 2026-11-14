@@ -2180,6 +2180,39 @@ public class CashOrdersControllerTests
         Assert.Equal(CashOrderStatus.Posted, saved.Status);
     }
 
+    [Theory]
+    [InlineData(2027, 2028, CashOrderType.Incoming, false)]
+    [InlineData(2027, 2026, CashOrderType.Incoming, false)]
+    [InlineData(2026, 2027, CashOrderType.Incoming, false)]
+    [InlineData(2027, 2027, CashOrderType.Outgoing, false)]
+    [InlineData(2027, 2027, CashOrderType.Incoming, true)]
+    [InlineData(2026, 2026, CashOrderType.Outgoing, true)]
+    public async Task Update_KeepsTheIssuedNumberInItsAnnualSeries(int originalYear, int updatedYear, CashOrderType updatedType, bool allowed)
+    {
+        await using var db = await CreateContextAsync();
+        var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canEdit: true);
+        var order = new CashOrder
+        {
+            Number = $"ПКО-{originalYear}-0001", Type = CashOrderType.Incoming, Status = CashOrderStatus.Draft,
+            Date = new DateTime(originalYear, 1, 1), Amount = 50m, Currency = "RUB",
+        };
+        db.CashOrders.Add(order);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, userId, isAdminClaim: false);
+        var editedDate = new DateTime(updatedYear, 2, 1);
+
+        var response = await controller.Update(order.Id,
+            new CashOrder { Date = editedDate, Amount = 100m, Type = updatedType, Currency = "RUB" }, default);
+        if (allowed) Assert.IsType<OkObjectResult>(response);
+        else Assert.IsType<BadRequestObjectResult>(response);
+
+        var saved = await db.CashOrders.AsNoTracking().SingleAsync(item => item.Id == order.Id);
+        Assert.Equal($"ПКО-{originalYear}-0001", saved.Number);
+        Assert.Equal(allowed ? editedDate : new DateTime(originalYear, 1, 1), saved.Date);
+        Assert.Equal(allowed ? updatedType : CashOrderType.Incoming, saved.Type);
+        Assert.Equal(allowed ? 100m : 50m, saved.Amount);
+    }
+
     private sealed class FixedCashOrderClock(DateTimeOffset value) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => value;

@@ -895,6 +895,11 @@ function CashOrderModal({
   const isCancelled = form.status === 'Cancelled';
   const isDraft = form.status === 'Draft';
   const isPersisted = form.id > 0;
+  const savedYear = Number(order.date.slice(0, 4));
+  const editedYear = form.date ? Number(form.date.slice(0, 4)) : savedYear;
+  const seriesLocked = isPersisted && savedYear >= 2027;
+  const changesSeries = isPersisted && (savedYear >= 2027 || editedYear >= 2027)
+    && (savedYear !== editedYear || order.type !== form.type);
   const statusLabel = isCancelled ? 'Отменён' : isDraft ? 'Черновик' : 'Проведён';
   const statusClassName = isCancelled
     ? 'bg-rose-50 text-rose-700'
@@ -920,6 +925,11 @@ function CashOrderModal({
     setError(null);
     if (!canSaveCurrentOrder) {
       setError('У вас нет прав на сохранение кассового ордера.');
+      return;
+    }
+
+    if (changesSeries) {
+      setError('У сохранённого кассового ордера нельзя менять год или вид, если это затрагивает годовую серию с 2027 года.');
       return;
     }
 
@@ -985,7 +995,7 @@ function CashOrderModal({
               Тип
               <SystemSelect
                 value={form.type}
-                disabled={isCancelled}
+                disabled={isCancelled || seriesLocked}
                 onChange={(event) => setField('type', event.target.value as CashOrderType)}
                 className="rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-100">
                 <option value="Incoming">Приходный кассовый ордер (ПКО)</option>
@@ -1024,6 +1034,7 @@ function CashOrderModal({
                 onChange={(event) => setField('date', event.target.value)}
                 className="rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-100"
               />
+              {seriesLocked && <span className="text-xs text-slate-500">Дата должна остаться в {savedYear} году.</span>}
             </label>
             <label className="flex flex-col gap-1 text-sm text-slate-600">
               Сумма

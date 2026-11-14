@@ -4229,6 +4229,15 @@ describe('MoneyOperations integration', () => {
     expect(copyFields.getByLabelText('Номер ордера')).toHaveProperty('value', 'ПКО-2027-0001');
     expect(copyFields.getByLabelText('Дата')).toHaveProperty('value', '2027-01-01');
     expect(getNextCashOrderNumberMock).not.toHaveBeenCalled();
+    expect(copyFields.getByLabelText('Тип')).toHaveProperty('disabled', true);
+    fireEvent.change(copyFields.getByLabelText('Дата'), { target: { value: '2028-01-01' } });
+    await user.click(getLastButton('Сохранить'));
+    expect(await screen.findByText(/У сохранённого кассового ордера нельзя менять год или вид/)).toBeTruthy();
+    expect(updateCashOrderMock).toHaveBeenCalledTimes(1);
+    fireEvent.change(copyFields.getByLabelText('Дата'), { target: { value: '2027-02-01' } });
+    await user.click(getLastButton('Сохранить'));
+    await waitFor(() => expect(updateCashOrderMock).toHaveBeenLastCalledWith(10,
+      expect.objectContaining({ date: '2027-02-01', number: 'ПКО-2027-0001', type: 'Incoming' })));
 
     await user.click(screen.getByRole('button', { name: 'Отменить' }));
     await user.type(screen.getByPlaceholderText('Причина отмены'), 'Дубликат');
