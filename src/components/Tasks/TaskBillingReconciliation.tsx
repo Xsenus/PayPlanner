@@ -534,6 +534,40 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     }
     return page.items;
   }, [clientId, legalEntityId]);
+  const explainRemovedWork = useCallback(async (ids: number[], signal: AbortSignal, targetInvoiceId?: number | null): Promise<SelectionReviewRow[]> => {
+    const visibleTasks = new Map<number, TaskJournalItem>();
+    for (let index = 0; index < ids.length; index += taskRefreshBatchSize) {
+      try {
+        const batch = await readVisibleTaskBatch(ids.slice(index, index + taskRefreshBatchSize), signal);
+        for (const task of batch) visibleTasks.set(task.id, task);
+      } catch {
+        signal.throwIfAborted();
+        // The original queue read already excluded these rows from the operation.
+      }
+    }
+    return ids.map(id => {
+      const task = visibleTasks.get(id);
+      if (!task) return { id, removed: true, reason: 'Задача больше недоступна для сверки.' };
+      const row = { id, title: task.title, removed: true };
+      if (task.billingInvoiceId != null) return {
+        ...row, invoiceId: task.billingInvoiceId,
+        reason: targetInvoiceId == null ? 'Работа уже привязана к счёту.'
+          : task.billingInvoiceId === targetInvoiceId
+            ? 'Работа уже привязана к этому счёту.' : 'Работа уже привязана к другому счёту.',
+      };
+      const status = getChangedBillingStatus(task);
+      if (status) return { ...row, reason: `${changedBillingLabels[status]}.` };
+      if (!task.clientCaseId) return { ...row, reason: 'У задачи не указано дело.' };
+      if (contractFilter && task.billingContractId !== contractFilter.id) {
+        return { ...row, reason: 'Задача больше не относится к выбранному договору.' };
+      }
+      if (taskCaseId !== undefined && task.clientCaseId !== taskCaseId) {
+        return { ...row, reason: 'Задача больше не относится к выбранному делу.' };
+      }
+      return { ...row, reason: 'Задача больше не входит в текущий отбор для сверки.' };
+    });
+  }, [readVisibleTaskBatch, contractFilter, taskCaseId]);
+
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
     (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null);
   const selected = [...selection.values()];
@@ -791,6 +825,10 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         }
         for (const task of page.items) refreshed.set(task.id, task);
       }
+      const attemptedIds = new Set(attempt?.taskIds);
+      const removedIds = selectionToRefresh.filter(id => !refreshed.has(id) && !attemptedIds.has(id));
+      const removed = removedIds.length ? await explainRemovedWork(removedIds, controller.signal) : [];
+      if (controller.signal.aborted) return;
       if (attempt) {
         const taskIds = attempt.taskIds.filter(id => !refreshed.has(id));
         const unconfirmed = new Set(taskIds);
@@ -884,12 +922,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
       const importingSelection = initialSelection.current.length > 0;
       initialSelection.current = [];
-      const attemptedIds = new Set(attempt?.taskIds);
-      const removed = selectionToRefresh.filter(id => !refreshed.has(id) && !attemptedIds.has(id)).length;
-      setRefreshNotice(removed > 0
-        ? importingSelection
-          ? `Не удалось перенести задачи, которых больше нет в сверке: ${removed}.`
-          : `Сняты отметки с задач, которых больше нет в сверке: ${removed}. Проверьте оставшиеся задачи перед привязкой.`
+      setRefreshNotice(removed.length > 0
+        ? <>
+            <p>{importingSelection
+              ? `Не удалось перенести задачи, которых больше нет в сверке: ${removed.length}.`
+              : `Сняты отметки с задач, которых больше нет в сверке: ${removed.length}. Проверьте оставшиеся задачи перед привязкой.`}</p>
+            <RemovedWorkDetails rows={removed} clientId={clientId} legalEntityId={legalEntityId} />
+          </>
         : importingSelection || attempt ? '' : 'Выбранные задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
       setSelectionToRefresh(null);
     };
@@ -900,7 +939,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       setLinkCheckRequested(false);
     });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskCaseId, queueFilters, selectionToRefresh, linkCheckRequested, readVisibleTaskBatch]);
+  }, [clientId, legalEntityId, contractFilter, taskCaseId, queueFilters, selectionToRefresh, linkCheckRequested, readVisibleTaskBatch, explainRemovedWork]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1139,39 +1178,6 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     });
   };
 
-  const explainRemovedWork = async (ids: number[], signal: AbortSignal, targetInvoiceId?: number): Promise<SelectionReviewRow[]> => {
-    const visibleTasks = new Map<number, TaskJournalItem>();
-    for (let index = 0; index < ids.length; index += taskRefreshBatchSize) {
-      try {
-        const batch = await readVisibleTaskBatch(ids.slice(index, index + taskRefreshBatchSize), signal);
-        for (const task of batch) visibleTasks.set(task.id, task);
-      } catch {
-        signal.throwIfAborted();
-        // The original queue read already excluded these rows from the operation.
-      }
-    }
-    return ids.map(id => {
-      const task = visibleTasks.get(id);
-      if (!task) return { id, removed: true, reason: 'Задача больше недоступна для сверки.' };
-      const row = { id, title: task.title, removed: true };
-      if (task.billingInvoiceId != null) return {
-        ...row, invoiceId: task.billingInvoiceId,
-        reason: task.billingInvoiceId === targetInvoiceId
-          ? 'Работа уже привязана к этому счёту.' : 'Работа уже привязана к другому счёту.',
-      };
-      const status = getChangedBillingStatus(task);
-      if (status) return { ...row, reason: `${changedBillingLabels[status]}.` };
-      if (!task.clientCaseId) return { ...row, reason: 'У задачи не указано дело.' };
-      if (contractFilter && task.billingContractId !== contractFilter.id) {
-        return { ...row, reason: 'Задача больше не относится к выбранному договору.' };
-      }
-      if (taskCaseId !== undefined && task.clientCaseId !== taskCaseId) {
-        return { ...row, reason: 'Задача больше не относится к выбранному делу.' };
-      }
-      return { ...row, reason: 'Задача больше не входит в текущий отбор для сверки.' };
-    });
-  };
-
   const prepareDraft = async () => {
     if (saving.current || bulk.busy || !canCreate || !tasks || !hasCases || billingActionsDisabled) return;
     const controller = new AbortController();
@@ -1190,7 +1196,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         return !previous || taskChangedSinceSelection(previous, task);
       });
       if (removedIds.length > 0 || updated) {
-        const removed = await explainRemovedWork(removedIds, controller.signal);
+        const removed = await explainRemovedWork(removedIds, controller.signal, null);
         if (controller.signal.aborted || !active.current) return;
         setSelection(new Map(current.map(task => [task.id, task])));
         for (const id of removedIds) quickSelections.current.delete(id);
