@@ -121,6 +121,22 @@ export function StorageCapacityRecoverySettings({ releasedMarkers = false }: { r
               : 'PayPlanner не может проверить свободное место в S3 для этой политики. Загрузка документов по этой политике недоступна.'}
           </p>
         )}
+        {health?.caseDocumentS3Queue && (
+          <div className="mt-3 space-y-1 border-t border-slate-200 pt-3 text-sm text-slate-700">
+            <h5 className="font-semibold text-slate-900">Очередь копий документов дела в S3</h5>
+            {health.caseDocumentS3Queue.workerEnabled === false &&
+              <p className="text-amber-900">Фоновая обработка очереди отключена в настройках сервера.</p>}
+            <p>Ожидают или обрабатываются: <strong>{health.caseDocumentS3Queue.pending}</strong>
+              {health.caseDocumentS3Queue.oldestPendingAt && <>
+                {' · самая ранняя: '}{formatDateTimeInTimeZone(health.caseDocumentS3Queue.oldestPendingAt, timeZone)}
+              </>}
+            </p>
+            <p className={health.caseDocumentS3Queue.deadLetter > 0 ? 'text-amber-900' : undefined}>
+              Остановлены и требуют проверки: <strong>{health.caseDocumentS3Queue.deadLetter}</strong>
+            </p>
+            <p className="text-slate-600">Показаны операции записи и восстановления копий из очереди. Полнота резервного копирования проверяется отдельно.</p>
+          </div>
+        )}
         {health && (
           <p className="mt-3 text-sm text-slate-700">
             Ожидающих резервов всех загрузок: <strong>{health.pendingCapacityReservations}</strong>

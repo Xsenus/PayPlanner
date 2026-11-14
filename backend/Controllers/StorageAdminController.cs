@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Controllers;
@@ -268,6 +269,10 @@ public sealed class StorageAdminController(
             .SingleOrDefaultAsync(cancellationToken);
         var providerSnapshots = providerHealth.Snapshot(providers.Providers.Select(item => item.Key));
         var caseDocumentS3AdmissionIssue = GetCaseDocumentS3AdmissionIssue();
+        var settings = storageOptions?.CurrentValue;
+        var caseDocumentS3Queue = settings?.Enabled == true
+            ? await ReadCaseDocumentS3QueueAsync(settings.WorkerEnabled, cancellationToken)
+            : null;
         // Healthy means no outstanding work or unverified/damaged copies, not
         // merely the absence of dead-letter operations and confirmed corruption.
         var degraded = operationCounts.Any(item => item.Value > 0 && item.Key != StorageOperationStatuses.Succeeded)
@@ -288,7 +293,29 @@ public sealed class StorageAdminController(
             oldestStageCapacityReservationAt = capacityDebt?.oldestStage,
             providers = providerSnapshots,
             caseDocumentS3AdmissionIssue,
+            caseDocumentS3Queue,
         });
+    }
+
+    private sealed record CaseDocumentS3Queue(long Pending, long DeadLetter, DateTime? OldestPendingAt, bool WorkerEnabled);
+
+    private async Task<CaseDocumentS3Queue> ReadCaseDocumentS3QueueAsync(bool workerEnabled, CancellationToken ct)
+    {
+        var counts = await db.StorageOperations.AsNoTracking()
+            .Where(operation => operation.ProviderKey == "s3"
+                && (operation.OperationType == StorageOperationTypes.Replicate || operation.OperationType == StorageOperationTypes.Repair)
+                && operation.Status != StorageOperationStatuses.Succeeded
+                && operation.StorageObject.DataClass == "case-document" && !operation.StorageObject.IsDeleted
+                && !operation.StorageObject.Tombstones.Any()
+                && operation.StorageObjectGeneration != null
+                && operation.StorageObjectGeneration.Generation == operation.StorageObject.CurrentGeneration)
+            .GroupBy(operation => operation.Status == StorageOperationStatuses.DeadLetter)
+            .Select(group => new { DeadLetter = group.Key, Count = group.LongCount(), Oldest = group.Min(operation => operation.CreatedAt) })
+            .ToListAsync(ct);
+        var pending = counts.SingleOrDefault(group => !group.DeadLetter);
+        var stopped = counts.SingleOrDefault(group => group.DeadLetter);
+        return new(pending?.Count ?? 0, stopped?.Count ?? 0,
+            pending is null ? null : CalendarTimeZoneHelper.NormalizeUtcInstant(pending.Oldest), workerEnabled);
     }
 
     private string? GetCaseDocumentS3AdmissionIssue()

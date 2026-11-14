@@ -43,6 +43,54 @@ public sealed class StorageAdminHealthTests
         Assert.Equal(expected is null ? "healthy" : "degraded", body.RootElement.GetProperty("status").GetString());
     }
 
+    [Fact]
+    public async Task HealthCountsOnlyCurrentCaseDocumentS3CopyOperations()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var now = new DateTime(2026, 11, 14, 12, 0, 0, DateTimeKind.Utc);
+
+        void Add(string status, DateTime createdAt, string provider = "s3", string kind = StorageOperationTypes.Replicate,
+            string dataClass = "case-document", bool deleted = false, long generationNumber = 1)
+        {
+            var document = new StorageObject
+            {
+                DataClass = dataClass, OwnerType = dataClass, OwnerId = Guid.NewGuid().ToString("N"),
+                CurrentGeneration = 1, IsDeleted = deleted
+            };
+            var generation = new StorageObjectGeneration { StorageObject = document, Generation = generationNumber, SizeBytes = 1, Sha256 = new string('a', 64) };
+            db.StorageOperations.Add(new()
+            {
+                StorageObject = document, StorageObjectGeneration = generation, ProviderKey = provider,
+                OperationType = kind, Status = status, CreatedAt = createdAt, IdempotencyKey = Guid.NewGuid().ToString("N")
+            });
+        }
+
+        Add(StorageOperationStatuses.Running, now);
+        Add(StorageOperationStatuses.Unknown, now.AddMinutes(-10), kind: StorageOperationTypes.Repair);
+        Add(StorageOperationStatuses.DeadLetter, now.AddHours(-1));
+        Add(StorageOperationStatuses.Succeeded, now.AddDays(-1));
+        Add(StorageOperationStatuses.Pending, now.AddDays(-1), provider: "local");
+        Add(StorageOperationStatuses.Pending, now.AddDays(-1), kind: StorageOperationTypes.Delete);
+        Add(StorageOperationStatuses.Pending, now.AddDays(-1), dataClass: "task-file");
+        Add(StorageOperationStatuses.Pending, now.AddDays(-1), deleted: true);
+        Add(StorageOperationStatuses.Pending, now.AddDays(-1), generationNumber: 2);
+        await db.SaveChangesAsync();
+
+        var options = new SyntheticFixedOptions<StorageOrchestrationOptions>(new() { Enabled = true });
+        var controller = new StorageAdminController(null!, new StorageProviderRegistry([new UnusedProvider()]),
+            new HealthSnapshot("healthy"), null!, null!, null!, null!, db, null!, options);
+        var result = Assert.IsType<OkObjectResult>((await controller.GetHealth(default)).Result);
+        using var body = JsonDocument.Parse(JsonSerializer.Serialize(result.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var queue = body.RootElement.GetProperty("caseDocumentS3Queue");
+        Assert.Equal(2, queue.GetProperty("pending").GetInt64());
+        Assert.Equal(1, queue.GetProperty("deadLetter").GetInt64());
+        Assert.False(queue.GetProperty("workerEnabled").GetBoolean());
+        Assert.Equal(now.AddMinutes(-10), queue.GetProperty("oldestPendingAt").GetDateTime());
+    }
+
     [Theory]
     [InlineData(StorageOperationStatuses.Pending, StorageReplicaStatuses.Available, "healthy", "degraded")]
     [InlineData(StorageOperationStatuses.Running, StorageReplicaStatuses.Available, "healthy", "degraded")]

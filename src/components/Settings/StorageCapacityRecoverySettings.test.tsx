@@ -155,6 +155,24 @@ describe('StorageCapacityRecoverySettings', () => {
     await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('Восстановлено резервов: 1.', 'Хранилище'));
   });
 
+  it('shows and refreshes the S3 queue independently of the reservation totals', async () => {
+    mocks.getHealth
+      .mockResolvedValueOnce({ status: 'degraded', pendingCapacityReservations: 7, pendingStageCapacityReservations: 2,
+        caseDocumentS3Queue: { pending: 3, deadLetter: 1, oldestPendingAt: '2026-09-29T12:00:00Z', workerEnabled: false } })
+      .mockResolvedValueOnce({ status: 'healthy', pendingCapacityReservations: 7, pendingStageCapacityReservations: 2,
+        caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
+    render(<StorageCapacityRecoverySettings />);
+    const heading = await screen.findByRole('heading', { name: 'Очередь копий документов дела в S3' });
+    expect(heading.parentElement?.textContent).toMatch(/Ожидают или обрабатываются: 3.*самая ранняя/);
+    expect(screen.getByText(/Остановлены и требуют проверки/).textContent).toMatch(/: 1$/);
+    expect(screen.getByText(/Фоновая обработка очереди отключена/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    await waitFor(() => expect(screen.getByText(/Ожидают или обрабатываются/).textContent).toMatch(/: 0$/));
+    expect(screen.getByText(/Остановлены и требуют проверки/).textContent).toMatch(/: 0$/);
+    expect(screen.getByText(/Ожидающих резервов всех загрузок/).textContent).toMatch(/: 7$/);
+    expect(screen.queryByText(/Фоновая обработка очереди отключена/)).toBeNull();
+  });
+
   it('uses the server cursor to reach later reservations', async () => {
     mocks.reconcile.mockImplementation(async ({ afterKey }: { afterKey?: string | null }) => ({
       inspected: 1, eligible: 0, settled: 0, retained: 1,
