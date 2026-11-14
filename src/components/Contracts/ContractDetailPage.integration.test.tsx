@@ -501,14 +501,22 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
     fireEvent.click(await screen.findByRole('button', { name: 'А-201' }));
     const position = openAct.mock.calls[0][1];
-    expect(position).toMatchObject({ tab: 'acts', relatedScope: 'clients', page: 2, search: 'А-201' });
+    expect(position).toMatchObject({ tab: 'acts', relatedScope: 'clients', page: 2, search: 'А-201', openedDocumentId: 201 });
     view.unmount();
 
     list.mockClear();
-    render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
+    const restored = render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
     expect(await screen.findByRole('heading', { name: 'Акты клиентов договора' })).toBeTruthy();
     expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientIds: '10,20', page: 2, search: 'А-201' }));
     expect(screen.getByRole('searchbox', { name: 'Поиск актов' })).toHaveProperty('value', 'А-201');
+    const restoredAct = await screen.findByRole('button', { name: 'А-201' });
+    await waitFor(() => expect(document.activeElement).toBe(restoredAct));
+    restored.unmount();
+
+    list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 10 });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
+    const heading = await screen.findByRole('heading', { name: 'Акты клиентов договора' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
   });
 
   it('switches the acts tab between contract documents and all client acts', async () => {
@@ -684,10 +692,14 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getActs).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('button', { name: 'Д-87' }));
     const position = openInvoice.mock.calls[0][1];
-    expect(position).toMatchObject({ tab: 'invoices', page: 1, settlementType: 'Expense', outstandingType: null, fromAccountingDocuments: true });
+    expect(position).toMatchObject({
+      tab: 'invoices', page: 1, settlementType: 'Expense', outstandingType: null,
+      fromAccountingDocuments: true, openedDocumentId: 87,
+    });
     view.unmount();
     const returned = render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
-    expect(await screen.findByRole('button', { name: 'Д-87' })).toBeTruthy();
+    const restoredInvoice = await screen.findByRole('button', { name: 'Д-87' });
+    await waitFor(() => expect(document.activeElement).toBe(restoredInvoice));
     expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ activeOnly: true, type: 'Expense' }));
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться к документам договора' }));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Документы договора' }));

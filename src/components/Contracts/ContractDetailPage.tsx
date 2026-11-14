@@ -51,6 +51,7 @@ export type ContractDocumentListPosition = {
   search?: string;
   returnTab?: 'chronology';
   fromAccountingDocuments?: boolean;
+  openedDocumentId?: number;
 } & ({
   tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type']; fromTerminationAgreement?: boolean;
 } | { tab: 'acts'; signedWithDateOnly?: boolean });
@@ -82,6 +83,7 @@ type StandaloneSettlementResult = Awaited<ReturnType<typeof apiService.getStanda
 type OutstandingStandalonePayments = NonNullable<ContractTerminationCheck['standalonePayments']>;
 
 type TabListState<T> = {
+  loaded?: boolean;
   items: T[];
   total: number;
   loading: boolean;
@@ -641,6 +643,14 @@ export function ContractDetailPage({
   };
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
   const financialListHeading = useRef<HTMLHeadingElement>(null);
+  const financialDocumentButton = useRef<HTMLButtonElement>(null);
+  const returnedDocument = useRef(
+    returnPosition?.returnTab === 'chronology' ? undefined : invoiceReturn ?? actReturn,
+  );
+  const pendingDocument = returnedDocument.current;
+  const focusDocumentId = pendingDocument?.tab === activeTab && pendingDocument.scope === (
+    activeTab === 'invoices' ? invoiceListScope : actListScope
+  ) ? pendingDocument.openedDocumentId : undefined;
   const focusOpenedSection = useRef<Tab | 'attachments' | 'accountingDocuments' | null>(null);
   const accountingDocumentsHeading = useRef<HTMLHeadingElement>(null);
   const terminationAgreementHeading = useRef<HTMLHeadingElement>(null);
@@ -649,6 +659,20 @@ export function ContractDetailPage({
   const chronologyHeading = useRef<HTMLHeadingElement>(null);
   const partiesHeading = useRef<HTMLHeadingElement>(null);
   const focusReturnedSection = useRef(restoreParties || returnPosition?.returnTab === 'chronology');
+
+  useEffect(() => {
+    if (focusDocumentId === undefined || loading || contract?.id !== contractId) return;
+    const list = activeTab === 'invoices' ? invoiceState : actState;
+    if (list.loading || (!list.loaded && !list.error)) return;
+    returnedDocument.current = undefined;
+    if (document.activeElement === document.body) {
+      (financialDocumentButton.current ?? financialListHeading.current)?.focus();
+    }
+  }, [activeTab, actState, contract?.id, contractId, focusDocumentId, invoiceState, loading]);
+
+  useEffect(() => {
+    if (focusDocumentId === undefined) returnedDocument.current = undefined;
+  }, [focusDocumentId]);
 
   useEffect(() => {
     if (!focusReturnedSection.current || loading) return;
@@ -879,6 +903,7 @@ export function ContractDetailPage({
         }
 
         setInvoiceState({
+          loaded: true,
           items: response.items ?? [],
           total: response.total ?? 0,
           loading: false,
@@ -941,6 +966,7 @@ export function ContractDetailPage({
         }
 
         setActState({
+          loaded: true,
           items: response.items ?? [],
           total: response.total ?? 0,
           loading: false,
@@ -2554,9 +2580,10 @@ export function ContractDetailPage({
                         >
                           {column.key === 'number' ? (
                             <button
+                              ref={item.id === focusDocumentId ? financialDocumentButton : undefined}
                               className="text-blue-700 hover:underline"
                               onClick={() => canViewInvoices && onOpenInvoiceEditor?.(item.id, {
-                                tab: 'invoices', scope: invoiceListScope, page: invoicePage,
+                                tab: 'invoices', scope: invoiceListScope, page: invoicePage, openedDocumentId: item.id,
                                 relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
                                 ...(settlementInvoiceType && { settlementType: settlementInvoiceType }),
                                 ...(invoiceSearch && { search: invoiceSearch }),
@@ -2778,9 +2805,10 @@ export function ContractDetailPage({
                         >
                           {column.key === 'number' ? (
                             <button
+                              ref={item.id === focusDocumentId ? financialDocumentButton : undefined}
                               className="text-blue-700 hover:underline"
                               onClick={() => canViewActs && onOpenActEditor?.(item.id, {
-                                tab: 'acts', scope: actListScope, page: actPage, relatedScope: actScope,
+                                tab: 'acts', scope: actListScope, page: actPage, relatedScope: actScope, openedDocumentId: item.id,
                                 ...(signedActsOnly && { signedWithDateOnly: true }),
                                 ...(actSearch && { search: actSearch }),
                                 ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
