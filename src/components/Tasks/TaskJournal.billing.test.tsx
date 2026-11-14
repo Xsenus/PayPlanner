@@ -629,6 +629,44 @@ describe('TaskJournal', () => {
     }
   });
 
+  it('leaves repeated invoice and task names for manual selection during reconciliation', async () => {
+    const first = createTask({ id: 331, title: 'Изучение материалов', billingStatus: 'unbilled' });
+    const tasks = [
+      first,
+      createTask({ ...first, id: 332, title: '  ИЗУЧЕНИЕ   материалов  ' }),
+      createTask({ ...first, id: 333, title: 'Подготовка отчёта' }),
+      createTask({ ...first, id: 334, title: 'Согласование документов' }),
+    ];
+    const invoice = {
+      id: 987, number: 'SYNTHETIC-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Processing',
+      clientId: first.clientId, clientCaseId: first.clientCaseId,
+      lineItems: [first.title, 'Подготовка отчёта', ' ПОДГОТОВКА   отчёта ', 'Согласование документов']
+        .map((name, index) => ({ id: index + 1, name, quantity: 1, unit: 'шт', price: 250 })),
+    };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    await renderJournal(tasks, { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: /4 задачи без счёта/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Изучение материалов' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /SYNTHETIC-987/ }));
+
+    fireEvent.click(await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' }));
+    expect(dialog.getAllByText('Название повторяется в счёте или среди задач на странице')).toHaveLength(3);
+    expect(dialog.getByText(/Быстрая отметка их пропускает/)).toBeTruthy();
+    expect(dialog.queryByRole('button', { name: /^Выбрать все задачи:/ })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
+    expect(dialog.getByRole('checkbox', { name: /Согласование документов/ })).toHaveProperty('checked', true);
+    expect(dialog.getByRole('checkbox', { name: /Подготовка отчёта/ })).toHaveProperty('checked', false);
+    expect(dialog.getByRole('checkbox', { name: /№332/ })).toHaveProperty('checked', false);
+    expect(dialog.getByRole('checkbox', { name: /№331/ })).toHaveProperty('checked', true);
+    fireEvent.click(dialog.getByRole('checkbox', { name: /№332/ }));
+    expect(dialog.getByText('Выбрано задач: 3')).toBeTruthy();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
   it('reviews existing invoice lines and links a confirmed group from the selected client', async () => {
     const first = createTask({ id: 341, title: 'Подготовка заявления', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled',
       updatedAt: '2026-10-24T01:02:03.1234567Z' });

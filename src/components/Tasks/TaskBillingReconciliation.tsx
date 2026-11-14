@@ -336,15 +336,33 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     && invoices?.items.some(item => item.id === invoiceId) === true;
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
-  const invoiceWorkNames = new Set(invoiceReady
-    ? (invoice.lineItems ?? []).map(item => normalizeWorkName(item.name)).filter(Boolean) : []);
   const pageTasks = tasks?.items ?? [];
-  const namedPageTaskIds = new Set(pageTasks.filter(task => !linkBlockReason(task)
-    && invoiceWorkNames.has(normalizeWorkName(task.title))).map(task => task.id));
+  const invoiceWorkCounts = new Map<string, number>();
+  if (invoiceReady) {
+    for (const item of invoice.lineItems ?? []) {
+      const name = normalizeWorkName(item.name);
+      if (name) invoiceWorkCounts.set(name, (invoiceWorkCounts.get(name) ?? 0) + 1);
+    }
+  }
+  const namedPageTasks: { task: TaskJournalItem; name: string }[] = [];
+  const taskWorkCounts = new Map<string, number>();
+  if (invoiceWorkCounts.size) {
+    for (const task of pageTasks) {
+      const name = normalizeWorkName(task.title);
+      if (!invoiceWorkCounts.has(name) || linkBlockReason(task)) continue;
+      namedPageTasks.push({ task, name });
+      taskWorkCounts.set(name, (taskWorkCounts.get(name) ?? 0) + 1);
+    }
+  }
+  const namedPageTaskIds = new Set(namedPageTasks.map(({ task }) => task.id));
+  const repeatedNameTaskIds = new Set(namedPageTasks
+    .filter(({ name }) => invoiceWorkCounts.get(name) !== 1 || taskWorkCounts.get(name) !== 1)
+    .map(({ task }) => task.id));
   const onlyNamedMatches = invoiceReady && matchFilterInvoiceId === invoice.id;
   const shownPageTasks = onlyNamedMatches ? pageTasks.filter(task => namedPageTaskIds.has(task.id)) : pageTasks;
   const matchingPageTasks = canLink && invoiceReady
-    ? shownPageTasks.filter(task => !selection.has(task.id) && !linkBlockReason(task)) : [];
+    ? shownPageTasks.filter(task => !selection.has(task.id) && !linkBlockReason(task)
+      && (!onlyNamedMatches || !repeatedNameTaskIds.has(task.id))) : [];
   const blockedOnOtherPages = selectedOnOtherPages.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
@@ -878,6 +896,11 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             {onlyNamedMatches && tasks && shownPageTasks.length === 0 && (
               <p role="status" className="text-sm text-slate-600">На этой странице совпадений нет.</p>
             )}
+            {onlyNamedMatches && repeatedNameTaskIds.size > 0 && (
+              <p className="text-sm text-amber-800">
+                Задачи с повторяющимися названиями проверьте и отметьте вручную. Быстрая отметка их пропускает.
+              </p>
+            )}
             {onlyNamedMatches && selected.some(task => !namedPageTaskIds.has(task.id)) && (
               <p className="text-sm text-slate-600">В выбор также входят задачи, скрытые этим видом.</p>
             )}
@@ -910,7 +933,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                         Сверить дело
                       </button>
                     ) : null}
-                    {group.length > 1 ? <button type="button" className="underline" aria-label={`${allSelected ? 'Снять отметки' : 'Выбрать все задачи'}: ${groupName} на странице`}
+                    {group.length > 1 && !onlyNamedMatches ? <button type="button" className="underline" aria-label={`${allSelected ? 'Снять отметки' : 'Выбрать все задачи'}: ${groupName} на странице`}
                       disabled={taskActionsDisabled} onClick={() => allSelected ? unselectTasks(group.map(task => task.id)) : selectTasks(group)}>
                       {allSelected ? 'Снять отметки' : 'Выбрать все'}
                     </button> : null}
@@ -922,7 +945,9 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                           onChange={event => event.target.checked ? selectTasks([task]) : unselectTasks([task.id])} />
                         <span><span className="block font-medium">{task.title}</span>
                           <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
-                          {namedPageTaskIds.has(task.id) && <span className="block text-xs font-medium text-indigo-700">Название совпадает с позицией счёта</span>}
+                          {namedPageTaskIds.has(task.id) && <span className="block text-xs font-medium text-indigo-700">
+                            {repeatedNameTaskIds.has(task.id) ? 'Название повторяется в счёте или среди задач на странице' : 'Название совпадает с позицией счёта'}
+                          </span>}
                         </span>
                       </label>
                       {canLink && linkBlocks.has(task.id) && (
