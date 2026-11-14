@@ -1236,13 +1236,16 @@ export default function AccountingOverview({
         <div className={`grid gap-4 ${canViewMoney && validPeriod && canViewAccounts ? 'lg:grid-cols-[minmax(0,3fr)_minmax(0,1fr)]' : ''}`}>
           {canViewMoney && validPeriod && (
             <Panel title="Денежные остатки и обороты" result={moneyResult}>{({ summary }) => {
-              const currency = summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
+              const incomparable = summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown';
+              const currency = incomparable ? null : summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
               const { externalIncome, externalExpense } = summary;
-              const income = externalIncome === undefined ? summary.income : externalIncome;
-              const expense = externalExpense === undefined ? summary.expense : externalExpense;
-              const turnover = (value: number | null, direction: 'Income' | 'Expense', confirmed: boolean) => {
+              const externalTurnover = externalIncome != null && Number.isFinite(externalIncome)
+                && externalExpense != null && Number.isFinite(externalExpense);
+              const income = externalTurnover ? externalIncome : summary.income;
+              const expense = externalTurnover ? externalExpense : summary.expense;
+              const turnover = (value: number | null, direction: 'Income' | 'Expense') => {
                 const amount = money(value, currency);
-                if (!confirmed || value == null || summary.currencyStatus !== 'single' || !currency || !onOpenMoneyJournal) return amount;
+                if (!externalTurnover || value == null || summary.currencyStatus !== 'single' || !currency || !onOpenMoneyJournal) return amount;
                 return <button type="button" className="text-left text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
                   aria-label={direction === 'Income' ? 'Открыть поступления за период' : 'Открыть расходы за период'}
                   onClick={() => onOpenMoneyJournal('moneyTotal', { from, to, turnoverCurrency: currency, direction })}>
@@ -1251,13 +1254,17 @@ export default function AccountingOverview({
               };
               return (
                 <>
-                  {(summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown') && (
+                  {incomparable && (
                     <p className="mb-3 text-sm text-amber-800">Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.</p>
                   )}
+                  {currency && !externalTurnover && (income != null || expense != null) && (
+                    <p className="mb-3 text-sm text-amber-800">В общих оборотах могут учитываться внутренние переводы.</p>
+                  )}
                   <Metrics wide rows={[
-                    ['Поступления', turnover(income, 'Income', externalIncome !== undefined)],
-                    ['Расходы', turnover(expense, 'Expense', externalExpense !== undefined)],
-                    ['Чистый денежный поток', money(income == null || expense == null ? null : income - expense, currency)],
+                    ['Поступления', turnover(income, 'Income')],
+                    ['Расходы', turnover(expense, 'Expense')],
+                    [externalTurnover || incomparable ? 'Чистый денежный поток' : 'Разница поступлений и расходов',
+                      money(income == null || expense == null ? null : income - expense, currency)],
                     ['Остаток на конец периода', money(summary.endBalance, currency)],
                   ]} />
                 </>

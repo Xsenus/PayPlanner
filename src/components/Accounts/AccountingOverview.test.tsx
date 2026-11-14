@@ -166,8 +166,8 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
       items: [], total: 2, page: 1, pageSize: 5,
       summary: {
-        startBalance: null, income: null, expense: null, endBalance: null,
-        currencyStatus: 'mixed', incomeCount: 1, expenseCount: 1, bySource: [],
+        startBalance: null, income: 500, expense: 70, endBalance: 430,
+        currency: 'RUB', currencyStatus: 'mixed', incomeCount: 1, expenseCount: 1, bySource: [],
       },
     });
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockRejectedValue(new Error('График недоступен'));
@@ -178,6 +178,28 @@ describe('AccountingOverview', () => {
     expect(screen.queryByRole('button', { name: 'Открыть поступления за период' })).toBeNull();
     expect((await screen.findByRole('alert')).textContent).toContain('График недоступен');
     expect(screen.getByRole('button', { name: 'Открыть журнал операций' })).toBeTruthy();
+  });
+
+  it.each([undefined, null])('uses both gross totals when one external total is unavailable (%s)', async missing => {
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 2, page: 1, pageSize: 5,
+      summary: {
+        startBalance: 10, endBalance: 85, income: 200, expense: 125, externalIncome: 100, externalExpense: missing,
+        currency: 'RUB', currencyStatus: 'single', incomeCount: 1, expenseCount: 1, bySource: [],
+      },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const onOpenMoneyJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewMoney onOpenMoneyJournal={onOpenMoneyJournal} />);
+
+    const panel = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    expect(await panel.findByText(/могут учитываться внутренние переводы/)).toBeTruthy();
+    for (const [label, amount] of [
+      ['Поступления', 200], ['Расходы', 125], ['Разница поступлений и расходов', 75], ['Остаток на конец периода', 85],
+    ] as const) {
+      expect(panel.getByText(label).nextElementSibling?.textContent).toBe(formatCurrencySmart(amount).full);
+    }
+    expect(panel.queryByRole('button', { name: /Открыть (поступления|расходы) за период/ })).toBeNull();
   });
 
   it('shows 12 calendar months independently of the overview period and keeps currencies separate', async () => {
