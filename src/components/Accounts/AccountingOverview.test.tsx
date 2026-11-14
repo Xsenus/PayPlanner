@@ -983,6 +983,37 @@ describe('AccountingOverview', () => {
       .getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
   });
 
+  it('restores the available supplier and payment pages after an outgoing payment clears the old pages', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    const payables = vi.mocked(apiService.getPayablesDashboard);
+    payables.mockResolvedValue({
+      totalOutstanding: 300, overdueOutstanding: 0, upcomingOutstanding: 0,
+      supplierCount: 1, supplierGroupCount: 1, paymentCount: 1, dueBuckets: [],
+      suppliers: [{ groupKey: 'entity:12', supplierName: 'Поставщик', totalOutstanding: 300, overdueOutstanding: 0,
+        paymentCount: 1, visiblePaymentCount: 1, caseCount: 0, documentPage: 1,
+        outstandingPayments: [{ id: 208, supplierName: 'Поставщик', outstandingAmount: 300, dueDate: '2026-11-18' }] }],
+    });
+    const view: AccountingOverviewView = {
+      selection: { from: '2026-11-01', to: '2026-11-14' }, annualMovements: false, expandedInvoices: {},
+      supplierPage: 2, supplierDocuments: { 'entity:12': 3, 'entity:13': 2 }, expandedDebtDocuments: { Expense: ['entity:12'] },
+    };
+    const changed = vi.fn();
+    const onOpenPayment = vi.fn();
+    const { rerender } = render(<AccountingOverview {...props} canViewAccounts onOpenPayment={onOpenPayment}
+      view={view} onViewChange={changed} />);
+    expect(await screen.findByRole('button', { name: 'Платёж № 208' })).toBeTruthy();
+    expect(screen.queryByRole('navigation', { name: 'Страницы поставщиков' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Страницы документов: Платежи поставщику' })).toBeNull();
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ ...view, supplierPage: 1, supplierDocuments: { 'entity:13': 2 } });
+    rerender(<AccountingOverview {...props} canViewAccounts onOpenPayment={onOpenPayment}
+      view={changed.mock.lastCall?.[0]} onViewChange={changed} />);
+    expect(payables).toHaveBeenCalledExactlyOnceWith({ includeOutstandingPayments: true, includeUpcomingPaymentAccess: true },
+      { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole('button', { name: 'Платёж № 208' }));
+    expect(onOpenPayment).toHaveBeenCalledWith(208, 'Expense');
+  });
+
   it('restores valid debtor and invoice pages when paid invoices remove the saved pages', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });

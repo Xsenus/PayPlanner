@@ -802,6 +802,9 @@ function OverviewPagination({ label, page, displayedPage, total, pageSize = debt
   </nav>;
 }
 
+const supplierKey = (supplier: PayablesSupplierGroup) =>
+  supplier.groupKey ?? JSON.stringify([supplier.supplierId ?? null, supplier.supplierName]);
+
 function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, expandedGroups, onToggle, onDocumentPage,
   documentPages, groupPage, snapshot }: {
   suppliers: PayablesSupplierGroup[];
@@ -822,7 +825,7 @@ function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, expande
     <>
       <ul className="divide-y divide-slate-100 text-sm">
         {rows.map(supplier => {
-          const groupKey = supplier.groupKey ?? JSON.stringify([supplier.supplierId ?? null, supplier.supplierName]);
+          const groupKey = supplierKey(supplier);
           return (
               <li key={groupKey}
                 className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
@@ -834,7 +837,8 @@ function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, expande
                 </div>
                 <span className="whitespace-nowrap font-medium tabular-nums">{money(supplier.totalOutstanding, 'RUB')}</span>
                 {onOpenPayment && <DebtDocuments label="Платежи поставщику" total={supplier.visiblePaymentCount ?? supplier.paymentCount}
-                  page={supplier.documentPage == null ? undefined : documentPages?.[groupKey] ?? 1}
+                  page={supplier.documentPage == null ? undefined
+                    : Math.min(documentPages?.[groupKey] ?? 1, lastDebtPage(supplier.visiblePaymentCount ?? supplier.paymentCount))}
                   onPageChange={page => onDocumentPage(groupKey, page)}
                   supplierId={supplier.supplierId ?? undefined} supplierName={supplier.supplierName}
                   supplierGroup={supplier.groupKey ?? undefined}
@@ -1187,11 +1191,34 @@ export default function AccountingOverview({
   const hasMoreUpcomingPayments = upcomingResult && 'data' in upcomingResult
     && upcomingResult.data.upcomingPaymentPage != null
     && displayedUpcomingPage * upcomingPaymentPageSize < (upcomingResult.data.upcomingPaymentCount ?? 0);
-  const supplierPage = currentView.supplierPage ?? 1;
+  const requestedSupplierPage = currentView.supplierPage ?? 1;
+  const firstSupplierPage = payables && 'data' in payables ? payables.data : null;
+  const supplierPage = firstSupplierPage?.supplierGroupCount == null ? requestedSupplierPage
+    : Math.min(requestedSupplierPage, lastDebtPage(firstSupplierPage.supplierGroupCount));
   const supplierSnapshot = useMemo(() => ({ ...payablesSnapshot, page: supplierPage }), [payablesSnapshot, supplierPage]);
-  const suppliers = useOverviewData(canViewAccounts && supplierPage > 1, supplierSnapshot, loadSupplierPage);
+  const suppliers = useOverviewData(canViewAccounts && supplierPage > 1
+    && (firstSupplierPage !== null || (payables !== null && 'error' in payables)), supplierSnapshot, loadSupplierPage);
   const supplierResult = supplierPage === 1 ? payables : suppliers;
   const supplierSummary = supplierResult && 'data' in supplierResult ? supplierResult.data : null;
+  const supplierDocumentPages = currentView.supplierDocuments;
+  useEffect(() => {
+    if (!supplierSummary) return;
+    const effectivePage = supplierSummary.supplierPage ?? supplierPage;
+    const pages = { ...supplierDocumentPages };
+    let documentsChanged = false;
+    for (const supplier of supplierSummary.suppliers.slice(0, debtPageSize)) {
+      if (supplier.documentPage == null) continue;
+      const key = supplierKey(supplier);
+      const lastPage = lastDebtPage(supplier.visiblePaymentCount ?? supplier.paymentCount);
+      if ((pages[key] ?? 1) <= lastPage) continue;
+      if (lastPage === 1) delete pages[key];
+      else pages[key] = lastPage;
+      documentsChanged = true;
+    }
+    if (effectivePage !== requestedSupplierPage || documentsChanged) {
+      setView({ supplierPage: effectivePage, ...(documentsChanged && { supplierDocuments: pages }) });
+    }
+  }, [requestedSupplierPage, setView, supplierDocumentPages, supplierPage, supplierSummary]);
   const requestedDebtorPage = currentView.debtorPage ?? 1;
   const receivablesSnapshot = useMemo(() => ({ ...currentSnapshot, page: 1, locateDebtorGroup: debtorToLocate }),
     [currentSnapshot, debtorToLocate]);
@@ -1547,7 +1574,7 @@ export default function AccountingOverview({
               ]} />
               <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} total={summary.supplierGroupCount ?? summary.suppliers.length}
                 onOpenPayment={onOpenPayment} onOpenInvoice={onOpenInvoice}
-                documentPages={currentView.supplierDocuments} groupPage={summary.supplierPage ?? supplierPage}
+                documentPages={supplierDocumentPages} groupPage={summary.supplierPage ?? supplierPage}
                 snapshot={currentSnapshot} onDocumentPage={(key, page) => setDebtDocumentPage('supplierDocuments', key, page)}
                 expandedGroups={expandedDebtDocuments?.Expense ?? []} onToggle={ids => toggleDebtDocuments('Expense', ids)} /></div>
               {open('accountsExpense', 'Перейти к расходным счетам')}
