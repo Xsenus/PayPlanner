@@ -510,6 +510,7 @@ public class InvoicesController : ControllerBase
                         latest?.SettlementLastPaymentDate, latest?.Id, latest?.Number)
                     {
                         OutstandingInvoiceCount = group.Count(item => item.OutstandingAmount > 0m),
+                        CancelledOutstanding = group.Sum(item => item.SettlementCancelledOutstanding),
                     };
                 })
             : null;
@@ -5336,6 +5337,17 @@ public class InvoicesController : ControllerBase
                 && linkedPaymentsByInvoiceId.TryGetValue(item.InvoiceEntityId.Value, out var linkedPayments))
             {
                 relatedPayments.AddRange(linkedPayments);
+                if (item.ContractId is { } contractId
+                    && linkedPayments.FirstOrDefault(payment => payment.Id == item.Id) is { } representative
+                    && linkedPayments.All(payment => InvoiceManagedPaymentRules.BelongsToContractInvoice(payment, representative, contractId)))
+                {
+                    item.SettlementCancelledOutstanding = NormalizeMoneyAmount(linkedPayments
+                        .Where(payment => payment.Id != item.Id)
+                        .Sum(payment => InvoiceManagedPaymentRules.IsDirectInvoiceRemainder(payment) ? payment.Amount
+                            : InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment)
+                                ? InvoiceManagedPaymentRules.GetCancelledInstallmentAmount(payment)
+                                : 0m));
+                }
             }
 
             var legacyGroupKey = BuildLegacyGroupKey(item.Number, item.Date, item.ClientId, item.ClientCaseId, item.Type);

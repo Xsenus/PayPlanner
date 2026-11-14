@@ -25,6 +25,12 @@ public static class InvoiceManagedPaymentRules
 
     internal static bool IsCancelledInstallmentRemainder(Payment payment)
         => payment.SystemNotes?.Contains(CancelledInstallmentRemainderMarker, StringComparison.Ordinal) == true;
+
+    internal static decimal GetCancelledInstallmentAmount(Payment payment)
+        => payment.Status == PaymentStatus.Cancelled
+            ? Math.Max(0m, payment.Amount - InvoicePaymentStateService.ResolvePaidAmount(payment))
+            : 0m;
+
     public const string UpdateBlockedMessage = "Платежи счета и график рассрочки редактируются только через раздел \"Счета\".";
     public const string DeleteBlockedMessage = "Счет и график рассрочки удаляются только через раздел \"Счета\".";
 

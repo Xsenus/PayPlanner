@@ -384,11 +384,37 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(0m, summary.Overdue.Amount);
         Assert.Equal(0, summary.OutstandingInvoiceCount);
 
+        var directId = await CreateInvoicePaymentAsync(db, "SUM-DIRECT-CLOSURE", clientId, date, 300m,
+            PaymentStatus.Processing, PaymentType.Income, paidAmount: 200m);
+        var direct = await db.Payments.SingleAsync(payment => payment.Id == directId);
+        direct.ContractId = contract.Id;
+        db.Payments.Add(new Payment
+        {
+            InvoiceId = direct.InvoiceId,
+            ClientId = clientId,
+            ContractId = contract.Id,
+            Date = date,
+            Type = PaymentType.Income,
+            DocumentKind = DocumentKind.Payment,
+            Amount = 100m,
+            Status = PaymentStatus.Cancelled,
+            SystemNotes = InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker,
+        });
+
         var dueId = await CreateInvoicePaymentAsync(db, "SUM-ACTUAL-DEBT", clientId, date.AddDays(-1), 100m,
             PaymentStatus.Pending, PaymentType.Income);
         var due = await db.Payments.SingleAsync(payment => payment.Id == dueId);
         due.ContractId = contract.Id;
         await db.SaveChangesAsync();
+
+        var contractResult = await CreateController(db, isAdmin: true, userId: null).GetSummary(
+            null, null, null, null, contractId: contract.Id);
+        var contractSummary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(contractResult.Result).Value);
+        Assert.NotNull(contractSummary.IncomeSettlement);
+        Assert.Equal(800m, contractSummary.IncomeSettlement.Paid);
+        Assert.Equal(500m, contractSummary.IncomeSettlement.CancelledOutstanding);
+        Assert.Equal(100m, contractSummary.IncomeSettlement.Outstanding);
+        Assert.Equal(1, contractSummary.IncomeSettlement.OutstandingInvoiceCount);
 
         var list = await CreateController(db, isAdmin: true, userId: null).Get(
             from: null, to: null, status: null, clientId: null, clientIds: null, contractId: contract.Id,

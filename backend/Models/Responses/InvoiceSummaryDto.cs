@@ -18,6 +18,7 @@ public sealed record InvoiceSettlementSummaryDto(decimal Paid, decimal Outstandi
     int? LastPaymentInvoiceId = null, string? LastPaymentInvoiceNumber = null)
 {
     public int OutstandingInvoiceCount { get; init; }
+    public decimal CancelledOutstanding { get; init; }
 }
 
 public class InvoiceSummaryBucketDto

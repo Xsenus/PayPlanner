@@ -3246,6 +3246,10 @@ export function ContractDetailPage({
                       <>
                         <div className="flex justify-between gap-2"><dt>Получено по действующим доходным счетам</dt>
                           <dd>{formatAmount(settlementResult.income.paid)} ₽</dd></div>
+                        {settlementResult.income.cancelledOutstanding !== undefined && settlementResult.income.cancelledOutstanding > 0 && (
+                          <div className="flex justify-between gap-2"><dt>Закрыто неоплаченного остатка по доходным счетам</dt>
+                            <dd>{formatAmount(settlementResult.income.cancelledOutstanding)} ₽</dd></div>
+                        )}
                         <div className="flex justify-between gap-2"><dt>Остаток по действующим доходным счетам</dt>
                           <dd>{formatAmount(settlementResult.income.outstanding)} ₽</dd></div>
                         {settlementResult.income.outstandingInvoiceCount !== undefined && (

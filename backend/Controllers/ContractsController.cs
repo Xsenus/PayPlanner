@@ -2555,7 +2555,7 @@ public class ContractsController : ControllerBase
             .Select(payment =>
             {
                 var paid = InvoicePaymentStateService.ResolvePaidAmount(payment);
-                var cancelled = payment.Status == PaymentStatus.Cancelled ? Math.Max(0m, payment.Amount - paid) : 0m;
+                var cancelled = InvoiceManagedPaymentRules.GetCancelledInstallmentAmount(payment);
                 return new ContractTerminationInstallmentDto(payment.Id,
                     DateOnly.FromDateTime(InvoicePaymentStateService.EffectivePlannedDate(payment)), payment.Amount,
                     paid, InvoicePaymentStateService.ResolveOutstandingAmount(payment), cancelled,

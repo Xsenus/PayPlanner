@@ -2094,7 +2094,7 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.payments.canView = !canViewInvoices;
     const invoices = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockClear().mockResolvedValue({
-      ...invoices, incomeSettlement: { paid: 650, outstanding: 250, count: 1, outstandingInvoiceCount: 1 },
+      ...invoices, incomeSettlement: { paid: 650, outstanding: 250, cancelledOutstanding: 85, count: 1, outstandingInvoiceCount: 1 },
     });
     vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
       { type: 'Expense', paid: 300, lastPaymentDate: null },
@@ -2139,6 +2139,7 @@ describe('ContractDetailPage integration', () => {
       expect(outstandingPayments).toBeNull();
       expect(await reconciliation.findByText('650 ₽')).toBeTruthy();
       expect(reconciliation.getByText('250 ₽')).toBeTruthy();
+      expect(reconciliation.getByText('Закрыто неоплаченного остатка по доходным счетам').nextElementSibling?.textContent).toBe('85 ₽');
       expect(reconciliation.getByText('Доходных счетов с остатком').nextElementSibling?.textContent).toBe('1');
       expect(reconciliation.queryByText('Получено вне счетов')).toBeNull();
       expect(apiService.getStandaloneContractSettlement).not.toHaveBeenCalled();
@@ -2172,6 +2173,7 @@ describe('ContractDetailPage integration', () => {
       expect(await reconciliation.findByText('120 ₽')).toBeTruthy();
       expect(reconciliation.queryByText('300 ₽')).toBeNull();
       expect(reconciliation.queryByText('Получено по действующим доходным счетам')).toBeNull();
+      expect(reconciliation.queryByText('Закрыто неоплаченного остатка по доходным счетам')).toBeNull();
       expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
       vi.mocked(apiService.getStandaloneContractSettlement).mockRejectedValueOnce(new Error('Сводка недоступна'));
       fireEvent.click(reconciliation.getByRole('button', { name: 'Обновить данные сверки' }));
