@@ -57,6 +57,10 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     ? tasks.filter(task => (task.billingContractId != null || task.billingMode)
       && getBillingPreviewReason(task, target, includeCompleted, contractMode) === null).length
     : 0;
+  const eligibleWithBothOptions = showPreview && !includeCompleted && !allowContracts && policyReady && contractMode === 'allowFutureClassification'
+    ? tasks.filter(task => task.status === 'done' && task.billingContractId != null
+      && getBillingPreviewReason(task, target, true, contractMode) === null).length
+    : 0;
   const selectedPreviewGroup = showPreview && !candidateView && previewFilter?.snapshot === snapshot ? previewFilter.group : null;
   const tasksForReview = selectedPreviewGroup ? previewGroups[selectedPreviewGroup]
     : activeResultFilter ? unresolved.filter(task => byId.get(task.id)?.reason === activeResultFilter)
@@ -130,6 +134,11 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {hasContractTasks && policyReady && contractMode !== 'allowFutureClassification' ? (
           <p className="text-xs text-slate-600">Изменение договорных задач отключено в настройках.</p>
         ) : null}
+        {eligibleWithBothOptions > 0 && (
+          <p className="text-xs text-slate-600">
+            Завершённые задачи по договору предварительно подходят только при включении обеих галочек ({eligibleWithBothOptions}).
+          </p>
+        )}
         {showPreview ? (
           <section aria-label="Предварительная оценка смены учёта" className="rounded border border-slate-200 bg-slate-50 p-2 text-sm">
             <dl className="grid gap-1 sm:grid-cols-3">

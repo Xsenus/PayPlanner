@@ -30,6 +30,24 @@ beforeEach(() => {
 });
 
 describe('shared safe bulk billing dialog', () => {
+  it('explains when completed contract tasks need both options and excludes tasks protected by an invoice', async () => {
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    const completedContract: TaskJournalItem = { ...rows[0], status: 'done', billingContractId: 12, billingMode: 'Actual' };
+    render(<Harness tasks={[completedContract, { ...completedContract, id: 2, billingInvoiceId: 87 }]} />);
+    await open();
+    const summary = within(screen.getByRole('region', { name: 'Предварительная оценка смены учёта' }));
+    const jointHint = 'Завершённые задачи по договору предварительно подходят только при включении обеих галочек (1).';
+    expect(screen.getByText(jointHint)).toBeTruthy();
+    expect(summary.getByRole('button', { name: 'Предварительно подходят: 0' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить выбранные завершённые/ }));
+    expect(screen.queryByText(jointHint)).toBeNull();
+    expect(summary.getByRole('button', { name: 'Предварительно подходят: 0' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи.*ещё 1/ }));
+    expect(summary.getByRole('button', { name: 'Предварительно подходят: 1' })).toBeTruthy();
+    expect(summary.getByRole('button', { name: 'На проверку счёта или выплаты: 1' })).toBeTruthy();
+    expect(mocks.bulk).not.toHaveBeenCalled();
+  });
+
   it('summarizes a mixed selection and updates the preview before submitting', async () => {
     mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
     render(<Harness tasks={[
