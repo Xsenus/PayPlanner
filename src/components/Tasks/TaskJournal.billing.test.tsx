@@ -1487,7 +1487,8 @@ describe('TaskJournal', () => {
       throw new Error('Ответ сервера не получен.');
     });
     if (!allLinked) apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...first, billingInvoiceId: original.id }]);
-    await renderJournal(tasks, { billingAnalysisMode: true });
+    const onCreateInvoiceDraft = vi.fn();
+    await renderJournal(tasks, { billingAnalysisMode: true, onCreateInvoiceDraft });
     fireEvent.click(screen.getByRole('button', { name: `${tasks.length} задачи без счёта у 1 клиента` }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
     fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
@@ -1626,9 +1627,18 @@ describe('TaskJournal', () => {
     }
     if (outcome === 'other invoice check failed') {
       const summary = dialog.getByRole('region', { name: 'Итог последней проверки привязки' });
-      expect(within(summary).getByText('Завершите проверку предыдущей привязки, чтобы снова привязывать задачи к счёту.')).toBeTruthy();
+      expect(within(summary).getByText(/Завершите проверку предыдущей привязки/)).toBeTruthy();
+      const draft = dialog.getByRole<HTMLButtonElement>('button', { name: 'Подготовить новый счёт' });
+      const markInternal = dialog.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' });
       expect(link.disabled).toBe(true);
+      expect(draft.disabled).toBe(true);
+      expect(markInternal.disabled).toBe(true);
       fireEvent.click(link);
+      fireEvent.click(draft);
+      fireEvent.click(markInternal);
+      expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+      expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog', { name: 'Отметить задачи как внутренние' })).toBeNull();
       expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
       expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
       fireEvent.click(within(summary).getByRole('button', { name: 'Свернуть подробности' }));
@@ -1650,6 +1660,8 @@ describe('TaskJournal', () => {
       expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
       expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
       await waitFor(() => expect(link.disabled).toBe(false));
+      expect(draft.disabled).toBe(false);
+      expect(markInternal.disabled).toBe(false);
     }
     if (allLinked) {
       expect(link.disabled).toBe(true);

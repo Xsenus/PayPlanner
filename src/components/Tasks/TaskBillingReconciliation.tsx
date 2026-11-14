@@ -474,7 +474,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const invoiceListed = invoices?.items.some(item => item.id === invoiceId);
   const invoiceMissing = invoiceId !== null && invoiceListed === false;
   const invoiceReady = invoice !== null && invoice.id === invoiceId && hasOwner(invoice) && invoiceListed === true;
-  const linkCheckIncomplete = Boolean(linkCheckResult?.attempt);
+  const linkCheckIncomplete = pendingLinkCheck.current !== null || Boolean(linkCheckResult?.attempt);
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit && !linkCheckIncomplete;
   const pageTasks = tasks?.items ?? [];
@@ -524,6 +524,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const blockedOutsideList = selectedOutsideList.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
+  const billingActionsDisabled = taskActionsDisabled || linkCheckIncomplete || Boolean(writeError);
   const pageGroups = new Map<string, TaskJournalItem[]>();
   for (const task of shownPageTasks) {
     const key = JSON.stringify([task.clientCaseId ?? null, task.billingContractId ?? null]);
@@ -553,7 +554,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     scopeLabel: `Сверка по клиенту, ${owner.name}`,
     identityKey,
     canEdit,
-    loading: taskActionsDisabled || tasks === null || Boolean(writeError),
+    loading: billingActionsDisabled || tasks === null,
     keepUnresolvedOnClose: true,
     internalOnly: true,
     canRetryTask: task => hasOwner(task) && canEditTask(task),
@@ -1005,7 +1006,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setTaskListRetry(value => value + 1);
   };
   const prepareDraft = async () => {
-    if (saving.current || bulk.busy || !canCreate || !tasks || !hasCases || selectionToRefresh || writeError) return;
+    if (saving.current || bulk.busy || !canCreate || !tasks || !hasCases || billingActionsDisabled) return;
     const controller = new AbortController();
     draftCheck.current = controller;
     saving.current = true;
@@ -1649,7 +1650,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             </div>
             {linkCheckResult.attempt && (
               <>
-                <p>Завершите проверку предыдущей привязки, чтобы снова привязывать задачи к счёту.</p>
+                <p>Завершите проверку предыдущей привязки, чтобы привязать задачи к счёту, подготовить новый счёт или изменить учёт.</p>
                 <button type="button" className="font-medium underline disabled:opacity-50"
                   disabled={taskActionsDisabled || bulk.busy || Boolean(pendingLinkCheck.current)}
                   onClick={() => {
@@ -1687,14 +1688,14 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || bulk.busy || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={taskActionsDisabled || bulk.busy || !tasks || !hasCases || Boolean(writeError)}
+            disabled={billingActionsDisabled || bulk.busy || !tasks || !hasCases}
             onClick={() => void prepareDraft()}>{draftCheck.current ? 'Проверяем задачи для счёта…' : 'Подготовить новый счёт'}</button> : null}
           {canEdit && bulk.hasDraft && selected.length > 0 ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50"
-            disabled={taskActionsDisabled || bulk.busy || !tasks || !allEditable || Boolean(writeError)} onClick={() => void bulk.replace()}>
+            disabled={billingActionsDisabled || bulk.busy || !tasks || !allEditable} onClick={() => void bulk.replace()}>
             Начать смену учёта для отмеченных
           </button> : null}
           {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50"
-            disabled={taskActionsDisabled || bulk.busy || !tasks || (!bulk.hasDraft && !allEditable) || Boolean(writeError)} onClick={bulk.begin}>
+            disabled={billingActionsDisabled || bulk.busy || !tasks || (!bulk.hasDraft && !allEditable)} onClick={bulk.begin}>
             {bulk.hasDraft ? 'Продолжить смену учёта' : 'Отметить как внутренние'}
           </button> : null}
         </div>
