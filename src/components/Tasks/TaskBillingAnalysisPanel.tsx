@@ -8,7 +8,7 @@ const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'зада
 const clientNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'клиент', few: 'клиента' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase, onReconcileContract }: {
   billingAnalysis: BillingAnalysis;
   billingFilter: BillingFilter;
   canFilterWithoutClient: boolean;
@@ -22,6 +22,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
   onCreateInvoice: () => void;
   onReconcile: () => void;
   onReconcileCase?: () => void;
+  onReconcileContract?: () => void;
 }) {
   const unbilledClientTaskCount = billingAnalysis.unbilled;
   const { clientCount, withoutClient } = billingAnalysis;
@@ -86,6 +87,12 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
                 <button type="button" onClick={onReconcileCase}
                   className="rounded-xl border border-rose-300 bg-white px-4 py-2.5 text-sm font-semibold text-rose-900">
                   Сверить дело
+                </button>
+              )}
+              {onReconcileContract && (
+                <button type="button" onClick={onReconcileContract}
+                  className="rounded-xl border border-rose-300 bg-white px-4 py-2.5 text-sm font-semibold text-rose-900">
+                  Сверить договор
                 </button>
               )}
               <button

@@ -455,6 +455,41 @@ describe('TaskJournal', () => {
     })));
   });
 
+  it('opens tasks and invoices for one selected contract and keeps marks when widening the invoice search', async () => {
+    const first = createTask({ id: 341, title: 'Первая работа', billingStatus: 'unbilled', billingContractId: 101, billingContractNumber: 'А-101' });
+    const second = createTask({ ...first, id: 342, title: 'Вторая работа', clientCaseId: 104 });
+    const other = createTask({ ...first, id: 343, title: 'Работа по другому договору', billingContractId: 102 });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([first, second, other], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '3 задачи без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Первая работа' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать задачу Работа по другому договору' }));
+    expect(screen.queryByRole('button', { name: 'Сверить договор' })).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать задачу Работа по другому договору' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать задачу Вторая работа' }));
+    expect(screen.queryByRole('button', { name: 'Сверить дело' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Сверить договор' }));
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    await dialog.findByText('Выбрано задач: 2');
+    expect(dialog.getByRole('heading', { name: 'Счета договора №А-101' })).toBeTruthy();
+    expect(dialog.queryByRole('checkbox', { name: /Работа по другому договору/ })).toBeNull();
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      billingContractId: 101, clientId: first.clientId, clientCaseId: undefined, taskIds: [341, 342],
+    }), expect.anything());
+    expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      contractId: 101, caseId: undefined, clientId: first.clientId, activeOnly: true,
+    }), expect.anything());
+
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Искать среди всех счетов контрагента' }));
+    await waitFor(() => expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      contractId: undefined, clientId: first.clientId,
+    }), expect.anything()));
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    expect(dialog.getByRole('button', { name: 'Все договоры' })).toBeTruthy();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
   it('changes the reconciliation counterparty and clears the previous task selection', async () => {
     const clientTask = createTask({ id: 340, title: 'Работа для Иванова', billingStatus: 'unbilled' });
     const legalTask = createTask({ id: 341, title: 'Работа для организации', clientId: null,

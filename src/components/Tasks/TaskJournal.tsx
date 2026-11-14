@@ -1,5 +1,5 @@
 import { TaskBillingAnalysisPanel } from './TaskBillingAnalysisPanel';
-import { TaskBillingReconciliation, type BillingReconciliationOwner, type ReconciliationCase } from './TaskBillingReconciliation';
+import { TaskBillingReconciliation, type BillingReconciliationOwner, type ReconciliationCase, type ReconciliationContract } from './TaskBillingReconciliation';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { subscribeOnPermissionsChange } from '../../services/permissionsService';
 import { taskStatusClass as statusClass } from '../../utils/taskStatusClass';
@@ -2835,7 +2835,7 @@ export function TaskJournal({
   const [calendarResizingTaskId, setCalendarResizingTaskId] = useState<number | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(() => new Set());
   const [billingReconciliation, setBillingReconciliation] = useState<{
-    owner: BillingReconciliationOwner; initialIds: number[]; initialCase?: ReconciliationCase; scope: string;
+    owner: BillingReconciliationOwner; initialIds: number[]; initialCase?: ReconciliationCase; initialContract?: ReconciliationContract; scope: string;
   } | null>(null);
   const [bulkAssigneeUserId, setBulkAssigneeUserId] = useState('');
   const [bulkPriority, setBulkPriority] = useState<TaskJournalPriority | ''>('');
@@ -5174,10 +5174,13 @@ export function TaskJournal({
   const selectedReconciliationCaseId = reconciliationAnchor?.clientCaseId;
   const canReconcileCase = canReconcile && hasMatchingTaskSelection && Boolean(selectedReconciliationCaseId)
     && selectedTasks.every(task => task.clientCaseId === selectedReconciliationCaseId);
-  const openBillingReconciliation = (initialCase?: ReconciliationCase) => {
+  const selectedReconciliationContractId = reconciliationAnchor?.billingContractId;
+  const canReconcileContract = canReconcile && hasMatchingTaskSelection && Boolean(selectedReconciliationContractId)
+    && selectedTasks.every(task => task.billingContractId === selectedReconciliationContractId);
+  const openBillingReconciliation = (filters?: { initialCase?: ReconciliationCase; initialContract?: ReconciliationContract }) => {
     if (!canReconcile || !reconciliationOwner) return;
     setBillingReconciliation({
-      owner: reconciliationOwner, initialIds: selectedTasksForInvoice.map(task => task.id), initialCase, scope: reconciliationScope,
+      owner: reconciliationOwner, initialIds: selectedTasksForInvoice.map(task => task.id), scope: reconciliationScope, ...filters,
     });
   };
   const modalBillingReadScopeRef = useRef(modalBillingReadScope);
@@ -7455,8 +7458,10 @@ export function TaskJournal({
             onCreateInvoice={() => createInvoiceFromTasks(selectedTasks)}
             onReconcile={() => openBillingReconciliation()}
             onReconcileCase={canReconcileCase && selectedReconciliationCaseId ? () => openBillingReconciliation({
-              id: selectedReconciliationCaseId,
-              name: reconciliationAnchor?.clientCaseTitle || `Дело №${selectedReconciliationCaseId}`,
+              initialCase: { id: selectedReconciliationCaseId, name: reconciliationAnchor?.clientCaseTitle || `Дело №${selectedReconciliationCaseId}` },
+            }) : undefined}
+            onReconcileContract={canReconcileContract && selectedReconciliationContractId ? () => openBillingReconciliation({
+              initialContract: { id: selectedReconciliationContractId, number: reconciliationAnchor?.billingContractNumber || String(selectedReconciliationContractId) },
             }) : undefined}
           />
         ) : null}
@@ -7467,6 +7472,7 @@ export function TaskJournal({
               : `legal:${billingReconciliation.owner.legalEntityId}`}
             owner={billingReconciliation.owner}
             initialCase={billingReconciliation.initialCase}
+            initialContract={billingReconciliation.initialContract}
             ownerOptions={contextFilter?.clientId || contextFilter?.legalEntityId ? [] : filterCounterpartyOptions}
             onOwnerChange={value => {
               if (contextFilter?.clientId || contextFilter?.legalEntityId) return;
