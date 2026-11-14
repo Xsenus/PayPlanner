@@ -112,7 +112,7 @@
 | RoleModal | src/components/Roles/RoleModal.tsx | 121 | нет | docs/full-project-audit-2026-06-10.md |
 | S3Storage | src/components/S3Storage/S3Storage.tsx | 773 | да | docs/date-time-inventory.md, docs/development-pause-plan-2026-09-30.md, docs/file-upload-limits-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/http-integration-error-coverage-2026-06-10.md, docs/s3-storage-acceptance-checklist.md, docs/storage-s3-backup-audit-2026-09-22.md, docs/unpushed-changes-map-2026-10-03.md |
 | NotificationSettings | src/components/Settings/NotificationSettings.tsx | 2701 | да | docs/full-project-audit-2026-06-10.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/max-today-reply-drafts-2026-10-14.md, docs/task-critical-notifications-audit-2026-07-09.md |
-| TaskJournalSettings | src/components/Settings/TaskJournalSettings.tsx | 998 | да | docs/action-map-pay-20-task-cards-2026-10-12.md, docs/payplanner-task-billing-bulk-plan-2026-10-23.md, docs/payplanner-visual-comparison-2026-10-23.md, docs/task-template-current-state-2026-07-09.md |
+| TaskJournalSettings | src/components/Settings/TaskJournalSettings.tsx | 1007 | да | docs/action-map-pay-20-task-cards-2026-10-12.md, docs/payplanner-task-billing-bulk-plan-2026-10-23.md, docs/payplanner-visual-comparison-2026-10-23.md, docs/task-template-current-state-2026-07-09.md |
 | TaskBillingReconciliation | src/components/Tasks/TaskBillingReconciliation.tsx | 229 | нет | нет |
 | TaskBillingReconciliation | src/components/Tasks/TaskBillingReconciliation.tsx | 1106 | нет | нет |
 | TaskBillingReconciliation | src/components/Tasks/TaskBillingReconciliation.tsx | 1322 | нет | нет |

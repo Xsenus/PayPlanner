@@ -15,7 +15,7 @@ import { ApiHttpFailure, apiService, type ContactDirectoryItemDto } from '../../
 import type { ClientCase, ClientCaseRelatedParty, ClientCaseCourtEvent, ClientCaseDocument, ClientCaseWorkOrder, ClientCaseCourtComplaint } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { CaseDetailPage, CourtSourceProvenance, type CaseDetailNavigation } from './CaseDetailPage';
-const detailAuth = vi.hoisted(() => ({ user: { id: 7, role: { id: 10 } } }));
+const detailAuth = vi.hoisted(() => ({ user: { id: 7, role: { id: 10 } }, isAdmin: () => true }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => detailAuth }));
 
 function createJournalEvent(overrides: Partial<ClientCaseCourtEvent> = {}): ClientCaseCourtEvent {
@@ -5069,6 +5069,20 @@ describe('CaseDetailPage', () => {
     await waitFor(() => {
       expect(apiService.bulkUpdateCases).toHaveBeenCalledWith({ ids: [15], status: 'Closed' });
     });
+  });
+
+  it('opens the final report setting when archiving a court case requires an assignee', async () => {
+    vi.mocked(apiService.bulkUpdateCases).mockRejectedValueOnce(new ApiHttpFailure(400,
+      'HTTP 400 Bad Request - Перед закрытием дел выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.'));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: /^Архив$/u }));
+
+    const link = await screen.findByRole('link', { name: 'Открыть настройку итоговых отчётов' });
+    expect(link.getAttribute('href')).toBe('/?ppTab=settings&settingsSection=tasks#case-final-report');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(screen.getByRole('button', { name: /^Архив$/u })).toHaveProperty('disabled', true);
+    expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
   });
 
   it('generates a case document template from the case card', async () => {

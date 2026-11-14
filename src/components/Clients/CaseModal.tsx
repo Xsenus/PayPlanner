@@ -9,6 +9,7 @@ import { CasePositionTemplatePicker } from '../Cases/CasePositionTemplatePicker'
 import { CourtRecoveryPanel } from '../Cases/CourtRecoveryPanel';
 import { ExecutiveWritDocumentUpload } from '../Cases/ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from '../Cases/CaseDocumentUploadStatusPanel';
+import { CaseCloseErrorDetails } from '../Cases/CaseCloseErrorDetails';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, ExternalLink, FileText, Link2, Plus, RotateCw, Trash2, Upload, X } from 'lucide-react';
@@ -1046,8 +1047,8 @@ export function CaseModal({
 
         <div className="max-h-[72vh] overflow-y-auto px-5 py-4">
           {error && (
-            <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-              {error}
+            <div role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              <CaseCloseErrorDetails message={error} />
             </div>
           )}
 

@@ -230,9 +230,17 @@ export function TaskJournalSettings({
   const previewDetailsRequestRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const finalReportSection = useRef<HTMLElement>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!loading && window.location.hash === '#case-final-report') {
+      finalReportSection.current?.focus({ preventScroll: true });
+      finalReportSection.current?.scrollIntoView?.({ block: 'center' });
+    }
+  }, [loading]);
 
   const refreshDiagnostics = useCallback(async () => {
     setDiagnosticsLoading(true);
@@ -678,8 +686,9 @@ export function TaskJournalSettings({
           </div>
         </section>
 
-        <section className="rounded-xl border border-blue-200 bg-blue-50/50 p-3 text-sm text-gray-700">
-          <h5 className="font-semibold text-gray-900">Итоговый отчёт по закрытому делу</h5>
+        <section ref={finalReportSection} id="case-final-report" aria-labelledby="case-final-report-heading" tabIndex={-1}
+          className="rounded-xl border border-blue-200 bg-blue-50/50 p-3 text-sm text-gray-700">
+          <h5 id="case-final-report-heading" className="font-semibold text-gray-900">Итоговый отчёт по закрытому делу</h5>
           <p className="mt-1 text-xs text-gray-600">При закрытии судебного дела CRM создаст отдельную задачу «Закрыть дело, сформировать отчёт» со сроком через 10 дней. Она останется открытой, даже когда остальные задачи дела завершатся автоматически.</p>
           <label className="mt-3 block">
             <span className="block text-xs font-medium">Ответственный за итоговые отчёты</span>

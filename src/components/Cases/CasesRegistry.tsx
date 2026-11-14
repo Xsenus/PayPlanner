@@ -21,6 +21,7 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { CaseModal } from '../Clients/CaseModal';
+import { CaseCloseErrorDetails } from './CaseCloseErrorDetails';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
 
@@ -1799,7 +1800,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
         ) : null}
 
         {error ? (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"><CaseCloseErrorDetails message={error} /></div>
         ) : null}
         {notice ? (
           <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800">{notice}</div>

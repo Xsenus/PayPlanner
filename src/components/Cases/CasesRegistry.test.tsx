@@ -812,6 +812,21 @@ describe('CasesRegistry', () => {
     expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
   });
 
+  it('asks the administrator for a final report assignee when a case editor cannot archive a court case', async () => {
+    authState.isAdmin = false;
+    vi.mocked(apiService.bulkUpdateCases).mockRejectedValueOnce(new Error(
+      'HTTP 400 Bad Request - Перед закрытием дел выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.'));
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    fireEvent.click(screen.getByText('В архив', { selector: 'button' }));
+
+    expect(await screen.findByText(/Попросите администратора назначить ответственного/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Открыть настройку итоговых отчётов' })).toBeNull();
+    expect(screen.getAllByLabelText('Выбрать дело 2026-001')[0]).toHaveProperty('checked', true);
+    expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
+  });
+
   it('case bulk boundary: an old login response cannot clear the new selection or reload its view', async () => {
     const session = documentCopyTestSession(); let resolve!: (value: { updated: number; requested: number }) => void;
     vi.mocked(apiService.bulkUpdateCases).mockReturnValue(new Promise(done => { resolve = done; }));

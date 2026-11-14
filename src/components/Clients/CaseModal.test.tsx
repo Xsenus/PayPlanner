@@ -10,7 +10,9 @@ import { toTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
 import { documentCopyTestSession } from '../../test/documentCopySession';
 
 const caseAuth = vi.hoisted(() => ({ userId: 7, roleId: 4 }));
-vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: caseAuth.userId, role: { id: caseAuth.roleId } } }) }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({
+  user: { id: caseAuth.userId, role: { id: caseAuth.roleId } }, isAdmin: () => false,
+}) }));
 let caseReadSession: ReturnType<typeof documentCopyTestSession>;
 afterEach(() => caseReadSession?.restore());
 
@@ -85,6 +87,21 @@ describe('CaseModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0]).toMatchObject({ title: 'Другое название', executiveWritSubmittedAt: null, executiveWritSubmittedTo: destination, clearExecutiveWritSubmission: false });
+  });
+
+  it('retains the draft when closing the case requires a final report assignee', async () => {
+    const onSave = vi.fn().mockRejectedValue(new Error(
+      'HTTP 400 Bad Request - Перед закрытием дела выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.'));
+    const onClose = vi.fn();
+    render(<CaseModal isOpen caseData={createCase()} onClose={onClose} onSave={onSave} />);
+    await act(async () => {});
+    const title = screen.getByLabelText('Название дела');
+    fireEvent.change(title, { target: { value: 'Черновик закрытия дела' } });
+    fireEvent.keyDown(title, { key: 'Enter', ctrlKey: true });
+    expect(await screen.findByText(/Попросите администратора назначить ответственного/)).toBeTruthy();
+    expect(title).toHaveProperty('value', 'Черновик закрытия дела');
+    expect(onSave).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it.each(['metadata', 'business'])('case draft boundary: retains input and its original snapshot on same-case %s refresh', async refresh => {

@@ -288,6 +288,19 @@ describe('TaskJournalSettings', () => {
     ));
   });
 
+  it('focuses the final report settings after opening the link from a case', async () => {
+    const previousUrl = window.location.href;
+    window.history.replaceState(null, '', '/?ppTab=settings&settingsSection=tasks#case-final-report');
+    try {
+      render(<TaskJournalSettings />);
+      const section = screen.getByRole('region', { name: 'Итоговый отчёт по закрытому делу' });
+      await waitFor(() => expect(document.activeElement).toBe(section));
+      expect(within(section).getByRole('combobox', { name: /^Ответственный за итоговые отчёты/u })).toHaveProperty('disabled', false);
+    } finally {
+      window.history.replaceState(null, '', previousUrl);
+    }
+  });
+
   it('lets an administrator appoint a shared leader for court notifications', async () => {
     render(<TaskJournalSettings />);
 

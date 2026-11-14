@@ -164,6 +164,7 @@ function pushSettingsSectionToUrl(section: SettingsSection, integrationTab: Inte
 
   const url = new URL(window.location.href);
   url.searchParams.set(SETTINGS_SECTION_PARAM, section);
+  if (section !== 'tasks' && url.hash === '#case-final-report') url.hash = '';
   if (section === 'integrations') {
     url.searchParams.set(INTEGRATION_TAB_PARAM, integrationTab);
   } else {
@@ -1074,7 +1075,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
               </div>
             )}
 
-            {activeSection === 'tasks' && (
+            {activeSection === 'tasks' && isAdminRole && (
               <div className="space-y-6">
                 <TaskJournalSettings onOpenCase={onOpenCase} />
               </div>

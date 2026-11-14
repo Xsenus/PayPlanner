@@ -63,6 +63,7 @@ import {
 
 import { ApiHttpFailure, apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
+import { CaseCloseErrorDetails } from './CaseCloseErrorDetails';
 import { useDocumentDeliveryOwner, type DocumentDeliveryOperation, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { captureAuthSessionIdentity } from '../../services/authService';
 import { isCaseConversationRealtimeChange, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
@@ -4832,7 +4833,7 @@ function CaseDetailScreen({
           </div>
         </div>
 
-        {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
+        {error ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"><CaseCloseErrorDetails message={error} /></div> : null}
         {notice ? <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800">{noticeContent}</div> : null}
         {canEdit ? <ClientPortalAccessPanel caseItem={caseItem} documents={documents} /> : null}
         {stageTransitionPrompt ? (
@@ -6037,7 +6038,7 @@ function CaseEditPage({
           </div>
         </div>
 
-        {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
+        {error ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"><CaseCloseErrorDetails message={error} /></div> : null}
         {requiresRefresh && !saving ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Обновите данные дела перед следующим сохранением. Черновик останется в редакторе. <button type="button" onClick={onReload} className="ml-2 font-semibold underline">Обновить данные дела</button></div> : null}
 
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(360px,0.85fr)]">

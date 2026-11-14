@@ -8,6 +8,10 @@ vi.mock('./CalendarSyncProviderSettings', () => ({
   CalendarSyncProviderSettings: () => <div>Настройки календарей mock</div>,
 }));
 
+vi.mock('./TaskJournalSettings', () => ({
+  TaskJournalSettings: () => <div>Настройки журнала задач mock</div>,
+}));
+
 const authMockState = vi.hoisted(() => ({
   isAdmin: true,
 }));
@@ -161,6 +165,23 @@ describe('AppSettings', () => {
     expect(await screen.findByText('Настройки календарей mock')).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Календари/ }).getAttribute('aria-selected')).toBe('true');
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/integrations/dadata/settings'))).toBe(false);
+  });
+
+  it.each([true, false])('opens the final report settings link only for administrators (%s)', async isAdmin => {
+    authMockState.isAdmin = isAdmin;
+    permissionsMockState.permissions = buildPermissions({
+      notifications: { ...defaultRestrictedRolePermissions.notifications, canView: true },
+    });
+    window.history.replaceState(null, '', '/?ppTab=settings&settingsSection=tasks#case-final-report');
+    render(<AppSettings />);
+    if (isAdmin) {
+      expect(await screen.findByText('Настройки журнала задач mock')).toBeTruthy();
+      expect(window.location.hash).toBe('#case-final-report');
+    } else {
+      expect(await screen.findByText('Настройки уведомлений mock')).toBeTruthy();
+      expect(screen.queryByText('Настройки журнала задач mock')).toBeNull();
+      expect(window.location.hash).toBe('');
+    }
   });
 
   it('persists the integration tab and restores it on browser history navigation', async () => {
