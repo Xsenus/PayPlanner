@@ -1407,13 +1407,19 @@ describe('AccountingOverview', () => {
     });
     const onOpenActJournal = vi.fn();
     const onOpenInvoiceJournal = vi.fn();
-    render(<AccountingOverview {...props} canViewAccounts canViewActs onOpenActJournal={onOpenActJournal} onOpenInvoiceJournal={onOpenInvoiceJournal} />);
+    const onViewChange = vi.fn();
+    const overview = render(<AccountingOverview {...props} canViewAccounts canViewActs onOpenActJournal={onOpenActJournal}
+      onOpenInvoiceJournal={onOpenInvoiceJournal} onViewChange={onViewChange} />);
 
     const statuses = within(screen.getByRole('heading', { name: 'Статусы документов за период' }).closest('section')!);
     const invoiceDetails = statuses.getByText('Статусы доходных счетов').closest('details')!;
     expect(apiService.getAccountsRegistry).not.toHaveBeenCalled();
     invoiceDetails.open = true;
     fireEvent(invoiceDetails, new Event('toggle'));
+    const savedView = onViewChange.mock.lastCall?.[0];
+    expect(savedView.expandedWorkflow).toEqual({ Income: true });
+    overview.rerender(<AccountingOverview {...props} canViewAccounts canViewActs onOpenActJournal={onOpenActJournal}
+      onOpenInvoiceJournal={onOpenInvoiceJournal} view={savedView} onViewChange={onViewChange} />);
     const invoice = within(invoiceDetails);
     const status = await invoice.findByText('На согласовании');
     expect(status.closest('dt')?.nextElementSibling?.textContent).toMatch(/^2\s+\(100\s*%\)$/);
@@ -1430,6 +1436,18 @@ describe('AccountingOverview', () => {
     expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13', workflowStatus: 'Signed' });
     fireEvent.click(screen.getByRole('button', { name: 'Открыть акты' }));
     expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13' });
+    overview.unmount();
+
+    vi.mocked(apiService.getAccountsRegistry).mockClear();
+    render(<AccountingOverview {...props} canViewAccounts canViewActs view={savedView} />);
+    const restoredIncome = (await screen.findByText('Статусы доходных счетов')).closest('details')!;
+    expect(restoredIncome.open).toBe(true);
+    expect(screen.getByText('Статусы расходных счетов').closest('details')?.open).toBe(false);
+    expect(await within(restoredIncome).findByText('На согласовании')).toBeTruthy();
+    expect(apiService.getAccountsRegistry).toHaveBeenCalledExactlyOnceWith(
+      { from: '2026-11-01', to: '2026-11-13', type: 'Income', workflowCountsOnly: true, pageSize: 1 },
+      { signal: expect.any(AbortSignal) },
+    );
   });
 
   it('shows only authorized document status groups and never draws percentages for an empty period', async () => {

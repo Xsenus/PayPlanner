@@ -40,6 +40,7 @@ export type AccountingOverviewView = {
   annualMovements: boolean;
   compareTurnover?: boolean;
   expandedInvoices: Partial<Record<Invoice['type'], boolean>>;
+  expandedWorkflow?: Partial<Record<Invoice['type'] | 'Acts', boolean>>;
   invoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   operationPage?: Period & { page: number };
   expandedDebtDocuments?: Partial<Record<Invoice['type'], string[]>>;
@@ -398,11 +399,12 @@ function InvoiceTotal({ count, amount }: { count: number; amount: number }) {
 
 const workflowShareFormat = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
 
-function WorkflowCounts<T extends string>({ title, rows, labels, onOpen, onToggle, status }: {
+function WorkflowCounts<T extends string>({ title, rows, labels, onOpen, expanded, onToggle, status }: {
   title: string;
   rows?: DocumentWorkflowStatusCount<T>[];
   labels: Record<T, string>;
   onOpen?: (status: T) => void;
+  expanded?: boolean;
   onToggle?: (open: boolean) => void;
   status?: ReactNode;
 }) {
@@ -411,7 +413,9 @@ function WorkflowCounts<T extends string>({ title, rows, labels, onOpen, onToggl
     || (left.status ?? '').localeCompare(right.status ?? ''));
   const total = sorted.reduce((sum, row) => sum + row.count, 0);
   return (
-    <details className="mt-3 text-sm" onToggle={onToggle && (event => onToggle(event.currentTarget.open))}>
+    <details open={expanded} className="mt-3 text-sm" onToggle={onToggle && (event => {
+      if (event.currentTarget.open !== expanded) onToggle(event.currentTarget.open);
+    })}>
       <summary className="cursor-pointer font-medium text-slate-700">{title}</summary>
       {status}
       {rows && (total === 0 ? <p className="mt-2 text-slate-600">За выбранный период документов нет.</p> : (
@@ -438,20 +442,21 @@ function WorkflowCounts<T extends string>({ title, rows, labels, onOpen, onToggl
 const loadInvoiceWorkflowCounts = ({ from, to, type }: Period & { type: Invoice['type'] }, signal: AbortSignal) =>
   apiService.getAccountsRegistry({ from, to, type, workflowCountsOnly: true, pageSize: 1 }, { signal });
 
-function InvoiceWorkflowCounts({ type, period, labels, onOpen }: {
+function InvoiceWorkflowCounts({ type, period, labels, onOpen, expanded, onToggle }: {
   type: Invoice['type'];
   period: Period & { refreshCount: number };
   labels: Record<InvoiceWorkflowStatus, string>;
   onOpen?: (status: InvoiceWorkflowStatus) => void;
+  expanded: boolean;
+  onToggle: (open: boolean) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const [retry, setRetry] = useState(0);
   const key = useMemo(() => ({ ...period, type, retry }), [period, type, retry]);
   const result = useOverviewData(expanded, key, loadInvoiceWorkflowCounts);
   const rows = result && 'data' in result ? result.data.byWorkflowStatus : undefined;
   return <WorkflowCounts<InvoiceWorkflowStatus>
     title={type === 'Income' ? 'Статусы доходных счетов' : 'Статусы расходных счетов'}
-    rows={rows} labels={labels} onOpen={onOpen} onToggle={setExpanded}
+    rows={rows} labels={labels} onOpen={onOpen} expanded={expanded} onToggle={onToggle}
     status={expanded && (result === null ? <p role="status" className="mt-2">Загрузка статусов…</p>
       : rows === undefined && <div className="mt-2 space-y-1">
         <p role="alert" className="text-red-700">{'error' in result ? result.error : 'Сводка статусов недоступна.'}</p>
@@ -1326,6 +1331,9 @@ export default function AccountingOverview({
     if (onViewChange) onViewChange(next);
     else setLocalView(next);
   }, [currentView, onViewChange]);
+  const setWorkflowExpanded = (group: Invoice['type'] | 'Acts', expanded: boolean) => {
+    setView({ expandedWorkflow: { ...currentView.expandedWorkflow, [group]: expanded } });
+  };
   const setDebtDocumentPage = (key: 'supplierDocuments' | 'debtorDocuments', groupKey: string, page: number) => {
     const pages = { ...currentView[key] };
     if (page <= 1) delete pages[groupKey];
@@ -1839,8 +1847,10 @@ export default function AccountingOverview({
             {canViewAccounts && (
               <>
                 <InvoiceWorkflowCounts type="Income" period={period} labels={invoiceLabels}
+                  expanded={currentView.expandedWorkflow?.Income === true} onToggle={value => setWorkflowExpanded('Income', value)}
                   onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Income', { from, to, workflowStatus }))} />
                 <InvoiceWorkflowCounts type="Expense" period={period} labels={invoiceLabels}
+                  expanded={currentView.expandedWorkflow?.Expense === true} onToggle={value => setWorkflowExpanded('Expense', value)}
                   onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Expense', { from, to, workflowStatus }))} />
               </>
             )}
@@ -1849,6 +1859,7 @@ export default function AccountingOverview({
                 : 'error' in acts ? <p className="mt-3 text-sm text-red-700">Статусы актов недоступны.</p>
                   : <WorkflowCounts<ActWorkflowStatus> title="Статусы актов" rows={acts.data.byWorkflowStatus}
                       labels={actLabels}
+                      expanded={currentView.expandedWorkflow?.Acts === true} onToggle={value => setWorkflowExpanded('Acts', value)}
                       onOpen={onOpenActJournal && (workflowStatus => onOpenActJournal({ from, to, workflowStatus }))} />
             )}
           </section>
