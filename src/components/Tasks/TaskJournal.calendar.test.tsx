@@ -698,6 +698,17 @@ describe('TaskJournal', () => {
       expect.objectContaining({ responsibleUserIds: [7, 8] }), { signal: expect.any(AbortSignal) }));
     restored.unmount();
 
+    const renamed = await renderJournal(rows, {
+      ...options,
+      assignees: assignees.map(assignee => assignee.departmentId === 1
+        ? { ...assignee, department: 'Головной офис' }
+        : { ...assignee, department: 'Офис' }),
+    });
+    expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+    expect(screen.getByLabelText(filterLabel)).toHaveProperty('value', 'department:1');
+    expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
+    renamed.unmount();
+
     authState.isAdmin = false;
     await renderJournal(rows, options);
     expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();

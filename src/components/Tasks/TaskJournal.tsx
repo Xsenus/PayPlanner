@@ -4373,6 +4373,12 @@ export function TaskJournal({
   const calendarRosterReady = !assigneeSnapshot.loading && !assigneeSnapshot.error && !offlineCalendarSnapshot;
   const selectedCalendarDepartment = requestedCalendarDepartment && calendarRosterReady
     ? calendarDepartments.get(requestedCalendarDepartment) : undefined;
+  useEffect(() => {
+    if (!selectedCalendarDepartment || !requestedCalendarDepartment || requestedCalendarDepartment === storedCalendarDepartment) return;
+    setCalendarDepartment(previous => previous?.scope === calendarDepartmentScope && previous.value === storedCalendarDepartment
+      ? { scope: calendarDepartmentScope, value: requestedCalendarDepartment }
+      : previous);
+  }, [calendarDepartmentScope, requestedCalendarDepartment, selectedCalendarDepartment, storedCalendarDepartment]);
   const calendarDepartmentUnresolved = requestedCalendarDepartment !== null && !selectedCalendarDepartment;
   const requestedCalendarEmployeeId = calendarLayout && canViewEmployeeTaskCalendars && /^\d+$/.test(assigneeFilter)
     ? Number(assigneeFilter) : null;
