@@ -661,7 +661,13 @@ describe('ContractDetailPage integration', () => {
     });
     rolePermissionsResult.contracts.canExport = false;
     rolePermissionsResult.acts.canView = false;
-    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const openInvoice = vi.fn();
+    vi.mocked(apiService.getInvoices).mockResolvedValue({
+      items: [{ id: 87, number: 'Д-87', date: '2026-11-04', createdAt: '2026-11-04', amount: 250,
+        paidAmount: 250, outstandingAmount: 0, isPaid: true, status: 'Completed', type: 'Expense' }],
+      total: 1, page: 1, pageSize: 10,
+    });
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
     const documents = await openContractDocuments();
     const group = within(documents.getByRole('group', { name: 'Связанные бухгалтерские документы' }));
     expect(group.queryByRole('button', { name: 'Акты договора' })).toBeNull();
@@ -672,12 +678,21 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     fireEvent.click(group.getByRole('button', { name: 'Расходные счета · действующих: 1' }));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Счета в договоре' }));
-    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1, type: 'Expense' }));
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith({
+      contractId: 77, page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc', type: 'Expense', activeOnly: true,
+    });
     expect(apiService.getActs).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Д-87' }));
+    const position = openInvoice.mock.calls[0][1];
+    expect(position).toMatchObject({ tab: 'invoices', page: 1, settlementType: 'Expense', outstandingType: null });
+    view.unmount();
+    const returned = render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
+    expect(await screen.findByRole('button', { name: 'Д-87' })).toBeTruthy();
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ activeOnly: true, type: 'Expense' }));
 
     rolePermissionsResult.accounts.canView = false;
     rolePermissionsResult.acts.canView = true;
-    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    returned.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const updatedDocuments = await openContractDocuments();
     expect(updatedDocuments.queryByRole('button', { name: 'Счета договора' })).toBeNull();
     expect(updatedDocuments.queryByText(/Действующих счетов:/)).toBeNull();

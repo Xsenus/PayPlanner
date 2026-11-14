@@ -3019,9 +3019,9 @@ export function ContractDetailPage({
                     <div className="mt-1 space-y-1 text-xs text-slate-600">
                       <p id={`${accountingCountId}-invoices`}>Действующих счетов: {accountingInvoiceCount}</p>
                       <div className="flex flex-wrap gap-x-3 gap-y-1">
-                        <button type="button" onClick={() => openFinancialList('invoices', 'Income')}
+                        <button type="button" onClick={() => openFinancialList('invoices', 'Income', true)}
                           className="text-blue-700 underline">Доходные счета · действующих: {settlementResult.income.count}</button>
-                        <button type="button" onClick={() => openFinancialList('invoices', 'Expense')}
+                        <button type="button" onClick={() => openFinancialList('invoices', 'Expense', true)}
                           className="text-blue-700 underline">Расходные счета · действующих: {settlementResult.expense.count}</button>
                       </div>
                     </div>
