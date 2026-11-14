@@ -947,7 +947,10 @@ describe('TaskJournal', () => {
     expect(newDetails.open).toBe(false);
     expect(within(newDetails).getByText(/2 шт.*450,00/)).toBeTruthy();
     expect(dialog.queryByText('№3 ПОДГОТОВКА отчёта')).toBeNull();
-    expect(dialog.getByText('Выбрано задач: 3')).toBeTruthy();
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    expect(dialog.getByRole('checkbox', { name: /Согласование документов/ })).toHaveProperty('checked', false);
+    expect(dialog.getByRole('checkbox', { name: /№331/ })).toHaveProperty('checked', true);
+    expect(dialog.getByRole('checkbox', { name: /№332/ })).toHaveProperty('checked', true);
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
@@ -1901,6 +1904,50 @@ describe('TaskJournal', () => {
       .map(([params]) => [params?.page, params?.search])).toEqual(scenario === 'large' ? [[1, undefined]] : [[1, undefined], [2, undefined]]);
     fireEvent.click(repeated);
     expect(repeated).toHaveProperty('checked', true);
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
+  it.each(['switch', 'unavailable'] as const)('keeps only manual selections when the invoice is replaced or unavailable (%s)', async scenario => {
+    const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
+    const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: automatic.clientId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
+      lineItems: [{ id: 1, name: automatic.title, quantity: 1, unit: 'шт', price: 500 }],
+    };
+    const other = { ...invoice, id: 988, number: 'СВ-988' };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice, other], total: 2 });
+    apiMock.getInvoice.mockResolvedValueOnce(invoice);
+    if (scenario === 'unavailable') {
+      apiMock.getInvoice.mockRejectedValueOnce(new ApiHttpFailure(404, 'Счёт недоступен.'));
+    }
+    apiMock.getInvoice.mockResolvedValue(other);
+    await renderJournal([automatic, manual], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Отправка документов' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    const picker = await dialog.findByRole('combobox', { name: /^Счёт для сверки/ });
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    const namedMatches = await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' });
+    fireEvent.click(namedMatches);
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
+    await dialog.findByText('Выбрано задач: 2');
+    fireEvent.click(namedMatches);
+
+    if (scenario === 'switch') {
+      fireEvent.click(picker);
+      fireEvent.click(await screen.findByRole('option', { name: /СВ-988/ }));
+    } else {
+      fireEvent.click(dialog.getByRole('button', { name: 'Привязать к счёту' }));
+      await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
+      expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
+      expect(dialog.getByText('Счёт изменился или недоступен. Выберите счёт заново.')).toBeTruthy();
+    }
+    expect(await dialog.findByText('Сняты быстрые отметки по прежнему счёту: 1. Ручные отметки сохранены.')).toBeTruthy();
+    expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
+    expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 

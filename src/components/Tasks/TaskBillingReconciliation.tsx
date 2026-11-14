@@ -941,12 +941,24 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       return next;
     });
   };
+  const removeQuickSelectionsForChangedInvoice = () => {
+    const ids = [...quickSelections.current.keys()];
+    if (!ids.length) return;
+    unselectTasks(ids);
+    setRefreshNotice(`Сняты быстрые отметки по прежнему счёту: ${ids.length}. Ручные отметки сохранены.`);
+  };
+  const markInvoiceUnavailable = () => {
+    removeQuickSelectionsForChangedInvoice();
+    setInvoice(null);
+    setDetailError('Счёт изменился или недоступен. Выберите счёт заново.');
+  };
   const changeTaskPage = (page: number) => {
     setRefreshNotice('');
     setTasks(null);
     setTaskPage(page);
   };
   const changeInvoicePage = (page: number) => {
+    removeQuickSelectionsForChangedInvoice();
     setLinkedTasksExpanded(false);
     setLinkedTaskPosition(initialLinkedTaskPosition);
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
@@ -1121,12 +1133,16 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         freshInvoice = await apiService.getInvoice(invoice.id, { signal: confirmation.signal });
       } catch (error) {
         if (!confirmation.signal.aborted && active.current) {
+          if (error instanceof ApiHttpFailure && (error.status === 403 || error.status === 404)) {
+            markInvoiceUnavailable();
+          }
           setWriteError(extractDisplayErrorMessage(error, 'Не удалось проверить состав счёта. Обновите задачи и счёт.'));
         }
         return;
       }
       if (confirmation.signal.aborted || !active.current) return;
       if (freshInvoice.id !== invoice.id || !hasOwner(freshInvoice) || !isActiveIncomeInvoice(freshInvoice)) {
+        markInvoiceUnavailable();
         setWriteError('Счёт изменился или недоступен. Обновите задачи и счёт.');
         return;
       }
@@ -1617,6 +1633,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               onChange={event => {
                 const nextId = event.target.value ? Number(event.target.value) : null;
                 if (nextId === invoiceId) return;
+                removeQuickSelectionsForChangedInvoice();
                 setLinkedTasksExpanded(false);
                 setLinkedTaskPosition(initialLinkedTaskPosition);
                 setInvoice(null);
