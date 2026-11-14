@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiHttpFailure, apiService } from '../../services/api';
@@ -235,6 +235,36 @@ it('returns directly to any parent folder and clears the selected copy when navi
   expect(list).toHaveBeenLastCalledWith(42, '', 0, '"bound"', expect.any(AbortSignal));
   expect(path.getByText('Папка дела').getAttribute('aria-current')).toBe('location');
   expect(apiService.uploadCaseDocumentToBoundDiskFolder).not.toHaveBeenCalled();
+});
+
+it('distinguishes same-name versions and copies the selected document ID', async () => {
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+  vi.mocked(apiService.listCaseDiskFolder).mockResolvedValue({ items: [], nextOffset: null, pageSize: 100 });
+  const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+  copy.mockResolvedValue({ success: true, path: 'Решение.pdf' });
+  const document: ClientCaseDocument = {
+    id: 17, clientCaseId: 42, documentKey: 'decision', version: 1, documentType: 'decision', status: 'ready',
+    originalFileName: 'Решение.pdf', contentType: 'application/pdf', sizeBytes: 321,
+    uploadedByName: 'Сотрудник', uploadedAt: '2026-11-13T08:00:00Z', isLatestVersion: true,
+  };
+  render(<StaffDiskFolder documents={[
+    { ...document, id: 16, isLatestVersion: false },
+    document,
+    { ...document, id: 18, documentKey: 'other-decision' },
+  ]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  await screen.findByText('На этой странице нет файлов и папок.');
+  const picker = screen.getByLabelText('Документ из карточки дела');
+  expect(within(picker).getAllByRole('option').slice(1).map(option => option.textContent)).toEqual([
+    'Решение.pdf · версия 1 (актуальная) · №17',
+    'Решение.pdf · версия 1 (актуальная) · №18',
+    'Решение.pdf · версия 1 (предыдущая)',
+  ]);
+  await waitFor(() => expect(picker).toHaveProperty('disabled', false));
+  fireEvent.change(picker, { target: { value: '18' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить в папку дела' }));
+  expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
+  expect(copy).toHaveBeenCalledExactlyOnceWith(42, 18, '"bound"');
 });
 
 it('copies into the open subfolder and keeps that folder open', async () => {

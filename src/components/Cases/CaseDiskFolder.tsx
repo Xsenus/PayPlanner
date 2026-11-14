@@ -41,6 +41,23 @@ export function CaseDiskFolder({
   const pathSegments = relativePath ? relativePath.split('/') : [];
   const [offset, setOffset] = useState(0);
   const [listingRevision, setListingRevision] = useState(0);
+  const copyOptions = useMemo(() => {
+    const labels = documents.map(document => {
+      const name = document.originalFileName?.trim() || document.documentType?.trim() || 'Документ';
+      const version = document.isLatestVersion ? 'актуальная' : 'предыдущая';
+      return { document, label: `${name} · версия ${document.version} (${version})` };
+    });
+    const counts = new Map<string, number>();
+    for (const { label } of labels) {
+      const key = label.toLocaleLowerCase('ru');
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return labels.sort((left, right) => Number(right.document.isLatestVersion) - Number(left.document.isLatestVersion))
+      .map(({ document, label }) => ({
+        id: document.id,
+        label: (counts.get(label.toLocaleLowerCase('ru')) ?? 0) > 1 ? `${label} · №${document.id}` : label,
+      }));
+  }, [documents]);
   const [copySelection, setCopySelection] = useState<{ documentId: string; version: string } | null>(null);
   const documentId = copySelection?.version === binding?.version ? copySelection?.documentId ?? '' : '';
   const [busy, setBusy] = useState(false);
@@ -295,7 +312,7 @@ export function CaseDiskFolder({
               }}
                 className="max-w-full rounded-md border border-slate-300 px-2 py-1.5">
                 <option value="">Выберите документ</option>
-                {documents.map(document => <option key={document.id} value={document.id}>{document.originalFileName} · версия {document.version}</option>)}
+                {copyOptions.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </select>
             </label>
             <button type="button" disabled={busy || !page || !documents.some(document => String(document.id) === documentId)}
