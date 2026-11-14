@@ -193,10 +193,10 @@ describe('StorageCapacityRecoverySettings', () => {
   it('checks S3 coverage on demand and resumes the same page after a failure', async () => {
     mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', pendingCapacityReservations: 0, pendingStageCapacityReservations: 0,
       caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
-    mocks.getCoverage.mockResolvedValueOnce({ inspected: 200, verified: 180, unconfirmed: 20, nextAfterId: 250,
+    mocks.getCoverage.mockResolvedValueOnce({ inspected: 200, verified: 180, unconfirmed: 20, nextAfterId: 250, throughId: 300,
       unconfirmedVersions: [{ id: 17, clientCaseId: 9, version: 2 }] })
       .mockRejectedValueOnce(new Error('Временно недоступно'))
-      .mockResolvedValueOnce({ inspected: 5, verified: 2, unconfirmed: 3, nextAfterId: null,
+      .mockResolvedValueOnce({ inspected: 5, verified: 2, unconfirmed: 3, nextAfterId: null, throughId: 300,
         unconfirmedVersions: [{ id: 251, clientCaseId: 9, version: 1 }] });
     render(<StorageCapacityRecoverySettings />);
     const check = await screen.findByRole('button', { name: 'Проверить наличие копий' });
@@ -225,9 +225,14 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(await screen.findByText(/Просмотрено 205.*с подтверждённой копией 182.*без подтверждения 23.*Просмотр завершён/)).toBeTruthy();
     expect(mocks.getCoverage.mock.calls.map(([cursor]) => cursor)).toEqual([0, 250, 250]);
     expect(mocks.getCoverage.mock.calls.map(([, , caseId]) => caseId)).toEqual([9, 9, 9]);
+    expect(mocks.getCoverage.mock.calls.map(([, , , throughId]) => throughId)).toEqual([undefined, 300, 300]);
     expect(screen.queryByRole('button', { name: 'Проверить следующие версии' })).toBeNull();
     expect(screen.queryByText('Документ №17 · версия 2')).toBeNull();
     expect(screen.getByText('Документ №251 · версия 1')).toBeTruthy();
+    mocks.getCoverage.mockResolvedValueOnce({ inspected: 3, verified: 3, unconfirmed: 0, nextAfterId: null, throughId: 310 });
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить заново' }));
+    expect(await screen.findByText(/Просмотрено 3.*с подтверждённой копией 3.*без подтверждения 0/)).toBeTruthy();
+    expect(mocks.getCoverage).toHaveBeenLastCalledWith(0, expect.any(AbortSignal), 9, undefined);
   });
 
   it('uses the server cursor to reach later reservations', async () => {

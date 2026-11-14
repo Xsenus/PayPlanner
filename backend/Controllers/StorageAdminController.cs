@@ -302,18 +302,20 @@ public sealed class StorageAdminController(
     [HttpGet("case-documents/s3-coverage")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<object>> GetCaseDocumentS3Coverage([FromQuery] int afterId = 0, [FromQuery] int? caseId = null,
-        CancellationToken cancellationToken = default)
+        [FromQuery] int? throughId = null, CancellationToken cancellationToken = default)
     {
-        if (afterId < 0 || caseId is <= 0) return BadRequest();
+        if (afterId < 0 || caseId is <= 0 || throughId < afterId) return BadRequest();
         var settings = storageOptions?.CurrentValue;
         if (productReader is null || settings?.Enabled != true
             || !settings.ProductReadEnabledClasses.Contains("case-document", StringComparer.Ordinal))
             return Conflict(new { message = "Проверка копий документов дела в S3 отключена." });
 
         const int limit = 200;
-        var query = db.ClientCaseDocuments.AsNoTracking().Where(document => document.Id > afterId);
+        var query = db.ClientCaseDocuments.AsNoTracking();
         if (caseId is int id) query = query.Where(document => document.ClientCaseId == id);
-        var documents = await query
+        var upperId = throughId ?? await query.Where(document => document.Id > afterId)
+            .MaxAsync(document => (int?)document.Id, cancellationToken) ?? afterId;
+        var documents = await query.Where(document => document.Id > afterId && document.Id <= upperId)
             .OrderBy(document => document.Id).Take(limit + 1)
             .Select(document => new ClientCaseDocument
             {
@@ -338,6 +340,7 @@ public sealed class StorageAdminController(
             verified = documents.Count - unconfirmedVersions.Length,
             unconfirmed = unconfirmedVersions.Length,
             unconfirmedVersions,
+            throughId = upperId,
             nextAfterId = hasMore ? (int?)documents[^1].Id : null,
         });
     }

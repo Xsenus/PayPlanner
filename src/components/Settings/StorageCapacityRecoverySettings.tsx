@@ -60,8 +60,13 @@ function CaseDocumentS3Coverage() {
     setLoading(true);
     setError(null);
     try {
-      const page = await apiService.getCaseDocumentS3Coverage(afterId, controller.signal, caseId);
+      const throughId = restart ? undefined : currentPage?.throughId;
+      const page = await apiService.getCaseDocumentS3Coverage(afterId, controller.signal, caseId, throughId);
       if (controller.signal.aborted) return;
+      if (throughId !== undefined && page.throughId !== throughId) {
+        setError('Граница проверки изменилась. Начните проверку заново.');
+        return;
+      }
       setCurrentPage(page);
       setResult(previous => ({
         inspected: (restart ? 0 : previous.inspected) + page.inspected,
@@ -83,6 +88,7 @@ function CaseDocumentS3Coverage() {
     <section className="mt-3 space-y-2 border-t border-slate-200 pt-3 text-sm text-slate-700">
       <h5 className="font-semibold text-slate-900">Копии версий документов дела</h5>
       <p>Проверка по журналу хранилища включает прежние версии. Файлы из S3 не скачиваются.</p>
+      {currentPage?.throughId !== undefined && <p>Чтобы учесть новые версии документов, начните проверку заново.</p>}
       <label className="flex flex-wrap items-center gap-2">
         Номер дела для проверки
         <input type="text" inputMode="numeric" value={caseNumber} onChange={event => setCaseNumber(event.target.value)}

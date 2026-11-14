@@ -50,18 +50,31 @@ public sealed class StorageAdminHealthTests
         Assert.Equal(clientCase.Id, versions[0].GetProperty("ClientCaseId").GetInt32());
         Assert.False(versions[0].TryGetProperty("OriginalFileName", out _));
 
+        var upperId = body.RootElement.GetProperty("throughId").GetInt32();
+        Assert.Equal(202, upperId);
+        db.ClientCaseDocuments.Add(new ClientCaseDocument
+        {
+            Id = 203, ClientCase = clientCase, DocumentKey = "added-file",
+            OriginalFileName = "document.pdf", ContentType = "application/pdf", SizeBytes = 50,
+        });
+        await db.SaveChangesAsync();
         var last = Assert.IsType<OkObjectResult>((await controller.GetCaseDocumentS3Coverage(
-            body.RootElement.GetProperty("nextAfterId").GetInt32())).Result);
+            body.RootElement.GetProperty("nextAfterId").GetInt32(), throughId: upperId)).Result);
         using var final = JsonDocument.Parse(JsonSerializer.Serialize(last.Value));
         Assert.Equal(2, final.RootElement.GetProperty("inspected").GetInt32());
         Assert.Equal(0, final.RootElement.GetProperty("verified").GetInt32());
         Assert.Equal(201, final.RootElement.GetProperty("unconfirmedVersions")[0].GetProperty("Id").GetInt32());
         Assert.Equal(JsonValueKind.Null, final.RootElement.GetProperty("nextAfterId").ValueKind);
+        Assert.Equal(202, final.RootElement.GetProperty("throughId").GetInt32());
+        var restarted = Assert.IsType<OkObjectResult>((await controller.GetCaseDocumentS3Coverage()).Result);
+        using var restartedBody = JsonDocument.Parse(JsonSerializer.Serialize(restarted.Value));
+        Assert.Equal(203, restartedBody.RootElement.GetProperty("throughId").GetInt32());
         var scoped = Assert.IsType<OkObjectResult>((await controller.GetCaseDocumentS3Coverage(caseId: anotherCase.Id)).Result);
         using var scopedBody = JsonDocument.Parse(JsonSerializer.Serialize(scoped.Value));
         Assert.Equal(1, scopedBody.RootElement.GetProperty("inspected").GetInt32());
         Assert.Equal(202, scopedBody.RootElement.GetProperty("unconfirmedVersions")[0].GetProperty("Id").GetInt32());
         Assert.IsType<BadRequestResult>((await controller.GetCaseDocumentS3Coverage(caseId: 0)).Result);
+        Assert.IsType<BadRequestResult>((await controller.GetCaseDocumentS3Coverage(200, throughId: 199)).Result);
         Assert.IsType<BadRequestResult>((await controller.GetCaseDocumentS3Coverage(-1)).Result);
         settings.ProductReadEnabledClasses.Clear();
         Assert.IsType<ConflictObjectResult>((await controller.GetCaseDocumentS3Coverage()).Result);
