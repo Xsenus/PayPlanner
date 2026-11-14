@@ -1863,7 +1863,9 @@ async function confirmSavedDistribution(
   }
 }
 
-function BankImportReconciliationResult({ operation, onClose }: { operation: MoneyOperation; onClose: () => void }) {
+function BankImportReconciliationResult({ operation, canViewInvoices, onClose }: {
+  operation: MoneyOperation; canViewInvoices: boolean; onClose: () => void;
+}) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const timeZoneId = useUserTimeZone();
@@ -1882,7 +1884,9 @@ function BankImportReconciliationResult({ operation, onClose }: { operation: Mon
           {' · '}{formatDate(operation.date)}
         </p>
         {operation.linkedInvoiceId && !operation.isInvoiceLinkProtected ? (
-          <InvoiceAllocationHistory operationId={operation.id} invoiceId={operation.linkedInvoiceId} timeZoneId={timeZoneId} />
+          <InvoiceAllocationHistory operationId={operation.id} invoiceId={operation.linkedInvoiceId} timeZoneId={timeZoneId}
+            getInvoiceHref={canViewInvoices ? id =>
+              `/invoices/${id}?ppTab=${operation.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}` : undefined} />
         ) : <p className="mt-3 text-sm text-slate-600">Распределение по счетам недоступно.</p>}
       </div>
     </div>, document.body,
@@ -7546,7 +7550,7 @@ export function MoneyOperations({
         />
       )}
       {activeImportReconciliationResult && (
-        <BankImportReconciliationResult operation={activeImportReconciliationResult.operation}
+        <BankImportReconciliationResult operation={activeImportReconciliationResult.operation} canViewInvoices={canOpenLinkedAccounts}
           onClose={() => setImportReconciliationResult(null)} />
       )}
       <MoneyOperationModal

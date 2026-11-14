@@ -8,7 +8,8 @@ import { formatMoneyOperationDate as formatDate } from './moneyOperationFormatte
 
 const formatMoney = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format;
 
-export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, reverseAllowed = false, reversalDisabled = false, onReverse, onOpenInvoice }: {
+export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, reverseAllowed = false, reversalDisabled = false,
+  onReverse, onOpenInvoice, getInvoiceHref }: {
   operationId: number;
   invoiceId: number;
   timeZoneId?: string | null;
@@ -16,6 +17,7 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
   reversalDisabled?: boolean;
   onReverse?: (reason: string, requestId: string) => Promise<void>;
   onOpenInvoice?: (invoiceId: number) => void;
+  getInvoiceHref?: (invoiceId: number) => string;
 }) {
   const [history, setHistory] = useState<MoneyOperationInvoiceAllocationHistory | null>(null);
   const [failed, setFailed] = useState(false);
@@ -69,17 +71,25 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
           <ul className="mt-2 max-h-56 divide-y divide-slate-100 overflow-auto">
             {history.items.map(item => {
               const id = item.invoiceId;
-              const openInvoice = onOpenInvoice && typeof id === 'number' && Number.isSafeInteger(id)
-                && id > 0 && !invoicesWithAction.has(id) ? () => onOpenInvoice(id) : undefined;
-              if (openInvoice && id !== undefined) invoicesWithAction.add(id);
+              const actionId = typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && !invoicesWithAction.has(id)
+                ? id : undefined;
+              const invoiceHref = actionId !== undefined ? getInvoiceHref?.(actionId) : undefined;
+              const openInvoice = actionId !== undefined && onOpenInvoice ? () => onOpenInvoice(actionId) : undefined;
+              if (actionId !== undefined && (invoiceHref || openInvoice)) invoicesWithAction.add(actionId);
+              const invoiceLabel = `Открыть счёт ${item.invoiceNumber?.trim() || `№${id}`}`;
               return (
                 <li key={item.paymentId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
                   <span>{item.invoiceNumber && <>Счёт {item.invoiceNumber} · </>}Платёж №{item.paymentId} · по плану {formatDate(item.plannedDate)}</span>
                   <span>Зачтено {formatDate(item.createdAtUtc, timeZoneId)}</span>
                   <span className="font-medium">{formatMoney(item.amount)} {moneyBalanceCurrencyLabel(item.currency)}</span>
-                  {openInvoice && (
+                  {invoiceHref ? (
+                    <a href={invoiceHref} target="_blank" rel="noopener noreferrer"
+                      className="font-medium text-indigo-700 hover:underline">
+                      {invoiceLabel} <span className="sr-only">в новой вкладке</span>
+                    </a>
+                  ) : openInvoice && (
                     <button type="button" onClick={openInvoice} className="font-medium text-indigo-700 hover:underline">
-                      Открыть счёт {item.invoiceNumber?.trim() || `№${id}`}
+                      {invoiceLabel}
                     </button>
                   )}
                 </li>

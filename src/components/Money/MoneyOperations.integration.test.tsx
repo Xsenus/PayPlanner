@@ -5153,10 +5153,17 @@ describe('MoneyOperations integration', () => {
       expect(toastInfoMock).toHaveBeenCalledWith('Сохранённый поиск и отбор сброшены. Загружаем все строки выписки.', 'Выписка банка');
     }, 15000);
 
-    it.each([false, true])('opens the saved reconciliation result without requiring edit permission (protected %s)', async (isProtected) => {
+    it.each([
+      { isProtected: false, canViewInvoices: true },
+      { isProtected: false, canViewInvoices: false },
+      { isProtected: true, canViewInvoices: true },
+    ])('opens the saved reconciliation result (protected: $isProtected, invoices: $canViewInvoices)', async ({
+      isProtected, canViewInvoices,
+    }) => {
       const user = userEvent.setup();
       const operation = prepare();
       permissionsState.paymentsCanEdit = false;
+      permissionsState.accountsCanView = canViewInvoices;
       rowReconciliation = { operationMatchStatus: 'Matched' };
       getMoneyOperationMock.mockResolvedValue({
         ...operation, matchStatus: 'Matched', linkedInvoiceId: isProtected ? null : 201, isInvoiceLinkProtected: isProtected,
@@ -5180,6 +5187,15 @@ describe('MoneyOperations integration', () => {
         expect(await within(result).findByText(/Счёт А-201/)).toBeTruthy();
         expect(within(result).getByText(/Счёт А-202/)).toBeTruthy();
         expect(within(result).queryByRole('button', { name: 'Отменить распределение' })).toBeNull();
+      }
+      if (!isProtected && canViewInvoices) {
+        const firstInvoice = within(result).getByRole('link', { name: 'Открыть счёт А-201 в новой вкладке' });
+        expect(firstInvoice.getAttribute('href')).toBe('/invoices/201?ppTab=accountsExpense');
+        expect(firstInvoice.getAttribute('target')).toBe('_blank');
+        expect(within(result).getByRole('link', { name: 'Открыть счёт А-202 в новой вкладке' }).getAttribute('href'))
+          .toBe('/invoices/202?ppTab=accountsExpense');
+      } else {
+        expect(within(result).queryByRole('link', { name: /Открыть счёт/ })).toBeNull();
       }
       expect(updateMoneyOperationMock).not.toHaveBeenCalled();
       await user.keyboard('{Escape}');
