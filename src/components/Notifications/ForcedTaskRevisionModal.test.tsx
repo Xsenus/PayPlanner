@@ -718,6 +718,45 @@ describe('ForcedTaskRevisionModal', () => {
     }
   });
 
+  it('does not open the old task if access to the task route is revoked during acknowledgement', async () => {
+    const openTask = vi.fn();
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
+    mockNotificationPages([], [], [], [], [], [completion]);
+    let finish!: () => void;
+    apiMock.markUserNotificationRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const view = render(<ForcedTaskRevisionModal onOpenTask={openTask} />);
+    const window = await screen.findByRole('dialog', { name: 'Задача выполнена' });
+    expect(window.classList.contains('items-center')).toBe(true);
+    const dialog = within(window);
+    fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Понятно' }));
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    view.rerender(<ForcedTaskRevisionModal />);
+
+    await act(async () => finish());
+    expect(openTask).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('ignores a late acknowledgement from a previous user after switching accounts', async () => {
+    const openTask = vi.fn();
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
+    mockNotificationPages([], [], [], [], [], [completion]);
+    let finish!: () => void;
+    apiMock.markUserNotificationRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const view = render(<ForcedTaskRevisionModal onOpenTask={openTask} />);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
+    mockNotificationPages([], [], [], [], [], []);
+    authState.user = { id: 8 };
+    view.rerender(<ForcedTaskRevisionModal onOpenTask={openTask} />);
+
+    await act(async () => finish());
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    expect(openTask).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('loads configured forced notifications into one queue and keeps the oldest item first', async () => {
     mockNotificationPages(
       [createNotification({ id: 32, createdAt: '2026-06-29T12:05:00Z' })],

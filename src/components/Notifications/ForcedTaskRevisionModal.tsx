@@ -382,6 +382,9 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const [approvalSaving, setApprovalSaving] = useState<'approve' | 'approveComplete' | 'approveReturn' | 'revision' | null>(null);
   const approvalDraftRef = useRef<{ key: string; dueAtEdited: boolean } | null>(null);
   const acknowledgedIdsRef = useRef<Set<number>>(new Set());
+  const acknowledgementPending = useRef(false);
+  const openTaskRef = useRef(onOpenTask);
+  openTaskRef.current = onOpenTask;
   const loadStateRef = useRef({ mounted: false, running: false, refreshRequested: false });
 
   const loadItems = useCallback(async (refreshIfRunning = true) => {
@@ -533,6 +536,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
 
   const finishNotificationById = useCallback(async (notificationId: number, reason: string) => {
     await apiService.markUserNotificationRead(notificationId);
+    if (!loadStateRef.current.mounted) return;
     acknowledgedIdsRef.current.add(notificationId);
     setItems((previous) => previous.filter((item) => item.notification.id !== notificationId));
     emitUserNotificationsChanged({
@@ -809,21 +813,24 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   };
 
   const acknowledge = async (openTask = false) => {
-    if (!current || acknowledgingId) return;
+    if (!current || acknowledgingId || acknowledgementPending.current) return;
 
+    acknowledgementPending.current = true;
     setAcknowledgeError(null);
     setAcknowledgingId(current.id);
     try {
       await finishCurrentNotification('forced-task-action-read');
     } catch (error) {
+      if (!loadStateRef.current.mounted) return;
       console.error('Failed to acknowledge task action message.', error);
       setAcknowledgeError({ id: current.id, message: 'Не удалось отметить уведомление прочитанным. Попробуйте ещё раз.' });
       return;
     } finally {
-      setAcknowledgingId(null);
+      acknowledgementPending.current = false;
+      if (loadStateRef.current.mounted) setAcknowledgingId(null);
     }
-    if (openTask && current.taskId && onOpenTask) {
-      onOpenTask(current.taskId);
+    if (openTask && current.taskId && loadStateRef.current.mounted) {
+      openTaskRef.current?.(current.taskId);
     }
   };
 
@@ -1478,8 +1485,8 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const queueCountText = items.length > 1 ? `Еще обязательных уведомлений: ${items.length - 1}` : null;
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-start justify-center overflow-y-auto bg-slate-900/45 px-3 py-4 backdrop-blur-sm sm:items-center sm:px-4 sm:py-6" role="dialog" aria-modal="true" aria-labelledby="forced-task-revision-title" data-testid="forced-task-action-queue">
-      <div className="max-h-[calc(100vh-2rem)] w-full max-w-[min(42rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-6">
+    <div className={`fixed inset-0 z-[80] flex justify-center overflow-y-auto bg-slate-900/45 px-3 py-4 backdrop-blur-sm sm:px-4 sm:py-6 ${isCompletion ? 'items-center' : 'items-start sm:items-center'}`} role="dialog" aria-modal="true" aria-labelledby="forced-task-revision-title" data-testid="forced-task-action-queue">
+      <div className="max-h-[calc(100dvh-2rem)] w-full max-w-[min(42rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:max-h-[calc(100dvh-3rem)] sm:p-6">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             {!isCompletion && <p className={modalEyebrowClassName}>{modalEyebrow}</p>}
