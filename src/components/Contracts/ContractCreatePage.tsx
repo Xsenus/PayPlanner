@@ -109,15 +109,16 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
   }, [defaultDate]);
 
   useEffect(() => {
+    setNumberPreview(null);
     if (!form.date) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     const requestDate = form.date;
 
     const loadNextNumber = async () => {
       try {
-        const nextNumber = await apiService.getNextContractNumber(fromInputToApiDate(requestDate) ?? requestDate);
-        if (cancelled) return;
+        const nextNumber = await apiService.getNextContractNumber(requestDate, undefined, controller.signal);
+        if (controller.signal.aborted) return;
 
         setContractRules({
           autoGenerateWhenEmpty: nextNumber.autoGenerateWhenEmpty,
@@ -126,8 +127,7 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
 
         setNumberPreview(nextNumber.autoGenerateWhenEmpty ? { date: requestDate, number: nextNumber.number } : null);
       } catch {
-        if (!cancelled) {
-          setNumberPreview(null);
+        if (!controller.signal.aborted) {
           setContractRules({
             autoGenerateWhenEmpty: true,
             allowManualNumberEdit: true,
@@ -137,9 +137,7 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
     };
 
     void loadNextNumber();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [form.date]);
 
   const selectedTotalPages = useMemo(

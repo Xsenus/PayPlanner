@@ -3918,9 +3918,9 @@ export class ApiService {
     return this.request<Contract>(`/contracts/${id}`, options);
   }
 
-  async getNextContractNumber(date: string, excludeId?: number) {
+  async getNextContractNumber(date: string, excludeId?: number, signal?: AbortSignal) {
     const q = buildQuery({ date, excludeId });
-    return this.request<NextContractNumberDto>(`/contracts/next-number${q}`, { cache: 'no-store' });
+    return this.request<NextContractNumberDto>(`/contracts/next-number${q}`, { cache: 'no-store', signal });
   }
 
   async getContractNumberingSettings() {

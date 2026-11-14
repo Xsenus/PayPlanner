@@ -93,9 +93,9 @@ describe('ContractModal', () => {
       number, autoGenerateWhenEmpty: true, allowManualNumberEdit: true, template: '{n}/{yyyy}',
       startNumber: 1, allocationStrategy: 'max-plus-one',
     });
-    let finishDecember!: (value: Preview) => void;
-    getNextContractNumberMock.mockImplementation((date: string) => date.startsWith('2026-12-31')
-      ? new Promise<Preview>(resolve => { finishDecember = resolve; })
+    const decemberRequests: Array<{ signal: AbortSignal; finish: (value: Preview) => void }> = [];
+    getNextContractNumberMock.mockImplementation((date: string, _excludeId: number | undefined, signal: AbortSignal) => date === '2026-12-31'
+      ? new Promise<Preview>(resolve => { decemberRequests.push({ signal, finish: resolve }); })
       : Promise.resolve(preview(date.startsWith('2027') ? '1/2027' : 'Д-1')));
     render(kind === 'dialog'
       ? <ContractModal open mode="create" contract={null} onClose={vi.fn()} onSubmit={submit} submitting={false}
@@ -109,9 +109,20 @@ describe('ContractModal', () => {
     fireEvent.change(number, { target: { value: 'Ручной-1' } });
     fireEvent.change(date, { target: { value: '2027-01-01' } });
     await screen.findByPlaceholderText('1/2027');
-    await act(async () => finishDecember(preview('900/2026')));
+    expect(decemberRequests[0].signal.aborted).toBe(true);
+    await act(async () => decemberRequests[0].finish(preview('900/2026')));
     expect(number).toHaveProperty('value', 'Ручной-1');
     expect(screen.queryByPlaceholderText('900/2026')).toBeNull();
+    fireEvent.change(date, { target: { value: '2026-12-31' } });
+    await act(async () => decemberRequests[1].finish(preview('901/2026')));
+    await screen.findByPlaceholderText('901/2026');
+    fireEvent.change(date, { target: { value: '2027-01-01' } });
+    await screen.findByPlaceholderText('1/2027');
+    fireEvent.change(date, { target: { value: '2026-12-31' } });
+    expect(screen.queryByPlaceholderText('901/2026')).toBeNull();
+    fireEvent.change(date, { target: { value: '2027-01-01' } });
+    expect(decemberRequests[2].signal.aborted).toBe(true);
+    await screen.findByPlaceholderText('1/2027');
     if (kind === 'page') {
       fireEvent.click(screen.getByRole('button', { name: 'Добавить контрагента' }));
       fireEvent.click(screen.getByRole('button', { name: 'Выбрать клиента' }));
