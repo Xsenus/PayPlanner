@@ -1744,7 +1744,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it('removes only an obsolete quick selection before requesting a new confirmation after an invoice conflict', async () => {
+  it.each(['linked duplicate', 'changed price'])('removes only an obsolete quick selection after an invoice conflict (%s)', async change => {
     const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
     const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
     const tasks = [automatic, manual];
@@ -1754,7 +1754,9 @@ describe('TaskJournal', () => {
         id: index + 1, name, quantity: 1, unit: 'шт', price: 500,
       })),
     };
-    const current = { ...invoice, description: 'Новый состав счёта', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z' };
+    const current = { ...invoice, description: 'Новый состав счёта', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z',
+      lineItems: change === 'changed price' ? [{ ...invoice.lineItems[0], price: 400 }, invoice.lineItems[1]] : invoice.lineItems,
+    };
     apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
     apiMock.getInvoice.mockResolvedValueOnce(invoice).mockResolvedValue(current);
     apiMock.bulkLinkTaskBillingInvoice.mockRejectedValueOnce(new ApiHttpFailure(409, 'Счёт изменился.'));
@@ -1771,8 +1773,10 @@ describe('TaskJournal', () => {
     const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
     fireEvent.click(link);
     const refresh = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
-    tasks.push(createTask({ ...automatic, id: 800, title: ' ПОДГОТОВКА  заявления ',
-      billingStatus: 'invoiced', billingInvoiceId: invoice.id }));
+    if (change === 'linked duplicate') {
+      tasks.push(createTask({ ...automatic, id: 800, title: ' ПОДГОТОВКА  заявления ',
+        billingStatus: 'invoiced', billingInvoiceId: invoice.id }));
+    }
     fireEvent.click(refresh);
     await dialog.findByText(current.description);
     await waitFor(() => expect(link).toHaveProperty('disabled', false));
@@ -1788,7 +1792,9 @@ describe('TaskJournal', () => {
     dialogMock.confirm.mockResolvedValueOnce(false);
     fireEvent.click(link);
     const review = render(dialogMock.confirm.mock.lastCall?.[0].content);
-    expect(review.getByText(/Совпадение по названию с позицией №1.*проверьте работу вручную/)).toBeTruthy();
+    expect(review.getByText(change === 'linked duplicate'
+      ? /Совпадение по названию с позицией №1.*проверьте работу вручную/
+      : 'Совпадение по названию с позицией №1')).toBeTruthy();
     review.unmount();
     expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledOnce();

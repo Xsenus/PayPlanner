@@ -100,6 +100,13 @@ function getInvoiceWorkPreview(invoice: Invoice) {
 
 const normalizeWorkName = (value: string) => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru-RU');
 
+function quickMatchPosition(invoiceId: number, positions?: { item: InvoiceLineItem; position: number }[]) {
+  if (positions?.length !== 1) return undefined;
+  const [{ item, position }] = positions;
+  return JSON.stringify([invoiceId, position, item.id ?? null, normalizeWorkName(item.name), item.quantity,
+    item.unit, item.price, item.vatRate ?? null]);
+}
+
 async function readLinkedWorkNames(invoiceId: number, positionNames: ReadonlySet<string>, signal: AbortSignal) {
   const linkedNames = new Set<string>();
   const seenIds = new Set<number>();
@@ -794,7 +801,10 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
       setLinkedMatchNames({ invoice, names: linkedNames });
       const matches = matchingPageTasks.filter(task => !linkedNames.has(normalizeWorkName(task.title)));
-      for (const task of matches) quickSelections.current.set(task.id, normalizeWorkName(task.title));
+      for (const task of matches) {
+        const position = quickMatchPosition(invoice.id, invoiceWorkPositions.get(normalizeWorkName(task.title)));
+        if (position !== undefined) quickSelections.current.set(task.id, position);
+      }
       selectTasks(matches);
     } catch {
       if (!controller.signal.aborted) setNamedMatchError({
@@ -997,8 +1007,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         setLinkedMatchNames(currentLinkedNames ? { invoice, names: currentLinkedNames } : null);
         const needsReview = quickTasks.filter(task => {
           const name = normalizeWorkName(task.title);
-          return !currentLinkedNames || quickSelections.current.get(task.id) !== name || currentLinkedNames.has(name)
-            || invoiceWorkPositions.get(name)?.length !== 1 || (taskWorkIds.get(name)?.size ?? 0) > 1;
+          const position = quickMatchPosition(invoice.id, invoiceWorkPositions.get(name));
+          return !currentLinkedNames || position !== quickSelections.current.get(task.id)
+            || currentLinkedNames.has(name) || (taskWorkIds.get(name)?.size ?? 0) > 1;
         });
         if (needsReview.length > 0) {
           unselectTasks(needsReview.map(task => task.id));
