@@ -2,6 +2,8 @@ namespace PayPlanner.Api.Models;
 
 public class Act : PayPlanner.Api.Services.Companies.IDocumentSeller
 {
+    public const int NumberMaxLength = 100;
+
     public int Id { get; set; }
     public string Number { get; set; } = string.Empty;
     public string? Title { get; set; }

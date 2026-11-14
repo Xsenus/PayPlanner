@@ -56,6 +56,10 @@ public partial class CasesV2Controller
         {
             return BadRequest(new { message = "Проверьте услуги заказ-наряда и клиента перед созданием финансового документа." });
         }
+        catch (AnnualActNumberExhaustedException error)
+        {
+            return Conflict(new { message = error.Message });
+        }
         if (capture.Status != "recorded" || capture.Receipt is null) return FinancialFailureResult(capture.Status, key);
         var receipt = capture.Receipt;
         var publication = _financialDocumentPublication;

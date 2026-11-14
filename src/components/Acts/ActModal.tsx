@@ -582,6 +582,7 @@ export function ActModal({
 
   const automaticallyNumbered = !isEdit && form.date >= ANNUAL_ACT_NUMBER_START;
   const numberHint = useAnnualActNumberHint(editorScope, open && !isEdit ? form.date : null, form.number);
+  const numberRequired = !automaticallyNumbered || numberHint?.requiresManualNumber === true;
   const isPageMode = presentation === 'page';
   const actUnavailable = actReadState.scope === editorScope && actReadState.kind === 'unavailable';
   const actReadBlocked = isEdit && (actReadState.scope !== editorScope || actReadState.kind !== 'ready');
@@ -1484,8 +1485,8 @@ export function ActModal({
     const revision = actReadRevisionRef.current;
     setLocalError(null);
 
-    if (!automaticallyNumbered && !actNumber.trim()) {
-      setLocalError('Номер акта обязателен');
+    if (numberRequired && !actNumber.trim()) {
+      setLocalError(numberHint?.message ?? 'Номер акта обязателен');
       return;
     }
 
@@ -1725,10 +1726,10 @@ export function ActModal({
                         ? 'border-red-400 focus:border-red-500 focus:ring-red-200'
                         : 'border-slate-300 focus:border-indigo-500 focus:ring-indigo-200'
                     }`}
-                    required={!automaticallyNumbered}
-                    placeholder={automaticallyNumbered ? 'Будет присвоен при сохранении' : undefined}
+                    required={numberRequired}
+                    placeholder={numberRequired ? undefined : 'Будет присвоен при сохранении'}
                   />
-                  {numberHint && <span className="text-xs text-slate-600">{numberHint}</span>}
+                  {numberHint && <span className="text-xs text-slate-600">{numberHint.message}</span>}
                   {movesToAnotherAnnualSeries && (
                     <span className="text-xs text-slate-600">
                       При сохранении CRM проверит, свободен ли этот номер в {form.date.slice(0, 4)} году.

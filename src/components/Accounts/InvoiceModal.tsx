@@ -1555,6 +1555,7 @@ export function InvoiceModal({
   }, [actCreateOwner.scope]);
   const actNumberHint = useAnnualActNumberHint(editorDraftOwner.scope,
     open && canReadPrint && createActOpen && !onCreateActPage ? draftAct.date : null, draftAct.number);
+  const actNumberRequired = draftAct.date < ANNUAL_ACT_NUMBER_START || actNumberHint?.requiresManualNumber === true;
   const actNumberHintId = useId();
   const canReadFinancialContext = isAdmin || (mode === 'edit' ? permissions.accounts.canView : permissions.accounts.canCreate);
   const canReadCounterpartyBalance = isAdmin || permissions.payments.viewScope === 'all'
@@ -2655,8 +2656,8 @@ export function InvoiceModal({
       return;
     }
 
-    if (draftAct.date < ANNUAL_ACT_NUMBER_START && !draftAct.number.trim()) {
-      setCreateActError(t('actNumber') ?? 'Номер акта обязателен');
+    if (actNumberRequired && !draftAct.number.trim()) {
+      setCreateActError(actNumberHint?.message ?? t('actNumber') ?? 'Номер акта обязателен');
       return;
     }
 
@@ -2729,7 +2730,7 @@ export function InvoiceModal({
       });
     } catch (err) {
       if (operation.isCurrent())
-        setCreateActError(err instanceof Error ? err.message : 'Не удалось создать акт');
+        setCreateActError(extractDisplayErrorMessage(err, 'Не удалось создать акт'));
     } finally {
       operation.finish();
     }
@@ -6202,10 +6203,10 @@ export function InvoiceModal({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="text-sm">
                 <span className="mb-1 block font-medium text-slate-700">{t('actNumber') ?? 'Номер акта'}</span>
-                <input value={draftAct.number} placeholder={draftAct.date >= ANNUAL_ACT_NUMBER_START ? 'Будет присвоен при сохранении' : undefined}
+                <input value={draftAct.number} placeholder={actNumberRequired ? undefined : 'Будет присвоен при сохранении'}
                   aria-label={t('actNumber') ?? 'Номер акта'} aria-describedby={actNumberHint ? actNumberHintId : undefined}
                   onChange={(e) => setDraftAct((prev) => ({ ...prev, number: e.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                {actNumberHint && <span id={actNumberHintId} className="mt-1 block text-xs text-slate-600">{actNumberHint}</span>}
+                {actNumberHint && <span id={actNumberHintId} className="mt-1 block text-xs text-slate-600">{actNumberHint.message}</span>}
               </label>
               <label className="text-sm">
                 <span className="mb-1 block font-medium text-slate-700">{t('actDate') ?? 'Дата'}</span>

@@ -783,6 +783,22 @@ describe('ActModal integration', () => {
     expect(number).toHaveProperty('value', 'Ручной-7');
   });
 
+  it('requests manual numbering only for the year with an exhausted series', async () => {
+    getNextActNumberMock.mockRejectedValueOnce(new Error('HTTP 409 Conflict'));
+    const { container } = render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()} submitting={false}
+      clients={[createClient(7, 'Иван Иванов')]} responsibles={[]} lookupsLoading={false}
+      initialValues={{ date: '2027-12-31' }} presentation="page" />);
+    const number = screen.getByLabelText('Номер акта');
+    expect(await screen.findByText(/Укажите свободный номер вручную/)).toBeTruthy();
+    expect(number).toHaveProperty('required', true);
+    expect(number.getAttribute('placeholder')).toBeNull();
+
+    fireEvent.change(container.querySelector('input[type="date"]')!, { target: { value: '2028-01-01' } });
+    expect(await screen.findByText(/Следующий номер серии 2028 года — 1/)).toBeTruthy();
+    expect(number).toHaveProperty('required', false);
+    expect(screen.queryByText(/Укажите свободный номер вручную/)).toBeNull();
+  });
+
   it.each(['invoice', 'manual'])('submits exact cents for two rated lines in %s mode', async (mode) => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     getInvoiceMock.mockResolvedValue({

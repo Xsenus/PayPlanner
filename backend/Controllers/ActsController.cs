@@ -1113,6 +1113,8 @@ public class ActsController : ControllerBase
 
         var nextNumber = await new GeneratedFinancialClaims(_db).PreviewAnnualActNumberAsync(targetDate, ct);
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
+        if (nextNumber is null)
+            return Conflict(new { message = GeneratedFinancialClaims.AnnualActNumberExhaustedMessage });
         return Ok(new { year = targetDate.Year, nextNumber });
     }
 
@@ -1213,7 +1215,11 @@ public class ActsController : ControllerBase
             if (annualNumbering)
             {
                 if (number is null)
+                {
                     number = await claims.NextAnnualActNumberAsync(actDate, ct);
+                    if (number is null)
+                        return Conflict(new { message = GeneratedFinancialClaims.AnnualActNumberExhaustedMessage });
+                }
                 else if (await claims.IsAnnualActNumberTakenAsync(actDate, number, null, ct))
                     return Conflict(new { message = "Этот номер акта уже используется в выбранном году." });
             }

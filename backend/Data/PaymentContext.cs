@@ -377,7 +377,7 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<Act>(entity =>
         {
             entity.HasKey(e => e.Id);
-            entity.Property(e => e.Number).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.Number).HasMaxLength(Act.NumberMaxLength).IsRequired();
             entity.Property(e => e.Title).HasMaxLength(200);
             entity.Property(e => e.CreationMode).HasMaxLength(32).HasDefaultValue(ActCreationMode.Manual).IsRequired();
             entity.Property(e => e.InvoiceNumber).HasMaxLength(100);

@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Controllers.V2;
+using PayPlanner.Api.Models;
 using PayPlanner.Api.Services.Storage;
 using Xunit;
 
@@ -8,6 +10,35 @@ namespace PayPlanner.Api.Tests;
 
 public sealed partial class ManagedGeneratedCaseDocumentTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task WorkOrderActReturnsAnActionableConflictWhenTheAnnualSeriesIsExhausted(bool postgres, bool managed)
+    {
+        await using var f = await CreateFixtureAsync(postgres, 2);
+        var date = new DateTime(2027, 1, 1);
+        f.Db.Acts.Add(new Act { Date = date, Number = new string('9', Act.NumberMaxLength), Amount = 1m });
+        await f.Db.SaveChangesAsync();
+        f.Db.ChangeTracker.Clear();
+        var controller = f.Controller(useManagedStorage: managed);
+        if (managed) controller.Request.Headers["X-Upload-Key"] = Guid.NewGuid().ToString("D");
+
+        var result = await controller.CreateActFromWorkOrder(f.Case.Id, new() { Date = date }, default);
+        var conflict = Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.Equal("В годовой серии актов нет следующего номера. Укажите свободный номер вручную.",
+            JsonSerializer.SerializeToElement(conflict.Value).GetProperty("message").GetString());
+
+        await using var observer = f.Observer();
+        Assert.Equal(1, await observer.Acts.CountAsync());
+        Assert.Equal("approved", (await observer.ClientCaseWorkOrders.SingleAsync()).Status);
+        Assert.Empty(await observer.ClientCaseDocuments.ToArrayAsync());
+        Assert.Empty(await observer.GeneratedFinancialDocumentAttempts.ToArrayAsync());
+        Assert.Equal(0, f.Local.PutCount);
+        Assert.Equal(0, f.Mirror.PutCount);
+    }
+
     [Theory]
     [InlineData(false, GeneratedFinancialDocumentKind.Invoice)]
     [InlineData(true, GeneratedFinancialDocumentKind.Invoice)]

@@ -8143,7 +8143,15 @@ public partial class CasesV2Controller : ControllerBase
 
         var statusClock = await ResolveCaseStatusClockAsync(ct);
         var actDate = request?.Date?.Date ?? statusClock.TodayDate;
-        var number = await BuildWorkOrderActNumberAsync(id, workOrder.Id, actDate, request?.Number, ct);
+        string number;
+        try
+        {
+            number = await BuildWorkOrderActNumberAsync(id, workOrder.Id, actDate, request?.Number, ct);
+        }
+        catch (AnnualActNumberExhaustedException error)
+        {
+            return Conflict(new { message = error.Message });
+        }
         var amount = decimal.Round(actItems.Sum(item => item.Quantity * item.UnitPrice), 2, MidpointRounding.AwayFromZero);
         var now = DateTime.UtcNow;
         var act = new Act

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -10,6 +11,9 @@ namespace PayPlanner.Api.Services.Storage;
 // number-scope locks in that order; no storage/provider I/O belongs here.
 public sealed class GeneratedFinancialClaims(PaymentContext db)
 {
+    internal const string AnnualActNumberExhaustedMessage =
+        "В годовой серии актов нет следующего номера. Укажите свободный номер вручную.";
+
     public async Task LockNumberScopeAsync(GeneratedFinancialDocumentKind kind, CancellationToken ct)
     {
         RequireTransaction();
@@ -32,7 +36,7 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
         if (kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(date.Year))
             await InvoiceNumberYear.LockAsync(db, date.Year, ct);
         if (kind == GeneratedFinancialDocumentKind.Act && UsesAnnualActNumbers(date) && string.IsNullOrWhiteSpace(requestedNumber))
-            return await NextAnnualActNumberAsync(date, ct);
+            return await NextAnnualActNumberAsync(date, ct) ?? throw new AnnualActNumberExhaustedException();
 
         var prefix = kind switch
         {
@@ -60,22 +64,27 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
 
     internal static bool UsesAnnualActNumbers(DateTime date) => date.Year >= 2027;
 
-    internal async Task<string> NextAnnualActNumberAsync(DateTime date, CancellationToken ct)
+    internal async Task<string?> NextAnnualActNumberAsync(DateTime date, CancellationToken ct)
     {
         RequireTransaction();
         return await PreviewAnnualActNumberAsync(date, ct);
     }
 
-    internal async Task<string> PreviewAnnualActNumberAsync(DateTime date, CancellationToken ct)
+    internal async Task<string?> PreviewAnnualActNumberAsync(DateTime date, CancellationToken ct)
     {
-        var numbers = await AnnualActs(date).Select(act => act.Number)
-            .Concat(NumberClaims(GeneratedFinancialDocumentKind.Act, date).Select(claim => claim.Number)).ToListAsync(ct);
-        var used = numbers.Select(number => int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : 0)
-            .ToHashSet();
-        var max = used.DefaultIfEmpty().Max();
-        var next = max < int.MaxValue ? max + 1 : 1;
-        while (used.Contains(next)) next++;
-        return next.ToString(CultureInfo.InvariantCulture);
+        var numbers = AnnualActs(date).Select(act => act.Number)
+            .Concat(NumberClaims(GeneratedFinancialDocumentKind.Act, date).Select(claim => claim.Number));
+        var latest = BigInteger.Zero;
+        await foreach (var number in numbers.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (number.Length <= Act.NumberMaxLength
+                && BigInteger.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+                && value > latest)
+                latest = value;
+        }
+
+        var next = (latest + BigInteger.One).ToString(CultureInfo.InvariantCulture);
+        return next.Length <= Act.NumberMaxLength ? next : null;
     }
 
     internal async Task<bool> IsAnnualActNumberTakenAsync(DateTime date, string number, int? excludeId, CancellationToken ct)
@@ -88,14 +97,13 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
     internal async Task<string> NextAnnualCorrectionActNumberAsync(DateTime date, string originalNumber, CancellationToken ct)
     {
         RequireTransaction();
-        const int maximumActNumberLength = 100;
         for (long first = 1; first <= int.MaxValue; first += 128)
         {
             var candidates = Enumerable.Range(0, (int)Math.Min(128, int.MaxValue - first + 1))
                 .Select(offset =>
                 {
                     var suffix = "-К" + (first + offset).ToString(CultureInfo.InvariantCulture);
-                    var baseLength = Math.Min(originalNumber.Length, maximumActNumberLength - suffix.Length);
+                    var baseLength = Math.Min(originalNumber.Length, Act.NumberMaxLength - suffix.Length);
                     if (baseLength > 0 && char.IsHighSurrogate(originalNumber[baseLength - 1])) baseLength--;
                     return originalNumber[..baseLength] + suffix;
                 }).ToArray();
@@ -250,3 +258,5 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
         return (basis.Length > maximum ? basis[..maximum] : basis) + suffix;
     }
 }
+
+internal sealed class AnnualActNumberExhaustedException() : InvalidOperationException(GeneratedFinancialClaims.AnnualActNumberExhaustedMessage);

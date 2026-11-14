@@ -68,6 +68,52 @@ public class ActsControllerTests
     }
 
     [Fact]
+    public async Task Create_ContinuesPastInt32AndOffersManualNumberWhenTheYearIsExhausted()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var date = new DateTime(2027, 1, 1);
+        var archived = new Act { Number = "2147483647", Date = date, ClientId = client.Id };
+        db.Acts.AddRange(archived, new Act { Number = "4", Date = date, ClientId = client.Id });
+        await db.SaveChangesAsync();
+        db.Acts.Remove(archived);
+        await db.SaveChangesAsync();
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var request = new UpsertActRequest
+        {
+            Date = date.AddMonths(1),
+            ClientId = client.Id,
+            Amount = 100m,
+        };
+
+        var preview = Assert.IsType<OkObjectResult>((await controller.GetNextNumber(request.Date, default)).Result);
+        Assert.Equal("2147483648", JsonSerializer.SerializeToElement(preview.Value).GetProperty("nextNumber").GetString());
+        var act = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal("2147483648", act.Number);
+
+        db.Acts.Add(new Act { Number = new string('9', Act.NumberMaxLength - 1) + "8", Date = date, ClientId = client.Id });
+        await db.SaveChangesAsync();
+        var maximum = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal(new string('9', Act.NumberMaxLength), maximum.Number);
+
+        var exhaustedPreview = Assert.IsType<ConflictObjectResult>((await controller.GetNextNumber(request.Date, default)).Result);
+        var exhaustedSave = Assert.IsType<ConflictObjectResult>((await controller.Create(request, default)).Result);
+        const string manualNumberMessage = "В годовой серии актов нет следующего номера. Укажите свободный номер вручную.";
+        Assert.Equal(manualNumberMessage,
+            JsonSerializer.SerializeToElement(exhaustedPreview.Value).GetProperty("message").GetString());
+        Assert.Equal(manualNumberMessage,
+            JsonSerializer.SerializeToElement(exhaustedSave.Value).GetProperty("message").GetString());
+        Assert.Equal(4, await db.Acts.CountAsync());
+
+        request.Number = "А-2027";
+        Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        request.Date = date.AddYears(1);
+        request.Number = string.Empty;
+        var nextYear = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal("1", nextYear.Number);
+    }
+
+    [Fact]
     public async Task Create_ReplaysOnlyForTheOriginalActorWithoutAllocatingAnotherNumber()
     {
         await using var db = await CreateContextAsync();
