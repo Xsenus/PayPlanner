@@ -5416,6 +5416,33 @@ describe('MoneyOperations integration', () => {
       expect(toastSuccessMock).not.toHaveBeenCalledWith('Операция сверена со счётом.', 'Деньги');
     });
 
+    it('refreshes the filtered statement when closing an unconfirmed reconciliation, with a read-only retry', async () => {
+      const user = userEvent.setup();
+      const operation = prepare();
+      getMoneyOperationInvoiceCandidatePageMock.mockResolvedValue(candidatePage());
+      updateMoneyOperationMock.mockResolvedValue(operation);
+      const { dialog } = await openBatch(user);
+      await filteredSecondPage(user, dialog);
+      await user.click(within(dialog).getByRole('button', { name: 'Сверить со счётом строку 51' }));
+      const editor = within(await screen.findByRole('dialog', { name: 'Сверка операции из выписки' }));
+      await user.click(await editor.findByRole('button', { name: /Счёт 201/ }));
+      await user.click(editor.getByRole('button', { name: 'Подтвердить сверку' }));
+      await editor.findByRole('button', { name: 'Проверить результат сверки' });
+      getBankStatementImportMock.mockRejectedValueOnce(new Error('Связь прервалась.'));
+      await user.keyboard('{Escape}');
+
+      const statement = within(await screen.findByRole('dialog', { name: 'statement.csv' }));
+      expect(await statement.findByText(/Результат сверки не подтверждён/)).toBeTruthy();
+      expect(statement.queryByRole('button', { name: 'Сверить со счётом строку 51' })).toBeNull();
+      expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 2, 'ёжик', expect.any(AbortSignal));
+
+      rowReconciliation = { operationMatchStatus: 'Matched' };
+      await user.click(statement.getByRole('button', { name: 'Обновить строки выписки' }));
+      expect(await statement.findByRole('button', { name: 'Результат сверки строки 51' })).toBeTruthy();
+      expect(statement.getByRole('searchbox')).toHaveProperty('value', 'ёжик');
+      expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1);
+    }, 15000);
+
     it('retains the visible invoice page on a failed next request and retries that cursor', async () => {
       const user = userEvent.setup();
       prepare();

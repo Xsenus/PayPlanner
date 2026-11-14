@@ -1948,7 +1948,7 @@ function MoneyOperationModal({
   responsibles?: ActResponsible[];
   categoryOptions?: MoneyOperationCategoryOption[];
   open: boolean;
-  onClose: () => void;
+  onClose: (resultUnconfirmed: boolean) => void;
   onSave: (payload: MoneyOperationDraft, verification?: UnconfirmedInvoiceReconciliation) => Promise<void>;
   isSaving: boolean;
   preserveBankFact?: boolean;
@@ -1980,7 +1980,9 @@ function MoneyOperationModal({
   const invoiceReconciliationHeadingRef = useRef<HTMLHeadingElement>(null);
   const [reversalSaving, setReversalSaving] = useState(false);
   const reconciliationSaving = reversalSaving || (isSaving && (distribution !== null || reconcileImportedInvoices));
-  const closeOperation = () => { if (!reconciliationSaving) onClose(); };
+  const closeOperation = () => {
+    if (!reconciliationSaving) onClose(unconfirmedReconciliation !== null);
+  };
   const handleOperationKeyDown = useModalFocusTrap(operationDialogRef, open, closeOperation,
     reconcileImportedInvoices ? invoiceReconciliationHeadingRef : operationCloseRef);
   const editorSession = useRef<{ source: MoneyOperationSource; initialData?: MoneyOperation | null } | null>(null);
@@ -3078,7 +3080,7 @@ function MoneyOperationModal({
             onClick={closeOperation}
             disabled={reconciliationSaving}
             className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:border-slate-300">
-            Отменить
+            {unconfirmedReconciliation ? 'Закрыть' : 'Отменить'}
           </button>
         </div>
       </div>
@@ -3195,7 +3197,7 @@ export function MoneyOperations({
   const [bankImportRowSearch, setBankImportRowSearch] = useState('');
   const bankImportVisibleRowsTotal = selectedBankImport?.rowsMatched ?? selectedBankImport?.rowsTotal;
   const [bankImportDetailsLoading, setBankImportDetailsLoading] = useState(false);
-  const [bankImportNeedsRefresh, setBankImportNeedsRefresh] = useState(false);
+  const [bankImportRefreshReason, setBankImportRefreshReason] = useState<'saved' | 'unconfirmed' | null>(null);
   const [bankImportOpeningOperationId, setBankImportOpeningOperationId] = useState<number | null>(null);
   const [bankImportRollbackLoading, setBankImportRollbackLoading] = useState(false);
   const [bankImportReprocessLoading, setBankImportReprocessLoading] = useState(false);
@@ -3620,7 +3622,7 @@ export function MoneyOperations({
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
     setSelectedBankImport(null);
-    setBankImportNeedsRefresh(false);
+    setBankImportRefreshReason(null);
     setBankImportRowSearch('');
     setBankImportDetailsLoading(false);
     setBankImportOpeningOperationId(null);
@@ -3632,7 +3634,7 @@ export function MoneyOperations({
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
     setSelectedBankImport(null);
-    setBankImportNeedsRefresh(false);
+    setBankImportRefreshReason(null);
     setImportReconciliationResult(null);
     setBankImportRowSearch('');
     setBankImportDetailsLoading(false);
@@ -4873,7 +4875,7 @@ export function MoneyOperations({
       }
       if (selectedBankImport?.id !== batchId) setBankImportRowSearch(term);
       setSelectedBankImport(detail);
-      setBankImportNeedsRefresh(false);
+      setBankImportRefreshReason(null);
     } catch (openError) {
       const message = extractDisplayErrorMessage(openError, 'Не удалось открыть импорт выписки.');
       if (!abort.signal.aborted && request === bankImportDetailRequestRef.current && isCurrentBankImportScope(scope)) toast.error(message, 'Выписка банка');
@@ -4887,6 +4889,13 @@ export function MoneyOperations({
     const view = bankImportViewsRef.current.get(batchId);
     return handleOpenBankImport(batchId, bankImportScopeRef.current, view?.rowsPage, view?.rowsSearch ?? '',
       view?.rowsPendingReconciliationOnly, view?.rowsNeedingAttentionOnly, Boolean(view));
+  };
+
+  const refreshBankImportAfterReconciliation = (editor: BankImportOperationEditor, reason: 'saved' | 'unconfirmed') => {
+    if (editor.batchId == null || !isCurrentBankImportScope(editor.scope)) return;
+    setBankImportRefreshReason(reason);
+    return handleOpenBankImport(editor.batchId, editor.scope, editor.page, editor.search,
+      editor.pendingReconciliationOnly, editor.needingAttentionOnly);
   };
 
   const handleRollbackBankImport = async (batchId: number) => {
@@ -5246,10 +5255,8 @@ export function MoneyOperations({
           await reload();
         }
       }
-      if (importEditor?.batchId != null && isCurrentImportEditor()) {
-        setBankImportNeedsRefresh(true);
-        await handleOpenBankImport(importEditor.batchId, importEditor.scope, importEditor.page, importEditor.search,
-          importEditor.pendingReconciliationOnly, importEditor.needingAttentionOnly);
+      if (importEditor && isCurrentImportEditor()) {
+        await refreshBankImportAfterReconciliation(importEditor, 'saved');
       }
       if (!isCurrentImportEditor()) return;
       bankImportOperationEditorRef.current = null;
@@ -7381,9 +7388,11 @@ export function MoneyOperations({
                   <p className="text-xs text-slate-500">Требуют внимания: {selectedBankImport.rowsMatched} из {selectedBankImport.rowsTotal} строк.</p>
                 )}
                 {bankImportDetailsLoading ? <p role="status" className="text-xs text-slate-500">Загружаем строки выписки…</p> : null}
-                {bankImportNeedsRefresh && !bankImportDetailsLoading && (
+                {bankImportRefreshReason && !bankImportDetailsLoading && (
                   <div className="flex flex-wrap items-center gap-2 text-xs text-amber-800">
-                    <p role="status">Изменения сохранены. Обновите выписку, чтобы увидеть результат.</p>
+                    <p role="status">{bankImportRefreshReason === 'saved'
+                      ? 'Изменения сохранены. Обновите выписку, чтобы увидеть результат.'
+                      : 'Результат сверки не подтверждён. Обновите выписку перед следующим действием со строкой.'}</p>
                     <button type="button"
                       onClick={() => void handleOpenBankImport(selectedBankImport.id, bankImportScopeRef.current,
                         selectedBankImport.rowsPage ?? 1, selectedBankImport.rowsSearch ?? '',
@@ -7450,7 +7459,7 @@ export function MoneyOperations({
                         </td>
                         <td className="px-3 py-2 text-slate-500">{row.message || '—'}</td>
                         <td className="px-3 py-2 text-right">
-                          {bankImportNeedsRefresh ? <span className="text-xs text-slate-500">Требуется обновление</span>
+                          {bankImportRefreshReason ? <span className="text-xs text-slate-500">Требуется обновление</span>
                             : row.moneyOperationId != null && row.moneyOperationId > 0 ? (
                             <div className="flex flex-wrap justify-end gap-1">
                               <button type="button" aria-label={`Открыть денежную операцию строки ${row.rowNumber}`}
@@ -7521,7 +7530,7 @@ export function MoneyOperations({
             void reload();
             const batch = activeTransferPair.batch;
             if (batch) {
-              setBankImportNeedsRefresh(true);
+              setBankImportRefreshReason('saved');
               void handleOpenBankImport(batch.id, activeTransferPair.scope, batch.rowsPage ?? 1, batch.rowsSearch ?? '',
                 batch.rowsPendingReconciliationOnly, batch.rowsNeedingAttentionOnly);
             }
@@ -7540,11 +7549,16 @@ export function MoneyOperations({
         responsibles={responsibles}
         categoryOptions={categoryDictionaryOptions}
         open={modalOpen}
-        onClose={() => {
-          if (bankImportOperationEditorRef.current) setPendingUnallocatedAdvanceOperation(null);
+        onClose={resultUnconfirmed => {
+          const importEditor = bankImportOperationEditorRef.current;
+          if (importEditor) setPendingUnallocatedAdvanceOperation(null);
           bankImportOperationEditorRef.current = null;
           setModalOpen(false);
           setEditingOperation(null);
+          if (resultUnconfirmed) {
+            void reload();
+            if (importEditor) void refreshBankImportAfterReconciliation(importEditor, 'unconfirmed');
+          }
         }}
         onSave={handleSave}
         isSaving={saving}
