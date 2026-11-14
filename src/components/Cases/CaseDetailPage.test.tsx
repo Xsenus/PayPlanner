@@ -4522,10 +4522,20 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByText(taskMessage.text)).toBeNull();
     expect(taskFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: 'Проверить акт', taskId: 84, beforeId: undefined }));
 
+    taskFeed.mockResolvedValueOnce({ items: [secondTaskMessage] });
+    fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
+    expect(await screen.findByText(secondTaskMessage.text)).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '84');
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'Проверить акт');
+    expect(taskFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: 'Проверить акт', taskId: 84, beforeId: undefined }));
+    taskFeed.mockResolvedValueOnce({ items: [secondTaskMessage] });
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    expect(await screen.findByText(secondTaskMessage.text)).toBeTruthy();
+
     vi.mocked(apiService.getCaseConversationFeed).mockResolvedValueOnce({ items: [{ id: 17, taskMessage }] });
     fireEvent.click(screen.getByRole('button', { name: 'Показать всю переписку' }));
     expect(await screen.findByText(taskMessage.text)).toBeTruthy();
-    expect(numberField).toHaveProperty('value', '');
+    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '');
   });
 
   it('validates the conversation period and keeps it when opening the older page', async () => {

@@ -100,7 +100,7 @@ import type {
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
-import { CaseTaskConversation, type CaseConversationPosition } from './CaseTaskConversation';
+import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationPosition } from './CaseTaskConversation';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } from '../../utils/courtAmounts';
 import { buildCaseTaskPayload, getCaseStageTaskTemplates, isPretrialCaseStage, type CaseStageTaskTemplate } from '../../utils/caseTaskPayload';
@@ -1659,6 +1659,7 @@ function CaseDetailScreen({
     canViewTasks ? navigation?.conversationPosition?.source ?? initialViewState.conversationSource ?? 'case' : 'case',
   );
   const conversationPosition = useRef(navigation?.conversationPosition);
+  const conversationFilters = useRef<CaseConversationFilters | undefined>(undefined);
   const [financeDetail, setFinanceDetail] = useState<ClientCaseFinanceDetail | null>(null);
   const [workOrder, setWorkOrder] = useState<ClientCaseWorkOrder | null>(null);
   const workOrderReadSequence = useRef(0);
@@ -5636,7 +5637,13 @@ function CaseDetailScreen({
               {canViewTasks && conversationSource !== 'case' ? (
                 <CaseTaskConversation key={conversationSource} caseId={caseId} includeCaseMessages={conversationSource === 'all'}
                   initialPosition={conversationPosition.current?.source === conversationSource ? conversationPosition.current : undefined}
-                  onPositionApplied={() => { conversationPosition.current = undefined; }}
+                  initialFilters={conversationFilters.current}
+                  onFiltersApplied={filters => { conversationFilters.current = filters; }}
+                  onPositionApplied={filters => {
+                    if (!conversationPosition.current) return;
+                    conversationFilters.current = filters;
+                    conversationPosition.current = undefined;
+                  }}
                   publication={conversationSource === 'all' ? conversationPublication : undefined}
                   timeZoneId={caseTimeZoneId}
                   onOpenTask={onOpenTask} onOpenTaskChat={onOpenTaskChat}

@@ -20,6 +20,8 @@ type TaskConversationRequest = {
   task?: Pick<CaseTaskConversationMessage, 'taskId' | 'taskTitle'>;
 };
 
+export type CaseConversationFilters = Omit<TaskConversationRequest, 'before' | 'publication'>;
+
 export type CaseConversationPosition = {
   source: 'all' | 'tasks';
   messageId: number;
@@ -28,22 +30,27 @@ export type CaseConversationPosition = {
   taskId?: number;
 };
 
-export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, timeZoneId, initialPosition, onPositionApplied, onOpenTask, onOpenTaskChat, onDownloadCaseFile }: {
+function filtersFromPosition({ filters, taskId }: CaseConversationPosition): CaseConversationFilters {
+  return { ...filters, ...(taskId ? { task: { taskId, taskTitle: `Задача №${taskId}` } } : {}) };
+}
+
+export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, timeZoneId, initialPosition, initialFilters, onFiltersApplied, onPositionApplied, onOpenTask, onOpenTaskChat, onDownloadCaseFile }: {
   caseId: number;
   includeCaseMessages?: boolean;
   publication?: number;
   timeZoneId: string;
   onOpenTask?: (id: number) => void;
   initialPosition?: CaseConversationPosition;
-  onPositionApplied?: () => void;
+  initialFilters?: CaseConversationFilters;
+  onFiltersApplied?: (filters: CaseConversationFilters) => void;
+  onPositionApplied?: (filters: CaseConversationFilters) => void;
   onOpenTaskChat?: (id: number, position: CaseConversationPosition) => void;
   onDownloadCaseFile?: (file: ClientCaseConversationAttachment) => void;
 }) {
   const [messages, setMessages] = useState<CaseConversationFeedPage['items']>([]);
   const [nextBefore, setNextBefore] = useState<string | number | null>(null);
   const [request, setRequest] = useState<TaskConversationRequest>(() => ({
-    ...initialPosition?.filters,
-    ...(initialPosition?.taskId ? { task: { taskId: initialPosition.taskId, taskTitle: 'Выбранная задача' } } : {}),
+    ...(initialPosition ? filtersFromPosition(initialPosition) : initialFilters),
   }));
   const [searchInput, setSearchInput] = useState(request.search ?? '');
   const [taskNumber, setTaskNumber] = useState(request.task ? String(request.task.taskId) : '');
@@ -68,7 +75,8 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   const before = allSources && request.publication !== publication ? undefined : request.before;
 
   useEffect(() => {
-    if (initialPosition) onPositionApplied?.();
+    if (!initialPosition) return;
+    onPositionApplied?.(filtersFromPosition(initialPosition));
   }, [initialPosition, onPositionApplied]);
 
   useEffect(() => {
@@ -223,6 +231,9 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     setLoading(true);
     setReadError(null);
     setRefreshAvailable(false);
+    onFiltersApplied?.({
+      search: filters.search, fromDate: filters.fromDate, toDate: filters.toDate, unreadOnly: filters.unreadOnly, task: filters.task,
+    });
     setRequest({ ...filters, before: undefined });
   };
 
