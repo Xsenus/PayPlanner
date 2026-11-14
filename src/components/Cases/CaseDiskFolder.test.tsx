@@ -261,8 +261,22 @@ it('distinguishes same-name versions and copies the selected document ID', async
     'Решение.pdf · версия 1 (предыдущая)',
   ]);
   await waitFor(() => expect(picker).toHaveProperty('disabled', false));
+  const search = screen.getByRole('searchbox', { name: 'Поиск документа для копирования' });
+  const save = screen.getByRole('button', { name: 'Сохранить в папку дела' });
+  fireEvent.change(picker, { target: { value: '17' } });
+  fireEvent.change(search, { target: { value: ' №18 ' } });
+  expect(within(picker).getAllByRole('option')).toHaveLength(2);
+  expect(within(picker).getByRole('option', { name: /№18$/ })).toBeTruthy();
+  expect(picker).toHaveProperty('value', '');
+  expect(save).toHaveProperty('disabled', true);
+
+  fireEvent.change(search, { target: { value: 'неизвестный файл' } });
+  expect(screen.getByText('Документы по этому запросу не найдены.')).toBeTruthy();
+  fireEvent.change(search, { target: { value: 'РЕШЕНИЕ.PDF' } });
+  expect(within(picker).getAllByRole('option')).toHaveLength(4);
+  expect(picker).toHaveProperty('value', '');
   fireEvent.change(picker, { target: { value: '18' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Сохранить в папку дела' }));
+  fireEvent.click(save);
   expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
   expect(copy).toHaveBeenCalledExactlyOnceWith(42, 18, '"bound"');
 });

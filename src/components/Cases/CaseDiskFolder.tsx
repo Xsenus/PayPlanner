@@ -12,6 +12,8 @@ export type CaseDiskBindingStatus =
   | { kind: 'unavailable'; message: string }
   | { kind: 'ready'; folder: CaseDiskFolderState };
 
+const normalizeCopySearch = (value: string) => value.trim().toLocaleLowerCase('ru').replace(/ё/g, 'е');
+
 type FolderListing = { kind: 'ready'; page: CaseDiskFolderPage } | { kind: 'unavailable'; message: string };
 
 type Props = {
@@ -55,11 +57,19 @@ export function CaseDiskFolder({
     return labels.sort((left, right) => Number(right.document.isLatestVersion) - Number(left.document.isLatestVersion))
       .map(({ document, label }) => ({
         id: document.id,
+        searchText: normalizeCopySearch(`${label} ${document.documentType ?? ''} №${document.id}`),
         label: (counts.get(label.toLocaleLowerCase('ru')) ?? 0) > 1 ? `${label} · №${document.id}` : label,
       }));
   }, [documents]);
   const [copySelection, setCopySelection] = useState<{ documentId: string; version: string } | null>(null);
-  const documentId = copySelection?.version === binding?.version ? copySelection?.documentId ?? '' : '';
+  const [copySearch, setCopySearch] = useState('');
+  const copyQuery = normalizeCopySearch(copySearch);
+  const matchingCopyOptions = copyQuery
+    ? copyOptions.filter(option => option.searchText.includes(copyQuery))
+    : copyOptions;
+  const documentId = copySelection?.version === binding?.version
+    && matchingCopyOptions.some(option => String(option.id) === copySelection?.documentId)
+    ? copySelection?.documentId ?? '' : '';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -136,7 +146,10 @@ export function CaseDiskFolder({
 
   function navigate(path: string, nextOffset = 0) {
     setError('');
-    if (path !== relativePath) setCopySelection(null);
+    if (path !== relativePath) {
+      setCopySelection(null);
+      setCopySearch('');
+    }
     setRelativePath(path);
     setOffset(nextOffset);
     setListingRevision(value => value + 1);
@@ -304,6 +317,19 @@ export function CaseDiskFolder({
             {page.nextOffset !== null && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, page.nextOffset ?? 0)}>Далее</button>}
           </div>}
           {canEdit && binding.version && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
+            <label className="grid min-w-0 max-w-full gap-1">Поиск документа для копирования
+              <input type="search" value={copySearch} maxLength={255} disabled={busy || !page}
+                className="max-w-full rounded-md border border-slate-300 px-2 py-1.5"
+                onChange={event => {
+                  const query = normalizeCopySearch(event.target.value);
+                  setCopySearch(event.target.value);
+                  if (documentId && !copyOptions.some(option => String(option.id) === documentId
+                    && option.searchText.includes(query))) setCopySelection(null);
+                }} />
+            </label>
+            {copyQuery && matchingCopyOptions.length === 0 && (
+              <p role="status" className="text-slate-600">Документы по этому запросу не найдены.</p>
+            )}
             <label className="grid min-w-0 max-w-full gap-1">Документ из карточки дела
               <select value={documentId} disabled={busy || !page} onChange={event => {
                 const version = binding.version;
@@ -312,13 +338,13 @@ export function CaseDiskFolder({
               }}
                 className="max-w-full rounded-md border border-slate-300 px-2 py-1.5">
                 <option value="">Выберите документ</option>
-                {copyOptions.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                {matchingCopyOptions.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </select>
             </label>
-            <button type="button" disabled={busy || !page || !documents.some(document => String(document.id) === documentId)}
+            <button type="button" disabled={busy || !page || !documentId}
               className="rounded-md border px-3 py-1.5 disabled:opacity-50" onClick={() => void run(async current => {
                 const version = binding.version;
-                if (!version) return;
+                if (!version || !documentId) return;
                 const result = relativePath
                   ? await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version, undefined, relativePath)
                   : await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version);
