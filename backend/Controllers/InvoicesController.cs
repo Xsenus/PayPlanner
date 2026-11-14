@@ -550,7 +550,7 @@ public class InvoicesController : ControllerBase
 
     [HttpGet("receivables")]
     public async Task<ActionResult<InvoiceReceivablesDto>> GetReceivables(CancellationToken ct, [FromQuery] int debtorPage = 1,
-        [FromQuery] string? debtorGroup = null, [FromQuery] int documentPage = 1)
+        [FromQuery] string? debtorGroup = null, [FromQuery] int documentPage = 1, [FromQuery] string? locateDebtorGroup = null)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null) return MissingAccountsVisibilityResult();
@@ -589,10 +589,13 @@ public class InvoicesController : ControllerBase
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
         const int pageSize = 5;
         debtorPage = Math.Clamp(debtorPage, 1, Math.Max(1, (int)Math.Ceiling(debts.Count / (double)pageSize)));
+        var ordered = debts.OrderByDescending(debtor => debtor.Summary.Outstanding)
+            .ThenBy(debtor => debtor.Summary.Name, StringComparer.Ordinal)
+            .ThenBy(debtor => debtor.Summary.GroupKey, StringComparer.Ordinal).ToList();
+        var locatedIndex = string.IsNullOrEmpty(locateDebtorGroup) ? -1
+            : ordered.FindIndex(debtor => debtor.Summary.GroupKey == locateDebtorGroup);
         return Ok(new InvoiceReceivablesDto(debts.Sum(debtor => debtor.Summary.Outstanding), debts.Sum(debtor => debtor.Summary.InvoiceCount),
-            debts.Count, debts.OrderByDescending(debtor => debtor.Summary.Outstanding)
-                .ThenBy(debtor => debtor.Summary.Name, StringComparer.Ordinal)
-                .ThenBy(debtor => debtor.Summary.GroupKey, StringComparer.Ordinal)
+            debts.Count, ordered
                 .Skip((debtorPage - 1) * pageSize).Take(pageSize)
                 .Select(debtor =>
                 {
@@ -611,6 +614,7 @@ public class InvoicesController : ControllerBase
                 }).ToList())
         {
             DebtorPage = debtorPage,
+            LocatedDebtorPage = locatedIndex < 0 ? null : locatedIndex / pageSize + 1,
             AsOfDate = DateOnly.FromDateTime(today),
             OverdueOutstanding = debts.Sum(debtor => debtor.Summary.OverdueOutstanding),
         });

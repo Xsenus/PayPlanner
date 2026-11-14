@@ -4,6 +4,7 @@ public sealed record InvoiceReceivablesDto(
     decimal TotalOutstanding, int InvoiceCount, int CounterpartyCount, IReadOnlyList<InvoiceDebtorDto> Debtors)
 {
     public int DebtorPage { get; init; } = 1;
+    public int? LocatedDebtorPage { get; init; }
     public DateOnly AsOfDate { get; init; }
     public decimal OverdueOutstanding { get; init; }
 }

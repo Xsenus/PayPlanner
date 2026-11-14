@@ -4842,8 +4842,11 @@ export class ApiService {
     return this.request<InvoiceSummary>(`/invoices/summary${q}`, { signal: options?.signal });
   }
 
-  async getInvoiceReceivables(options?: Pick<RequestInit, 'signal'> & { debtorPage?: number; debtorGroup?: string; documentPage?: number }) {
-    const query = buildQuery({ debtorPage: options?.debtorPage, debtorGroup: options?.debtorGroup, documentPage: options?.documentPage });
+  async getInvoiceReceivables(options?: Pick<RequestInit, 'signal'> & {
+    debtorPage?: number; debtorGroup?: string; documentPage?: number; locateDebtorGroup?: string;
+  }) {
+    const query = buildQuery({ debtorPage: options?.debtorPage, debtorGroup: options?.debtorGroup,
+      documentPage: options?.documentPage, locateDebtorGroup: options?.locateDebtorGroup });
     return this.request<{
       totalOutstanding: number;
       asOfDate?: string;
@@ -4851,6 +4854,7 @@ export class ApiService {
       invoiceCount: number;
       counterpartyCount: number;
       debtorPage?: number;
+      locatedDebtorPage?: number | null;
       debtors: Array<{
         groupKey?: string | null;
         documentPage?: number;

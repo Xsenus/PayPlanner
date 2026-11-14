@@ -1044,6 +1044,38 @@ describe('AccountingOverview', () => {
       .toEqual(['false', 'true']);
   });
 
+  it('finds the open debtor on its new page after returning from a paid invoice', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0,
+      supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    const client = { groupKey: 'client:8', name: 'Клиент с оплатой', outstanding: 400, invoiceCount: 1,
+      invoices: [{ id: 801, number: 'Д-801', date: '2026-11-01', outstandingAmount: 400 }] };
+    const snapshot = { totalOutstanding: 5000, invoiceCount: 6, counterpartyCount: 6 };
+    const receivables = vi.mocked(apiService.getInvoiceReceivables);
+    receivables.mockResolvedValueOnce({ ...snapshot, debtorPage: 1, debtors: [client] })
+      .mockResolvedValueOnce({ ...snapshot, debtorPage: 1, locatedDebtorPage: 2, debtors: [] })
+      .mockResolvedValueOnce({ ...snapshot, debtorPage: 2, debtors: [{ ...client,
+        invoices: [{ ...client.invoices[0], id: 802, number: 'Д-802' }],
+      }] });
+    function OverviewRoute() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [opened, setOpened] = useState(false);
+      return opened ? <button type="button" onClick={() => setOpened(false)}>Вернуться в обзор</button>
+        : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView} onOpenInvoice={() => setOpened(true)} />;
+    }
+    render(<OverviewRoute />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Счета с остатком' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Счёт № Д-801' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    expect(await screen.findByRole('button', { name: 'Счёт № Д-802' })).toBeTruthy();
+    expect(within(screen.getByRole('navigation', { name: 'Страницы должников' })).getByText('Страница 2')).toBeTruthy();
+    expect(receivables.mock.calls.map(([options]) => [options?.locateDebtorGroup, options?.debtorPage]))
+      .toEqual([[undefined, undefined], ['client:8', undefined], [undefined, 2]]);
+  });
+
   it('shows invoice and act workflow counts with labels used in the document cards', async () => {
     vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     const empty = { amount: 0, count: 0 };

@@ -129,9 +129,16 @@ public class InvoicesControllerCoverageTests
             if (index == 1) smallestInvoice = invoice;
         }
         var controller = CreateController(db, isAdmin: true, userId: null);
-        var result = await controller.GetReceivables(default, debtorPage: 99);
+        var smallestClient = await db.Payments.Where(payment => payment.Id == smallestInvoice).Select(payment => payment.ClientId).SingleAsync();
+        var locate = await controller.GetReceivables(default, locateDebtorGroup: $"client:{smallestClient}");
+        var located = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(locate.Result).Value);
+        Assert.Equal(1, located.DebtorPage);
+        Assert.Equal(2, located.LocatedDebtorPage);
+
+        var result = await controller.GetReceivables(default, debtorPage: 99, locateDebtorGroup: "client:0");
         var debt = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(2, debt.DebtorPage);
+        Assert.Null(debt.LocatedDebtorPage);
         Assert.Equal(6, debt.CounterpartyCount);
         Assert.Equal(6, debt.InvoiceCount);
         Assert.Equal(2100m, debt.TotalOutstanding);

@@ -47,6 +47,7 @@ export type AccountingOverviewView = {
   upcomingDays?: UpcomingDays;
   supplierPage?: number;
   debtorPage?: number;
+  returnToDebtorGroup?: string;
   debtorDocuments?: Record<string, number>;
   supplierDocuments?: Record<string, number>;
   taxRegister?: TaxRegisterView;
@@ -154,11 +155,12 @@ const loadSupplierPage = ({ page, includeOutstandingPayments, documents }: {
     ? { documentSupplierGroup: documents.supplierGroup }
     : { documentSupplierId: documents.supplierId, documentSupplierName: documents.supplierName }) }),
 }, { signal });
-const loadReceivables = ({ page, documents }: {
-  page: number; documents?: { groupKey: string; page: number };
+const loadReceivables = ({ page, documents, locateDebtorGroup }: {
+  page: number; documents?: { groupKey: string; page: number }; locateDebtorGroup?: string;
 }, signal: AbortSignal) => apiService.getInvoiceReceivables({
   signal, ...(page > 1 && { debtorPage: page }),
   ...(documents && { debtorGroup: documents.groupKey, documentPage: documents.page }),
+  ...(locateDebtorGroup && { locateDebtorGroup }),
 });
 type DebtDocument = {
   id: number; title: string; date: string; outstandingAmount: number; expenseInvoiceId?: number | null; overdueOutstanding?: number;
@@ -1102,6 +1104,7 @@ export default function AccountingOverview({
   const payablesHeading = useRef<HTMLHeadingElement>(null);
   const currentDebtTitleId = useId();
   const currentView = view ?? localView;
+  const [debtorToLocate] = useState(view?.returnToDebtorGroup);
   const { selection, annualMovements, expandedInvoices, expandedDebtDocuments } = currentView;
   const setView = useCallback((patch: Partial<AccountingOverviewView>) => {
     const next = { ...currentView, ...patch };
@@ -1190,11 +1193,14 @@ export default function AccountingOverview({
   const supplierResult = supplierPage === 1 ? payables : suppliers;
   const supplierSummary = supplierResult && 'data' in supplierResult ? supplierResult.data : null;
   const requestedDebtorPage = currentView.debtorPage ?? 1;
-  const receivablesSnapshot = useMemo(() => ({ ...currentSnapshot, page: 1 }), [currentSnapshot]);
+  const receivablesSnapshot = useMemo(() => ({ ...currentSnapshot, page: 1, locateDebtorGroup: debtorToLocate }),
+    [currentSnapshot, debtorToLocate]);
   const receivablesOverview = useOverviewData(canViewAccounts, receivablesSnapshot, loadReceivables);
   const firstDebtorPage = receivablesOverview && 'data' in receivablesOverview ? receivablesOverview.data : null;
+  const restoringDebtor = Boolean(debtorToLocate && currentView.returnToDebtorGroup === debtorToLocate);
+  const locatedPage = restoringDebtor ? firstDebtorPage?.locatedDebtorPage : null;
   const debtorPage = firstDebtorPage?.debtorPage === 1
-    ? Math.min(requestedDebtorPage, lastDebtPage(firstDebtorPage.counterpartyCount)) : requestedDebtorPage;
+    ? Math.min(locatedPage ?? requestedDebtorPage, lastDebtPage(firstDebtorPage.counterpartyCount)) : requestedDebtorPage;
   const debtorSnapshot = useMemo(() => ({ ...currentSnapshot, page: debtorPage }), [currentSnapshot, debtorPage]);
   const debtorPageResult = useOverviewData(canViewAccounts && firstDebtorPage !== null && debtorPage > 1, debtorSnapshot, loadReceivables);
   const receivables = debtorPage === 1 ? receivablesOverview : debtorPageResult;
@@ -1212,10 +1218,12 @@ export default function AccountingOverview({
       else pages[debtor.groupKey] = lastPage;
       documentsChanged = true;
     }
-    if (effectivePage !== requestedDebtorPage || documentsChanged) {
-      setView({ debtorPage: effectivePage, ...(documentsChanged && { debtorDocuments: pages }) });
+    const restoredDebtor = restoringDebtor && firstDebtorPage !== null;
+    if (effectivePage !== requestedDebtorPage || documentsChanged || restoredDebtor) {
+      setView({ debtorPage: effectivePage, ...(documentsChanged && { debtorDocuments: pages }),
+        ...(restoredDebtor && { returnToDebtorGroup: undefined }) });
     }
-  }, [debtorSummary, debtorPage, debtorDocumentPages, requestedDebtorPage, setView]);
+  }, [debtorSummary, debtorPage, debtorDocumentPages, requestedDebtorPage, firstDebtorPage, restoringDebtor, setView]);
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
   const statusSettings = useDocumentStatusSettings({ enabled: (canViewContracts || canViewAccounts || canViewActs) && validPeriod });
@@ -1587,7 +1595,10 @@ export default function AccountingOverview({
                             expanded={expandedDebtDocuments?.Income?.includes(groupKey) ?? false}
                             onToggle={() => toggleDebtDocuments('Income', groupKey)}
                             rows={(debtor.invoices ?? []).map(invoice => ({ ...invoice, title: `Счёт № ${invoice.number || invoice.id}` }))}
-                            onOpen={id => onOpenInvoice(id, 'Income')} />
+                            onOpen={id => {
+                              if (onViewChange) setView({ returnToDebtorGroup: debtor.groupKey ?? undefined });
+                              onOpenInvoice(id, 'Income');
+                            }} />
                         </li>
                     );
                   })}
