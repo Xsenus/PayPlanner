@@ -3538,9 +3538,9 @@ describe('InvoiceModal integration', () => {
   });
 
   it.each([false, true])('creates a linked act from its invoice positions (annual number: %s)', async annualNumber => {
-    vi.mocked(apiService.getContracts).mockResolvedValueOnce({
-      items: [{ id: 77, number: 'CT-077', date: '2026-04-01' } as Contract],
-    });
+    vi.mocked(apiService.getContracts).mockResolvedValueOnce(createPagedResult([
+      { id: 77, number: 'CT-077', date: '2026-04-01' } as Contract,
+    ]));
     const createActLabel = '\u0421\u043e\u0437\u0434\u0430\u0442\u044c \u0430\u043a\u0442';
     const actNumberLabel = '\u041d\u043e\u043c\u0435\u0440 \u0430\u043a\u0442\u0430';
     const createActMock = vi.mocked(apiService.createAct);

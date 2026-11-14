@@ -545,27 +545,6 @@ export function Acts({
   };
 
 
-  const openInvoiceFromAct = useCallback(async (act: Act) => {
-    if (!canViewLinkedAccounts || !onOpenInvoiceEditor) return;
-    if (act.invoiceId) {
-      onOpenInvoiceEditor(act.invoiceId, overviewPosition);
-      return;
-    }
-    if (!act.invoiceNumber) return;
-    try {
-      const response = await apiService.getInvoices({ search: act.invoiceNumber, page: 1, pageSize: 100 });
-      const normalized = act.invoiceNumber.trim().toLowerCase();
-      const invoice = (response.items ?? []).find((item) => String(item.number ?? '').trim().toLowerCase() === normalized);
-      if (invoice) {
-        onOpenInvoiceEditor(invoice.id, overviewPosition);
-      } else {
-        toast.error('Счет не найден.');
-      }
-    } catch (err) {
-      toast.error(extractDisplayErrorMessage(err, 'Не удалось открыть счет.'));
-    }
-  }, [canViewLinkedAccounts, onOpenInvoiceEditor, overviewPosition, toast]);
-
   const handleDelete = async (act: Act) => {
     const confirmText = t('actDeleteConfirm') ?? 'Удалить акт?';
     if (!(await confirm({ title: 'Подтверждение удаления', description: confirmText, confirmLabel: 'Удалить', cancelLabel: 'Отмена', variant: 'danger' }))) return;
@@ -648,18 +627,23 @@ export function Acts({
       case 'invoiceNumber':
         return (
           <td key={key} className="whitespace-nowrap px-4 py-3 text-sm text-slate-600">
-            {act.invoiceNumber && canViewLinkedAccounts && onOpenInvoiceEditor ? (
+            {act.invoiceId && act.invoiceNumber && canViewLinkedAccounts && onOpenInvoiceEditor ? (
               <button
                 type="button"
                 className="text-indigo-600 hover:underline"
                 onClick={(event) => {
                   event.stopPropagation();
-                  void openInvoiceFromAct(act);
+                  if (act.invoiceId) onOpenInvoiceEditor(act.invoiceId, overviewPosition);
                 }}
               >
                 {act.invoiceNumber}
               </button>
-            ) : (act.invoiceNumber || '—')}
+            ) : act.invoiceNumber ? (
+              <>
+                {act.invoiceNumber}
+                {!act.invoiceId && canViewLinkedAccounts && <span className="block text-xs">Связь со счётом не указана</span>}
+              </>
+            ) : '—'}
           </td>
         );
       case 'client':
