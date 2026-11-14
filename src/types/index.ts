@@ -3926,6 +3926,8 @@ export interface ActsSummary {
   totalAmount: number;
   totalCount: number;
   lastSignedAt?: string | null;
+  lastSignedActId?: number | null;
+  lastSignedActNumber?: string | null;
   byWorkflowStatus?: DocumentWorkflowStatusCount<ActWorkflowStatus>[];
 }
 

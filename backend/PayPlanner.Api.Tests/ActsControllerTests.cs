@@ -2140,6 +2140,8 @@ public class ActsControllerTests
         var summary = Assert.IsType<OkObjectResult>(await controller.GetSummary(null, null, null, null, null, contract.Id, null));
         Assert.NotNull(summary.Value);
         Assert.Equal(signedAt, Assert.IsType<DateTime>(summary.Value.GetType().GetProperty("lastSignedAt")?.GetValue(summary.Value)));
+        Assert.Equal(canonicalAct.Id, Assert.IsType<int>(summary.Value.GetType().GetProperty("lastSignedActId")?.GetValue(summary.Value)));
+        Assert.Equal(canonicalAct.Number, summary.Value.GetType().GetProperty("lastSignedActNumber")?.GetValue(summary.Value));
 
         var action = await controller.Get(
             null,
@@ -2169,11 +2171,17 @@ public class ActsControllerTests
         var cancelledAct = await CreateManualActAsync(db, client.Id, "ACT-CANCELLED", 100m, ActStatus.Signed);
         cancelledAct.WorkflowStatus = ActWorkflowStatus.Cancelled;
         cancelledAct.SignedAt = signedAt.AddDays(3);
+        var sameTimeAct = await CreateManualActAsync(db, client.Id, "ACT-TIE", 100m, ActStatus.Signed);
+        sameTimeAct.SignedAt = signedAt;
         db.ContractActs.AddRange(
             new ContractAct { ContractId = contract.Id, ActId = undatedAct.Id },
-            new ContractAct { ContractId = contract.Id, ActId = cancelledAct.Id });
+            new ContractAct { ContractId = contract.Id, ActId = cancelledAct.Id },
+            new ContractAct { ContractId = contract.Id, ActId = sameTimeAct.Id });
         await db.SaveChangesAsync();
 
+        var updatedSummary = Assert.IsType<OkObjectResult>(await controller.GetSummary(null, null, null, null, null, contract.Id, null));
+        Assert.NotNull(updatedSummary.Value);
+        Assert.Equal(sameTimeAct.Id, Assert.IsType<int>(updatedSummary.Value.GetType().GetProperty("lastSignedActId")?.GetValue(updatedSummary.Value)));
         var firstSignedPage = await controller.Get(
             null, null, null, null, null, contract.Id, null, null, null,
             "signedAt", "desc", 1, 1, signedWithDateOnly: true);
@@ -2183,9 +2191,13 @@ public class ActsControllerTests
         var thirdSignedPage = await controller.Get(
             null, null, null, null, null, contract.Id, null, null, null,
             "signedAt", "desc", 3, 1, signedWithDateOnly: true);
-        Assert.Equal(canonicalAct.Id, Assert.Single(ExtractActItems(firstSignedPage)).Id);
-        Assert.Equal(manualAct.Id, Assert.Single(ExtractActItems(secondSignedPage)).Id);
-        Assert.Empty(ExtractActItems(thirdSignedPage));
+        var fourthSignedPage = await controller.Get(
+            null, null, null, null, null, contract.Id, null, null, null,
+            "signedAt", "desc", 4, 1, signedWithDateOnly: true);
+        Assert.Equal(sameTimeAct.Id, Assert.Single(ExtractActItems(firstSignedPage)).Id);
+        Assert.Equal(canonicalAct.Id, Assert.Single(ExtractActItems(secondSignedPage)).Id);
+        Assert.Equal(manualAct.Id, Assert.Single(ExtractActItems(thirdSignedPage)).Id);
+        Assert.Empty(ExtractActItems(fourthSignedPage));
     }
 
     [Fact]

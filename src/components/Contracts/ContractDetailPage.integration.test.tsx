@@ -878,6 +878,7 @@ describe('ContractDetailPage integration', () => {
 
   it('opens on the overview with amounts and settlement terms, then switches to the working lists', async () => {
     const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
+    const openAct = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
     vi.mocked(apiService.getContract).mockResolvedValue({
       ...contractFixture, status: 'Terminated', terminationDate: '2026-11-12',
       invoiceAmountTotal: 70_000, activeIncomeInvoiceAmountTotal: 50_000,
@@ -892,11 +893,13 @@ describe('ContractDetailPage integration', () => {
     });
     const acts = await apiService.getActsSummary();
     vi.mocked(apiService.getActsSummary).mockClear();
-    vi.mocked(apiService.getActsSummary).mockResolvedValue({ ...acts, lastSignedAt: '2026-11-06T07:00:00Z' });
+    vi.mocked(apiService.getActsSummary).mockResolvedValue({
+      ...acts, lastSignedAt: '2026-11-06T07:00:00Z', lastSignedActId: 219, lastSignedActNumber: 'А-219',
+    });
     vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
       { type: 'Income', paid: 120, lastPaymentDate: '2026-11-07' },
     ]);
-    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} onOpenActEditor={openAct} />);
     const overview = await screen.findByRole('region', { name: 'Обзор договора' });
     expect(screen.getByRole('button', { name: 'Обзор' }).getAttribute('aria-current')).toBe('true');
     expect(within(overview).getByText('Возврат по соглашению сторон')).toBeTruthy();
@@ -921,7 +924,7 @@ describe('ContractDetailPage integration', () => {
     expect(stages.getAllByRole('listitem').map(item => item.textContent)).toEqual([
       'Последнее поступление по счетам04.11.2026Открыть счёт №Д-86',
       'Последняя оплата расходного счёта05.11.2026',
-      'Последний подписанный акт06.11.2026',
+      'Последний подписанный акт06.11.2026Открыть акт №А-219',
       'Поступление вне счетов07.11.2026',
       'Договор расторгнут12.11.2026',
     ]);
@@ -931,6 +934,11 @@ describe('ContractDetailPage integration', () => {
     }));
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     openInvoice.mockClear();
+    fireEvent.click(stages.getByRole('button', { name: 'Открыть акт №А-219' }));
+    expect(openAct).toHaveBeenCalledExactlyOnceWith(219, expect.objectContaining({
+      tab: 'acts', relatedScope: 'contract', page: 1, signedWithDateOnly: true,
+    }));
+    expect(apiService.getActs).not.toHaveBeenCalled();
     fireEvent.click(stages.getByRole('button', { name: 'Последний подписанный акт' }));
     expect(await screen.findByRole('heading', { name: 'Акты в договоре' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: /^Дата подписания/ })).toBeTruthy();

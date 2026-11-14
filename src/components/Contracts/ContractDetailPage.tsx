@@ -285,7 +285,9 @@ export function ContractDetailPage({
     });
     return () => controller.abort();
   }, [contractId, showStandaloneSettlement, standaloneKey]);
-  const [signedActs, setSignedActs] = useState<{ key: string; date: string | null; failed?: boolean } | null>(null);
+  const [signedActs, setSignedActs] = useState<{
+    key: string; date: string | null; id?: number | null; number?: string | null; failed?: boolean;
+  } | null>(null);
   const signedActsKey = JSON.stringify([detailScope, rolePermissions.acts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
   const showSignedActs = activeTab === 'overview' && !editMode && canViewActs && contract?.id === contractId;
   const signedActsResult = showSignedActs && signedActs?.key === signedActsKey ? signedActs : null;
@@ -293,7 +295,10 @@ export function ContractDetailPage({
     if (!showSignedActs) return;
     const controller = new AbortController();
     void apiService.getActsSummary({ contractId }, { signal: controller.signal }).then(response => {
-      if (!controller.signal.aborted) setSignedActs({ key: signedActsKey, date: response.lastSignedAt ?? null });
+      if (!controller.signal.aborted) setSignedActs({
+        key: signedActsKey, date: response.lastSignedAt ?? null,
+        id: response.lastSignedActId, number: response.lastSignedActNumber,
+      });
     }).catch(() => {
       if (!controller.signal.aborted) setSignedActs({ key: signedActsKey, date: null, failed: true });
     });
@@ -1747,6 +1752,8 @@ export function ContractDetailPage({
                     ? (direction === 'Income' ? settlementResult.income : settlementResult.expense) : null;
                   const id = totals?.lastPaymentInvoiceId;
                   const number = totals?.lastPaymentInvoiceNumber?.trim();
+                  const actId = target === 'acts' ? signedActsResult?.id : null;
+                  const actNumber = target === 'acts' ? signedActsResult?.number?.trim() : null;
                   return <li key={label} className="border-l-2 border-blue-200 pl-2 text-sm">
                     {target ? (
                       <button type="button" onClick={() => openFinancialList(target, direction, true)}
@@ -1759,6 +1766,12 @@ export function ContractDetailPage({
                           tab: 'invoices', scope: invoiceListScope, page: 1,
                           relatedScope: 'contract', outstandingType: null, settlementType: direction,
                         })}>Открыть счёт №{number}</button>
+                    )}
+                    {canViewActs && onOpenActEditor && typeof actId === 'number' && Number.isSafeInteger(actId) && actId > 0 && actNumber && (
+                      <button type="button" className="mt-1 block break-words text-left text-blue-700 hover:underline"
+                        onClick={() => onOpenActEditor(actId, {
+                          tab: 'acts', scope: actListScope, page: 1, relatedScope: 'contract', signedWithDateOnly: true,
+                        })}>Открыть акт №{actNumber}</button>
                     )}
                   </li>;
                 })}

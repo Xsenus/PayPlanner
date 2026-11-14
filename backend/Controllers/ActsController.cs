@@ -263,9 +263,7 @@ public class ActsController : ControllerBase
 
         if (signedWithDateOnly)
         {
-            var cancelledStatus = ActWorkflowStatus.Cancelled.ToLowerInvariant();
-            query = query.Where(act => act.Status == ActStatus.Signed && act.SignedAt.HasValue
-                && (act.WorkflowStatus == null || act.WorkflowStatus.Trim().ToLower() != cancelledStatus));
+            query = FilterSignedActsWithDate(query);
         }
 
         var clientIdList = ParseIntList(clientIds);
@@ -318,6 +316,13 @@ public class ActsController : ControllerBase
             .ToListAsync(ct);
 
         return Ok(new { items, total, page, pageSize });
+    }
+
+    private static IQueryable<Act> FilterSignedActsWithDate(IQueryable<Act> query)
+    {
+        var cancelledStatus = ActWorkflowStatus.Cancelled.ToLowerInvariant();
+        return query.Where(act => act.Status == ActStatus.Signed && act.SignedAt.HasValue
+            && (act.WorkflowStatus == null || act.WorkflowStatus.Trim().ToLower() != cancelledStatus));
     }
 
     private static HashSet<int> ParseIntList(string? raw)
@@ -1018,7 +1023,6 @@ public class ActsController : ControllerBase
                 g.Key.WorkflowStatus,
                 Amount = g.Sum(x => x.Amount),
                 Count = g.Count(),
-                LastSignedAt = g.Max(x => x.SignedAt),
             })
             .ToListAsync(ct);
 
@@ -1048,6 +1052,12 @@ public class ActsController : ControllerBase
             }
         }
 
+        var latestSignedAct = contractId.HasValue
+            ? await FilterSignedActsWithDate(query).ApplyActSort("signedAt", "desc")
+                .Select(act => new { act.Id, act.Number, act.SignedAt })
+                .FirstOrDefaultAsync(ct)
+            : null;
+
         var response = new
         {
             created = new { amount = createdAmount, count = createdCount },
@@ -1056,10 +1066,9 @@ public class ActsController : ControllerBase
             terminated = new { amount = terminatedAmount, count = terminatedCount },
             totalAmount = groups.Sum(g => g.Amount),
             totalCount = groups.Sum(g => g.Count),
-            lastSignedAt = contractId.HasValue
-                ? ActDomainService.NormalizeUtcInstant(groups.Where(group => group.Status == ActStatus.Signed
-                    && ActWorkflowStatus.Normalize(group.WorkflowStatus) != ActWorkflowStatus.Cancelled).Max(group => group.LastSignedAt))
-                : null,
+            lastSignedAt = ActDomainService.NormalizeUtcInstant(latestSignedAct?.SignedAt),
+            lastSignedActId = latestSignedAct?.Id,
+            lastSignedActNumber = latestSignedAct?.Number,
             byWorkflowStatus = groups.GroupBy(group => ActWorkflowStatus.Normalize(group.WorkflowStatus))
                 .Select(group => new DocumentWorkflowStatusCountDto(group.Key, group.Sum(row => row.Count))).ToList(),
         };
