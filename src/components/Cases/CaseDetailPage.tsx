@@ -1885,6 +1885,7 @@ function CaseDetailScreen({
   const [conversationFiles, setConversationFiles] = useState<File[]>(retainedConversation.files ?? []);
   const [conversationSendNeedsReview, setConversationSendNeedsReview] = useState(retainedConversation.sendNeedsReview === true);
   const [checkingConversationSend, setCheckingConversationSend] = useState(false);
+  const [retryableConversationSendId, setRetryableConversationSendId] = useState<string>();
   useEffect(() => {
     const pendingSend = retainedConversation.pendingSend;
     if (!pendingSend) {
@@ -1899,6 +1900,7 @@ function CaseDetailScreen({
         if (!mounted || !captureScreen()) return;
         setConversationDraft(retainedConversation.text ?? '');
         setConversationFiles(retainedConversation.files ?? []);
+        setConversationSendNeedsReview(retainedConversation.sendNeedsReview === true);
         setConversationReadAttempt(value => value + 1);
         setConversationPublication(value => value + 1);
       },
@@ -3442,8 +3444,12 @@ function CaseDetailScreen({
     }
   };
 
-  const addConversationEntry = async () => {
-    if (!caseItem || !canEdit || retainedConversation.pendingSend || retainedConversation.sendNeedsReview) return;
+  const addConversationEntry = async (retrySendId?: string) => {
+    if (!caseItem || !canEdit || retainedConversation.pendingSend) return;
+    if (retrySendId) {
+      if (!retainedConversation.sendNeedsReview || retainedConversation.sendId !== retrySendId
+        || retryableConversationSendId !== retrySendId) return;
+    } else if (retainedConversation.sendNeedsReview) return;
     const text = conversationDraft.trim();
     if (!text) {
       setError('Введите текст сообщения по делу.');
@@ -3453,6 +3459,7 @@ function CaseDetailScreen({
     const operation = beginCaseOperation('case:conversation-send');
     if (!operation) return;
     setAddingConversationEntry(true);
+    setRetryableConversationSendId(undefined);
     setError(null);
     setNotice(null);
     try {
@@ -3465,6 +3472,7 @@ function CaseDetailScreen({
       retainedConversation.text = '';
       retainedConversation.files = [];
       retainedConversation.sendId = undefined;
+      retainedConversation.sendNeedsReview = false;
       if (!operation.isCurrent()) return;
       ++conversationReadSequence.current;
       setConversationLoading(false);
@@ -3472,6 +3480,7 @@ function CaseDetailScreen({
       setConversation(items ?? []);
       setConversationDraft('');
       setConversationFiles([]);
+      setConversationSendNeedsReview(false);
       if (conversationFileInput.current) conversationFileInput.current.value = '';
       setConversationPublication(value => value + 1);
       setNotice('Сообщение добавлено в переписку по делу.');
@@ -3496,16 +3505,18 @@ function CaseDetailScreen({
 
   const checkConversationSend = async () => {
     const { sendId, sendNeedsReview } = retainedConversation;
-    if (!sendId || !sendNeedsReview || !canEdit || checkingConversationSend) return;
-    const operation = beginCaseOperation('case:conversation-send-status');
+    if (!sendId || !sendNeedsReview || !canEdit || retainedConversation.pendingSend) return;
+    const operation = beginCaseOperation('case:conversation-send');
     if (!operation) return;
     setCheckingConversationSend(true);
+    setRetryableConversationSendId(undefined);
     setError(null);
     setNotice(null);
     try {
       const status = await apiService.getCaseConversationSendStatus(caseId, sendId);
       if (!operation.isCurrent() || retainedConversation.sendId !== sendId) return;
       if (status.saved !== true) {
+        if (status.saved === false) setRetryableConversationSendId(sendId);
         setNotice('Сервер пока не подтвердил отправку. Черновик сохранён.');
         return;
       }
@@ -5750,23 +5761,33 @@ function CaseDetailScreen({
                   </div>
                   {conversationSendNeedsReview && (
                     <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-amber-900">
-                      <span>Отправка не подтверждена. Проверьте, появилось ли сообщение в переписке по делу.</span>
+                      <span>{retryableConversationSendId
+                        ? 'Можно повторить отправку с тем же текстом и файлами.'
+                        : 'Отправка не подтверждена. Проверьте, появилось ли сообщение в переписке по делу.'}</span>
                       {retainedConversation.sendId && (
                         <button type="button" className="font-semibold underline disabled:opacity-50"
-                          disabled={checkingConversationSend} onClick={() => void checkConversationSend()}>
+                          disabled={checkingConversationSend || addingConversationEntry} onClick={() => void checkConversationSend()}>
                           {checkingConversationSend ? 'Проверяем отправку…' : 'Проверить отправку'}
                         </button>
                       )}
-                      {canViewTasks && conversationSource !== 'case' && (
+                      {retryableConversationSendId && (
+                        <button type="button" className="font-semibold underline disabled:opacity-50"
+                          disabled={checkingConversationSend || addingConversationEntry}
+                          onClick={() => void addConversationEntry(retryableConversationSendId)}>
+                          Повторить ту же отправку
+                        </button>
+                      )}
+                      {!retryableConversationSendId && canViewTasks && conversationSource !== 'case' && (
                         <button type="button" className="font-semibold underline" onClick={() => setConversationSource('case')}>
                           Открыть переписку по делу
                         </button>
                       )}
-                      {(!canViewTasks || conversationSource === 'case') && (
+                      {!retryableConversationSendId && (!canViewTasks || conversationSource === 'case') && (
                         <button type="button" className="font-semibold underline"
-                          disabled={checkingConversationSend || conversationLoading || Boolean(conversationLoadError)}
+                          disabled={checkingConversationSend || addingConversationEntry || conversationLoading || Boolean(conversationLoadError)}
                           onClick={() => {
-                            if (!captureScreen() || conversationLoading || conversationLoadError) return;
+                            if (!captureScreen() || checkingConversationSend || retainedConversation.pendingSend
+                              || conversationLoading || conversationLoadError) return;
                             retainedConversation.sendNeedsReview = false;
                             setConversationSendNeedsReview(false);
                             setError(null);
