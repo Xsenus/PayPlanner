@@ -141,17 +141,23 @@ describe('журнал доставки', () => {
         recipientUserId: 4, status: 'sent', attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
         sentAt: new Date(2026, 10, 13, 2).toISOString(),
       };
-      getMessages.mockResolvedValueOnce([sent]);
+      getMessages.mockResolvedValueOnce([
+        sent,
+        { ...sent, publicId: 'same-event', sentAt: new Date(2026, 10, 13, 2, 1).toISOString() },
+        { ...sent, publicId: 'other-schedule', eventKey: 'task:71:reminder:atDue:20261112090000' },
+      ]);
       fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер сотрудника' }), { target: { value: '4' } });
       fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер задачи' }), { target: { value: '71' } });
       fireEvent.change(screen.getByLabelText('Дата отправки'), { target: { value: '2026-11-13' } });
       fireEvent.click(screen.getByRole('combobox', { name: /^Статус доставки/ }));
       fireEvent.click(screen.getByRole('option', { name: 'Отправлено' }));
       fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
-      expect(await screen.findByText('Сотрудник №4')).toBeTruthy();
-      expect(screen.getByText('Задача №71')).toBeTruthy();
-      expect(screen.getByText('Ежедневное напоминание о просрочке')).toBeTruthy();
-      expect(screen.getByText(/^Отправлено \d/)).toBeTruthy();
+      expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(3);
+      expect(screen.getAllByText('Задача №71')).toHaveLength(3);
+      expect(screen.getAllByText('Ежедневное напоминание о просрочке')).toHaveLength(2);
+      expect(screen.getAllByText(/^Отправлено \d/)).toHaveLength(3);
+      expect(screen.getAllByText('По этому напоминанию в выдаче 2 · отправлено 2')).toHaveLength(2);
+      expect(screen.getByText('Напоминание в срок').parentElement?.textContent).not.toContain('По этому напоминанию');
       expect(getMessages).toHaveBeenLastCalledWith(20, {
         recipientUserId: 4, taskId: 71, status: 'sent', signal: expect.any(AbortSignal),
         sentFrom: new Date(2026, 10, 13).toISOString(), sentBefore: new Date(2026, 10, 14).toISOString(),

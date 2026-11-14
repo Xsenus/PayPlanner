@@ -2375,6 +2375,15 @@ export function MaxDiagnosticsPanel({
   const [deliverySearchError, setDeliverySearchError] = useState('');
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const reminderDeliveryCounts = new Map<string, { total: number; sent: number }>();
+  for (const item of deliveries) {
+    const key = maxReminderGroupKey(item);
+    if (!key) continue;
+    const counts = reminderDeliveryCounts.get(key) ?? { total: 0, sent: 0 };
+    counts.total++;
+    if (item.status === 'sent' && item.sentAt) counts.sent++;
+    reminderDeliveryCounts.set(key, counts);
+  }
   useEffect(() => {
     const request = new AbortController();
     setDeliveriesLoading(true);
@@ -2677,32 +2686,41 @@ export function MaxDiagnosticsPanel({
           <p className="mt-2 text-xs text-gray-600">В старых записях журнала поиск по задаче доступен, если её номер сохранился в ключе события.</p>
         )}
         <div className="mt-2 space-y-1.5">
-          {deliveries.map((item) => (
-            <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
-              <span className="font-semibold text-gray-800">{maxReminderLabel(item) ?? item.scenario}</span>
-              {item.taskId != null && <span>Задача №{item.taskId}</span>}
-              {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
-              <span>Создано {formatDeliveryDate(item.createdAt)}</span>
-              <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
-              {item.status === 'sent' && item.sentAt && <span>Отправлено {formatDeliveryDate(item.sentAt)}</span>}
-              {item.nextAttemptAt && (item.status === 'queued' || (
-                item.status === 'failed' && item.attemptCount < item.maxAttempts && item.lastErrorCode !== 'delivery-outcome-unknown'
-              )) && <span>Следующая попытка {formatDeliveryDate(item.nextAttemptAt)}</span>}
-              <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
-              {item.status === 'failed' && item.lastErrorCode === 'delivery-outcome-unknown' ? (
-                <span className="text-amber-700">MAX не подтвердил доставку</span>
-              ) : item.status === 'cancelled' && item.lastErrorCode ? (
-                <span className="text-slate-600" title={item.lastErrorCode}>{maxDeliveryCancellationReason(item.lastErrorCode)}</span>
-              ) : item.status !== 'processing' && item.lastErrorCode ? (
-                <span className="text-rose-600">{item.lastErrorCode}</span>
-              ) : null}
-              {item.status === 'failed' && item.lastErrorCode !== 'delivery-outcome-unknown' && item.attemptCount < item.maxAttempts && canEdit ? (
-                <button type="button" disabled={retryingId === item.publicId} onClick={() => void retryDelivery(item)} className="ml-auto rounded-lg border border-violet-200 px-2 py-1 font-semibold text-violet-700 disabled:opacity-60">
-                  {retryingId === item.publicId ? 'Повторяем…' : 'Повторить'}
-                </button>
-              ) : null}
-            </div>
-          ))}
+          {deliveries.map((item) => {
+            const reminderKey = maxReminderGroupKey(item);
+            const counts = reminderKey ? reminderDeliveryCounts.get(reminderKey) : undefined;
+            return (
+              <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
+                <span className="font-semibold text-gray-800">{maxReminderLabel(item) ?? item.scenario}</span>
+                {item.taskId != null && <span>Задача №{item.taskId}</span>}
+                {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
+                <span>Создано {formatDeliveryDate(item.createdAt)}</span>
+                <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
+                {item.status === 'sent' && item.sentAt && <span>Отправлено {formatDeliveryDate(item.sentAt)}</span>}
+                {item.nextAttemptAt && (item.status === 'queued' || (
+                  item.status === 'failed' && item.attemptCount < item.maxAttempts && item.lastErrorCode !== 'delivery-outcome-unknown'
+                )) && <span>Следующая попытка {formatDeliveryDate(item.nextAttemptAt)}</span>}
+                <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
+                {counts && counts.total > 1 && (
+                  <span className={counts.sent > 1 ? 'font-semibold text-amber-800' : 'text-slate-600'}>
+                    По этому напоминанию в выдаче {counts.total} · отправлено {counts.sent}
+                  </span>
+                )}
+                {item.status === 'failed' && item.lastErrorCode === 'delivery-outcome-unknown' ? (
+                  <span className="text-amber-700">MAX не подтвердил доставку</span>
+                ) : item.status === 'cancelled' && item.lastErrorCode ? (
+                  <span className="text-slate-600" title={item.lastErrorCode}>{maxDeliveryCancellationReason(item.lastErrorCode)}</span>
+                ) : item.status !== 'processing' && item.lastErrorCode ? (
+                  <span className="text-rose-600">{item.lastErrorCode}</span>
+                ) : null}
+                {item.status === 'failed' && item.lastErrorCode !== 'delivery-outcome-unknown' && item.attemptCount < item.maxAttempts && canEdit ? (
+                  <button type="button" disabled={retryingId === item.publicId} onClick={() => void retryDelivery(item)} className="ml-auto rounded-lg border border-violet-200 px-2 py-1 font-semibold text-violet-700 disabled:opacity-60">
+                    {retryingId === item.publicId ? 'Повторяем…' : 'Повторить'}
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
           {deliveriesLoading && <p role="status" className="text-xs text-gray-500">Загружаем доставки MAX…</p>}
           {deliveriesFailed && <p role="status" className="text-xs text-rose-600">Не удалось обновить журнал MAX.</p>}
           {!deliveriesLoading && !deliveriesFailed && deliveries.length === deliveryLimit && (
@@ -2745,6 +2763,12 @@ function maxReminderLabel(item: MaxOutboxMessageDto) {
   const [, , reminder, dateKey] = key;
   if (dateKey.length !== (reminder === 'dailyOverdue' ? 8 : 14)) return undefined;
   return maxReminderLabels.get(reminder);
+}
+
+function maxReminderGroupKey(item: MaxOutboxMessageDto) {
+  return item.recipientUserId != null && maxReminderLabel(item)
+    ? `${item.recipientUserId}:${item.eventKey}`
+    : undefined;
 }
 
 function formatDeliveryDate(value?: string | null) {
