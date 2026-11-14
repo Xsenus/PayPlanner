@@ -7041,20 +7041,20 @@ export function TaskJournal({
               }}
             >
               <option value="all">Все доступные календари</option>
-              {calendarDepartmentUnresolved && requestedCalendarDepartment && !calendarDepartments.has(requestedCalendarDepartment) && (
+              {calendarDepartmentUnresolved && requestedCalendarDepartment && (
                 <option value={'department:' + requestedCalendarDepartment} disabled>Выбранный отдел</option>
               )}
-              {calendarEmployeeUnresolved && !calendarAssignees.some(assignee => assignee.id === requestedCalendarEmployeeId) && (
+              {calendarEmployeeUnresolved && (
                 <option value={calendarEmployee} disabled>Выбранный сотрудник</option>
               )}
-              {canViewEmployeeTaskCalendars && calendarDepartments.size > 0 && (
+              {calendarRosterReady && canViewEmployeeTaskCalendars && calendarDepartments.size > 0 && (
                 <optgroup label="Отделы">
                   {Array.from(calendarDepartments, ([key, group]) => (
                     <option key={key} value={'department:' + key}>{group.label} (отдел)</option>
                   ))}
                 </optgroup>
               )}
-              {calendarAssigneeLabels.length > 0 && (
+              {calendarRosterReady && calendarAssigneeLabels.length > 0 && (
                 <optgroup label="Сотрудники">
                   {calendarAssigneeLabels.map(assignee => (
                     <option key={assignee.id} value={String(assignee.id)}>{assignee.label}</option>

@@ -726,6 +726,10 @@ describe('TaskJournal', () => {
     fireEvent.click(refresh);
     expect(refresh).toHaveProperty('disabled', true);
     expect(screen.getByText('Проверяем доступ к выбранному календарю…')).toBeTruthy();
+    expect(selector).toHaveProperty('value', 'department:1');
+    expect(within(selector).getByText('Выбранный отдел')).toBeTruthy();
+    expect(within(selector).queryByText('Офис (отдел)')).toBeNull();
+    expect(within(selector).queryByText(/Анна/)).toBeNull();
     const caseCalendar = within(screen.getByRole('region', { name: 'Календарь дел' }));
     expect(caseCalendar.getByText('Сроки и судебные события появятся после проверки выбранного календаря.')).toBeTruthy();
     expect(caseCalendar.queryByText('На выбранный период сроков и судебных событий нет.')).toBeNull();
@@ -759,8 +763,16 @@ describe('TaskJournal', () => {
     const backToOffice = screen.getByRole('button', { name: 'Вернуться к отделу «Офис»' });
     expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
 
-    apiMock.getTaskJournalAssignees.mockImplementationOnce(() => new Promise(resolve => { resolveRoster = resolve; }));
+    apiMock.getTaskJournalAssignees.mockRejectedValueOnce(new Error('HTTP 503'));
     fireEvent.click(refresh);
+    expect(await screen.findByText('Не удалось загрузить список календарей сотрудников и отделов.')).toBeTruthy();
+    expect(selector).toHaveProperty('value', '7');
+    expect(within(selector).getByText('Выбранный сотрудник')).toBeTruthy();
+    expect(within(selector).queryByText(/Администратор/)).toBeNull();
+    expect(within(selector).queryByText('Офис (отдел)')).toBeNull();
+
+    apiMock.getTaskJournalAssignees.mockImplementationOnce(() => new Promise(resolve => { resolveRoster = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку календарей' }));
     expect(screen.queryByRole('button', { name: 'Вернуться к отделу «Офис»' })).toBeNull();
     await act(async () => resolveRoster([admin, colleague]));
     expect(backToOffice.isConnected).toBe(false);
