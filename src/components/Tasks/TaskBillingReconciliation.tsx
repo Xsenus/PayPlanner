@@ -20,6 +20,12 @@ const linkedMatchMaxPages = 3;
 const dateFormatter = new Intl.DateTimeFormat('ru-RU');
 const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 const quantityFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
+const changedBillingLabels = {
+  internal: 'Внутренняя задача',
+  fixed: 'Учтена в фиксированной стоимости договора',
+  legacy: 'Тип оплаты не определён',
+} as const;
+type ChangedBillingStatus = keyof typeof changedBillingLabels;
 type InvoiceLinkAttempt = { invoiceId: number; invoiceNumber: string; taskIds: number[] };
 
 type LinkCheckResult = {
@@ -31,6 +37,7 @@ type LinkCheckResult = {
   remainingIds: number[];
   elsewhereIds: number[];
   outsideSelectionIds: number[];
+  changedBilling: { id: number; status: ChangedBillingStatus }[];
   unconfirmedIds: number[];
 };
 
@@ -663,6 +670,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         const remainingIds = attempt.taskIds.filter(id => refreshed.has(id));
         const elsewhereIds: number[] = [];
         const outsideSelectionIds: number[] = [];
+        const changedBilling: LinkCheckResult['changedBilling'] = [];
         if (unconfirmed.size > 0) {
           const idsToVerify = [...unconfirmed];
           try {
@@ -682,6 +690,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                   elsewhereIds.push(task.id);
                 } else if (task.billingStatus === 'unbilled') {
                   outsideSelectionIds.push(task.id);
+                } else if (task.billingStatus === 'internal' || task.billingStatus === 'fixed' || task.billingStatus === 'legacy') {
+                  changedBilling.push({ id: task.id, status: task.billingStatus });
                 } else {
                   continue;
                 }
@@ -696,7 +706,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         setLinkCheckResult({
           attempt: unconfirmed.size ? attempt : undefined,
           invoiceId: attempt.invoiceId, invoiceNumber: attempt.invoiceNumber,
-          linkedIds, remainingIds, elsewhereIds, outsideSelectionIds, unconfirmedIds: [...unconfirmed],
+          linkedIds, remainingIds, elsewhereIds, outsideSelectionIds, changedBilling, unconfirmedIds: [...unconfirmed],
         });
         if (linkedIds.length > 0) notifyChanged.current(linkedIds);
         pendingLinkCheck.current = null;
@@ -1084,7 +1094,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       pendingLinkCheck.current = null;
       setLinkCheckResult({
         invoiceId: invoice.id, invoiceNumber: invoice.number, linkedIds: selected.map(task => task.id), confirmedAtSave: true,
-        remainingIds: [], elsewhereIds: [], outsideSelectionIds: [], unconfirmedIds: [],
+        remainingIds: [], elsewhereIds: [], outsideSelectionIds: [], changedBilling: [], unconfirmedIds: [],
       });
       reloadRows(linked.map(task => task.id));
     } catch (error) {
@@ -1544,6 +1554,16 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               )}
               {linkCheckResult.outsideSelectionIds.length > 0 && (
                 <p>Задачи без счёта вне проверенного отбора: <CheckedTaskLinks ids={linkCheckResult.outsideSelectionIds} />.</p>
+              )}
+              {linkCheckResult.changedBilling.length > 0 && (
+                <div>
+                  <p>Изменился учёт задач:</p>
+                  <ul className="list-disc pl-5">
+                    {linkCheckResult.changedBilling.map(({ id, status }) => (
+                      <li key={id}><CheckedTaskLinks ids={[id]} /> · {changedBillingLabels[status]}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
               {linkCheckResult.unconfirmedIds.length > 0 && (
                 <p>Нужно проверить отдельно задачи: {linkCheckResult.unconfirmedIds.map(id => `№${id}`).join(', ')}.</p>
