@@ -537,11 +537,27 @@ describe('TaskJournal', () => {
     fireEvent.click(screen.getByTestId('task-view-calendar'));
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({
       clientCaseId: 200,
+      clientId: 11,
       includeTasks: false,
     }), { signal: expect.any(AbortSignal) }));
+    const calendarPanel = within(screen.getByRole('region', { name: 'Календарь дел' }));
+    const ics = calendarPanel.getByRole('button', { name: 'ICS' });
+    await waitFor(() => expect(ics).toHaveProperty('disabled', false));
+    const download = apiMock.downloadCaseCalendarIcs;
+    let finishExport!: (result: { blob: Blob; fileName: string }) => void;
+    download.mockReturnValueOnce(new Promise(resolve => { finishExport = resolve; }));
+    fireEvent.click(ics);
+    expect(download).toHaveBeenLastCalledWith(expect.objectContaining({ clientId: 11, clientCaseId: 200 }),
+      { signal: expect.any(AbortSignal) });
+    const oldExport = download.mock.lastCall![1];
 
     fireEvent.change(counterpartySearch, { target: { value: 'Иванов' } });
     fireEvent.click(screen.getByRole('option', { name: 'Иванов Иван Иванович' }));
+    expect(oldExport.signal.aborted).toBe(true);
+    await act(async () => { finishExport({ blob: new Blob(['old']), fileName: 'old.ics' }); });
+    expect(toastMock.success).not.toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел');
+    expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(expect.objectContaining({ clientId: 10, clientCaseId: undefined }),
+      { signal: expect.any(AbortSignal) });
     expect(caseFilter.value).toBe('all');
     expect(within(caseFilter).getByText('БАНКРОТСТВО', { selector: 'option' })).toBeTruthy();
     expect(within(caseFilter).queryByText('НАСЛЕДСТВО', { selector: 'option' })).toBeNull();
@@ -557,6 +573,12 @@ describe('TaskJournal', () => {
 
     fireEvent.change(counterpartySearch, { target: { value: 'Ромашка' } });
     fireEvent.click(screen.getByRole('option', { name: 'ООО Ромашка' }));
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({ clientId: undefined, legalEntityId: 20 }),
+      { signal: expect.any(AbortSignal) });
+    await waitFor(() => expect(ics).toHaveProperty('disabled', false));
+    fireEvent.click(ics);
+    expect(download).toHaveBeenLastCalledWith(expect.objectContaining({ clientId: undefined, legalEntityId: 20 }),
+      { signal: expect.any(AbortSignal) });
     expect(within(caseFilter).getByText('КОРПОРАТИВНЫЙ СПОР', { selector: 'option' })).toBeTruthy();
     expect(within(caseFilter).queryByText('БАНКРОТСТВО', { selector: 'option' })).toBeNull();
   });

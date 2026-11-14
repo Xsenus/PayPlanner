@@ -5313,26 +5313,49 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var from = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var to = from.AddDays(15);
         var client = new Client { Name = "Клиент календаря", IsActive = true, ResponsibleUserId = first.Id };
+        var organization = new LegalEntity { ShortName = "Организация календаря", ResponsibleUserId = first.Id };
+        var organizationCase = new ClientCase
+        {
+            LegalEntity = organization,
+            Title = "Дело организации",
+            ResponsibleUserId = first.Id,
+            DueDate = from.AddDays(5),
+        };
         db.ClientCases.AddRange(
             new ClientCase { Client = client, Title = "Дело первого", ResponsibleUserId = first.Id, DueDate = from.AddDays(2) },
             new ClientCase { Client = client, Title = "Дело второго", ResponsibleUserId = second.Id, DueDate = from.AddDays(3) },
-            new ClientCase { Client = client, Title = "Дело третьего", ResponsibleUserId = other.Id, DueDate = from.AddDays(4) });
+            new ClientCase { Client = client, Title = "Дело третьего", ResponsibleUserId = other.Id, DueDate = from.AddDays(4) },
+            organizationCase);
         await db.SaveChangesAsync();
         var controller = CreateController(db, first);
         int[] group = [first.Id, second.Id];
 
-        var result = await controller.GetCaseCalendarEvents(from, to, null, null, includeTasks: false, responsibleUserIds: group);
+        var result = await controller.GetCaseCalendarEvents(from, to, null, null,
+            includeTasks: false, responsibleUserIds: group, clientId: client.Id);
         var events = Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.CaseCalendarEventDto>>(
             Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(new[] { "Дело первого", "Дело второго" }, events.Select(item => item.CaseTitle).ToArray());
-        var summary = await controller.GetCaseCalendarSummary(from, to, null, null, includeTasks: false, responsibleUserIds: group);
+        var summary = await controller.GetCaseCalendarSummary(from, to, null, null,
+            includeTasks: false, responsibleUserIds: group, clientId: client.Id);
         Assert.Equal(2, Assert.IsType<CasesV2Controller.CaseCalendarSummaryDto>(Assert.IsType<OkObjectResult>(summary.Result).Value).TotalEventCount);
         var export = Assert.IsType<FileContentResult>(await controller.ExportCaseCalendarIcs(
-            from, to, null, null, includeTasks: false, responsibleUserIds: group));
+            from, to, null, null, includeTasks: false, responsibleUserIds: group, clientId: client.Id));
         var contents = Encoding.UTF8.GetString(export.FileContents);
         Assert.Contains("Дело первого", contents, StringComparison.Ordinal);
         Assert.Contains("Дело второго", contents, StringComparison.Ordinal);
         Assert.DoesNotContain("Дело третьего", contents, StringComparison.Ordinal);
+        Assert.DoesNotContain("Дело организации", contents, StringComparison.Ordinal);
+
+        var companyResult = await controller.GetCaseCalendarEvents(from, to, null, first.Id,
+            includeTasks: false, legalEntityId: organization.Id);
+        var companyEvents = Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.CaseCalendarEventDto>>(
+            Assert.IsType<OkObjectResult>(companyResult.Result).Value);
+        Assert.Equal("Дело организации", Assert.Single(companyEvents).CaseTitle);
+
+        var conflictingSummary = await controller.GetCaseCalendarSummary(from, to, organizationCase.Id, null,
+            includeTasks: false, clientId: client.Id);
+        Assert.Equal(0, Assert.IsType<CasesV2Controller.CaseCalendarSummaryDto>(
+            Assert.IsType<OkObjectResult>(conflictingSummary.Result).Value).TotalEventCount);
     }
 
     [Fact]

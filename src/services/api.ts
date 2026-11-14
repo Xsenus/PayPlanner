@@ -8316,6 +8316,8 @@ export class ApiService {
     from?: string;
     to?: string;
     clientCaseId?: number;
+    clientId?: number;
+    legalEntityId?: number;
     responsibleUserId?: number;
     responsibleUserIds?: number[];
     calendarTimeZoneId?: string;
@@ -8334,6 +8336,8 @@ export class ApiService {
       from: params?.from,
       to: params?.to,
       clientCaseId: params?.clientCaseId,
+      clientId: params?.clientId,
+      legalEntityId: params?.legalEntityId,
       responsibleUserId: params?.responsibleUserId,
       responsibleUserIds: params?.responsibleUserIds,
       calendarTimeZoneId: params?.calendarTimeZoneId,
@@ -8355,6 +8359,8 @@ export class ApiService {
     from?: string;
     to?: string;
     clientCaseId?: number;
+    clientId?: number;
+    legalEntityId?: number;
     responsibleUserId?: number;
     responsibleUserIds?: number[];
     calendarTimeZoneId?: string;
@@ -8364,6 +8370,8 @@ export class ApiService {
       from: params?.from,
       to: params?.to,
       clientCaseId: params?.clientCaseId,
+      clientId: params?.clientId,
+      legalEntityId: params?.legalEntityId,
       responsibleUserId: params?.responsibleUserId,
       responsibleUserIds: params?.responsibleUserIds,
       calendarTimeZoneId: params?.calendarTimeZoneId,
@@ -8376,6 +8384,8 @@ export class ApiService {
     from?: string;
     to?: string;
     clientCaseId?: number;
+    clientId?: number;
+    legalEntityId?: number;
     responsibleUserId?: number;
     responsibleUserIds?: number[];
     calendarTimeZoneId?: string;
@@ -8386,6 +8396,8 @@ export class ApiService {
       from: params?.from,
       to: params?.to,
       clientCaseId: params?.clientCaseId,
+      clientId: params?.clientId,
+      legalEntityId: params?.legalEntityId,
       responsibleUserId: params?.responsibleUserId,
       responsibleUserIds: params?.responsibleUserIds,
       calendarTimeZoneId: params?.calendarTimeZoneId,

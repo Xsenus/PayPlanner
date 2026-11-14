@@ -4574,13 +4574,16 @@ export function TaskJournal({
       from: toLocalDateKey(range.from),
       to: toLocalDateKey(range.to),
       clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
+      clientId: listFilterParams.clientId,
+      legalEntityId: listFilterParams.legalEntityId,
       responsibleUserId: caseCalendarResponsibleIds?.length === 1 ? caseCalendarResponsibleIds[0] : undefined,
       ...(caseCalendarResponsibleIds && caseCalendarResponsibleIds.length > 1
         && { responsibleUserIds: caseCalendarResponsibleIds }),
       ...(effectiveTaskJournalTimeZoneId !== currentTimeZoneId && { calendarTimeZoneId: effectiveTaskJournalTimeZoneId }),
       includeTasks: false,
     };
-  }, [calendarAnchorDate, caseCalendarResponsibleIds, caseFilter, currentTimeZoneId, effectiveTaskJournalTimeZoneId, periodMode, viewMode]);
+  }, [calendarAnchorDate, caseCalendarResponsibleIds, caseFilter, currentTimeZoneId, effectiveTaskJournalTimeZoneId,
+    listFilterParams.clientId, listFilterParams.legalEntityId, periodMode, viewMode]);
 
   const [caseCalendarRetry, setCaseCalendarRetry] = useState(0);
   const caseCalendarRequest = useMemo(() =>

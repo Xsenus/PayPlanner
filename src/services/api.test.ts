@@ -2589,6 +2589,7 @@ describe('apiService case calendar', () => {
       from: '2026-06-01',
       to: '2026-06-30',
       responsibleUserId: 7,
+      legalEntityId: 20,
       includeTasks: false,
       reminderMinutes: [120, 30],
     });
@@ -2600,6 +2601,7 @@ describe('apiService case calendar', () => {
     expect(String(url)).toContain('from=2026-06-01');
     expect(String(url)).toContain('to=2026-06-30');
     expect(String(url)).toContain('responsibleUserId=7');
+    expect(String(url)).toContain('legalEntityId=20');
     expect(String(url)).toContain('includeTasks=false');
     expect(String(url)).toContain('reminderMinutes=120');
     expect(String(url)).toContain('reminderMinutes=30');
