@@ -9,6 +9,7 @@ import { apiService } from '../../services/api';
 import type {
   Act,
   ActCreationMode,
+  ActCreateInitialValues,
   ActInput,
   ActLineItem,
   ActResponsible,
@@ -50,7 +51,7 @@ interface ActModalProps {
   onRetryLookups?: () => void;
   defaultClientId?: number | null;
   defaultResponsibleId?: number | null;
-  initialValues?: Partial<ActInput> & { amount?: number | null };
+  initialValues?: ActCreateInitialValues;
   invoiceSeed?: Invoice | null;
   presentation?: 'modal' | 'page';
   onBack?: () => void;
@@ -69,6 +70,7 @@ function actUnavailableMessage(status: 401 | 403 | 404): string {
 
 type FormState = {
   number: string;
+  numberEdited: boolean;
   title: string;
   date: string;
   amount: string;
@@ -418,7 +420,7 @@ function normalizeActToForm(
   act: Act | null,
   defaultClientId?: number | null,
   defaultResponsibleId?: number | null,
-  initialValues?: Partial<ActInput> & { amount?: number | null },
+  initialValues?: ActCreateInitialValues,
   timeZoneId?: string | null,
 ): FormState {
   if (!act) {
@@ -427,6 +429,7 @@ function normalizeActToForm(
 
     return {
       number: initialValues?.number ?? '',
+      numberEdited: false,
       title: initialValues?.title ?? '',
       date: toDateInputValue(initialValues?.date ?? today) || today,
       amount:
@@ -458,6 +461,7 @@ function normalizeActToForm(
 
   return {
     number: act.number ?? '',
+    numberEdited: false,
     title: act.title ?? '',
     date: toDateInputValue(act.date) || todayYMDInTimeZone(timeZoneId),
     amount: act.amount !== undefined && act.amount !== null ? String(act.amount) : '',
@@ -872,11 +876,6 @@ export function ActModal({
         changed = true;
       }
 
-      if (previous.date < '2027-01-01' && !previous.number.trim() && effectiveInvoiceDetails.number?.trim()) {
-        next = { ...next, number: effectiveInvoiceDetails.number };
-        changed = true;
-      }
-
       if (!previous.title.trim() && effectiveInvoiceDetails.description?.trim()) {
         next = { ...next, title: effectiveInvoiceDetails.description.trim() };
         changed = true;
@@ -885,6 +884,12 @@ export function ActModal({
       return changed ? next : previous;
     });
   }, [effectiveInvoiceDetails, linkedCounterpartyOwner, open]);
+
+  const legacyNumberFromSource = (initialValues?.invoiceId ?? null) === linkedInvoiceId
+    ? initialValues?.suggestedLegacyNumber?.trim() : undefined;
+  const actNumber = !isEdit && !automaticallyNumbered && !form.numberEdited && !form.number.trim()
+    ? legacyNumberFromSource || effectiveInvoiceDetails?.number?.trim() || ''
+    : form.number;
 
   const invoiceLineAvailability = useMemo<InvoiceLineAvailabilityRow[]>(() => {
     const sourceItems = effectiveInvoiceDetails?.lineItems ?? [];
@@ -1246,6 +1251,7 @@ export function ActModal({
           status: deriveActStatusFromWorkflowStatus(workflowStatus),
         };
       }
+      if (field === 'number') return { ...previous, number: value, numberEdited: true };
 
       return { ...previous, [field]: value };
     });
@@ -1407,7 +1413,7 @@ export function ActModal({
     const revision = actReadRevisionRef.current;
     setLocalError(null);
 
-    if (!automaticallyNumbered && !form.number.trim()) {
+    if (!automaticallyNumbered && !actNumber.trim()) {
       setLocalError('Номер акта обязателен');
       return;
     }
@@ -1531,7 +1537,7 @@ export function ActModal({
 
     const payload: ActInput = {
       ...(!isEdit ? { sellerCompanyId: sellerSelection.companyId, sellerBranchId: sellerSelection.branchId } : {}),
-      number: form.number.trim(),
+      number: actNumber.trim(),
       title: form.title.trim() ? form.title.trim() : undefined,
       date: fromInputToApiDate(form.date) ?? form.date,
       amount,
@@ -1641,7 +1647,7 @@ export function ActModal({
                   </span>
                   <input
                     type="text"
-                    value={form.number}
+                    value={actNumber}
                     onChange={handleChange('number')}
                     className={`rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 ${
                       !automaticallyNumbered && isRequired('Number')

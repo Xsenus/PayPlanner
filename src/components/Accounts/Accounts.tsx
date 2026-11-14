@@ -38,6 +38,7 @@ import type {
   Act,
   ActWorkflowStatus,
   ActStatus,
+  ActCreateInitialValues,
   ActInput,
   ActResponsible,
   Client,
@@ -96,7 +97,7 @@ interface AccountsProps {
   onOpenTaskBilling?: () => void;
   onOpenActPage?: (actId: number, options?: { invoiceId?: number | null }) => void;
   onCreateActPage?: (
-    initialValues?: Partial<ActInput> & { amount?: number | null },
+    initialValues?: ActCreateInitialValues,
     options?: { invoiceId?: number | null; invoiceSeed?: Invoice | null },
   ) => void;
 }
@@ -637,7 +638,7 @@ export function Accounts({
   const [actModalMode, setActModalMode] = useState<'create' | 'edit'>('create');
   const [activeAct, setActiveAct] = useState<Act | null>(null);
   const [expandedActListKey, setExpandedActListKey] = useState<string | null>(null);
-  const [actInitialValues, setActInitialValues] = useState<Partial<ActInput> & { amount?: number | null } | null>(null);
+  const [actInitialValues, setActInitialValues] = useState<ActCreateInitialValues | null>(null);
   const [actClients, setActClients] = useState<Client[]>([]);
   const [actResponsibles, setActResponsibles] = useState<ActResponsible[]>([]);
   const [actLookupsLoaded, setActLookupsLoaded] = useState(false);
@@ -2398,11 +2399,11 @@ export function Accounts({
     setExpandedActListKey(null);
     const normalizedDate =
       toDateInputValue(row.invoice?.date ?? row.dueDate) || formatLocalYMD(new Date());
-    const nextInitialValues: Partial<ActInput> & { amount?: number | null } = {
+    const nextInitialValues: ActCreateInitialValues = {
       creationMode: 'Full',
       invoiceId: row.invoice?.id ?? null,
       invoiceNumber: row.accountNumber,
-      number: normalizedDate < '2027-01-01' ? row.invoice?.actNumber ?? row.accountNumber : '',
+      suggestedLegacyNumber: row.invoice?.actNumber ?? row.accountNumber,
       amount: row.totalAmount,
       title: row.invoice?.description ?? row.invoice?.actTitle ?? '',
       date: normalizedDate,

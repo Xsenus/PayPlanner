@@ -1314,7 +1314,7 @@ describe('Accounts integration', () => {
       creationMode: 'Full',
       invoiceId: 528,
       invoiceNumber: '24',
-      number: '24',
+      suggestedLegacyNumber: '24',
       amount: 15000,
       clientId: 55,
       status: 'Created',

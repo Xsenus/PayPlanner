@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { apiService } from '../../services/api';
-import type { Act, ActInput, ActResponsible, Client, Invoice, PaymentKind } from '../../types';
+import type { Act, ActCreateInitialValues, ActInput, ActResponsible, Client, Invoice, PaymentKind } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { normalizeAct, normalizeActResponsibleArray, normalizeClientArray } from '../../utils/acts';
 import { ActModal } from './ActModal';
@@ -10,7 +10,7 @@ import { ActModal } from './ActModal';
 interface ActCreatePageProps {
   onBack: () => void;
   onCreated: (act: Act) => void;
-  initialValues?: Partial<ActInput> & { amount?: number | null };
+  initialValues?: ActCreateInitialValues;
   invoiceSeed?: Invoice | null;
   defaultClientId?: number | null;
   defaultResponsibleId?: number | null;

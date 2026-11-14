@@ -10,7 +10,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import { ArrowLeft, Check, ChevronDown, Copy, Download, FileText, Link2, List, Loader2, Pencil, Plus, Printer, Send, Trash2, UploadCloud, UserRoundSearch, X } from 'lucide-react';
 import type {
   Act,
-  ActInput,
+  ActCreateInitialValues,
   ActStatus,
   ActResponsible,
   Client,
@@ -307,7 +307,7 @@ interface InvoiceModalProps {
   onDeleteRelatedPayment?: (payment: Payment) => Promise<void> | void;
   onClientCaseCreated?: (clientCase: ClientCase) => void;
   onCreateActPage?: (
-    initialValues?: Partial<ActInput> & { amount?: number | null },
+    initialValues?: ActCreateInitialValues,
     options?: { invoiceId?: number | null; invoiceSeed?: Invoice | null },
   ) => void;
 }
@@ -3000,7 +3000,8 @@ export function InvoiceModal({
     }
     onCreateActPage(
       {
-        number: draftAct.number.trim() || ((draftAct.date || form.date || defaultDate) < '2027-01-01' ? form.number.trim() : ''),
+        number: draftAct.number.trim(),
+        suggestedLegacyNumber: form.number.trim(),
         title: draftAct.title.trim() || form.description.trim(),
         date: draftAct.date || form.date || defaultDate,
         amount: parseMoneyInput(draftAct.amount || form.amount),

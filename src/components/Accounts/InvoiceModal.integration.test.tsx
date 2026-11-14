@@ -3625,7 +3625,8 @@ describe('InvoiceModal integration', () => {
         presentation: 'page',
       });
       expect(onCreateActPage).toHaveBeenCalledWith(expect.objectContaining({
-        number: '36',
+        number: '',
+        suggestedLegacyNumber: '36',
         amount: 18000,
         creationMode: 'Full',
         invoiceId: 618,

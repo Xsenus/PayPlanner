@@ -17,7 +17,7 @@ import { AwaitingApproval } from './components/Auth/AwaitingApproval';
 import TopBar from './components/TopBar/TopBar';
 import { RouteErrorBoundary } from './components/ui/RouteErrorBoundary';
 import { DoubleHorizontalScrollbars } from './components/ui/DoubleHorizontalScrollbars';
-import type { Act, ActInput, ClientCase, Invoice, PaymentKind } from './types';
+import type { Act, ActCreateInitialValues, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
@@ -390,7 +390,7 @@ function AppContent() {
   const [selectedActId, setSelectedActId] = useState<number | null>(getInitialActId);
   const [actReturnTab, setActReturnTab] = useState<ActListTab>(getInitialActReturnTab() ?? 'acts');
   const [actReturnContext, setActReturnContext] = useState<ActReturnContext>(() => ({ tab: getInitialActReturnTab() ?? 'acts' }));
-  const [actCreateInitialValues, setActCreateInitialValues] = useState<(Partial<ActInput> & { amount?: number | null }) | null>(null);
+  const [actCreateInitialValues, setActCreateInitialValues] = useState<ActCreateInitialValues | null>(null);
   const [actCreateInvoiceSeed, setActCreateInvoiceSeed] = useState<Invoice | null>(null);
   const [invoiceReturnContext, setInvoiceReturnContext] = useState<InvoiceReturnContext | null>(null);
   const [caseInvoiceCreateDraft, setCaseInvoiceCreateDraft] = useState<CaseInvoiceCreateDraft | null>(null);
@@ -836,7 +836,7 @@ function AppContent() {
   }, [applyActReturnContext, permissions.acts.canView]);
 
   const openActCreate = useCallback((options?: {
-    initialValues?: Partial<ActInput> & { amount?: number | null };
+    initialValues?: ActCreateInitialValues;
     invoiceSeed?: Invoice | null;
     returnTo?: ActReturnContext;
   }) => {

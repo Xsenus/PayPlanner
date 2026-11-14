@@ -702,6 +702,35 @@ describe('ActModal integration', () => {
     expect(onSubmit.mock.calls[0][0]).toMatchObject({ number: '', invoiceNumber: 'INV-881' });
   });
 
+  it.each([false, true])('keeps only a manually entered act number at the year boundary (manual: %s)', async manual => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    getInvoiceMock.mockResolvedValue({
+      id: 881, number: 'INV-881', date: '2026-12-31', amount: 200, type: 'Income', clientId: 7,
+      lineItems: [{ id: 8811, sourceKey: 'db:8811', name: 'Услуга', quantity: 1, price: 200, unit: 'шт', sortOrder: 0 }],
+      acts: [],
+    } as unknown as Invoice);
+    const { container } = render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={onSubmit} submitting={false}
+      clients={[createClient(7, 'Иван Иванов')]} responsibles={[]} lookupsLoading={false}
+      initialValues={{ invoiceId: 881, date: '2026-12-31', suggestedLegacyNumber: 'LEGACY-881' }} presentation="page" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'По счету' }));
+    const number = screen.getByLabelText('Номер акта');
+    const date = container.querySelector('input[type="date"]')!;
+    expect(number).toHaveProperty('value', 'LEGACY-881');
+    fireEvent.change(date, { target: { value: '2027-01-01' } });
+    expect(number).toHaveProperty('value', '');
+    fireEvent.change(date, { target: { value: '2026-12-31' } });
+    expect(number).toHaveProperty('value', 'LEGACY-881');
+    if (manual) fireEvent.change(number, { target: { value: 'INV-881' } });
+    fireEvent.change(date, { target: { value: '2027-01-01' } });
+    expect(number).toHaveProperty('value', manual ? 'INV-881' : '');
+    fireEvent.click(screen.getByRole('button', { name: 'Создать' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      date: '2027-01-01', number: manual ? 'INV-881' : '', invoiceId: 881, invoiceNumber: 'INV-881',
+    });
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('suggestedLegacyNumber');
+  });
+
   it.each(['invoice', 'manual'])('submits exact cents for two rated lines in %s mode', async (mode) => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     getInvoiceMock.mockResolvedValue({

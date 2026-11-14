@@ -3908,6 +3908,11 @@ export interface ActInput extends DocumentSellerCreateSelection {
   lineItems?: Array<Pick<ActLineItem, 'sourceKey' | 'quantity'> & Partial<Pick<ActLineItem, 'name' | 'unit' | 'price' | 'vatRate'>>>;
 }
 
+export type ActCreateInitialValues = Partial<Omit<ActInput, 'amount'>> & {
+  amount?: number | null;
+  suggestedLegacyNumber?: string | null;
+};
+
 export interface ActSummaryBucket {
   amount: number;
   count: number;
