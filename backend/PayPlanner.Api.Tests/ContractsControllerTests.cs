@@ -2153,12 +2153,14 @@ public class ContractsControllerTests
                 Assert.Equal((decimal)paid, installment.Paid);
                 Assert.Equal((decimal)debt, installment.Outstanding);
                 Assert.Equal(0m, installment.CancelledAmount);
+                Assert.True(installment.HasReceivedMoney);
             },
             installment =>
             {
                 Assert.Equal(new DateOnly(2026, 7, 1), installment.DueDate);
                 Assert.Equal(400m, installment.CancelledAmount);
                 Assert.Equal(0m, installment.Outstanding);
+                Assert.False(installment.HasReceivedMoney);
             });
     }
 

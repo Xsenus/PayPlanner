@@ -29,6 +29,24 @@ type Props = {
 
 const documentLinkClass = 'font-medium text-indigo-700 underline';
 
+function previewInstallmentClosure(invoice: NonNullable<ContractTerminationCheck['invoices']>[number], amount: number, unpaidOnly: boolean) {
+  const schedule = invoice.installments ?? [];
+  if (unpaidOnly && schedule.some(item => item.outstanding > 0 && item.hasReceivedMoney === undefined)) return [];
+  let remaining = amount;
+  const affected = [];
+  // The API returns the schedule in ascending effective due date and payment ID.
+  for (const installment of schedule.slice().reverse()) {
+    if (remaining === 0) break;
+    if (unpaidOnly && installment.hasReceivedMoney) continue;
+    const before = Math.round(installment.outstanding * 100);
+    if (!Number.isSafeInteger(before) || before <= 0) continue;
+    const closed = Math.min(remaining, before);
+    affected.push({ ...installment, closed, after: before - closed });
+    remaining -= closed;
+  }
+  return remaining === 0 ? affected : [];
+}
+
 export function ContractTerminationDialog({ contractId, number, initialDate, requiresReason, canCancelInstallments, owner, onClose, onSubmit }: Props) {
   const headingId = useId();
   const outstandingNoticeId = useId();
@@ -49,6 +67,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [cancellationInvoiceId, setCancellationInvoiceId] = useState<number | null>(null);
+  const [reviewedCancellationVersion, setReviewedCancellationVersion] = useState<string | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
   const [cancellationAmount, setCancellationAmount] = useState('');
   const [unconfirmedCancellation, setUnconfirmedCancellation] = useState<{
@@ -103,7 +122,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
 
   async function cancelInstallments() {
     const reason = cancellationReason.trim();
-    if (!cancellation || !reason || !validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || unconfirmedCancellation
+    if (!cancellation || !reason || !validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || cancellationNeedsReview || unconfirmedCancellation
       || !canCancelInstallments || submitting.current || !owner.isCurrent()) return;
     submitting.current = true;
     setBusy(true);
@@ -195,6 +214,10 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const validCancellationAmount = Number.isSafeInteger(amountToClose) && amountToClose > 0 && amountToClose <= cancellationLimit;
   const partialClose = validCancellationAmount && amountToClose < cancellationCents;
   const cancellationConflict = cancellationLimit === 0;
+  const cancellationNeedsReview = cancellation !== null && cancellation.version !== reviewedCancellationVersion;
+  const installmentPreview = selectedInvoice && cancellation && validCancellationAmount && cancellation.scope !== 'DirectInvoiceRemainder'
+    ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
+    : [];
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
   const settlementNeedsReview = difference !== null && settlementVersionBeforeRefresh !== null
     && check?.settlementVersion !== settlementVersionBeforeRefresh;
@@ -336,6 +359,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                               const amount = direct || remainder || invoice.cancellableInstallmentAmount || 0;
                               const limit = difference === null ? amount : Math.min(amount, debtToCancel / 100);
                               setCancellationInvoiceId(invoice.id);
+                              setReviewedCancellationVersion(version);
                               setCancellationAmount(String(limit));
                               setCancellationReason(reason);
                               setSubmitError('');
@@ -405,6 +429,42 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 ) : <p>По счёту {cancellation.number} {cancellation.scope === 'DirectInvoiceRemainder' ? 'будет закрыт неоплаченный остаток'
                   : cancellation.scope === 'InstallmentRemainders' ? 'будут закрыты неоплаченные остатки взносов'
                     : 'будут отменены взносы без оплат'} на {money(cancellation.amount)}. Внесённые оплаты сохранятся. Отмена применяется сразу.</p>}
+                {validCancellationAmount && selectedInvoice && (
+                  <dl className="grid grid-cols-2 gap-x-3 gap-y-1 tabular-nums">
+                    <dt>Оплата останется на счёте</dt>
+                    <dd>{money(selectedInvoice.paid)}</dd>
+                    <dt>Остаток по счёту после закрытия</dt>
+                    <dd>{money(Math.max(0, Math.round(cancellation.outstanding * 100) - amountToClose) / 100)}</dd>
+                  </dl>
+                )}
+                {installmentPreview.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full whitespace-nowrap text-right tabular-nums">
+                      <caption className="text-left font-semibold">Что изменится в графике</caption>
+                      <thead><tr>
+                        <th scope="col" className="p-1 text-left">Дата взноса</th>
+                        <th scope="col" className="p-1">Оплачено</th>
+                        <th scope="col" className="p-1">К закрытию</th>
+                        <th scope="col" className="p-1">Останется к оплате</th>
+                      </tr></thead>
+                      <tbody>{installmentPreview.map(item => (
+                        <tr key={item.id} className="border-t border-amber-200">
+                          <th scope="row" className="p-1 text-left font-normal">{toRuDate(item.dueDate)}</th>
+                          <td className="p-1">{money(item.paid)}</td>
+                          <td className="p-1">{money(item.closed / 100)}</td>
+                          <td className="p-1">{money(item.after / 100)}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+                {cancellationNeedsReview && (
+                  <div className="space-y-1">
+                    <p role="status">Данные счёта изменились. Проверьте, сколько останется к оплате.</p>
+                    <button type="button" className="font-semibold underline disabled:opacity-50" disabled={!validCancellationAmount}
+                      onClick={() => setReviewedCancellationVersion(cancellation.version)}>Подтвердить расчёт по счёту</button>
+                  </div>
+                )}
                 {!cancellationConflict && <label className="grid gap-1">Сумма к закрытию по счёту {cancellation.number}
                   <input inputMode="decimal" maxLength={18} value={cancellationAmount} aria-invalid={!validCancellationAmount}
                     onChange={event => setCancellationAmount(event.target.value)} className={inputClass} />
@@ -415,7 +475,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 </label>}
                 <div className="flex gap-3">
                   <button type="button" onClick={() => setCancellationInvoiceId(null)} className="rounded-lg border px-3 py-2">Назад к расчёту</button>
-                  <button type="button" disabled={!validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || !cancellationReason.trim()} onClick={() => void cancelInstallments()}
+                  <button type="button" disabled={!validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || cancellationNeedsReview || !cancellationReason.trim()} onClick={() => void cancelInstallments()}
                     className="rounded-lg bg-orange-700 px-3 py-2 font-semibold text-white disabled:opacity-50">
                     {cancellation.scope === 'DirectInvoiceRemainder' ? 'Подтвердить закрытие остатка' : 'Подтвердить отмену взносов'}
                   </button>

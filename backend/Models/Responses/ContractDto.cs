@@ -96,4 +96,5 @@ public sealed record ContractTerminationInvoiceDto(
     decimal ClosableDirectOutstanding = 0m, decimal CancelledOutstanding = 0m);
 
 public sealed record ContractTerminationInstallmentDto(
-    int Id, DateOnly DueDate, decimal Amount, decimal Paid, decimal Outstanding, decimal CancelledAmount);
+    int Id, DateOnly DueDate, decimal Amount, decimal Paid, decimal Outstanding, decimal CancelledAmount,
+    bool HasReceivedMoney);

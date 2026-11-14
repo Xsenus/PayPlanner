@@ -4058,6 +4058,7 @@ export interface ContractTerminationCheck {
       paid: number;
       outstanding: number;
       cancelledAmount: number;
+      hasReceivedMoney?: boolean;
     }[];
   }[];
 }

@@ -2091,8 +2091,8 @@ describe('ContractDetailPage integration', () => {
       .mockResolvedValueOnce({
         hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
         invoices: [{ ...invoice, outstanding: 400, cancellableInstallmentAmount: 400, installmentCancellationVersion: 'schedule-version', installments: [
-          { id: 51, dueDate: '2026-05-01', amount: 600, paid: 600, outstanding: 0, cancelledAmount: 0 },
-          { id: 52, dueDate: '2026-06-01', amount: 400, paid: 0, outstanding: 400, cancelledAmount: 0 },
+          { id: 51, dueDate: '2026-05-01', amount: 600, paid: 600, outstanding: 0, cancelledAmount: 0, hasReceivedMoney: true },
+          { id: 52, dueDate: '2026-06-01', amount: 400, paid: 0, outstanding: 400, cancelledAmount: 0, hasReceivedMoney: false },
         ] }],
       })
       .mockResolvedValueOnce({
@@ -2109,6 +2109,8 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'Соглашение сторон' } });
     fireEvent.click(await dialog.findByRole('button', { name: 'Отменить взносы' }));
     expect(dialog.getByText(/Отмена применяется сразу/)).toBeTruthy();
+    expect(within(dialog.getByRole('table', { name: 'Что изменится в графике' })).getAllByRole('rowheader')
+      .map(cell => cell.textContent)).toEqual(['01.06.2026']);
     expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
     fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить отмену взносов' }));
@@ -2199,6 +2201,10 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.cancelInvoice).toHaveBeenCalledTimes(1);
 
     fireEvent.change(dialog.getByLabelText(amountLabel), { target: { value: '200' } });
+    expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' })).toHaveProperty('disabled', true);
+    expect(dialog.getByText('Оплата останется на счёте').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('750₽');
+    expect(dialog.getByText('Остаток по счёту после закрытия').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('50₽');
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить расчёт по счёту' }));
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
     expect(await dialog.findByText('По счёту Д-41 закрыто 200 ₽ задолженности.')).toBeTruthy();
     expect(apiService.cancelInvoice).toHaveBeenLastCalledWith(41, 'Согласовано с клиентом', 'Reject', null, null, null, 'DirectInvoiceRemainder',
@@ -2328,7 +2334,12 @@ describe('ContractDetailPage integration', () => {
       hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
       hasStandalonePayments: false, settlementVersion: 'reviewed-contract',
       invoices: [{ id: 41, number: 'Д-41', direction: 'Income', amount: 1000, paid: 600, outstanding: 400,
-        ownershipConfirmed: true, installmentCancellationVersion: 'reviewed-installments', closableInstallmentOutstanding: 400 }],
+        ownershipConfirmed: true, installmentCancellationVersion: 'reviewed-installments', closableInstallmentOutstanding: 400,
+        installments: [
+          { id: 51, dueDate: '2026-05-01', amount: 600, paid: 600, outstanding: 0, cancelledAmount: 0 },
+          { id: 52, dueDate: '2026-06-01', amount: 300, paid: 0, outstanding: 300, cancelledAmount: 0 },
+          { id: 53, dueDate: '2026-07-01', amount: 100, paid: 0, outstanding: 100, cancelledAmount: 0 },
+        ] }],
     });
     vi.mocked(apiService.cancelInvoice).mockReset().mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
@@ -2337,6 +2348,10 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(await dialog.findByLabelText('Согласованная итоговая сумма по договору'), { target: { value: '850' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Закрыть остатки взносов' }));
     expect(dialog.getByText(/будет закрыто 150 ₽ из 400 ₽ задолженности/)).toBeTruthy();
+    const preview = within(dialog.getByRole('table', { name: 'Что изменится в графике' }));
+    expect(preview.getAllByRole('rowheader').map(cell => cell.textContent)).toEqual(['01.07.2026', '01.06.2026']);
+    const june = preview.getByRole('rowheader', { name: '01.06.2026' }).closest('tr')!;
+    expect(within(june).getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''))).toEqual(['0₽', '50₽', '250₽']);
     expect(apiService.cancelInvoice).not.toHaveBeenCalled();
     fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить отмену взносов' }));
