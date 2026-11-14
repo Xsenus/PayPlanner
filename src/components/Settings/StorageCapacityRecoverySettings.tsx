@@ -46,6 +46,14 @@ const S3_STOP_REASON_LABELS = {
   copyMismatch: 'Размер или контрольная сумма копии не совпали',
   requiresReview: 'Подробности нужно проверить в журнале операций хранилища',
 };
+const S3_PLAN_MESSAGES: Readonly<Record<string, string>> = {
+  registrationRequired: 'Сначала зарегистрируйте исходный файл в каталоге хранилища.',
+  sourceConflict: 'Исходный файл недоступен или его данные изменились. Проверьте документ.',
+  capacityUnavailable: 'Поставить в очередь не удалось. Хранилище не подтвердило доступное место.',
+  requiresReview: 'Не удалось согласовать план копирования. Проверьте настройки хранилища и обновите отчёт.',
+  conflict: 'Найдена копия или операция, которую нужно проверить в журнале хранилища.',
+  verified: 'Копия уже подтверждена. Перепроверьте порцию, чтобы обновить отчёт.',
+};
 type S3QueueFilter = 'all' | keyof typeof S3_QUEUE_STATE_LABELS;
 type S3StopFilter = 'all' | keyof typeof S3_STOP_REASON_LABELS;
 type CoverageRow = NonNullable<S3CoveragePage['unconfirmedVersions']>[number];
@@ -133,30 +141,55 @@ function CaseDocumentS3Coverage() {
     }
   };
 
-  const retryCopy = async (row: CoverageRow) => {
+  const queueCopy = async (row: CoverageRow) => {
     const { id, version, retryOperationId } = row;
-    if (request.current || row.queueState !== 'stopped' || !retryOperationId) return;
+    const retry = row.queueState === 'stopped' && !!retryOperationId;
+    if (request.current || (!retry && !(row.queueState === 'notQueued' && currentPage?.canPlanLegacyS3Copy))) return;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const approved = await confirm({
-        title: 'Повторить копирование в S3?',
-        description: `Версия ${version} документа №${id} будет поставлена в очередь повторно. Наличие копии можно проверить после обработки.`,
+      const runId = retry ? null : crypto.randomUUID();
+      let preview: string | null = null;
+      if (runId) {
+        const plan = await apiService.queueLegacyCaseDocumentS3Copy(id, runId, null, controller.signal);
+        if (controller.signal.aborted) return;
+        if (plan.documentId !== id || plan.runId !== runId) throw new Error();
+        if (plan.status === 'planned' && plan.preview && /^[a-f0-9]{64}$/.test(plan.preview)) {
+          preview = plan.preview;
+        } else if (plan.status !== 'pending') {
+          setError(S3_PLAN_MESSAGES[plan.status] ?? 'Не удалось подготовить копирование.');
+          return;
+        }
+      }
+      const alreadyPending = runId !== null && preview === null;
+      const approved = alreadyPending || await confirm({
+        title: retry ? 'Повторить копирование в S3?' : 'Поставить копирование в S3 в очередь?',
+        description: `Версия ${version} документа №${id} будет поставлена в очередь${retry ? ' повторно' : ''}. Наличие копии можно проверить после обработки.`,
         confirmLabel: 'Поставить в очередь', cancelLabel: 'Отмена', signal: controller.signal,
       });
       if (!approved || controller.signal.aborted) return;
-      const receipt = await apiService.retryCaseDocumentS3Copy(id, retryOperationId, controller.signal);
-      if (controller.signal.aborted) return;
-      if (receipt.documentId !== id || receipt.operationId !== retryOperationId || receipt.status !== 'pending') throw new Error();
+      if (retry && retryOperationId) {
+        const receipt = await apiService.retryCaseDocumentS3Copy(id, retryOperationId, controller.signal);
+        if (controller.signal.aborted) return;
+        if (receipt.documentId !== id || receipt.operationId !== retryOperationId || receipt.status !== 'pending') throw new Error();
+      } else if (runId && preview) {
+        const receipt = await apiService.queueLegacyCaseDocumentS3Copy(id, runId, preview, controller.signal);
+        if (controller.signal.aborted) return;
+        if (receipt.documentId !== id || receipt.runId !== runId) throw new Error();
+        if (receipt.status !== 'pending') {
+          setError(S3_PLAN_MESSAGES[receipt.status] ?? 'Не удалось подтвердить постановку в очередь.');
+          return;
+        }
+      }
       setPages(previous => previous.map((page, index) => index === pageIndex ? {
         ...page, unconfirmedVersions: page.unconfirmedVersions?.map(item => item.id === id
           ? { ...item, queueState: 'pending', stopReason: null, retryOperationId: null } : item),
       } : page));
-      toast.success('Копирование поставлено в очередь.', 'Хранилище');
+      toast.success(alreadyPending ? 'Копирование уже в очереди.' : 'Копирование поставлено в очередь.', 'Хранилище');
     } catch (cause) {
-      if (!controller.signal.aborted) setError(extractDisplayErrorMessage(cause, 'Не удалось подтвердить повтор. Перепроверьте порцию.'));
+      if (!controller.signal.aborted) setError(extractDisplayErrorMessage(cause, 'Не удалось подтвердить копирование. Перепроверьте порцию.'));
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setLoading(false);
@@ -219,10 +252,16 @@ function CaseDocumentS3Coverage() {
                   <span>Дело №{clientCaseId}</span>
                   {queueState && <span>{S3_QUEUE_STATE_LABELS[queueState]}</span>}
                   {queueState === 'stopped' && <span>{S3_STOP_REASON_LABELS[stopReason ?? 'requiresReview']}</span>}
-                  {queueState === 'stopped' && retryOperationId && <button type="button" disabled={loading} onClick={() => void retryCopy(row)}
+                  {queueState === 'stopped' && retryOperationId && <button type="button" disabled={loading} onClick={() => void queueCopy(row)}
                     aria-label={`Повторить копирование документа №${id} в S3`} className="font-medium text-blue-700 underline disabled:opacity-50">
                     Повторить копирование
                   </button>}
+                  {queueState === 'notQueued' && currentPage?.canPlanLegacyS3Copy &&
+                    <button type="button" disabled={loading} onClick={() => void queueCopy(row)}
+                      aria-label={`Подготовить копирование документа №${id} в S3`}
+                      className="font-medium text-blue-700 underline disabled:opacity-50">
+                      Подготовить копирование
+                    </button>}
                 </li>
               );
             })}

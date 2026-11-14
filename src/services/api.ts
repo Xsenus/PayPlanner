@@ -4409,6 +4409,7 @@ export class ApiService {
         stopReason?: 'sourceUnavailable' | 'copyMismatch' | 'requiresReview' | null;
         retryOperationId?: string | null;
       }[];
+      canPlanLegacyS3Copy?: boolean;
     }>(
       `/storage/case-documents/s3-coverage?${query}`, { signal, cache: 'no-store' },
     );
@@ -4418,6 +4419,12 @@ export class ApiService {
     return this.request<{ documentId: number; operationId: string; status: 'pending' }>(
       `/storage/case-documents/${documentId}/s3-retry/${encodeURIComponent(operationId)}`,
       { method: 'POST', signal, expectedStatus: 202 });
+  }
+
+  async queueLegacyCaseDocumentS3Copy(documentId: number, runId: string, preview: string | null, signal: AbortSignal) {
+    return this.request<{ documentId: number; runId: string; status: string; preview: string | null }>(
+      `/storage/legacy-replicas/case-documents/${documentId}/s3`,
+      { method: 'POST', body: JSON.stringify({ runId, preview }), signal, expectedStatus: 200 });
   }
 
   async getStorageCasePublicationQueue(params: { status?: StorageOperationStatus | null; after?: string | null; signal?: AbortSignal } = {}) {

@@ -377,6 +377,9 @@ public sealed class StorageAdminController(
             verified = documents.Count - unconfirmedVersions.Length,
             unconfirmed = unconfirmedVersions.Length,
             unconfirmedVersions,
+            canPlanLegacyS3Copy = settings.WorkerEnabled && policies is not null
+                && policies.Evaluate("case-document") is { IsValid: true } policy
+                && policy.WriteProviders.Contains("s3", StringComparer.OrdinalIgnoreCase),
             throughId = upperId,
             nextAfterId = hasMore ? (int?)documents[^1].Id : null,
         });

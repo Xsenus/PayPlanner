@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -11,6 +12,7 @@ using System.Data.Common;
 using Npgsql;
 using Xunit.Abstractions;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services.Storage;
 using Xunit;
@@ -27,6 +29,84 @@ public sealed class LegacyStorageBackfillTests(ITestOutputHelper output, Postgre
     [Fact]
     public async Task LegacyMigrationEndIdBoundsSqlPagingAndReplicaQueue()
         => await VerifyEndIdScopeAsync();
+
+    [Fact]
+    public async Task CaseDocumentS3CopyPlansOneRegisteredVersionAndResolvesRepeatedApproval()
+    {
+        await using var fixture = new Fixture();
+        var clientCase = new ClientCase { CaseNumber = "legacy-s3" };
+        var documents = Enumerable.Range(1, 2).Select(version => new ClientCaseDocument
+        {
+            ClientCase = clientCase, DocumentKey = "legacy", Version = version,
+            OriginalFileName = "source.bin", StoragePath = $"source-{version}.bin", SizeBytes = 4
+        }).ToArray();
+        fixture.Db.ClientCaseDocuments.AddRange(documents);
+        await fixture.Db.SaveChangesAsync();
+        var root = Path.Combine(fixture.FileRoot, "case-documents");
+        Directory.CreateDirectory(root);
+        byte[] bytes = [1, 2, 3, 4];
+        foreach (var document in documents) await File.WriteAllBytesAsync(Path.Combine(root, document.StoragePath), bytes);
+        var settings = new StorageOrchestrationOptions
+        {
+            Enabled = true, WorkerEnabled = true, ProductReadEnabledClasses = ["case-document"],
+            DefaultPolicy = new() { RequiredCopies = 2, WriteProviders = ["local", "s3"], ReadProviders = ["local", "s3"] }
+        };
+        var monitor = new MigrationOptions(settings);
+        var local = new LocalStorageProvider(new TestEnvironment(fixture.Root), new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["StorageOrchestration:LocalRoot"] = Path.Combine(fixture.Root, "managed") }).Build());
+        var registry = new StorageProviderRegistry([fixture.Provider, local, new NamedLocalProvider("s3", local)]);
+        var service = new LegacyStorageReplicaMigrationService(fixture.Db, fixture.Service,
+            new StoragePolicyService(monitor, registry), registry, monitor);
+        var controller = new LegacyStorageMigrationController(service, monitor);
+        var selected = documents[1];
+        var request = new LegacyStorageMigrationController.CaseDocumentS3CopyRequest(Guid.NewGuid());
+        async Task<JsonElement> SubmitAsync(LegacyStorageMigrationController.CaseDocumentS3CopyRequest command)
+        {
+            var result = Assert.IsType<OkObjectResult>(await controller.QueueCaseDocumentS3Copy(selected.Id, command, default));
+            return JsonSerializer.SerializeToElement(result.Value);
+        }
+        var registrationRequired = await SubmitAsync(request);
+        Assert.Equal("registrationRequired", registrationRequired.GetProperty("status").GetString());
+        Assert.Empty(await fixture.Db.StorageOperations.ToListAsync());
+        await fixture.Service.RunAsync(new(LegacyStorageSources.CaseDocuments, Apply: true), default);
+        var preview = await SubmitAsync(request);
+        Assert.Equal("planned", preview.GetProperty("status").GetString());
+        Assert.Equal(selected.Id, preview.GetProperty("documentId").GetInt32());
+        Assert.DoesNotContain(selected.StoragePath, preview.GetRawText());
+        Assert.Empty(await fixture.Db.StorageOperations.ToListAsync());
+        var apply = request with { Preview = preview.GetProperty("preview").GetString() };
+        var filePath = Path.Combine(root, selected.StoragePath);
+        await File.WriteAllBytesAsync(filePath, [4, 3, 2, 1]);
+        Assert.Equal("requiresReview", (await SubmitAsync(apply)).GetProperty("status").GetString());
+        Assert.Empty(await fixture.Db.StorageOperations.ToListAsync());
+        await File.WriteAllBytesAsync(filePath, bytes);
+        Assert.Equal("pending", (await SubmitAsync(apply)).GetProperty("status").GetString());
+        Assert.Equal("pending", (await SubmitAsync(apply)).GetProperty("status").GetString());
+        var repeated = await SubmitAsync(request with { RunId = Guid.NewGuid() });
+        Assert.Equal("pending", repeated.GetProperty("status").GetString());
+        var operations = await fixture.Db.StorageOperations.ToListAsync();
+        Assert.Equal(2, operations.Count);
+        Assert.All(operations, operation =>
+        {
+            Assert.Equal("s3", operation.ProviderKey);
+            Assert.Equal(LegacyStorageSources.GetObjectId(LegacyStorageSources.CaseDocuments, selected.Id), operation.StorageObjectId);
+        });
+        var processor = new StorageOperationProcessor(fixture.Db, registry, monitor, TimeProvider.System,
+            NullLogger<StorageOperationProcessor>.Instance);
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            await processor.ProcessBatchAsync("synthetic-case-s3-migration", default);
+            var retryAt = DateTime.UtcNow.AddMinutes(-1);
+            await fixture.Db.StorageOperations.Where(o => o.Status == StorageOperationStatuses.Failed)
+                .ExecuteUpdateAsync(s => s.SetProperty(o => o.NextAttemptAt, retryAt));
+        }
+        Assert.Equal(2, await fixture.Db.StorageOperations.CountAsync(o => o.Status == StorageOperationStatuses.Succeeded));
+        Assert.Equal("verified", (await SubmitAsync(request with { RunId = Guid.NewGuid() })).GetProperty("status").GetString());
+        Assert.Equal(2, await fixture.Db.StorageOperations.CountAsync());
+        var replica = await fixture.Db.StorageReplicas.AsNoTracking().SingleAsync(r => r.ProviderKey == "s3");
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(fixture.Root, "managed", replica.Locator)));
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(filePath));
+    }
 
     [Theory]
     [InlineData("insufficient")]

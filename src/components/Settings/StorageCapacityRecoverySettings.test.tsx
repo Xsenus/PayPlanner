@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getHealth: vi.fn(),
   getCoverage: vi.fn(),
   retryCopy: vi.fn(),
+  queueLegacyCopy: vi.fn(),
   reconcile: vi.fn(),
   reconcileMarkers: vi.fn(),
 }));
@@ -20,6 +21,7 @@ vi.mock('../../services/api', () => ({
     getStorageCapacityHealth: mocks.getHealth,
     getCaseDocumentS3Coverage: mocks.getCoverage,
     retryCaseDocumentS3Copy: mocks.retryCopy,
+    queueLegacyCaseDocumentS3Copy: mocks.queueLegacyCopy,
     reconcileStorageStages: mocks.reconcile,
     reconcileStorageStageMarkers: mocks.reconcileMarkers,
   },
@@ -320,6 +322,53 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(mocks.retryCopy).toHaveBeenCalledExactlyOnceWith(17, operationId, expect.any(AbortSignal));
     expect(screen.getByText('Операция в очереди', { selector: 'span' })).toBeTruthy();
     expect(screen.getByText(/с подтверждённой копией 0.*без подтверждения 2/)).toBeTruthy();
+  });
+
+  it('previews an unqueued legacy copy and submits the same plan only after confirmation', async () => {
+    const preview = 'a'.repeat(64);
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
+    mocks.getCoverage.mockResolvedValueOnce({ inspected: 1, verified: 0, unconfirmed: 1, nextAfterId: null, throughId: 18,
+      canPlanLegacyS3Copy: true, unconfirmedVersions: [{ id: 18, clientCaseId: 9, version: 1, queueState: 'notQueued' }],
+    });
+    const makePlan = (documentId: number, runId: string) => Promise.resolve({ documentId, runId, status: 'planned', preview });
+    mocks.queueLegacyCopy.mockImplementationOnce(makePlan).mockImplementationOnce(makePlan)
+      .mockImplementationOnce((documentId: number, runId: string) => Promise.resolve({ documentId, runId, status: 'pending' }));
+    render(<StorageCapacityRecoverySettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить наличие копий' }));
+    fireEvent.click(await screen.findByText(/Версии без подтверждения в этой порции/));
+    const prepare = screen.getByRole('button', { name: 'Подготовить копирование документа №18 в S3' });
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(prepare);
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(prepare).toHaveProperty('disabled', false));
+    expect(mocks.queueLegacyCopy).toHaveBeenCalledExactlyOnceWith(18, expect.any(String), null, expect.any(AbortSignal));
+    mocks.confirm.mockResolvedValueOnce(true);
+    fireEvent.click(prepare);
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('Копирование поставлено в очередь.', 'Хранилище'));
+    const [, runId, , signal] = mocks.queueLegacyCopy.mock.calls[1];
+    expect(mocks.queueLegacyCopy).toHaveBeenNthCalledWith(3, 18, runId, preview, signal);
+    expect(screen.getByText('Операция в очереди', { selector: 'span' })).toBeTruthy();
+    expect(screen.getByText(/с подтверждённой копией 0.*без подтверждения 1/)).toBeTruthy();
+  });
+
+  it('keeps a document out of the queue when the confirmed plan is refused', async () => {
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
+    mocks.getCoverage.mockResolvedValueOnce({ inspected: 1, verified: 0, unconfirmed: 1, nextAfterId: null, throughId: 18,
+      canPlanLegacyS3Copy: true, unconfirmedVersions: [{ id: 18, clientCaseId: 9, version: 1, queueState: 'notQueued' }],
+    });
+    mocks.queueLegacyCopy
+      .mockImplementationOnce((documentId: number, runId: string) =>
+        Promise.resolve({ documentId, runId, status: 'planned', preview: 'a'.repeat(64) }))
+      .mockImplementationOnce((documentId: number, runId: string) =>
+        Promise.resolve({ documentId, runId, status: 'capacityUnavailable' }));
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<StorageCapacityRecoverySettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить наличие копий' }));
+    fireEvent.click(await screen.findByText(/Версии без подтверждения в этой порции/));
+    fireEvent.click(screen.getByRole('button', { name: 'Подготовить копирование документа №18 в S3' }));
+    expect(await screen.findByText(/Хранилище не подтвердило доступное место/)).toBeTruthy();
+    expect(screen.getByText('Текущих операций нет', { selector: 'span' })).toBeTruthy();
+    expect(mocks.success).not.toHaveBeenCalled();
   });
 
   it('uses the server cursor to reach later reservations', async () => {
