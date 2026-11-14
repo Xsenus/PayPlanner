@@ -125,6 +125,44 @@ describe('TaskJournal', () => {
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1);
   });
 
+  it('uses the day selected in the monthly grid when opening a day or the workload week and exporting it', async () => {
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      viewMode: 'calendar', periodMode: 'month', calendarAnchor: '2026-11-15', calendarEmployee: '8',
+    }));
+    const assignees = [{ id: 8, name: 'Анна', email: 'anna@example.com', timeZoneId: 'Asia/Novosibirsk' }];
+    await renderJournal([], { initialView: 'calendar', waitForTitle: null, assignees });
+    const date = screen.getByLabelText('Перейти к дате календаря');
+    const employee = screen.getByLabelText('Календарь сотрудника или отдела');
+    const firstDay = await screen.findByTestId('task-calendar-day-2026-11-24');
+    fireEvent.click(within(firstDay).getAllByRole('button')[0]);
+    expect(date).toHaveProperty('value', '2026-11-15');
+    fireEvent.click(screen.getByTestId('task-period-day'));
+    expect(date).toHaveProperty('value', '2026-11-24');
+    expect(employee).toHaveProperty('value', '8');
+    expect(screen.queryByTestId('task-calendar-day-2026-11-15')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('task-period-month'));
+    const secondDay = await screen.findByTestId('task-calendar-day-2026-12-01');
+    fireEvent.click(within(secondDay).getAllByRole('button')[0]);
+    fireEvent.click(screen.getByTestId('task-view-timeline'));
+    expect(date).toHaveProperty('value', '2026-12-01');
+    expect(employee).toHaveProperty('value', '8');
+    expect(await screen.findByTestId('task-timeline-day-2026-12-01')).toBeTruthy();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ from: '2026-11-30', to: '2026-12-06', responsibleUserId: 8 }), expect.anything()));
+    const toolbar = within(screen.getByRole('button', { name: 'CSV' }).parentElement!);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      fireEvent.click(toolbar.getByRole('button', { name: 'ICS' }));
+      expect(apiMock.downloadTaskJournalCalendar).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        from: '2026-11-29T17:00:00.000Z', to: '2026-12-06T16:59:59.999Z', assigneeUserIds: [8],
+      }), { signal: expect.any(AbortSignal) });
+      await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    } finally {
+      click.mockRestore();
+    }
+  });
+
   it('rejects repeated task IDs across calendar pages instead of counting them twice', async () => {
     const first = createTask({ id: 101 });
     apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [first], page: 1, pageSize: 200, total: 2 });

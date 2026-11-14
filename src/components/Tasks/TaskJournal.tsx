@@ -7556,7 +7556,13 @@ export function TaskJournal({
                   <button
                     key={mode}
                     type="button"
-                    onClick={() => setPeriodMode(mode)}
+                    onClick={() => {
+                      if (viewMode === 'calendar' && mode === 'day' && periodMode !== 'day'
+                        && !isSameDay(calendarSelectedDate, calendarAnchorDate)) {
+                        openCalendarDate(calendarSelectedDate);
+                      }
+                      setPeriodMode(mode);
+                    }}
                     aria-pressed={periodMode === mode}
                     data-testid={`task-period-${mode}`}
                     className={`rounded-lg px-3 py-2 text-sm font-semibold transition ${periodMode === mode ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
@@ -7657,7 +7663,12 @@ export function TaskJournal({
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('timeline')}
+                onClick={() => {
+                  if (viewMode === 'calendar' && !isSameDay(calendarSelectedDate, calendarAnchorDate)) {
+                    openCalendarDate(calendarSelectedDate);
+                  }
+                  setViewMode('timeline');
+                }}
                 aria-pressed={viewMode === 'timeline'}
                 data-testid="task-view-timeline"
                 className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition ${viewMode === 'timeline' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
