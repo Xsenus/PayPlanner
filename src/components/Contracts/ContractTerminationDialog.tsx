@@ -31,7 +31,12 @@ const documentLinkClass = 'font-medium text-indigo-700 underline';
 const invoiceHref = (invoice: { id: number; direction: string }) =>
   `/invoices/${invoice.id}?ppTab=${invoice.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}`;
 
-function previewInstallmentClosure(invoice: NonNullable<ContractTerminationCheck['invoices']>[number], amount: number, unpaidOnly: boolean) {
+type TerminationInvoice = NonNullable<ContractTerminationCheck['invoices']>[number];
+
+const closableInvoiceAmount = (invoice: TerminationInvoice | undefined) =>
+  invoice?.closableDirectOutstanding || invoice?.closableInstallmentOutstanding || invoice?.cancellableInstallmentAmount || 0;
+
+function previewInstallmentClosure(invoice: TerminationInvoice, amount: number, unpaidOnly: boolean) {
   const schedule = invoice.installments ?? [];
   if (unpaidOnly && schedule.some(item => item.outstanding > 0 && item.hasReceivedMoney === undefined)) return [];
   let remaining = amount;
@@ -182,7 +187,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const invoiceToReview = invoices.find(invoice => invoice.id === unconfirmedCancellation?.invoiceId);
   const direct = selectedInvoice?.closableDirectOutstanding ?? 0;
   const installment = selectedInvoice?.closableInstallmentOutstanding ?? 0;
-  const closable = direct || installment || selectedInvoice?.cancellableInstallmentAmount || 0;
+  const closable = closableInvoiceAmount(selectedInvoice);
   const cancellation = selectedInvoice && selectedInvoice.installmentCancellationVersion && closable > 0 ? {
     id: selectedInvoice.id, number: selectedInvoice.number || `№ ${selectedInvoice.id}`,
     amount: closable, outstanding: selectedInvoice.outstanding, paid: selectedInvoice.paid,
@@ -340,42 +345,45 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       {canCancelInstallments && <th scope="col" className="px-3 py-2">Действия</th>}
                     </tr>
                   </thead>
-                  <tbody>{invoices.map(invoice => (
-                    <tr key={invoice.id} className="border-t border-slate-100">
-                      <th scope="row" className="px-3 py-2 text-left font-normal">
-                        <a href={invoiceHref(invoice)}
-                          target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
-                          {invoice.number || `№ ${invoice.id}`}
-                        </a>
-                        {invoice.direction === 'Expense' && <span className="block text-xs text-slate-600">Расходный</span>}
-                      </th>
-                      <td className="px-3 py-2">{money(invoice.amount)}</td>
-                      <td className="px-3 py-2">{money(invoice.paid)}</td>
-                      <td className="px-3 py-2">{money(invoice.cancelledOutstanding ?? 0)}</td>
-                      <td className="px-3 py-2">{money(invoice.outstanding)}</td>
-                      {canCancelInstallments && <td className="px-3 py-2">
-                        {(invoice.closableDirectOutstanding || invoice.closableInstallmentOutstanding || invoice.cancellableInstallmentAmount || 0) > 0
-                          && invoice.installmentCancellationVersion && (
-                          <button type="button" disabled={cancellationInvoiceId !== null || invalidAgreedAmount || settlementNeedsReview || !!unconfirmedCancellation || (difference !== null && debtToCancel === 0)} className="text-indigo-700 underline disabled:opacity-50"
-                            onClick={() => {
-                              const version = invoice.installmentCancellationVersion;
-                              if (!version) return;
-                              const remainder = invoice.closableInstallmentOutstanding ?? 0;
-                              const direct = invoice.closableDirectOutstanding ?? 0;
-                              const amount = direct || remainder || invoice.cancellableInstallmentAmount || 0;
-                              const limit = difference === null ? amount : Math.min(amount, debtToCancel / 100);
-                              setCancellationInvoiceId(invoice.id);
-                              setReviewedCancellationVersion(version);
-                              setCancellationAmount(String(limit));
-                              setCancellationReason(reason);
-                              setSubmitError('');
-                              setNotice('');
-                            }}>{invoice.closableDirectOutstanding ? 'Закрыть остаток счёта'
-                              : invoice.closableInstallmentOutstanding ? 'Закрыть остатки взносов' : 'Отменить взносы'}</button>
-                        )}
-                      </td>}
-                    </tr>
-                  ))}</tbody>
+                  <tbody>{invoices.map(invoice => {
+                    const closableAmount = closableInvoiceAmount(invoice);
+                    const allowedByAgreement = Math.min(closableAmount, debtToCancel / 100);
+                    return (
+                      <tr key={invoice.id} className="border-t border-slate-100">
+                        <th scope="row" className="px-3 py-2 text-left font-normal">
+                          <a href={invoiceHref(invoice)}
+                            target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
+                            {invoice.number || `№ ${invoice.id}`}
+                          </a>
+                          {invoice.direction === 'Expense' && <span className="block text-xs text-slate-600">Расходный</span>}
+                        </th>
+                        <td className="px-3 py-2">{money(invoice.amount)}</td>
+                        <td className="px-3 py-2">{money(invoice.paid)}</td>
+                        <td className="px-3 py-2">{money(invoice.cancelledOutstanding ?? 0)}</td>
+                        <td className="px-3 py-2">{money(invoice.outstanding)}</td>
+                        {canCancelInstallments && <td className="px-3 py-2">
+                          {closableAmount > 0 && invoice.installmentCancellationVersion && (<>
+                            <button type="button" disabled={cancellationInvoiceId !== null || invalidAgreedAmount || settlementNeedsReview || !!unconfirmedCancellation || (difference !== null && debtToCancel === 0)} className="text-indigo-700 underline disabled:opacity-50"
+                              onClick={() => {
+                                const version = invoice.installmentCancellationVersion;
+                                if (!version) return;
+                                const limit = difference === null ? closableAmount : allowedByAgreement;
+                                setCancellationInvoiceId(invoice.id);
+                                setReviewedCancellationVersion(version);
+                                setCancellationAmount(String(limit));
+                                setCancellationReason(reason);
+                                setSubmitError('');
+                                setNotice('');
+                              }}>{invoice.closableDirectOutstanding ? 'Закрыть остаток счёта'
+                                : invoice.closableInstallmentOutstanding ? 'Закрыть остатки взносов' : 'Отменить взносы'}</button>
+                            {hasPendingDebtClosure && <p className="mt-1 text-xs text-slate-600">
+                              По соглашению можно закрыть до {money(allowedByAgreement)}
+                            </p>}
+                          </>)}
+                        </td>}
+                      </tr>
+                    );
+                  })}</tbody>
                 </table>
               </div>
             )}

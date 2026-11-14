@@ -2249,7 +2249,7 @@ describe('ContractDetailPage integration', () => {
         { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, paid: 600, outstanding: 400,
           ownershipConfirmed: true, installmentCancellationVersion: 'reviewed-direct', closableDirectOutstanding: 400 },
         { id: 42, number: 'Д-42', direction: 'Income' as const, amount: 200, paid: 100, outstanding: 100,
-          ownershipConfirmed: true, installmentCancellationVersion: 'reviewed-installments', closableInstallmentOutstanding: 100 },
+          ownershipConfirmed: true, installmentCancellationVersion: 'reviewed-installments', closableInstallmentOutstanding: 80 },
       ],
     };
     vi.mocked(apiService.getContractTerminationCheck)
@@ -2269,6 +2269,10 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(amount, { target: { value: '1200' } });
     expect(closeInvoice).toHaveProperty('disabled', true);
     fireEvent.change(amount, { target: { value: '1100' } });
+    const directRow = dialog.getByRole('rowheader', { name: 'Д-41' }).closest('tr')!;
+    const installmentRow = dialog.getByRole('rowheader', { name: 'Д-42' }).closest('tr')!;
+    expect(within(directRow).getByText('По соглашению можно закрыть до 100 ₽')).toBeTruthy();
+    expect(within(installmentRow).getByText('По соглашению можно закрыть до 80 ₽')).toBeTruthy();
     fireEvent.click(closeInvoice);
     expect(dialog.getByText(/будет закрыто 100 ₽ из 400 ₽ задолженности/)).toBeTruthy();
     expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' })).toHaveProperty('disabled', true);
@@ -2284,6 +2288,7 @@ describe('ContractDetailPage integration', () => {
     expect(await dialog.findByText('По счёту Д-41 закрыто 60 ₽ задолженности.')).toBeTruthy();
     expect(await dialog.findByText(/По счетам уже закрыто 60 ₽ неоплаченного долга/)).toBeTruthy();
     expect(dialog.getByText(/подлежит отмене 40 ₽ текущего долга/)).toBeTruthy();
+    expect(dialog.getAllByText('По соглашению можно закрыть до 40 ₽')).toHaveLength(2);
     expect(dialog.getByText(/к оплате по счетам останется 400 ₽/)).toBeTruthy();
     expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'DirectInvoiceRemainder',
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct', installmentAmountToClose: 60 });
