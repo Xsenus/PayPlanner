@@ -213,7 +213,7 @@ public sealed class MaxMessengerController(
             item.EventKey,
             item.TaskId,
             item.Scenario,
-            TaskEventLabel = MaxOutboxService.ReadTaskNotificationDefinition(item.Scenario, item.ProtectedText, protector)?.Label,
+            TaskEventLabel = MaxOutboxService.ReadTaskEventLabel(item.Scenario, item.EventKey, item.TaskId, item.ProtectedText, protector),
             item.RecipientUserId,
             ReminderCounts = item.Scenario == MaxMessengerScenarios.Notifications
                 && ScheduledReminderTaskId(item.EventKey, item.TaskId).HasValue

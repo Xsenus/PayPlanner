@@ -298,6 +298,31 @@ public sealed partial class MaxOutboxServiceTests
             EventKey = $"task:{task.Id}:comment:2",
             NotificationType = UserNotificationTypes.TaskComment,
         }, default);
+        var reassigned = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
+        {
+            TaskId = task.Id,
+            EventKey = $"task:{task.Id}:reassigned-to:{fixture.UserId}:{new string('1', 70)}",
+            NotificationType = UserNotificationTypes.TaskAssigned,
+        }, default);
+        var removed = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
+        {
+            TaskId = task.Id,
+            EventKey = $"task:{task.Id}:reassigned-from:{fixture.UserId}:20261115091000000",
+            NotificationType = UserNotificationTypes.TaskChanged,
+        }, default);
+        var dueAt = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
+        {
+            TaskId = task.Id,
+            EventKey = $"task:{task.Id}:due-at:202611150910:{fixture.UserId}:638000000000000000",
+            NotificationType = UserNotificationTypes.TaskChanged,
+        }, default);
+        var mismatched = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
+        {
+            TaskId = task.Id,
+            EventKey = $"task:{task.Id}:due-at:202611160910:{fixture.UserId}:638000000000000001",
+            NotificationType = UserNotificationTypes.TaskChanged,
+        }, default);
+        mismatched.TaskId = task.Id + 1;
         var corrupted = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
         {
             EventKey = $"task:{task.Id}:comment:3",
@@ -312,6 +337,12 @@ public sealed partial class MaxOutboxServiceTests
             .ToDictionary(row => row.GetProperty("PublicId").GetGuid());
         Assert.Equal("Новая задача", rows[assigned.PublicId].GetProperty("TaskEventLabel").GetString());
         Assert.Equal("Комментарий по задаче", rows[comment.PublicId].GetProperty("TaskEventLabel").GetString());
+        Assert.StartsWith("sha256:", reassigned.EventKey);
+        Assert.Equal("Задача назначена вам", rows[reassigned.PublicId].GetProperty("TaskEventLabel").GetString());
+        Assert.Equal("Задача снята с вас", rows[removed.PublicId].GetProperty("TaskEventLabel").GetString());
+        Assert.Equal("Изменён срок задачи", rows[dueAt.PublicId].GetProperty("TaskEventLabel").GetString());
+        Assert.Equal(UserNotificationTypes.Find(UserNotificationTypes.TaskChanged)!.Label,
+            rows[mismatched.PublicId].GetProperty("TaskEventLabel").GetString());
         Assert.Equal(JsonValueKind.Null, rows[corrupted.PublicId].GetProperty("TaskEventLabel").ValueKind);
         Assert.Equal(JsonValueKind.Null, rows[system.PublicId].GetProperty("TaskEventLabel").ValueKind);
         Assert.All(rows.Values, row => Assert.False(row.TryGetProperty("ProtectedText", out _)));

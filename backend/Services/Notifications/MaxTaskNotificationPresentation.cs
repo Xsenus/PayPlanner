@@ -44,6 +44,18 @@ internal static class MaxTaskNotificationPresentation
 
     internal static string ReassignedToPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:reassigned-to:");
 
+    internal static string? ReadSpecificEventLabel(string notificationType, int taskId, string eventKey)
+        => notificationType switch
+        {
+            UserNotificationTypes.TaskAssigned when eventKey.StartsWith(ReassignedToPrefix(taskId), StringComparison.Ordinal)
+                => "Задача назначена вам",
+            UserNotificationTypes.TaskChanged when eventKey.StartsWith(ReassignedFromPrefix(taskId), StringComparison.Ordinal)
+                => "Задача снята с вас",
+            UserNotificationTypes.TaskChanged when eventKey.StartsWith(DueAtPrefix(taskId), StringComparison.Ordinal)
+                => "Изменён срок задачи",
+            _ => null,
+        };
+
     internal static string Render(string title, string notificationType, Uri uri, int taskId, string eventKey, string? changeMetadata = null,
         string? reminder = null)
     {
@@ -67,7 +79,8 @@ internal static class MaxTaskNotificationPresentation
         var boundaries = StringInfo.ParseCombiningCharacters(normalized);
         if (boundaries.Length > 160) normalized = normalized[..boundaries[160]] + "…";
         if (normalized.Length == 0) normalized = "Без названия";
-        var change = UserNotificationTypes.Find(notificationType)!.Label;
+        var specificEventLabel = ReadSpecificEventLabel(notificationType, taskId, eventKey);
+        var change = specificEventLabel ?? UserNotificationTypes.Find(notificationType)!.Label;
         if (notificationType == UserNotificationTypes.TaskReminder)
         {
             change = reminder switch
@@ -82,21 +95,10 @@ internal static class MaxTaskNotificationPresentation
                 _ => change,
             };
         }
-        else if (notificationType == UserNotificationTypes.TaskAssigned && eventKey.StartsWith(ReassignedToPrefix(taskId), StringComparison.Ordinal))
+        else if (notificationType == UserNotificationTypes.TaskChanged && specificEventLabel is null && changeMetadata is not null)
         {
-            change = "Задача назначена вам";
-        }
-        else if (notificationType == UserNotificationTypes.TaskChanged)
-        {
-            if (eventKey.StartsWith(ReassignedFromPrefix(taskId), StringComparison.Ordinal))
-                change = "Задача снята с вас";
-            else if (eventKey.StartsWith(DueAtPrefix(taskId), StringComparison.Ordinal))
-                change = "Изменён срок задачи";
-            else if (changeMetadata is not null)
-            {
-                var fields = ReadPublicChangeFields(changeMetadata);
-                if (fields.Count > 0) change = $"Изменения: {string.Join(", ", fields)}";
-            }
+            var fields = ReadPublicChangeFields(changeMetadata);
+            if (fields.Count > 0) change = $"Изменения: {string.Join(", ", fields)}";
         }
         return $"Задача: {normalized}\n{change}\n{uri.AbsoluteUri}";
     }

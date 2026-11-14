@@ -376,18 +376,33 @@ public sealed class MaxOutboxService(
     {
         if (scenario != MaxMessengerScenarios.Notifications) return false;
         if (eventKey.StartsWith("task:", StringComparison.Ordinal)) return true;
-        return ReadTaskNotificationDefinition(scenario, protectedText, protector) is not null;
+        return ReadTaskNotification(scenario, protectedText, protector) is not null;
     }
 
-    internal static UserNotificationTypeDefinition? ReadTaskNotificationDefinition(
+    internal static string? ReadTaskEventLabel(string scenario, string eventKey, int? taskId,
+        string protectedText, IDataProtector protector)
+    {
+        if (ReadTaskNotification(scenario, protectedText, protector) is not { } notification) return null;
+        var sourceKey = MaxMessageTemplateCatalog.SourceKey(notification.Payload, eventKey);
+        if (sourceKey is not null && MaxTaskNotificationPresentation.TaskIdFromEventKey(sourceKey) is int sourceTaskId
+            && (taskId is null || taskId == sourceTaskId))
+        {
+            return MaxTaskNotificationPresentation.ReadSpecificEventLabel(notification.Definition.Key, sourceTaskId, sourceKey)
+                ?? notification.Definition.Label;
+        }
+        return notification.Definition.Label;
+    }
+
+    private static (UserNotificationTypeDefinition Definition, string Payload)? ReadTaskNotification(
         string scenario, string protectedText, IDataProtector protector)
     {
         if (scenario != MaxMessengerScenarios.Notifications) return null;
         try
         {
-            var type = MaxMessageTemplateCatalog.ResolveNotificationType(protector.Unprotect(protectedText), null);
+            var payload = protector.Unprotect(protectedText);
+            var type = MaxMessageTemplateCatalog.ResolveNotificationType(payload, null);
             var definition = UserNotificationTypes.Find(type);
-            return definition?.Domain == UserNotificationDomains.Task ? definition : null;
+            return definition?.Domain == UserNotificationDomains.Task ? (definition, payload) : null;
         }
         catch (Exception exception) when (exception is CryptographicException or FormatException)
         {
