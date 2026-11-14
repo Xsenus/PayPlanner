@@ -1036,6 +1036,17 @@ describe('TaskJournal', () => {
     expect(dialog.getByText(`Выбрано задач: ${allLinked ? 0 : 1}`)).toBeTruthy();
     expect(dialog.queryByText(/Сняты отметки с задач, которых больше нет в сверке/)).toBeNull();
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+    if (outcome === 'mixed') {
+      const summary = dialog.getByRole('region', { name: 'Итог последней проверки привязки' });
+      fireEvent.click(dialog.getByRole('button', { name: 'Обновить' }));
+      expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
+      expect(within(summary).getByRole('link', { name: 'Открыть задачу №343 в новой вкладке' })).toBeTruthy();
+      await waitFor(() => expect(link.disabled).toBe(false));
+      expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+      fireEvent.click(within(summary).getByRole('button', { name: 'Скрыть итог' }));
+      expect(dialog.queryByRole('region', { name: 'Итог последней проверки привязки' })).toBeNull();
+    }
     if (allLinked) {
       expect(link.disabled).toBe(true);
       return;

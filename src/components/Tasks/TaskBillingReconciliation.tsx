@@ -651,7 +651,6 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     setSelectionToRefresh(ids.length || needsLinkCheck ? ids : null);
     setLinkCheckRequested(needsLinkCheck);
     setRefreshNotice('');
-    setLinkCheckResult(null);
     setWriteError(''); setResult(null); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
@@ -1025,18 +1024,24 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
         {refreshNotice && <p role="status" className="text-sm text-slate-700">{refreshNotice}</p>}
         {linkCheckResult && (
-          <div role="status" className="space-y-1 break-words text-sm text-slate-700">
-            {linkCheckResult.linkedIds.length > 0 && (
-              <p>Связь со счётом №{linkCheckResult.invoiceNumber} подтверждена для задач: <CheckedTaskLinks ids={linkCheckResult.linkedIds} />.</p>
-            )}
-            {linkCheckResult.remaining > 0 && <p>Задач без счёта среди проверенных: {linkCheckResult.remaining}.</p>}
-            {linkCheckResult.elsewhereIds.length > 0 && (
-              <p>Уже включены в другой счёт задачи: <CheckedTaskLinks ids={linkCheckResult.elsewhereIds} />.</p>
-            )}
-            {linkCheckResult.unconfirmedIds.length > 0 && (
-              <p>Нужно проверить отдельно задачи: {linkCheckResult.unconfirmedIds.map(id => `№${id}`).join(', ')}.</p>
-            )}
-          </div>
+          <section aria-label="Итог последней проверки привязки" className="space-y-1 rounded border px-2 py-1.5 text-sm text-slate-700">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="font-medium">Итог последней проверки привязки</h3>
+              <button type="button" className="underline" onClick={() => setLinkCheckResult(null)}>Скрыть итог</button>
+            </div>
+            <div role="status" className="space-y-1 break-words">
+              {linkCheckResult.linkedIds.length > 0 && (
+                <p>Связь со счётом №{linkCheckResult.invoiceNumber} подтверждена для задач: <CheckedTaskLinks ids={linkCheckResult.linkedIds} />.</p>
+              )}
+              {linkCheckResult.remaining > 0 && <p>Задач без счёта среди проверенных: {linkCheckResult.remaining}.</p>}
+              {linkCheckResult.elsewhereIds.length > 0 && (
+                <p>Уже включены в другой счёт задачи: <CheckedTaskLinks ids={linkCheckResult.elsewhereIds} />.</p>
+              )}
+              {linkCheckResult.unconfirmedIds.length > 0 && (
+                <p>Нужно проверить отдельно задачи: {linkCheckResult.unconfirmedIds.map(id => `№${id}`).join(', ')}.</p>
+              )}
+            </div>
+          </section>
         )}
         {selectionToRefresh && <p role="status" className="text-sm text-slate-700">Обновляем выбранные задачи…</p>}
         {result && <div className="space-y-1 text-sm">
