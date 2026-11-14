@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { apiService } from '../../services/api';
+import { apiService, type TaskJournalListParams } from '../../services/api';
 import type { Invoice, InvoiceLineItem, PaymentStatus } from '../../types';
 import type { TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -92,10 +92,14 @@ export type BillingReconciliationOwner = {
   name: string;
 };
 
+export type ReconciliationQueueFilters = Pick<TaskJournalListParams, 'search' | 'type' | 'priority' | 'underControl'
+  | 'assigneeUserId' | 'authorUserId' | 'participantRole' | 'approvalScope' | 'from' | 'to' | 'clientCaseId'>;
+
 type Props = {
   owner: BillingReconciliationOwner;
   initialCase?: ReconciliationCase;
   initialContract?: ReconciliationContract;
+  initialQueueFilters?: ReconciliationQueueFilters;
   ownerOptions: LookupSelectOption[];
   nextUnbilledOwner?: LookupSelectOption;
   onOwnerChange: (value: string) => void;
@@ -257,7 +261,7 @@ function ReconciliationInvoiceDetails({ invoice, linkedTasks, onSearchTasks, tas
   );
 }
 
-export function TaskBillingReconciliation({ owner, initialCase, initialContract, ownerOptions, nextUnbilledOwner, onOwnerChange, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ owner, initialCase, initialContract, initialQueueFilters, ownerOptions, nextUnbilledOwner, onOwnerChange, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const active = useRef(false);
@@ -285,13 +289,18 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const invalidInvoicePeriod = Boolean(invoiceFilterInput.from && invoiceFilterInput.to
     && invoiceFilterInput.from > invoiceFilterInput.to);
   const taskSearchField = useRef<HTMLInputElement>(null);
-  const [taskSearchInput, setTaskSearchInput] = useState('');
-  const [taskSearch, setTaskSearch] = useState('');
+  const [taskSearchInput, setTaskSearchInput] = useState(initialQueueFilters?.search ?? '');
+  const [taskSearch, setTaskSearch] = useState(initialQueueFilters?.search ?? '');
+  const [queueFilters, setQueueFilters] = useState(() => {
+    const filters = { ...initialQueueFilters };
+    delete filters.search;
+    return Object.values(filters).some(value => value !== undefined) ? filters : null;
+  });
   const [contractFilter, setContractFilter] = useState<ReconciliationContract | null>(initialContract ?? null);
   const [taskCaseFilter, setTaskCaseFilter] = useState<ReconciliationCase | null>(initialCase ?? null);
   const [invoiceCaseFilter, setInvoiceCaseFilter] = useState<ReconciliationCase | null>(initialCase ?? null);
-  const taskCaseId = taskCaseFilter?.id;
-  const hasTaskFilters = Boolean(taskSearch || contractFilter || taskCaseFilter);
+  const taskCaseId = taskCaseFilter?.id ?? queueFilters?.clientCaseId;
+  const hasTaskFilters = Boolean(taskSearch || contractFilter || taskCaseFilter || queueFilters);
   const [showAllOwnerInvoices, setShowAllOwnerInvoices] = useState(false);
   const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
@@ -469,7 +478,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   useEffect(() => {
     const controller = new AbortController();
     setTaskError('');
-    void apiService.getTaskJournalItems({ clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
+    void apiService.getTaskJournalItems({ ...queueFilters, clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
       billingStatus: 'unbilled', billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
       page: taskPage, pageSize: taskPageSize,
       search: taskSearch || undefined }, { signal: controller.signal })
@@ -488,7 +497,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskCaseId, taskPage, taskSearch, reload, taskListRetry]);
+  }, [clientId, legalEntityId, contractFilter, taskCaseId, taskPage, taskSearch, queueFilters, reload, taskListRetry]);
 
   useEffect(() => {
     if (!selectionToRefresh) return;
@@ -501,7 +510,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         controller.signal.throwIfAborted();
         const taskIds = idsToRead.slice(index, index + taskRefreshBatchSize);
         const page = await apiService.getTaskJournalItems({
-          clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined, billingStatus: 'unbilled',
+          ...queueFilters, clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined, billingStatus: 'unbilled',
           billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
           taskIds, page: 1, pageSize: taskIds.length,
         }, { signal: controller.signal });
@@ -594,7 +603,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       setLinkCheckRequested(false);
     });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskCaseId, selectionToRefresh, linkCheckRequested]);
+  }, [clientId, legalEntityId, contractFilter, taskCaseId, queueFilters, selectionToRefresh, linkCheckRequested]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -713,6 +722,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setContractFilter(null);
     setShowAllOwnerInvoices(false);
     setTaskCaseFilter(null);
+    setQueueFilters(null);
     setTaskSearch('');
     setTaskSearchInput('');
   };
@@ -759,7 +769,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         const taskIds = selected.slice(index, index + taskRefreshBatchSize).map(task => task.id);
         const requested = new Set(taskIds);
         const page = await apiService.getTaskJournalItems({
-          clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
+          ...queueFilters, clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
           billingStatus: 'unbilled', status: 'all', billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
           taskIds, page: 1, pageSize: taskIds.length,
         }, { signal: controller.signal });
@@ -903,6 +913,18 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                   searchTasks('');
                 }}>Сбросить поиск задач</button>}
             </form>
+            {queueFilters && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span>Действует отбор из журнала</span>
+                <button type="button" className="underline"
+                  disabled={taskActionsDisabled || bulk.busy || Boolean(pendingLinkCheck.current)}
+                  onClick={() => {
+                    changeTaskPage(1);
+                    if (selection.size) setSelectionToRefresh([...selection.keys()]);
+                    setQueueFilters(null);
+                  }}>Снять отбор журнала</button>
+              </div>
+            )}
             {contractFilter && (
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span>Договор №{contractFilter.number}</span>

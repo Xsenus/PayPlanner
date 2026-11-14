@@ -515,6 +515,38 @@ describe('TaskJournal', () => {
     );
   });
 
+  it('starts queue reconciliation with the journal filters and can widen the task list in place', async () => {
+    const included = createTask({ id: 340, title: 'Проверка договора', billingStatus: 'unbilled', status: 'done' });
+    const otherAssignee = createTask({ ...included, id: 341, title: 'Дополнение договора', assigneeUserId: 8 });
+    const otherTitle = createTask({ ...included, id: 342, title: 'Подготовка заявления' });
+    window.localStorage.setItem(`pp.task_journal.filters.v1.billing.user:${authState.user.id}`, JSON.stringify({
+      viewMode: 'list', periodMode: 'all', statusFilter: 'active', assigneeFilter: '7', search: 'договора',
+    }));
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([included, otherAssignee, otherTitle], { billingAnalysisMode: true, waitForTitle: null });
+    const picker = await screen.findByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
+    fireEvent.change(picker, { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович · 1' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await dialog.findByRole('heading', { name: 'Платные задачи без счёта (1)' })).toBeTruthy();
+    expect(dialog.getByText(included.title)).toBeTruthy();
+    expect(dialog.queryByText(otherAssignee.title)).toBeNull();
+    expect(dialog.queryByText(otherTitle.title)).toBeNull();
+    const search = dialog.getByRole('searchbox', { name: 'Поиск задач клиента' });
+    expect(search).toHaveProperty('value', 'договора');
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: included.clientId, search: 'договора', assigneeUserId: 7, billingStatus: 'unbilled',
+    }), expect.anything());
+
+    const invoiceReads = apiMock.getInvoices.mock.calls.length;
+    fireEvent.click(dialog.getByRole('button', { name: 'Снять отбор журнала' }));
+    expect(await dialog.findByText(otherAssignee.title)).toBeTruthy();
+    expect(dialog.queryByText(otherTitle.title)).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Сбросить поиск задач' }));
+    expect(await dialog.findByText(otherTitle.title)).toBeTruthy();
+    expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
+  });
+
   it('moves to the next counterparty after the last task is linked and refreshes the main queue', async () => {
     const first = createTask({ id: 340, title: 'Последняя работа Иванова', billingStatus: 'unbilled' });
     const next = createTask({ ...first, id: 341, title: 'Следующая работа организации',
