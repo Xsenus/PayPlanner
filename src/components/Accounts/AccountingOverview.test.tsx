@@ -626,6 +626,44 @@ describe('AccountingOverview', () => {
     ]);
   });
 
+  it.each([1, 2])('recovers an empty saved operations page to the available page %s', async lastPage => {
+    const period = { from: '2026-10-01', to: '2026-10-31' };
+    const returnView: AccountingOverviewView = {
+      selection: period, annualMovements: false, expandedInvoices: {}, operationPage: { ...period, page: 3 },
+    };
+    const onViewChange = vi.fn();
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const paged = vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async query => {
+      const page = query?.page ?? 1;
+      return {
+        items: page > lastPage ? [] : [{
+          id: page, source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 900,
+          currency: 'RUB', date: '2026-10-12', isAdvancePayment: false, createdAt: '2026-10-12',
+          purpose: `Операция со страницы ${page}`,
+        }],
+        total: (lastPage - 1) * 5 + 1, page, pageSize: 5,
+        summary: { startBalance: 200, endBalance: 1100, income: 900,
+          expense: 0, incomeCount: 1, expenseCount: 0, bySource: [] },
+      };
+    });
+    function OverviewRoute() {
+      const [view, setView] = useState(returnView);
+      return <AccountingOverview {...props} canViewMoney view={view} onViewChange={next => {
+        onViewChange(next);
+        setView(next);
+      }} />;
+    }
+    render(<OverviewRoute />);
+
+    const panel = within(screen.getByRole('heading', { name: 'Последние операции' }).closest('section')!);
+    expect(await panel.findByRole('button', { name: `Операция со страницы ${lastPage}` })).toBeTruthy();
+    expect(panel.queryByText('Страница 3')).toBeNull();
+    expect(onViewChange).toHaveBeenCalledExactlyOnceWith({ ...returnView, operationPage: { ...period, page: lastPage } });
+    expect(paged.mock.calls.map(([query]) => [query?.page ?? 1, query?.from, query?.to])).toEqual(
+      (lastPage === 1 ? [1, 3] : [1, 3, 2]).map(page => [page, period.from, period.to]),
+    );
+  });
+
   it.each([false, true])('opens the current operation and source payment with invoice protection %s', async (protectedInvoice) => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });

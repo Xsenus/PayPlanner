@@ -1396,8 +1396,16 @@ export default function AccountingOverview({
   const comparison = useOverviewData(canViewMoney && validPeriod && currentView.compareTurnover === true && comparisonPeriod !== null,
     comparisonSnapshot, loadMoney);
   const operations = useOverviewData(canViewMoney && validPeriod && operationPage > 1, operationsSnapshot, loadMoney);
-  const operationResult = operationPage === 1 ? moneyResult : operations;
-  const operationData = operationResult && 'data' in operationResult ? operationResult.data : null;
+  const selectedOperations = operationPage === 1 ? moneyResult : operations;
+  const selectedOperationData = selectedOperations && 'data' in selectedOperations ? selectedOperations.data : null;
+  const lastOperationPage = selectedOperationData
+    ? Math.max(1, Math.ceil(selectedOperationData.total / selectedOperationData.pageSize)) : operationPage;
+  const recoverOperationPage = selectedOperationData?.items.length === 0 && operationPage > lastOperationPage;
+  useEffect(() => {
+    if (recoverOperationPage) setView({ operationPage: { from, to, page: lastOperationPage } });
+  }, [recoverOperationPage, lastOperationPage, from, to, setView]);
+  const operationResult = recoverOperationPage ? null : selectedOperations;
+  const operationData = recoverOperationPage ? null : selectedOperationData;
   const movements = useOverviewData(canViewMoney && validPeriod, movementPeriod, loadMovements);
   const expenseCategories = useOverviewData(canViewMoney && validPeriod, period, loadExpenseCategories);
   const accountBalances = useOverviewData(canViewMoney && validPeriod, period, loadAccountBalances);
