@@ -2360,6 +2360,45 @@ public partial class NotificationServiceTests
     }
 
     [Fact]
+    public async Task NotifyTaskReminderAsync_DailyOverdueStartsOnEachAssigneesLocalNextDay()
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var primary = await CreateUserAsync(db, "overdue-primary@example.com");
+        var additional = await CreateUserAsync(db, "overdue-additional@example.com");
+        db.UserSettings.AddRange(
+            new UserSetting { UserId = primary.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "Pacific/Pago_Pago" },
+            new UserSetting { UserId = additional.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "Asia/Novosibirsk" });
+        var dueAt = new DateTime(2026, 6, 4, 15, 0, 0, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело клиента",
+            Title = "Совместная задача",
+            AssigneeUserId = primary.Id,
+            AssigneeName = primary.FullName,
+            DueAt = dueAt,
+            RemindersJson = """["dailyOverdue"]""",
+            ChannelsJson = """["email"]""",
+            Status = "new",
+            Participants = [new TaskJournalParticipant { UserId = additional.Id, Role = "assignee", DisplayName = additional.FullName }],
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+
+        var email = new RecordingEmailService();
+        var service = CreateService(db, email, new RecordingTelegramService());
+        var additionalDelivery = Assert.Single(await service.NotifyTaskReminderAsync(task, "dailyOverdue", dueAt.AddHours(2)));
+        Assert.Equal(additional.Id, additionalDelivery.RecipientUserId);
+        Assert.EndsWith(":20260605", additionalDelivery.EventKey, StringComparison.Ordinal);
+        Assert.Empty(await service.NotifyTaskReminderAsync(task, "dailyOverdue", dueAt.AddHours(3)));
+
+        var primaryDelivery = Assert.Single(await service.NotifyTaskReminderAsync(task, "dailyOverdue", dueAt.AddHours(20)));
+        Assert.Equal(primary.Id, primaryDelivery.RecipientUserId);
+        Assert.EndsWith(":20260605", primaryDelivery.EventKey, StringComparison.Ordinal);
+        Assert.Equal(2, email.Messages.Count);
+    }
+
+    [Fact]
     public async Task NotifyTaskReminderAsync_AllowsSameReminderAfterDueAtChanges()
     {
         await using var db = await CreateContextAsync();

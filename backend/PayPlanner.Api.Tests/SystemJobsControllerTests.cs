@@ -2093,7 +2093,16 @@ public partial class SystemJobsControllerTests
         var now = DateTime.UtcNow;
         scope.Db.TaskJournalItems.AddRange(
             new TaskJournalItem { ObjectName = "PAGED-1", Title = "First reminder", AssigneeUserId = assignee.Id, AssigneeName = assignee.FullName, DueAt = now.AddMinutes(10), RemindersJson = "[\"before15m\"]", ChannelsJson = "[\"inApp\"]", Status = "new" },
-            new TaskJournalItem { ObjectName = "PAGED-2", Title = "Second reminder", AssigneeUserId = assignee.Id, AssigneeName = assignee.FullName, DueAt = now.AddMinutes(11), RemindersJson = "[\"before15m\"]", ChannelsJson = "[\"inApp\"]", Status = "new" });
+            new TaskJournalItem
+            {
+                ObjectName = "PAGED-2",
+                Title = "Second reminder",
+                DueAt = now.AddMinutes(11),
+                RemindersJson = """["before15m"]""",
+                ChannelsJson = """["inApp"]""",
+                Status = "new",
+                Participants = [new TaskJournalParticipant { UserId = assignee.Id, Role = "assignee", DisplayName = assignee.FullName }],
+            });
         await scope.Db.SaveChangesAsync();
         var taskIds = await scope.Db.TaskJournalItems
             .Where(task => task.ObjectName == "PAGED-1" || task.ObjectName == "PAGED-2")

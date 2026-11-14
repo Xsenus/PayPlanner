@@ -636,14 +636,25 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             return Array.Empty<NotificationDelivery>();
         }
 
-        var inAppEnabled = HasTaskChannel(task, NotificationChannels.InApp);
-        var channels = ResolveTaskMessageChannels(task);
         var dueAt = DateTime.SpecifyKind(task.DueAt, DateTimeKind.Utc);
-        var dueAtKey = dueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
         var recipientTimeZones = await CalendarTimeZoneHelper.ResolveUserTimeZonesAsync(
             _context,
             recipientUserIds,
             cancellationToken);
+        if (reminderKey == "dailyOverdue")
+        {
+            recipientUserIds = recipientUserIds.Where(userId =>
+                TaskJournalReminderNotificationService.IsReminderDue(dueAt, reminderKey, nowUtc, recipientTimeZones[userId]))
+                .ToArray();
+            if (recipientUserIds.Count == 0)
+            {
+                return Array.Empty<NotificationDelivery>();
+            }
+        }
+
+        var inAppEnabled = HasTaskChannel(task, NotificationChannels.InApp);
+        var channels = ResolveTaskMessageChannels(task);
+        var dueAtKey = dueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
         var recipientNotificationChannels = await ResolveUserNotificationChannelsAsync(
             recipientUserIds,
             UserNotificationTypes.TaskReminder,

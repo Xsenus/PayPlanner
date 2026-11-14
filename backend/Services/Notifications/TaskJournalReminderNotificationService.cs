@@ -116,10 +116,10 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                 .AsNoTracking()
                 .Include(task => task.Participants)
                     .ThenInclude(participant => participant.User)
+                .WhereOpenForTaskNotification()
                 .Where(task =>
-                    task.AssigneeUserId.HasValue
-                    && task.Status != "done"
-                    && task.Status != "cancelled"
+                    (task.AssigneeUserId > 0 || task.Participants.Any(participant =>
+                        participant.UserId > 0 && participant.Role.ToLower() == "assignee"))
                     && (task.DueAt <= nowUtc.AddDays(7)
                         || (task.ApprovalDueAt.HasValue
                             && task.ApprovalDueAt <= nowUtc
@@ -151,39 +151,19 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             var reminderTasks = tasks
                 .Where(task => DeserializeList(task.ChannelsJson).Any(channel => ReminderChannels.Contains(channel)))
                 .ToList();
-            var assigneeUserIds = reminderTasks
-                .Select(task => task.AssigneeUserId!.Value)
-                .Distinct()
-                .ToArray();
-            var assigneeTimeZoneIds = assigneeUserIds.Length == 0
-                ? new Dictionary<int, string?>()
-                : await context.UserSettings
-                    .AsNoTracking()
-                    .Where(setting =>
-                        assigneeUserIds.Contains(setting.UserId)
-                        && setting.Key == CalendarTimeZoneHelper.UserTimeZoneSettingKey)
-                    .Select(setting => new { setting.UserId, Value = (string?)setting.Value })
-                    .ToDictionaryAsync(setting => setting.UserId, setting => setting.Value, cancellationToken);
-            var fallbackTimeZone = CalendarTimeZoneHelper.ResolveTimeZone(null);
-            var assigneeTimeZones = assigneeUserIds.ToDictionary(
-                userId => userId,
-                userId => assigneeTimeZoneIds.TryGetValue(userId, out var timeZoneId)
-                    ? CalendarTimeZoneHelper.ResolveTimeZone(timeZoneId)
-                    : fallbackTimeZone);
             foreach (var task in reminderTasks)
             {
-                var assigneeUserId = task.AssigneeUserId!.Value;
                 if (IsApprovalOverdueNotificationDue(task, nowUtc))
                 {
                     var approvalDeliveries = await notificationService.NotifyTaskApprovalOverdueAsync(task, nowUtc, cancellationToken);
                     sent += approvalDeliveries.Count;
                 }
 
-                var assigneeTimeZone = assigneeTimeZones[assigneeUserId];
-
                 foreach (var reminder in DeserializeList(task.RemindersJson))
                 {
-                    if (!IsReminderDue(task.DueAt, reminder, nowUtc, assigneeTimeZone))
+                    // Daily overdue eligibility depends on each recipient's local date.
+                    if (reminder == "dailyOverdue" ? task.DueAt >= nowUtc
+                        : !IsReminderDue(task.DueAt, reminder, nowUtc, TimeZoneInfo.Utc))
                     {
                         continue;
                     }
