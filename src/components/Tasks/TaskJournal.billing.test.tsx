@@ -702,7 +702,11 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Найти в счёте' }));
     expect(await dialog.findByText('По этому запросу в счёте ничего не найдено.')).toBeTruthy();
     fireEvent.click(linkButton);
-    expect(await dialog.findByText('К счёту №SYNTHETIC-987 привязано задач: 2.')).toBeTruthy();
+    const linkResult = within(await dialog.findByRole('region', { name: 'Итог последней привязки' }));
+    expect(linkResult.getByText('К счёту №SYNTHETIC-987 привязано задач: 2.')).toBeTruthy();
+    const newlyLinkedTask = linkResult.getByRole('link', { name: 'Открыть задачу №341 в новой вкладке' });
+    expect(newlyLinkedTask.getAttribute('href')).toBe('/tasks/341');
+    expect(newlyLinkedTask.getAttribute('target')).toBe('_blank');
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(987, invoice.billingReconciliationUpdatedAt, {
       341: first.updatedAt, 342: null,
     });
@@ -716,6 +720,12 @@ describe('TaskJournal', () => {
     expect(dialog.getByRole('link', { name: `№${second.id} ${second.title}` }).getAttribute('href')).toBe('/tasks/342');
     expect(dialog.getByText('Задачи, уже привязанные к счёту').closest('details')?.open).toBe(true);
     await waitFor(() => expect(dialog.queryByRole('checkbox', { name: new RegExp(first.title) })).toBeNull());
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи' }));
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Обновить задачи' })).toHaveProperty('disabled', false));
+    expect(linkResult.getByRole('link', { name: 'Открыть задачу №341 в новой вкладке' })).toBe(newlyLinkedTask);
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+    fireEvent.click(linkResult.getByRole('button', { name: 'Скрыть итог' }));
+    expect(dialog.queryByRole('region', { name: 'Итог последней привязки' })).toBeNull();
   });
 
   it('combines invoice date, payment status and case filters without losing selected tasks', async () => {

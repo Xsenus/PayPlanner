@@ -21,6 +21,7 @@ const quantityFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits
 type LinkCheckResult = {
   invoiceNumber: string;
   linkedIds: number[];
+  confirmedAtSave?: boolean;
   remaining: number;
   elsewhereIds: number[];
   unconfirmedIds: number[];
@@ -668,7 +669,6 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     pendingLinkConfirmation.current = confirmation;
     saving.current = true;
     setBusy(true);
-    setResult(null);
     try {
       const accepted = await confirm({
         signal: confirmation.signal,
@@ -691,6 +691,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       });
       pendingLinkConfirmation.current = null;
       if (!accepted || confirmation.signal.aborted || !active.current) return;
+      setResult(null);
       setLinkCheckResult(null);
       pendingLinkCheck.current = { invoiceId: invoice.id, invoiceNumber: invoice.number, taskIds: selected.map(task => task.id) };
       const versions = Object.fromEntries(selected.map(task => [task.id, task.updatedAt ?? null]));
@@ -701,7 +702,10 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         throw new Error('Результат привязки не подтверждён. Обновите данные перед повтором.');
       }
       pendingLinkCheck.current = null;
-      setResult({ summary: `К счёту №${invoice.number} привязано задач: ${linked.length}.` });
+      setLinkCheckResult({
+        invoiceNumber: invoice.number, linkedIds: selected.map(task => task.id), confirmedAtSave: true,
+        remaining: 0, elsewhereIds: [], unconfirmedIds: [],
+      });
       reloadRows(linked.map(task => task.id));
     } catch (error) {
       if (active.current) setWriteError(extractDisplayErrorMessage(error, 'Не удалось подтвердить привязку. Обновите данные.'));
@@ -1024,13 +1028,19 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
         {refreshNotice && <p role="status" className="text-sm text-slate-700">{refreshNotice}</p>}
         {linkCheckResult && (
-          <section aria-label="Итог последней проверки привязки" className="space-y-1 rounded border px-2 py-1.5 text-sm text-slate-700">
+          <section aria-label={linkCheckResult.confirmedAtSave ? 'Итог последней привязки' : 'Итог последней проверки привязки'}
+            className="space-y-1 rounded border px-2 py-1.5 text-sm text-slate-700">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-medium">Итог последней проверки привязки</h3>
+              <h3 className="font-medium">{linkCheckResult.confirmedAtSave ? 'Итог последней привязки' : 'Итог последней проверки привязки'}</h3>
               <button type="button" className="underline" onClick={() => setLinkCheckResult(null)}>Скрыть итог</button>
             </div>
             <div role="status" className="space-y-1 break-words">
-              {linkCheckResult.linkedIds.length > 0 && (
+              {linkCheckResult.confirmedAtSave ? (
+                <div>
+                  <p>К счёту №{linkCheckResult.invoiceNumber} привязано задач: {linkCheckResult.linkedIds.length}.</p>
+                  <p>Задачи: <CheckedTaskLinks ids={linkCheckResult.linkedIds} />.</p>
+                </div>
+              ) : linkCheckResult.linkedIds.length > 0 && (
                 <p>Связь со счётом №{linkCheckResult.invoiceNumber} подтверждена для задач: <CheckedTaskLinks ids={linkCheckResult.linkedIds} />.</p>
               )}
               {linkCheckResult.remaining > 0 && <p>Задач без счёта среди проверенных: {linkCheckResult.remaining}.</p>}
