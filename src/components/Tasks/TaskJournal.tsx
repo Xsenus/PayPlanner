@@ -4461,7 +4461,11 @@ export function TaskJournal({
     const allowedIds = selectedCalendarDepartment?.ids ?? visibleTaskCalendarUserIds;
     return allowedIds ? Array.from(allowedIds).sort((left, right) => left - right) : null;
   }, [calendarScopeUnconfirmed, calendarResponsibleUserId, selectedCalendarDepartment, visibleTaskCalendarUserIds]);
-  const canLoadCaseCalendar = canViewTaskCalendar && canViewCases && caseCalendarResponsibleIds?.length !== 0;
+  const caseCalendarUnavailableReason = !canViewCases ? 'Календарь дел недоступен для вашей роли.'
+    : offlineCalendarSnapshot ? 'Сроки и судебные события доступны после подключения к CRM.'
+      : calendarScopeUnconfirmed ? 'Сроки и судебные события появятся после проверки выбранного календаря.'
+        : caseCalendarResponsibleIds?.length === 0 ? 'Нет доступных календарей сотрудников.' : null;
+  const canLoadCaseCalendar = canViewTaskCalendar && caseCalendarUnavailableReason === null;
   const taskCalendarAssigneeIds = useMemo(() => selectedCalendarDepartment
     ? Array.from(selectedCalendarDepartment.ids).sort((left, right) => left - right)
     : calendarResponsibleUserId != null ? [calendarResponsibleUserId] : undefined,
@@ -7815,6 +7819,7 @@ export function TaskJournal({
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
               failed={caseCalendarFailed}
+              unavailableReason={caseCalendarUnavailableReason}
               onRetry={() => setCaseCalendarRetry(value => value + 1)}
               canExport={canExportCases && canLoadCaseCalendar}
               exporting={caseCalendarExporting}
@@ -7862,6 +7867,7 @@ export function TaskJournal({
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
               failed={caseCalendarFailed}
+              unavailableReason={caseCalendarUnavailableReason}
               onRetry={() => setCaseCalendarRetry(value => value + 1)}
               canExport={canExportCases && canLoadCaseCalendar}
               exporting={caseCalendarExporting}
@@ -10071,6 +10077,7 @@ function CaseCalendarEventsPanel({
   timeZoneId,
   loading,
   failed,
+  unavailableReason,
   onRetry,
   canExport,
   exporting,
@@ -10083,6 +10090,7 @@ function CaseCalendarEventsPanel({
   timeZoneId: string;
   loading: boolean;
   failed: boolean;
+  unavailableReason: string | null;
   onRetry: () => void;
   canExport: boolean;
   exporting: boolean;
@@ -10135,7 +10143,7 @@ function CaseCalendarEventsPanel({
               </button>
             </>
           ) : null}
-          {!loading && !failed && <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-600">{totalEventCount} событий</span>}
+          {!unavailableReason && !loading && !failed && <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-600">{totalEventCount} событий</span>}
           {proceduralDeadlineCount > 0 ? <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-sky-700">Сроков: {proceduralDeadlineCount}</span> : null}
           {courtEventCount > 0 ? <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-indigo-700">Судов: {courtEventCount}</span> : null}
           {warningCount > 0 ? <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-amber-700">Близко: {warningCount}</span> : null}
@@ -10143,7 +10151,9 @@ function CaseCalendarEventsPanel({
         </div>
       </div>
 
-      {loading ? (
+      {unavailableReason ? (
+        <p role="status" className="mt-3 text-sm text-slate-600">{unavailableReason}</p>
+      ) : loading ? (
         <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
           Загружаем сроки и судебные события...
         </div>

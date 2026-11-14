@@ -660,6 +660,10 @@ describe('TaskJournal', () => {
     fireEvent.click(refresh);
     expect(refresh).toHaveProperty('disabled', true);
     expect(screen.getByText('Проверяем доступ к выбранному календарю…')).toBeTruthy();
+    const caseCalendar = within(screen.getByRole('region', { name: 'Календарь дел' }));
+    expect(caseCalendar.getByText('Сроки и судебные события появятся после проверки выбранного календаря.')).toBeTruthy();
+    expect(caseCalendar.queryByText('На выбранный период сроков и судебных событий нет.')).toBeNull();
+    expect(caseCalendar.queryByRole('button', { name: 'ICS' })).toBeNull();
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
     expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledTimes(reads);
 
@@ -671,6 +675,7 @@ describe('TaskJournal', () => {
     expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
       expect.objectContaining({ responsibleUserId: 7 }), expect.anything());
     expect(refresh).toHaveProperty('disabled', false);
+    expect(caseCalendar.queryByText('Сроки и судебные события появятся после проверки выбранного календаря.')).toBeNull();
   });
 
   it('retries court events for the selected calendar and ignores the previous department response', async () => {

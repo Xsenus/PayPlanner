@@ -139,6 +139,9 @@ describe('TaskJournal', () => {
     render(<TaskJournal initialView="calendar" />);
 
     expect(await screen.findByText('Офлайн-календарь · только просмотр')).toBeTruthy();
+    const caseCalendar = within(screen.getByRole('region', { name: 'Календарь дел' }));
+    expect(caseCalendar.getByText('Сроки и судебные события доступны после подключения к CRM.')).toBeTruthy();
+    expect(caseCalendar.queryByRole('button', { name: 'ICS' })).toBeNull();
     expect(offlineCalendarMock.loadOfflineCalendarSnapshot).toHaveBeenCalledWith(7);
     expect(screen.queryByRole('button', { name: 'Добавить задачу' })).toBeNull();
     expect(toastMock.info).toHaveBeenCalledWith(
