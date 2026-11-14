@@ -119,8 +119,7 @@ export function ContractModal({
   const [form, setForm] = useState<FormState>(() => normalizeContractToForm(contract, profileTimeZoneId));
   const [localError, setLocalError] = useState<string | null>(null);
   const [sellerSelection, setSellerSelection] = useState<{ companyId: number | null; branchId: number | null }>({ companyId: null, branchId: null });
-  const [numberManuallyEdited, setNumberManuallyEdited] = useState(isEdit);
-  const numberManuallyEditedRef = useRef(isEdit);
+  const [numberPreview, setNumberPreview] = useState<{ date: string; number: string } | null>(null);
   const [contractRules, setContractRules] = useState<ContractRulesSettingsDto>({
     autoGenerateWhenEmpty: true,
     allowManualNumberEdit: true,
@@ -138,8 +137,7 @@ export function ContractModal({
       setLocalError(null);
       setSelectedCounterparties(buildInitialCounterparties(contract, defaultClients));
       setPickerOpen(false);
-      setNumberManuallyEdited(isEdit);
-      numberManuallyEditedRef.current = isEdit;
+      setNumberPreview(null);
     }
   }, [open, contract, defaultClients, isEdit]);
 
@@ -158,11 +156,7 @@ export function ContractModal({
   }, [defaultDate, isEdit, open]);
 
   useEffect(() => {
-    numberManuallyEditedRef.current = numberManuallyEdited;
-  }, [numberManuallyEdited]);
-
-  useEffect(() => {
-    if (!open || isEdit || !form.date || numberManuallyEdited) return;
+    if (!open || isEdit || !form.date) return;
 
     let cancelled = false;
     const requestDate = form.date;
@@ -177,19 +171,10 @@ export function ContractModal({
           allowManualNumberEdit: nextNumber.allowManualNumberEdit,
         });
 
-        setForm((prev) => {
-          const shouldAutofill =
-            nextNumber.autoGenerateWhenEmpty
-            && (!numberManuallyEditedRef.current || !nextNumber.allowManualNumberEdit);
-
-          if (prev.date !== requestDate || !shouldAutofill) {
-            return prev;
-          }
-
-          return { ...prev, number: nextNumber.number };
-        });
+        setNumberPreview(nextNumber.autoGenerateWhenEmpty ? { date: requestDate, number: nextNumber.number } : null);
       } catch {
         if (!cancelled) {
+          setNumberPreview(null);
           setContractRules({
             autoGenerateWhenEmpty: true,
             allowManualNumberEdit: true,
@@ -203,10 +188,10 @@ export function ContractModal({
     return () => {
       cancelled = true;
     };
-  }, [form.date, isEdit, numberManuallyEdited, open]);
+  }, [form.date, isEdit, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !isEdit) return;
 
     let cancelled = false;
     const loadRules = async () => {
@@ -229,7 +214,7 @@ export function ContractModal({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, isEdit]);
 
   const selectedPickerValue = useMemo<CounterpartySelection[]>(
     () => selectedCounterparties.map((item) => ({
@@ -318,7 +303,7 @@ export function ContractModal({
 
     const payload: ContractInput = {
       ...(!isEdit ? { sellerCompanyId: sellerSelection.companyId, sellerBranchId: sellerSelection.branchId } : {}),
-      number: form.number.trim(),
+      number: isEdit || contractRules.allowManualNumberEdit ? form.number.trim() : '',
       title: form.title.trim() ? form.title.trim() : undefined,
       date: fromInputToApiDate(form.date) ?? form.date,
       billingMode: form.billingMode,
@@ -386,15 +371,12 @@ export function ContractModal({
               <input
                 type="text"
                 value={form.number}
+                placeholder={!isEdit && numberPreview?.date === form.date ? numberPreview.number : undefined}
                 onChange={(event) => {
                   if (!contractRules.allowManualNumberEdit) {
                     return;
                   }
 
-                  if (!isEdit) {
-                    numberManuallyEditedRef.current = true;
-                    setNumberManuallyEdited(true);
-                  }
 
                   setForm((prev) => ({ ...prev, number: event.target.value }));
                 }}
@@ -402,8 +384,8 @@ export function ContractModal({
                 disabled={!contractRules.allowManualNumberEdit}
                 required={!contractRules.autoGenerateWhenEmpty}
               />
-              {!contractRules.allowManualNumberEdit && (
-                <span className="text-xs text-slate-500">Номер договора формируется автоматически по настройкам.</span>
+              {!isEdit && contractRules.autoGenerateWhenEmpty && (
+                <span className="text-xs text-slate-500">Номер присваивается при сохранении, если поле оставить пустым.</span>
               )}
             </label>
             <label className="flex flex-col gap-1 text-sm">

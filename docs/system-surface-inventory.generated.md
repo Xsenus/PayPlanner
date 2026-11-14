@@ -10,7 +10,7 @@
 - HTTP endpoints: 1003; с прямой тестовой связью: 720.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 544.
 - Критичных endpoints без прямой тестовой связи: 239.
-- Реальных HTML-форм: 42; с найденной тестовой связью: 31.
+- Реальных HTML-форм: 42; с найденной тестовой связью: 32.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
 - Исходящих HTTP-интеграций: 12; с найденной тестовой связью: 12.
 
@@ -92,9 +92,9 @@
 | ContractAttachments | src/components/Contracts/ContractAttachments.tsx | 118 | да | нет |
 | ContractAttachments | src/components/Contracts/ContractAttachments.tsx | 137 | да | нет |
 | ContractCommentsPanel | src/components/Contracts/ContractCommentsPanel.tsx | 93 | нет | нет |
-| ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx | 300 | нет | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
+| ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx | 286 | да | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
 | ContractDetailPage | src/components/Contracts/ContractDetailPage.tsx | 170 | да | docs/full-project-audit-2026-06-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-access-security-roadmap-2026-10-14.md |
-| ContractModal | src/components/Contracts/ContractModal.tsx | 376 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/full-project-audit-2026-06-10.md |
+| ContractModal | src/components/Contracts/ContractModal.tsx | 361 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/full-project-audit-2026-06-10.md |
 | ContractTasksPanel | src/components/Contracts/ContractTasksPanel.tsx | 60 | нет | нет |
 | ContractTerminationDialog | src/components/Contracts/ContractTerminationDialog.tsx | 208 | нет | нет |
 | DocumentImagePrintDialog | src/components/Documents/DocumentImagePrintDialog.tsx | 93 | да | docs/payplanner-company-roadmap-2026-10-14.md |
@@ -128,7 +128,6 @@
 | --- | --- | --- |
 | ContractAddendumDialog | src/components/Contracts/ContractAddendumDialog.tsx:72 | нет |
 | ContractCommentsPanel | src/components/Contracts/ContractCommentsPanel.tsx:93 | нет |
-| ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx:300 | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
 | ContractTasksPanel | src/components/Contracts/ContractTasksPanel.tsx:60 | нет |
 | ContractTerminationDialog | src/components/Contracts/ContractTerminationDialog.tsx:208 | нет |
 | MoneyTransferPairDialog | src/components/Money/MoneyTransferPairDialog.tsx:83 | нет |

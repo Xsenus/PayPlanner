@@ -85,8 +85,7 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
   const [form, setForm] = useState<FormState>(() => createInitialForm(profileTimeZoneId));
   const [localError, setLocalError] = useState<string | null>(null);
   const [sellerSelection, setSellerSelection] = useState<{ companyId: number | null; branchId: number | null }>({ companyId: null, branchId: null });
-  const [numberManuallyEdited, setNumberManuallyEdited] = useState(false);
-  const numberManuallyEditedRef = useRef(false);
+  const [numberPreview, setNumberPreview] = useState<{ date: string; number: string } | null>(null);
   const [contractRules, setContractRules] = useState<ContractRulesSettingsDto>({
     autoGenerateWhenEmpty: true,
     allowManualNumberEdit: true,
@@ -98,10 +97,6 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    numberManuallyEditedRef.current = numberManuallyEdited;
-  }, [numberManuallyEdited]);
-
-  useEffect(() => {
     setForm((current) => ({
       ...current,
       date: current.date === defaultDateRef.current ? defaultDate : current.date,
@@ -111,7 +106,7 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
   }, [defaultDate]);
 
   useEffect(() => {
-    if (!form.date || numberManuallyEdited) return;
+    if (!form.date) return;
 
     let cancelled = false;
     const requestDate = form.date;
@@ -126,19 +121,10 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
           allowManualNumberEdit: nextNumber.allowManualNumberEdit,
         });
 
-        setForm((prev) => {
-          const shouldAutofill =
-            nextNumber.autoGenerateWhenEmpty
-            && (!numberManuallyEditedRef.current || !nextNumber.allowManualNumberEdit);
-
-          if (prev.date !== requestDate || !shouldAutofill) {
-            return prev;
-          }
-
-          return { ...prev, number: nextNumber.number };
-        });
+        setNumberPreview(nextNumber.autoGenerateWhenEmpty ? { date: requestDate, number: nextNumber.number } : null);
       } catch {
         if (!cancelled) {
+          setNumberPreview(null);
           setContractRules({
             autoGenerateWhenEmpty: true,
             allowManualNumberEdit: true,
@@ -151,7 +137,7 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
     return () => {
       cancelled = true;
     };
-  }, [form.date, numberManuallyEdited]);
+  }, [form.date]);
 
   const selectedTotalPages = useMemo(
     () => Math.max(1, Math.ceil(selectedCounterparties.length / selectedPageSize)),
@@ -240,7 +226,7 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
     }
 
     const payload: ContractInput = {
-      number: form.number.trim(),
+      number: contractRules.allowManualNumberEdit ? form.number.trim() : '',
       title: form.title.trim() || undefined,
       sellerCompanyId: sellerSelection.companyId,
       sellerBranchId: sellerSelection.branchId,
@@ -308,21 +294,20 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
               <input
                 type="text"
                 value={form.number}
+                placeholder={numberPreview?.date === form.date ? numberPreview.number : undefined}
                 onChange={(e) => {
                   if (!contractRules.allowManualNumberEdit) {
                     return;
                   }
 
-                  numberManuallyEditedRef.current = true;
-                  setNumberManuallyEdited(true);
                   setForm((prev) => ({ ...prev, number: e.target.value }));
                 }}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
                 disabled={!contractRules.allowManualNumberEdit}
                 required={!contractRules.autoGenerateWhenEmpty}
               />
-              {!contractRules.allowManualNumberEdit && (
-                <span className="text-xs text-slate-500">Номер договора формируется автоматически по настройкам.</span>
+              {contractRules.autoGenerateWhenEmpty && (
+                <span className="text-xs text-slate-500">Номер присваивается при сохранении, если поле оставить пустым.</span>
               )}
             </label>
             <label className="flex flex-col gap-1 text-sm">
