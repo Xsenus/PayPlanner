@@ -1,5 +1,5 @@
 import { TaskBillingAnalysisPanel } from './TaskBillingAnalysisPanel';
-import { TaskBillingReconciliation, type BillingReconciliationOwner, type ReconciliationQueueFilters, type ReconciliationCase, type ReconciliationContract } from './TaskBillingReconciliation';
+import { TaskBillingReconciliation, type BillingReconciliationOwner, type ReconciliationQueueFilters, type ReconciliationReceipt, type ReconciliationCase, type ReconciliationContract } from './TaskBillingReconciliation';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { subscribeOnPermissionsChange } from '../../services/permissionsService';
 import { taskStatusClass as statusClass } from '../../utils/taskStatusClass';
@@ -2837,7 +2837,7 @@ export function TaskJournal({
   const [calendarResizingTaskId, setCalendarResizingTaskId] = useState<number | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(() => new Set());
   const [billingReconciliation, setBillingReconciliation] = useState<{
-    owner: BillingReconciliationOwner; initialIds: number[]; initialCase?: ReconciliationCase; initialContract?: ReconciliationContract; queueFilters?: ReconciliationQueueFilters; queueFilterKey?: string; scope: string;
+    owner: BillingReconciliationOwner; initialIds: number[]; initialCase?: ReconciliationCase; initialContract?: ReconciliationContract; queueFilters?: ReconciliationQueueFilters; queueFilterKey?: string; previousReceipt?: ReconciliationReceipt; scope: string;
   } | null>(null);
   const [bulkAssigneeUserId, setBulkAssigneeUserId] = useState('');
   const [bulkPriority, setBulkPriority] = useState<TaskJournalPriority | ''>('');
@@ -7534,7 +7534,8 @@ export function TaskJournal({
               && taskListSummary?.unbilledOwners?.every(row => billingReconciliation.owner.clientId
                 ? row.clientId !== billingReconciliation.owner.clientId
                 : row.legalEntityId !== billingReconciliation.owner.legalEntityId) === true}
-            onOwnerChange={value => {
+            previousReceipt={billingReconciliation.previousReceipt}
+            onOwnerChange={(value, previousReceipt) => {
               if (contextFilter?.clientId || contextFilter?.legalEntityId) return;
               const owner = reconciliationOwnerFromOption(value);
               if (!owner) return;
@@ -7542,7 +7543,7 @@ export function TaskJournal({
                 || (previous.owner.clientId ?? null) === (owner.clientId ?? null)
                 && (previous.owner.legalEntityId ?? null) === (owner.legalEntityId ?? null)
                 ? previous : {
-                  owner, initialIds: [], scope: reconciliationScope,
+                  owner, initialIds: [], scope: reconciliationScope, previousReceipt,
                   queueFilters: previous.queueFilters, queueFilterKey: previous.queueFilterKey,
                 });
             }}

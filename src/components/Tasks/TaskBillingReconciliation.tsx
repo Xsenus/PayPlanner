@@ -27,6 +27,11 @@ type LinkCheckResult = {
   unconfirmedIds: number[];
 };
 
+export type ReconciliationReceipt = {
+  ownerName: string;
+  result: Pick<LinkCheckResult, 'invoiceNumber' | 'linkedIds'>;
+};
+
 function CheckedTaskLinks({ ids }: { ids: number[] }) {
   return ids.map((id, index) => (
     <span key={id}>
@@ -103,7 +108,8 @@ type Props = {
   ownerOptions: LookupSelectOption[];
   nextUnbilledOwner?: LookupSelectOption;
   queueOwnerCompleted: boolean;
-  onOwnerChange: (value: string) => void;
+  previousReceipt?: ReconciliationReceipt;
+  onOwnerChange: (value: string, receipt?: ReconciliationReceipt) => void;
   initialIds: number[];
   identityKey: string;
   canLink: boolean;
@@ -262,7 +268,7 @@ function ReconciliationInvoiceDetails({ invoice, linkedTasks, onSearchTasks, tas
   );
 }
 
-export function TaskBillingReconciliation({ owner, initialCase, initialContract, initialQueueFilters, ownerOptions, nextUnbilledOwner, queueOwnerCompleted, onOwnerChange, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ owner, initialCase, initialContract, initialQueueFilters, ownerOptions, nextUnbilledOwner, queueOwnerCompleted, previousReceipt, onOwnerChange, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const active = useRef(false);
@@ -444,8 +450,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const currentOwnerValue = clientId ? `client:${clientId}` : `legal:${legalEntityId}`;
   const changeOwner = async (value: string) => {
     if (value === currentOwnerValue || ownerChangeBlocked || saving.current || pendingOwnerConfirmation.current) return;
+    const receipt = linkCheckResult?.linkedIds.length
+      ? { ownerName: owner.name, result: { invoiceNumber: linkCheckResult.invoiceNumber, linkedIds: linkCheckResult.linkedIds } }
+      : previousReceipt;
     if (selected.length === 0 && !bulk.hasDraft) {
-      onOwnerChange(value);
+      onOwnerChange(value, receipt);
       return;
     }
 
@@ -458,7 +467,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         description: 'При переходе отметки задач и незавершённая смена учёта в этой сверке сбросятся.',
         confirmLabel: 'Перейти к контрагенту',
       });
-      if (accepted && active.current && !confirmation.signal.aborted && !saving.current && !pendingLinkCheck.current) onOwnerChange(value);
+      if (accepted && active.current && !confirmation.signal.aborted && !saving.current && !pendingLinkCheck.current) onOwnerChange(value, receipt);
     } finally {
       pendingOwnerConfirmation.current = null;
     }
@@ -890,6 +899,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               <p className="mt-1 text-xs text-slate-600">Перед переходом к другому контрагенту проверьте результат привязки. Нажмите «Обновить задачи и счёт».</p>
             )}
           </div>
+        )}
+        {previousReceipt && (
+          <details className="rounded border px-2 py-1.5 text-sm text-slate-700">
+            <summary className="cursor-pointer font-medium">Предыдущая привязка: {previousReceipt.ownerName}</summary>
+            <p className="mt-1 break-words">Счёт №{previousReceipt.result.invoiceNumber}, задач: {previousReceipt.result.linkedIds.length}.</p>
+            <p className="break-words">Задачи: <CheckedTaskLinks ids={previousReceipt.result.linkedIds} />.</p>
+          </details>
         )}
         <div className="grid gap-3 lg:grid-cols-2">
           <section className="space-y-2 rounded-lg border p-3">

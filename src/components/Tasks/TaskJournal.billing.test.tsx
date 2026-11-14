@@ -610,6 +610,12 @@ describe('TaskJournal', () => {
     expect(nextRequest).toBeDefined();
     expect(nextRequest?.[0].assigneeUserId).toBe(filtered ? 7 : undefined);
     expect(nextDialog.getByText('Выбрано задач: 0')).toBeTruthy();
+    const receipt = nextDialog.getByText('Предыдущая привязка: Иванов Иван Иванович').closest('details')!;
+    expect(receipt.open).toBe(false);
+    receipt.open = true;
+    expect(within(receipt).getByText('Счёт №СВ-987, задач: 1.')).toBeTruthy();
+    expect(within(receipt).getByRole('link', { name: 'Открыть задачу №340 в новой вкладке' }).getAttribute('href')).toBe('/tasks/340');
+    expect(nextDialog.queryByRole('region', { name: 'Итог последней привязки' })).toBeNull();
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
     expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
 
@@ -617,6 +623,10 @@ describe('TaskJournal', () => {
     const refreshedPicker = screen.getByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
     fireEvent.change(refreshedPicker, { target: { value: 'Иванов' } });
     expect(screen.queryByRole('option', { name: /Иванов Иван Иванович/ })).toBeNull();
+    fireEvent.change(refreshedPicker, { target: { value: 'Ромашка' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'ООО Ромашка · 1' }));
+    const reopened = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(reopened.queryByText(/Предыдущая привязка/)).toBeNull();
   });
 
   it('keeps the previous reconciliation selection on cancel and clears it after confirming the counterparty change', async () => {
