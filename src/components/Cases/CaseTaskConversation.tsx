@@ -20,30 +20,52 @@ type TaskConversationRequest = {
   task?: Pick<CaseTaskConversationMessage, 'taskId' | 'taskTitle'>;
 };
 
-export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, timeZoneId, onOpenTask, onOpenTaskChat, onDownloadCaseFile }: {
+export type CaseConversationPosition = {
+  source: 'all' | 'tasks';
+  messageId: number;
+  pageCount: number;
+  filters: Pick<TaskConversationRequest, 'search' | 'fromDate' | 'toDate' | 'unreadOnly'>;
+  taskId?: number;
+};
+
+export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, timeZoneId, initialPosition, onPositionApplied, onOpenTask, onOpenTaskChat, onDownloadCaseFile }: {
   caseId: number;
   includeCaseMessages?: boolean;
   publication?: number;
   timeZoneId: string;
   onOpenTask?: (id: number) => void;
-  onOpenTaskChat?: (id: number) => void;
+  initialPosition?: CaseConversationPosition;
+  onPositionApplied?: () => void;
+  onOpenTaskChat?: (id: number, position: CaseConversationPosition) => void;
   onDownloadCaseFile?: (file: ClientCaseConversationAttachment) => void;
 }) {
   const [messages, setMessages] = useState<CaseConversationFeedPage['items']>([]);
   const [nextBefore, setNextBefore] = useState<string | number | null>(null);
-  const [request, setRequest] = useState<TaskConversationRequest>({});
-  const [searchInput, setSearchInput] = useState('');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
+  const [request, setRequest] = useState<TaskConversationRequest>(() => ({
+    ...initialPosition?.filters,
+    ...(initialPosition?.taskId ? { task: { taskId: initialPosition.taskId, taskTitle: 'Выбранная задача' } } : {}),
+  }));
+  const [searchInput, setSearchInput] = useState(request.search ?? '');
+  const [fromDate, setFromDate] = useState(request.fromDate ?? '');
+  const [toDate, setToDate] = useState(request.toDate ?? '');
   const invalidPeriod = Boolean(fromDate && toDate && fromDate > toDate);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState<{ message: string; retryPage: boolean } | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [refreshAvailable, setRefreshAvailable] = useState(false);
   const queuedRefresh = useRef(false);
+  const returnPosition = useRef(initialPosition);
+  const pageCount = useRef(0);
+  const [returnedMessageId, setReturnedMessageId] = useState<number>();
+  const [returnMessageMissing, setReturnMessageMissing] = useState(false);
+  const returnedMessage = useRef<HTMLElement>(null);
   const { capture, begin, busy } = useDocumentDeliveryOwner(`case-task-conversation:${caseId}`);
   const allSources = includeCaseMessages && !request.task;
   const before = allSources && request.publication !== publication ? undefined : request.before;
+
+  useEffect(() => {
+    if (initialPosition) onPositionApplied?.();
+  }, [initialPosition, onPositionApplied]);
 
   useEffect(() => {
     const owner = capture();
@@ -57,21 +79,43 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       search: request.search, fromDate: request.fromDate, toDate: request.toDate,
       unreadOnly: request.unreadOnly, signal: controller.signal,
     };
-    const load = allSources
+    const loadPage = (cursor?: string | number) => allSources
       ? apiService.getCaseConversationFeed(caseId, {
-          ...options, before: typeof before === 'string' ? before : undefined,
+          ...options, before: typeof cursor === 'string' ? cursor : undefined,
         })
       : apiService.getCaseTaskConversation(caseId, {
-          ...options, beforeId: typeof before === 'number' ? before : undefined, taskId: request.task?.taskId,
+          ...options, beforeId: typeof cursor === 'number' ? cursor : undefined, taskId: request.task?.taskId,
         }).then((page) => ({
           items: page.items.map((message) => ({ id: message.id, taskMessage: message })),
           nextBefore: page.nextBeforeId,
         }));
-    load
-      .then((page) => {
+    const position = returnPosition.current;
+    const load = async () => {
+      let page = await loadPage(before);
+      const items: CaseConversationFeedPage['items'] = [...page.items];
+      let count = 1;
+      if (position) {
+        const containsMessage = () => items.some(item => item.taskMessage?.id === position.messageId);
+        while (current() && page.nextBefore && count < position.pageCount + 1 && !containsMessage()) {
+          page = await loadPage(page.nextBefore);
+          items.push(...page.items);
+          count++;
+        }
+        return { items, nextBefore: page.nextBefore, count, found: containsMessage() };
+      }
+      return { items, nextBefore: page.nextBefore, count, found: false };
+    };
+    void load()
+      .then(({ items, nextBefore: nextCursor, count, found }) => {
         if (!current()) return;
-        setMessages((previous) => before ? [...previous, ...page.items] : page.items);
-        setNextBefore(page.nextBefore ?? null);
+        pageCount.current = before ? pageCount.current + count : count;
+        setMessages((previous) => before ? [...previous, ...items] : items);
+        setNextBefore(nextCursor ?? null);
+        if (position) {
+          returnPosition.current = undefined;
+          setReturnedMessageId(found ? position.messageId : undefined);
+          setReturnMessageMissing(!found);
+        }
       })
       .catch((error: unknown) => {
         if (!current()) return;
@@ -94,11 +138,17 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   }, [allSources, before, caseId, capture, publication, request]);
 
   useEffect(() => {
+    if (returnedMessageId === undefined || !returnedMessage.current) return;
+    returnedMessage.current.focus({ preventScroll: true });
+    returnedMessage.current.scrollIntoView?.({ block: 'nearest' });
+  }, [returnedMessageId]);
+
+  useEffect(() => {
     let pending: number | undefined;
     const refresh = () => {
       if (document.visibilityState !== 'visible' || !navigator.onLine || !capture()) return;
       queuedRefresh.current = false;
-      if (before) {
+      if (before || pageCount.current > 1) {
         if (!readError || readError.retryPage) setRefreshAvailable(true);
         return;
       }
@@ -125,7 +175,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       ) || caseMessageChanged) schedule();
     };
     const interval = window.setInterval(() => {
-      if (!before) schedule();
+      if (!before && pageCount.current <= 1) schedule();
     }, CONVERSATION_REFRESH_INTERVAL);
     window.addEventListener(USER_NOTIFICATIONS_EVENT, onNotification);
     window.addEventListener('online', schedule);
@@ -141,6 +191,9 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   }, [allSources, before, capture, caseId, loading, readError, request]);
 
   const loadFirstPage = (filters: TaskConversationRequest) => {
+    returnPosition.current = undefined;
+    setReturnedMessageId(undefined);
+    setReturnMessageMissing(false);
     queuedRefresh.current = false;
     setMessages([]);
     setNextBefore(null);
@@ -209,13 +262,16 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
         </button>
       </div>
       {request.task ? <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="font-medium">{request.task.taskTitle}</span>
+        <span className="font-medium">{messages[0]?.taskMessage?.taskTitle ?? request.task.taskTitle}</span>
         <button type="button" className="text-blue-700 hover:underline"
           onClick={() => loadFirstPage({ ...request, task: undefined })}>{includeCaseMessages ? 'Показать всю переписку' : 'Показать все задачи'}</button>
       </div> : null}
       {downloadFailed ? <p role="alert" className="text-sm text-amber-900">Не удалось скачать вложение.</p> : null}
+      {returnMessageMissing ? <p role="status" className="text-sm text-slate-500">Не удалось вернуться к сообщению. Показана доступная переписка по текущему фильтру.</p> : null}
       {messages.map(({ taskMessage: message, caseMessage }) => message ? (
-        <article key={`task:${message.id}`} className="space-y-2 rounded-lg border border-slate-100 p-3">
+        <article key={`task:${message.id}`} ref={message.id === returnedMessageId ? returnedMessage : undefined}
+          tabIndex={message.id === returnedMessageId ? -1 : undefined}
+          className="space-y-2 rounded-lg border border-slate-100 p-3 focus:outline focus:outline-2 focus:outline-blue-500">
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
             {onOpenTask ? <button type="button" onClick={() => onOpenTask(message.taskId)} className="text-left font-semibold text-blue-700 hover:underline">
               {message.taskTitle}
@@ -231,7 +287,11 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
           </button>)}
           {onOpenTaskChat || !request.task ? <div className="flex flex-wrap gap-x-3 gap-y-1">
             {onOpenTaskChat ? <button type="button" aria-label={`Открыть чат задачи «${message.taskTitle}»`}
-              onClick={() => onOpenTaskChat(message.taskId)} className="text-xs text-blue-700 hover:underline">Открыть чат</button> : null}
+              onClick={() => onOpenTaskChat(message.taskId, {
+                source: includeCaseMessages ? 'all' : 'tasks', messageId: message.id, pageCount: pageCount.current,
+                filters: { search: request.search, fromDate: request.fromDate, toDate: request.toDate, unreadOnly: request.unreadOnly },
+                taskId: request.task?.taskId,
+              })} className="text-xs text-blue-700 hover:underline">Открыть чат</button> : null}
             {!request.task ? <button type="button" aria-label={`Только сообщения задачи «${message.taskTitle}»`}
               onClick={() => loadFirstPage({ ...request, task: { taskId: message.taskId, taskTitle: message.taskTitle } })}
               className="text-xs text-blue-700 hover:underline">Только эта задача</button> : null}

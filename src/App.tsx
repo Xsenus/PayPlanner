@@ -48,6 +48,7 @@ import { PublicMessengerDocumentPage } from './components/Public/PublicMessenger
 import { isPublicMessengerDocumentPath } from './utils/publicMessengerDocumentRoute';
 import type { InvoiceEditorDraftState } from './utils/invoiceEditorBridge';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
+import type { CaseConversationPosition } from './components/Cases/CaseTaskConversation';
 import {
   canAccessTab,
   getInitialActId,
@@ -370,6 +371,7 @@ function AppContent() {
   const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(getInitialTaskId);
   const [taskChatEntryId, setTaskChatEntryId] = useState<number | null>(null);
+  const caseConversationReturn = useRef<{ caseId: number; position: CaseConversationPosition } | null>(null);
   const paymentTypeByIdRef = useRef<Map<number, PaymentKind>>(new Map());
   const [overdueTaskFilterSignal, setOverdueTaskFilterSignal] = useState(0);
   const [taskReturnTab, setTaskReturnTab] = useState<Tab | null>(null);
@@ -787,27 +789,34 @@ function AppContent() {
   }, [openCaseDetailSection, permissions.cases.canView, permissions.tasks.canView, permissionsLoaded, user]);
 
   const openTaskDetail = useCallback(
-    (taskId: number, options?: { returnTo?: Tab | null; openChat?: boolean }) => {
+    (taskId: number, options?: { returnTo?: Tab | null; openChat?: boolean; caseConversation?: CaseConversationPosition }) => {
       if (!permissions.tasks.canView || !(taskId > 0)) {
         return;
       }
 
       setTaskReturnTab(options?.returnTo ?? null);
+      caseConversationReturn.current = options?.caseConversation && selectedCaseId
+        ? { caseId: selectedCaseId, position: options.caseConversation } : null;
       setSelectedTaskId(taskId);
       setTaskChatEntryId(options?.openChat ? taskId : null);
       setActiveTab('tasks');
     },
-    [permissions.tasks.canView],
+    [permissions.tasks.canView, selectedCaseId],
   );
 
   const handleRouteTaskChange = useCallback((taskId: number | null) => {
     setSelectedTaskId(taskId);
     setTaskChatEntryId(null);
     if (taskId === null && taskReturnTab) {
+      const savedPosition = caseConversationReturn.current;
+      caseConversationReturn.current = null;
+      if (taskReturnTab === 'caseDetail' && savedPosition && savedPosition.caseId === selectedCaseId) {
+        setCaseNavigation({ caseId: savedPosition.caseId, view: { tab: 'conversation', conversationPosition: savedPosition.position } });
+      }
       setActiveTab(taskReturnTab);
       setTaskReturnTab(null);
     }
-  }, [taskReturnTab]);
+  }, [selectedCaseId, taskReturnTab]);
 
   const openTaskBillingInvoiceDraft = useCallback((draft: InvoiceEditorDraftState) => {
     if (!permissions.accounts.canCreate) {
@@ -960,10 +969,12 @@ function AppContent() {
       if (tab !== 'tasks' && tab !== 'tasksApprovals' && tab !== 'tasksControl' && tab !== 'tasksUntriaged') {
         setSelectedTaskId(null);
         setTaskChatEntryId(null);
+        caseConversationReturn.current = null;
         setTaskReturnTab(null);
       } else if (tab !== activeTab) {
         setSelectedTaskId(null);
         setTaskChatEntryId(null);
+        caseConversationReturn.current = null;
         setTaskReturnTab(null);
       }
 
@@ -1004,6 +1015,7 @@ function AppContent() {
       setSelectedPaymentId(null);
       setSelectedTaskId(null);
       setTaskChatEntryId(null);
+      caseConversationReturn.current = null;
       setSelectedLegalEntityId(null);
       setContractOrganization(null);
       setSelectedCaseId(null);
@@ -1610,7 +1622,9 @@ function AppContent() {
             caseAccessKey={JSON.stringify([permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit, permissions.yandexDisk, permissions.payments, permissions.accounts])}
             caseRefreshKey={taskAccessRevision}
             onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: 'caseDetail' }) : undefined}
-            onOpenTaskChat={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: 'caseDetail', openChat: true }) : undefined}
+            onOpenTaskChat={permissions.tasks.canView ? (taskId, position) => openTaskDetail(taskId, {
+              returnTo: 'caseDetail', openChat: true, caseConversation: position,
+            }) : undefined}
             canEdit={permissions.cases.canEdit}
             canDelete={permissions.cases.canDelete}
             canViewFinance={permissions.payments.canView}

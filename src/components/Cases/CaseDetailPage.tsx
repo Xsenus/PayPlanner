@@ -100,7 +100,7 @@ import type {
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
-import { CaseTaskConversation } from './CaseTaskConversation';
+import { CaseTaskConversation, type CaseConversationPosition } from './CaseTaskConversation';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } from '../../utils/courtAmounts';
 import { buildCaseTaskPayload, getCaseStageTaskTemplates, isPretrialCaseStage, type CaseStageTaskTemplate } from '../../utils/caseTaskPayload';
@@ -122,7 +122,7 @@ interface CaseDetailPageProps {
   onOpenWorkOrderInvoice?: (paymentId: number) => void;
   onCreatePayment?: (caseItem: ClientCase) => void;
   onOpenTask?: (taskId: number) => void;
-  onOpenTaskChat?: (taskId: number) => void;
+  onOpenTaskChat?: (taskId: number, position: CaseConversationPosition) => void;
   canEdit?: boolean;
   canDelete?: boolean;
   canViewFinance?: boolean;
@@ -145,6 +145,7 @@ type CaseConversationSource = 'case' | 'tasks' | 'all';
 export interface CaseDetailNavigation {
   tab: CaseDetailTab;
   courtOverview?: boolean;
+  conversationPosition?: CaseConversationPosition;
 }
 type SummaryTone = 'slate' | 'emerald' | 'amber' | 'rose' | 'cyan';
 type ParticipantSourceType = 'client' | 'legalEntity' | 'externalContact';
@@ -1655,8 +1656,9 @@ function CaseDetailScreen({
   const [conversation, setConversation] = useState<ClientCaseConversationEntry[]>([]);
   const [conversationSearch, setConversationSearch] = useState('');
   const [conversationSource, setConversationSource] = useState<CaseConversationSource>(
-    canViewTasks ? initialViewState.conversationSource ?? 'case' : 'case',
+    canViewTasks ? navigation?.conversationPosition?.source ?? initialViewState.conversationSource ?? 'case' : 'case',
   );
+  const conversationPosition = useRef(navigation?.conversationPosition);
   const [financeDetail, setFinanceDetail] = useState<ClientCaseFinanceDetail | null>(null);
   const [workOrder, setWorkOrder] = useState<ClientCaseWorkOrder | null>(null);
   const workOrderReadSequence = useRef(0);
@@ -5633,6 +5635,8 @@ function CaseDetailScreen({
               ))}
               {canViewTasks && conversationSource !== 'case' ? (
                 <CaseTaskConversation key={conversationSource} caseId={caseId} includeCaseMessages={conversationSource === 'all'}
+                  initialPosition={conversationPosition.current?.source === conversationSource ? conversationPosition.current : undefined}
+                  onPositionApplied={() => { conversationPosition.current = undefined; }}
                   publication={conversationSource === 'all' ? conversationPublication : undefined}
                   timeZoneId={caseTimeZoneId}
                   onOpenTask={onOpenTask} onOpenTaskChat={onOpenTaskChat}

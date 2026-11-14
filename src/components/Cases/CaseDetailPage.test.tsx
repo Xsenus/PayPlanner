@@ -4292,7 +4292,9 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: message.taskTitle }));
     expect(onOpenTask).toHaveBeenCalledWith(17);
     fireEvent.click(screen.getByRole('button', { name: `Открыть чат задачи «${message.taskTitle}»` }));
-    expect(onOpenTaskChat).toHaveBeenCalledExactlyOnceWith(17);
+    expect(onOpenTaskChat).toHaveBeenCalledExactlyOnceWith(17, expect.objectContaining({
+      source: 'tasks', messageId: message.id, pageCount: 1,
+    }));
     fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
     expect(await screen.findByText('Более раннее сообщение задачи')).toBeTruthy();
     expect(screen.getByText(message.text)).toBeTruthy();
@@ -4302,21 +4304,49 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Проверить документы перед заседанием.')).toBeTruthy();
   });
 
-  it('restores the conversation source after opening a task chat and returning to the case', async () => {
+  it('returns to an older message using fresh cursors and the previous search', async () => {
     const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ по задаче',
       createdAt: '2026-05-18T11:00:00Z', attachments: [] };
-    vi.mocked(apiService.getCaseConversationFeed).mockResolvedValue({ items: [{ id: 17, taskMessage }] });
+    const messagePage = { items: [{ id: 17, taskMessage }] };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    load.mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [], nextBefore: 'previous-cursor' })
+      .mockResolvedValueOnce(messagePage)
+      .mockResolvedValueOnce({ items: [], nextBefore: 'fresh-cursor' })
+      .mockResolvedValueOnce(messagePage);
     const props = { caseId: 15, onBack: vi.fn(), onOpenTaskChat: vi.fn() };
     const page = render(<CaseDetailPage {...props} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
     fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText('Пока нет доступных сообщений.');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'акт' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть чат задачи «Проверить акт»' }));
-    expect(props.onOpenTaskChat).toHaveBeenCalledExactlyOnceWith(42);
+    const position = props.onOpenTaskChat.mock.calls[0][1];
+    expect(props.onOpenTaskChat).toHaveBeenCalledExactlyOnceWith(42, expect.objectContaining({
+      source: 'all', messageId: 17, pageCount: 2, filters: expect.objectContaining({ search: 'акт' }),
+    }));
     page.unmount();
-    render(<CaseDetailPage {...props} />);
-    await screen.findByText(taskMessage.text);
+    render(<CaseDetailPage {...props} navigation={{ tab: 'conversation', conversationPosition: position }} />);
+    const returned = await screen.findByText(taskMessage.text);
     expect(screen.getByRole('button', { name: 'Все сообщения' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'акт');
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'fresh-cursor', search: 'акт' }));
+    await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
+  });
+
+  it('shows fresh history when the message from the return position is no longer available', async () => {
+    const message = { id: 7, taskId: 42, taskTitle: 'Проверить акт', createdAt: '2026-05-18T11:00:00Z',
+      text: 'Доступное сообщение', attachments: [] };
+    vi.mocked(apiService.getCaseTaskConversation).mockResolvedValueOnce({ items: [message] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'conversation',
+      conversationPosition: { source: 'tasks', messageId: 17, pageCount: 2, filters: {} },
+    }} />);
+    expect(await screen.findByText('Доступное сообщение')).toBeTruthy();
+    expect(screen.getByText('Не удалось вернуться к сообщению. Показана доступная переписка по текущему фильтру.')).toBeTruthy();
+    expect(apiService.getCaseTaskConversation).toHaveBeenCalledOnce();
   });
 
   it('keeps task and search filters across pages and resets the cursor when a filter changes', async () => {
