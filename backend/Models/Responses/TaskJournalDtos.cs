@@ -210,6 +210,8 @@ public class TaskJournalAssigneeDto
     public string? TimeZoneId { get; set; }
 }
 
+public sealed record CaseFinalReportAssigneeOption(int Id, string Name);
+
 public class TaskJournalCaseAutomationCandidateDto
 {
     public int? ClientId { get; set; }

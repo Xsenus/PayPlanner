@@ -213,6 +213,9 @@ export function TaskJournalSettings({
   const toast = useToast();
   const [settings, setSettings] = useState<TaskJournalSettingsDto>(DEFAULT_SETTINGS);
   const [assignees, setAssignees] = useState<TaskJournalAssignee[]>([]);
+  const [finalReportAssignees, setFinalReportAssignees] = useState<Pick<TaskJournalAssignee, 'id' | 'name'>[] | null>(null);
+  const [finalReportAssigneesError, setFinalReportAssigneesError] = useState(false);
+  const [finalReportAssigneesRetry, setFinalReportAssigneesRetry] = useState(0);
   const [diagnostics, setDiagnostics] = useState<TaskJournalAutomationDiagnosticsDto | null>(null);
   const [preview, setPreview] = useState<TaskJournalAutomationPreviewDto | null>(null);
   const [previewDetails, setPreviewDetails] = useState<TaskJournalAutomationPreviewDetailsDto | null>(null);
@@ -241,6 +244,25 @@ export function TaskJournalSettings({
       finalReportSection.current?.scrollIntoView?.({ block: 'center' });
     }
   }, [loading]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiService.getCaseFinalReportAssignees({ signal: controller.signal }).then(items => {
+      if (!controller.signal.aborted) setFinalReportAssignees(items);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFinalReportAssigneesError(true);
+    });
+    return () => controller.abort();
+  }, [finalReportAssigneesRetry]);
+
+  const finalReportAssigneeId = settings.caseFinalReportAssigneeUserId;
+  const finalReportAssigneeUnavailable = finalReportAssigneeId != null
+    && finalReportAssignees !== null && !finalReportAssignees.some(assignee => assignee.id === finalReportAssigneeId);
+  const reloadFinalReportAssignees = () => {
+    setFinalReportAssignees(null);
+    setFinalReportAssigneesError(false);
+    setFinalReportAssigneesRetry(value => value + 1);
+  };
 
   const refreshDiagnostics = useCallback(async () => {
     setDiagnosticsLoading(true);
@@ -292,6 +314,7 @@ export function TaskJournalSettings({
   }, [toast]);
 
   const save = async () => {
+    if (finalReportAssigneeUnavailable) return;
     setSaving(true);
     setMessage(null);
     try {
@@ -307,7 +330,9 @@ export function TaskJournalSettings({
       setMessage('Настройки сохранены.');
       toast.success('Настройки журнала задач сохранены.', 'Журнал задач');
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить настройки журнала задач.'), 'Журнал задач');
+      const message = extractDisplayErrorMessage(error, 'Не удалось сохранить настройки журнала задач.');
+      if (message === 'Ответственному за итоговые отчёты нужен доступ ко всем делам.') reloadFinalReportAssignees();
+      toast.error(message, 'Журнал задач');
     } finally {
       setSaving(false);
     }
@@ -693,13 +718,33 @@ export function TaskJournalSettings({
           <label className="mt-3 block">
             <span className="block text-xs font-medium">Ответственный за итоговые отчёты</span>
             <SystemSelect aria-label="Ответственный за итоговые отчёты" value={settings.caseFinalReportAssigneeUserId ?? ''}
-              onChange={(event) => setSettings((prev) => ({ ...prev, caseFinalReportAssigneeUserId: event.target.value ? Number(event.target.value) : null }))}
-              disabled={loading || saving}
+              onChange={(event) => {
+                const assignee = finalReportAssignees?.find(item => item.id === Number(event.target.value));
+                setSettings(prev => ({
+                  ...prev, caseFinalReportAssigneeUserId: assignee?.id ?? null, caseFinalReportAssigneeUserName: assignee?.name ?? '',
+                }));
+              }}
+              disabled={loading || saving || finalReportAssignees === null}
               className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
               <option value="">Выберите сотрудника</option>
-              {assignees.map((assignee) => <option key={assignee.id} value={assignee.id}>{assignee.name}</option>)}
+              {finalReportAssigneeId != null && (finalReportAssigneeUnavailable || finalReportAssignees === null) && (
+                <option value={finalReportAssigneeId} disabled>
+                  {settings.caseFinalReportAssigneeUserName || `Сотрудник №${finalReportAssigneeId}`}
+                </option>
+              )}
+              {finalReportAssignees?.map(assignee => <option key={assignee.id} value={assignee.id}>{assignee.name}</option>)}
             </SystemSelect>
           </label>
+          {finalReportAssigneesError ? (
+            <p role="alert" className="mt-2 text-xs text-rose-700">
+              Не удалось загрузить список сотрудников для итоговых отчётов.{' '}
+              <button type="button" onClick={reloadFinalReportAssignees} className="underline">Повторить загрузку</button>
+            </p>
+          ) : finalReportAssignees === null && <p role="status" className="mt-2 text-xs">Загружаем список сотрудников…</p>}
+          {finalReportAssignees?.length === 0 && <p className="mt-2 text-xs">Нет сотрудников, которым можно назначить итоговые отчёты.</p>}
+          {finalReportAssigneeUnavailable && (
+            <p role="alert" className="mt-2 text-xs text-rose-700">Выбранный сотрудник больше не подходит. Выберите другого или снимите назначение перед сохранением.</p>
+          )}
           <p className="mt-2 text-xs text-gray-600">Выбранному сотруднику нужен доступ ко всем делам. Пока он не назначен, закрытие судебного дела попросит настроить ответственного.</p>
         </section>
 
@@ -1395,7 +1440,7 @@ export function TaskJournalSettings({
         <button
           type="button"
           onClick={() => void save()}
-          disabled={loading || saving}
+          disabled={loading || saving || finalReportAssigneeUnavailable}
           className="ml-auto inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Save className="h-4 w-4" />

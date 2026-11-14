@@ -466,6 +466,19 @@ public class TasksController : ControllerBase
         return Ok(users);
     }
 
+    [HttpGet("settings/case-final-report-assignees")]
+    public async Task<ActionResult<IReadOnlyList<CaseFinalReportAssigneeOption>>> GetCaseFinalReportAssignees(CancellationToken ct)
+    {
+        if (!User.GetUserId().HasValue) return Unauthorized();
+        if (!await _db.IsApprovedUserAdminAsync(User, ct)) return Forbid();
+
+        var users = await ClientCaseFinalReportTaskService.GetEligibleAssigneesAsync(_db, ct);
+        return Ok(users.Select(user => new CaseFinalReportAssigneeOption(user.Id, user.Name))
+            .OrderBy(item => item.Name, StringComparer.CurrentCulture)
+            .ThenBy(item => item.Id)
+            .ToArray());
+    }
+
     [HttpGet("settings")]
     public async Task<ActionResult<TaskJournalSettingsDto>> GetSettings(CancellationToken ct)
     {
@@ -553,21 +566,10 @@ public class TasksController : ControllerBase
                 return BadRequest(new { message = "Ответственный за финансовые документы недоступен." });
             }
         }
-        if (caseFinalReportAssigneeUserId > 0)
+        if (caseFinalReportAssigneeUserId > 0
+            && (await ClientCaseFinalReportTaskService.GetEligibleAssigneesAsync(_db, ct, caseFinalReportAssigneeUserId)).Count == 0)
         {
-            var assignee = await _db.Users.AsNoTracking()
-                .Where(user => user.Id == caseFinalReportAssigneeUserId && user.IsActive && user.IsApproved)
-                .Select(user => new { RoleName = user.Role != null ? user.Role.Name : string.Empty })
-                .FirstOrDefaultAsync(ct);
-            var casesPermission = await _db.GetUserSectionPermissionAsync(
-                caseFinalReportAssigneeUserId, RolePermissionCatalog.Cases, ct);
-            if (assignee is null ||
-                (!string.Equals(assignee.RoleName, "admin", StringComparison.OrdinalIgnoreCase) &&
-                    (casesPermission is not { CanView: true } ||
-                     DataVisibilityScope.Normalize(casesPermission.ViewScope, DataVisibilityScope.Own) != DataVisibilityScope.All)))
-            {
-                return BadRequest(new { message = "Ответственному за итоговые отчёты нужен доступ ко всем делам." });
-            }
+            return BadRequest(new { message = "Ответственному за итоговые отчёты нужен доступ ко всем делам." });
         }
         if (courtEventLeaderUserId > 0)
         {

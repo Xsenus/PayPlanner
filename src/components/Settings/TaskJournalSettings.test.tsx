@@ -8,6 +8,7 @@ import { TaskJournalSettings } from './TaskJournalSettings';
 const apiMock = vi.hoisted(() => ({
   getTaskJournalSettings: vi.fn(),
   getTaskJournalAssignees: vi.fn(),
+  getCaseFinalReportAssignees: vi.fn(),
   getTaskJournalAutomationDiagnostics: vi.fn(),
   previewTaskJournalCaseAutomation: vi.fn(),
   getTaskJournalAutomationPreviewDetails: vi.fn(),
@@ -63,6 +64,7 @@ describe('TaskJournalSettings', () => {
       { id: 7, name: 'Наталья Кузьминова', email: 'natalia@example.com' },
       { id: 8, name: 'Иван Петров', email: 'ivan@example.com' },
     ]);
+    apiMock.getCaseFinalReportAssignees.mockResolvedValue([{ id: 8, name: 'Иван Петров' }]);
     apiMock.getTaskJournalAutomationDiagnostics.mockResolvedValue(null);
     apiMock.previewTaskJournalCaseAutomation.mockResolvedValue({
       inactivityDays: 14,
@@ -280,12 +282,51 @@ describe('TaskJournalSettings', () => {
     render(<TaskJournalSettings />);
 
     fireEvent.click(await screen.findByRole('combobox', { name: /Ответственный за итоговые отчёты/u }));
+    expect(screen.queryByRole('option', { name: 'Наталья Кузьминова' })).toBeNull();
     fireEvent.click(screen.getByRole('option', { name: 'Иван Петров' }));
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(
       expect.objectContaining({ caseFinalReportAssigneeUserId: 8 }),
     ));
+  });
+
+  it('keeps the saved assignee visible and lets the administrator replace an ineligible assignee', async () => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({
+      ...settings, caseFinalReportAssigneeUserId: 7, caseFinalReportAssigneeUserName: 'Наталья Кузьминова',
+    });
+    render(<TaskJournalSettings />);
+    expect(await screen.findByText(/Выбранный сотрудник больше не подходит/u)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('combobox', { name: /Ответственный за итоговые отчёты.*Наталья Кузьминова/u }));
+    fireEvent.click(screen.getByRole('option', { name: 'Иван Петров' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ caseFinalReportAssigneeUserId: 8 }),
+    ));
+  });
+
+  it('retries loading the final report assignee options without offering unverified staff', async () => {
+    apiMock.getCaseFinalReportAssignees.mockRejectedValueOnce(new Error('Ошибка загрузки'));
+    render(<TaskJournalSettings />);
+    const select = await screen.findByRole('combobox', { name: /Ответственный за итоговые отчёты/u });
+    expect(select).toHaveProperty('disabled', true);
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку' }));
+    await waitFor(() => expect(select).toHaveProperty('disabled', false));
+    expect(apiMock.getCaseFinalReportAssignees).toHaveBeenCalledTimes(2);
+  });
+
+  it('reloads the final report assignees when the selected employee loses access before saving', async () => {
+    apiMock.getCaseFinalReportAssignees.mockResolvedValueOnce([{ id: 8, name: 'Иван Петров' }]).mockResolvedValueOnce([]);
+    apiMock.updateTaskJournalSettings.mockRejectedValueOnce(new Error('Ответственному за итоговые отчёты нужен доступ ко всем делам.'));
+    render(<TaskJournalSettings />);
+    fireEvent.click(await screen.findByRole('combobox', { name: /Ответственный за итоговые отчёты/u }));
+    fireEvent.click(screen.getByRole('option', { name: 'Иван Петров' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(await screen.findByText(/Выбранный сотрудник больше не подходит/u)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', true);
+    expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledOnce();
+    expect(apiMock.getCaseFinalReportAssignees).toHaveBeenCalledTimes(2);
   });
 
   it('focuses the final report settings after opening the link from a case', async () => {

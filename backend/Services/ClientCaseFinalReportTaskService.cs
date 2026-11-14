@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
-using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Services;
@@ -11,6 +10,8 @@ public static class ClientCaseFinalReportTaskService
     public const string AssigneeUserIdSettingKey = "tasks.automation.caseFinalReport.assigneeUserId";
     public const string TaskTag = "case-final-report";
     private const string TaskTitle = "Закрыть дело, сформировать отчёт";
+
+    public sealed record Assignee(int Id, string Name, string Email);
 
     public static async Task<HashSet<int>> FilterCourtCaseIdsAsync(
         PaymentContext db,
@@ -40,7 +41,7 @@ public static class ClientCaseFinalReportTaskService
             || !string.IsNullOrWhiteSpace(item.CourtUrl)
             || item.NextHearingAt.HasValue;
 
-    public static async Task<User?> ResolveAssigneeAsync(PaymentContext db, CancellationToken ct)
+    public static async Task<Assignee?> ResolveAssigneeAsync(PaymentContext db, CancellationToken ct)
     {
         var raw = await db.SystemSettings.AsNoTracking()
             .Where(setting => setting.Key == AssigneeUserIdSettingKey)
@@ -51,30 +52,37 @@ public static class ClientCaseFinalReportTaskService
             return null;
         }
 
-        var assignee = await db.Users.AsNoTracking()
-            .Include(user => user.Role)
-            .FirstOrDefaultAsync(user => user.Id == userId && user.IsActive && user.IsApproved, ct);
-        if (assignee is null)
-        {
-            return null;
-        }
+        return (await GetEligibleAssigneesAsync(db, ct, userId)).SingleOrDefault();
+    }
 
-        if (string.Equals(assignee.Role?.Name, "admin", StringComparison.OrdinalIgnoreCase))
-        {
-            return assignee;
-        }
-
-        var permission = await db.GetUserSectionPermissionAsync(userId, RolePermissionCatalog.Cases, ct);
-        return permission is { CanView: true }
-            && DataVisibilityScope.Normalize(permission.ViewScope, DataVisibilityScope.Own) == DataVisibilityScope.All
-            ? assignee
-            : null;
+    public static async Task<IReadOnlyList<Assignee>> GetEligibleAssigneesAsync(PaymentContext db, CancellationToken ct, int? userId = null)
+    {
+        var candidates = await db.Users.AsNoTracking()
+            .Where(user => user.IsActive && user.IsApproved && (!userId.HasValue || user.Id == userId.Value))
+            .Select(user => new
+            {
+                user.Id,
+                user.FullName,
+                user.Email,
+                RoleName = user.Role == null ? null : user.Role.Name,
+                CaseScope = db.RolePermissions
+                    .Where(permission => permission.RoleId == user.RoleId && permission.Section == RolePermissionCatalog.Cases && permission.CanView)
+                    .Select(permission => permission.ViewScope)
+                    .FirstOrDefault(),
+            })
+            .ToListAsync(ct);
+        return candidates
+            .Where(candidate => string.Equals(candidate.RoleName, "admin", StringComparison.OrdinalIgnoreCase)
+                || DataVisibilityScope.Normalize(candidate.CaseScope, DataVisibilityScope.Own) == DataVisibilityScope.All)
+            .Select(candidate => new Assignee(candidate.Id,
+                string.IsNullOrWhiteSpace(candidate.FullName) ? candidate.Email : candidate.FullName.Trim(), candidate.Email))
+            .ToArray();
     }
 
     public static async Task<int> CreateForClosedCasesAsync(
         PaymentContext db,
         IReadOnlyCollection<int> clientCaseIds,
-        User assignee,
+        Assignee assignee,
         int? actorUserId,
         string? actorName,
         CancellationToken ct)
@@ -96,7 +104,7 @@ public static class ClientCaseFinalReportTaskService
             .ToListAsync(ct);
 
         var now = DateTime.UtcNow;
-        var assigneeName = string.IsNullOrWhiteSpace(assignee.FullName) ? assignee.Email : assignee.FullName.Trim();
+        var assigneeName = assignee.Name;
         var authorName = string.IsNullOrWhiteSpace(actorName) ? "Система" : actorName.Trim();
         var created = 0;
         foreach (var clientCase in cases)

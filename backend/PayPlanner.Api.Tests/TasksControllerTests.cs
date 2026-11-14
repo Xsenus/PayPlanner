@@ -404,6 +404,41 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task GetCaseFinalReportAssignees_OnlyListsEligibleStaffForAnApprovedAdministrator()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "report-options-admin@example.test", "Администратор");
+        var roles = new[]
+        {
+            new Role { Name = "report-all", Permissions = [new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = " ALL " }] },
+            new Role { Name = "report-own", Permissions = [new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = DataVisibilityScope.Own }] },
+            new Role { Name = "report-no-view", Permissions = [new RolePermission { Section = RolePermissionCatalog.Cases, CanView = false, ViewScope = DataVisibilityScope.All }] },
+        };
+        var staff = roles.Select((role, index) => new User
+        {
+            Role = role, Email = $"report-options-{index}@example.test", FullName = $"Проверка {index}",
+            PasswordHash = "unused", IsActive = true, IsApproved = true,
+        }).ToArray();
+        var unapproved = new User
+        {
+            RoleId = admin.RoleId, Email = "report-options-unapproved@example.test", FullName = "Ожидает одобрения",
+            PasswordHash = "unused", IsActive = true, IsApproved = false,
+        };
+        db.Users.AddRange(staff.Append(unapproved));
+        await db.SaveChangesAsync();
+
+        var result = await CreateController(db, new RecordingNotificationService(), admin).GetCaseFinalReportAssignees(CancellationToken.None);
+        var items = Assert.IsType<CaseFinalReportAssigneeOption[]>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(new[] { admin.Id, staff[0].Id }.Order(), items.Select(item => item.Id).Order());
+        Assert.Equal(staff[0].FullName, Assert.Single(items, item => item.Id == staff[0].Id).Name);
+        foreach (var user in new[] { staff[0], unapproved })
+        {
+            var denied = await CreateController(db, new RecordingNotificationService(), user).GetCaseFinalReportAssignees(CancellationToken.None);
+            Assert.IsType<ForbidResult>(denied.Result);
+        }
+    }
+
+    [Fact]
     public async Task GetAssignees_WithTaskCreatePermission_ReturnsAllActiveUsersDespiteOwnVisibility()
     {
         await using var db = await CreateContextAsync();
