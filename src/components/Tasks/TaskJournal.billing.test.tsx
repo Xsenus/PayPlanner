@@ -1419,7 +1419,7 @@ describe('TaskJournal', () => {
     ));
   });
 
-  it('keeps the selected work and asks for new confirmation after a known invoice conflict', async () => {
+  it.each(['before confirmation', 'after confirmation'] as const)('keeps selected work and requires a fresh invoice after a conflict %s', async timing => {
     const task = createTask({ id: 341, title: 'Работа для сверки', billingStatus: 'unbilled' });
     const tasks = [task];
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
@@ -1427,9 +1427,14 @@ describe('TaskJournal', () => {
     const current = { ...invoice, description: 'Новый состав счёта', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z' };
     const updated = { ...task, title: 'Уточнённая работа', updatedAt: '2026-11-01T09:15:00Z' };
     apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
-    apiMock.getInvoice.mockResolvedValueOnce(invoice).mockResolvedValue(current);
-    apiMock.bulkLinkTaskBillingInvoice.mockRejectedValueOnce(new ApiHttpFailure(409,
-      'HTTP 409 Conflict - Счёт изменился. Обновите его и ещё раз сверьте работы.'));
+    apiMock.getInvoice.mockResolvedValueOnce(invoice);
+    const attempted = timing === 'after confirmation' ? 1 : 0;
+    if (attempted) {
+      apiMock.getInvoice.mockResolvedValueOnce(invoice);
+      apiMock.bulkLinkTaskBillingInvoice.mockRejectedValueOnce(new ApiHttpFailure(409,
+        'HTTP 409 Conflict - Счёт изменился. Обновите его и ещё раз сверьте работы.'));
+    }
+    apiMock.getInvoice.mockResolvedValue(current);
     await renderJournal(tasks, { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '1 задача без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
@@ -1443,7 +1448,9 @@ describe('TaskJournal', () => {
     fireEvent.click(link);
 
     const refresh = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
-    expect(dialog.getByText('Счёт изменился. Обновите его и ещё раз сверьте работы.')).toBeTruthy();
+    expect(dialog.getByText(attempted
+      ? 'Счёт изменился. Обновите его и ещё раз сверьте работы.'
+      : 'Счёт изменился. Обновите задачи и счёт перед подтверждением привязки.')).toBeTruthy();
     expect(dialog.queryByText(/Перед переходом к другому контрагенту проверьте результат привязки/)).toBeNull();
     expect(link).toHaveProperty('disabled', true);
     tasks[0] = updated;
@@ -1452,13 +1459,13 @@ describe('TaskJournal', () => {
     await dialog.findByText(current.description);
     expect(await dialog.findByRole('checkbox', { name: /^Уточнённая работа/ })).toHaveProperty('checked', true);
     expect(dialog.queryByRole('region', { name: 'Итог последней проверки привязки' })).toBeNull();
-    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledOnce();
-    expect(dialogMock.confirm).toHaveBeenCalledOnce();
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(attempted);
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(attempted);
     await waitFor(() => expect(link).toHaveProperty('disabled', false));
     apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...updated, billingInvoiceId: invoice.id }]);
     fireEvent.click(link);
     await dialog.findByText('К счёту №СВ-987 привязано задач: 1.');
-    expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(attempted + 1);
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenLastCalledWith(invoice.id, current.billingReconciliationUpdatedAt, {
       [updated.id]: updated.updatedAt,
     });
@@ -1482,7 +1489,7 @@ describe('TaskJournal', () => {
     const current = { ...original, description: 'Обновлённый состав', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z' };
     const taskVersion = '2026-11-01T09:15:00Z';
     apiMock.getInvoices.mockResolvedValue({ items: [original], total: 1 });
-    apiMock.getInvoice.mockResolvedValueOnce(original).mockResolvedValue(current);
+    apiMock.getInvoice.mockResolvedValueOnce(original).mockResolvedValueOnce(original).mockResolvedValue(current);
     apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
       tasks[0] = allLinked
         ? { ...first, billingStatus: 'invoiced', billingInvoiceId: original.id }
