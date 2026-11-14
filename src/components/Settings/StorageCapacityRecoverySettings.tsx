@@ -107,6 +107,7 @@ function CaseDocumentS3Coverage() {
   };
   const matchesPage = (page: S3CoveragePage, state: S3QueueFilter, reason: S3StopFilter) =>
     state === 'all' || page.unconfirmedVersions?.some(row => matchesCoverageFilter(row, state, reason));
+  const unconfirmedPages = pages.flatMap((page, index) => matchesPage(page, 'unconfirmed', 'all') ? [index] : []);
   const filteredPages = pages.flatMap((page, index) => matchesPage(page, queueFilter, stopFilter) ? [index] : []);
   const pageIndex = filteredPages.includes(visiblePage) ? visiblePage : filteredPages[0];
   const position = filteredPages.indexOf(pageIndex);
@@ -118,14 +119,15 @@ function CaseDocumentS3Coverage() {
   const batchSize = Math.min(S3_COPY_BATCH_SIZE, selectableRows.length);
   useEffect(() => () => request.current?.abort(), []);
 
-  const scan = async (mode: 'restart' | 'next' | 'refresh', refreshIndex = pageIndex) => {
+  const scan = async (mode: 'restart' | 'next' | 'refresh' | 'refreshUnconfirmed', refreshIndex = pageIndex) => {
     const restart = mode === 'restart';
+    const refreshUnconfirmed = mode === 'refreshUnconfirmed';
     const refreshing = mode === 'refresh';
-    const pageToRefresh = refreshing ? pages[refreshIndex] : undefined;
-    if (refreshing && (!pageToRefresh || lastPage?.throughId === undefined)) return;
-    const afterId = restart || (refreshing && refreshIndex === 0) ? 0
-      : refreshing ? pages[refreshIndex - 1]?.nextAfterId : lastPage?.nextAfterId;
-    if (afterId == null || request.current) return;
+    const refreshPages = refreshUnconfirmed ? unconfirmedPages : refreshing ? [refreshIndex] : [];
+    if (request.current) return;
+    if ((refreshing || refreshUnconfirmed) && (!refreshPages.length || lastPage?.throughId === undefined)) return;
+    const afterId = restart ? 0 : lastPage?.nextAfterId;
+    if (!refreshPages.length && afterId == null) return;
     const rawCaseNumber = caseNumber.trim();
     const requestedCaseId = rawCaseNumber ? Number(rawCaseNumber) : undefined;
     if (restart && requestedCaseId !== undefined && (!/^[1-9]\d*$/.test(rawCaseNumber) || requestedCaseId > 2147483647)) {
@@ -139,25 +141,36 @@ function CaseDocumentS3Coverage() {
     setError(null);
     try {
       const throughId = restart ? undefined : lastPage?.throughId;
+      if (refreshPages.length > 0) {
+        for (const index of refreshPages) {
+          const cursor = index === 0 ? 0 : pages[index - 1]?.nextAfterId;
+          if (cursor == null || controller.signal.aborted) return;
+          const page = await apiService.getCaseDocumentS3Coverage(cursor, controller.signal, caseId, throughId);
+          if (controller.signal.aborted) return;
+          if (page.throughId !== throughId) {
+            setError('Граница проверки изменилась. Начните проверку заново.');
+            return;
+          }
+          if (page.nextAfterId !== pages[index].nextAfterId) {
+            setError('Состав порции изменился. Начните проверку заново, чтобы проверить все версии.');
+            return;
+          }
+          setPages(previous => previous.map((item, pageNumber) => pageNumber === index ? page : item));
+          if (index === pageIndex) setSelectedCopyIds([]);
+          const refreshedIds = new Set(pages[index].unconfirmedVersions?.map(row => row.id));
+          setUnconfirmedCopyIds(previous => new Set([...previous].filter(id => !refreshedIds.has(id))));
+          setCopyIssues(previous => Object.fromEntries(
+            Object.entries(previous).filter(([id]) => !refreshedIds.has(Number(id))),
+          ));
+          setBatchResult(previous => previous?.page === index ? undefined : previous);
+        }
+        return;
+      }
+      if (afterId == null) return;
       const page = await apiService.getCaseDocumentS3Coverage(afterId, controller.signal, caseId, throughId);
       if (controller.signal.aborted) return;
       if (throughId !== undefined && page.throughId !== throughId) {
         setError('Граница проверки изменилась. Начните проверку заново.');
-        return;
-      }
-      if (pageToRefresh) {
-        if (page.nextAfterId !== pageToRefresh.nextAfterId) {
-          setError('Состав порции изменился. Начните проверку заново, чтобы проверить все версии.');
-          return;
-        }
-        setPages(previous => previous.map((item, index) => index === refreshIndex ? page : item));
-        if (refreshIndex === pageIndex) setSelectedCopyIds([]);
-        const refreshedIds = new Set(pageToRefresh.unconfirmedVersions?.map(row => row.id));
-        setUnconfirmedCopyIds(previous => new Set([...previous].filter(id => !refreshedIds.has(id))));
-        setCopyIssues(previous => Object.fromEntries(
-          Object.entries(previous).filter(([id]) => !refreshedIds.has(Number(id))),
-        ));
-        setBatchResult(previous => previous?.page === refreshIndex ? undefined : previous);
         return;
       }
       setPages(previous => restart ? [page] : [...previous, page]);
@@ -512,6 +525,9 @@ function CaseDocumentS3Coverage() {
         {copyPageIndex !== undefined && copyPageIndex !== pageIndex && lastPage?.throughId !== undefined &&
           <button type="button" disabled={loading} onClick={() => void scan('refresh', copyPageIndex)}
             className="rounded border px-2 py-1 font-medium disabled:opacity-50">Перепроверить порцию копирования ({copyPageIndex + 1})</button>}
+        {queueFilter === 'unconfirmed' && unconfirmedPages.length > 1 && lastPage?.throughId !== undefined &&
+          <button type="button" disabled={loading} onClick={() => void scan('refreshUnconfirmed')}
+            className="rounded border px-2 py-1 font-medium disabled:opacity-50">Перепроверить запросы во всех порциях ({unconfirmedPages.length})</button>}
         {lastPage?.nextAfterId != null && <button type="button"
           disabled={loading || caseNumber.trim() !== String(scannedCaseId ?? '')} onClick={() => void scan('next')}
           className="rounded border px-2 py-1 font-medium disabled:opacity-50">Проверить следующие версии</button>}

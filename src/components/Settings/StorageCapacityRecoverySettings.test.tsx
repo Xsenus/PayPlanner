@@ -548,6 +548,52 @@ describe('StorageCapacityRecoverySettings', () => {
     mocks.queueLegacyCopy.mockReset();
   });
 
+  it('rechecks all pages with unconfirmed requests and preserves results if a later page fails', async () => {
+    const operationId = '341b2a7e-63a6-4a4c-87a9-02b1981d9297';
+    const row = { clientCaseId: 9, version: 1, queueState: 'stopped', retryOperationId: operationId };
+    const first = { inspected: 200, verified: 199, unconfirmed: 1, nextAfterId: 200, throughId: 401 };
+    const middle = { inspected: 200, verified: 200, unconfirmed: 0, nextAfterId: 400, throughId: 401 };
+    const last = { inspected: 1, verified: 0, unconfirmed: 1, nextAfterId: null, throughId: 401 };
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 2, workerEnabled: true } });
+    mocks.getCoverage.mockResolvedValueOnce({ ...first, unconfirmedVersions: [{ ...row, id: 17 }] })
+      .mockResolvedValueOnce(middle)
+      .mockResolvedValueOnce({ ...last, unconfirmedVersions: [{ ...row, id: 401 }] })
+      .mockResolvedValueOnce({ ...first, verified: 200, unconfirmed: 0 })
+      .mockRejectedValueOnce(new Error('Временно недоступно'))
+      .mockResolvedValueOnce({ ...last, unconfirmedVersions: [{ ...row, id: 401, queueState: 'pending', retryOperationId: null }] });
+    mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    mocks.retryCopy.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    render(<StorageCapacityRecoverySettings />);
+    fireEvent.change(await screen.findByLabelText('Номер дела для проверки'), { target: { value: '9' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить наличие копий' }));
+    fireEvent.click(await screen.findByText(/Версии без подтверждения в этой порции/));
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить копирование документа №17 в S3' }));
+    await screen.findByRole('option', { name: 'Запросы без подтверждения (1)' });
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить следующие версии' }));
+    await screen.findByText('Порция 2 из 2 · все копии подтверждены');
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить следующие версии' }));
+    fireEvent.click(await screen.findByText(/Версии без подтверждения в этой порции/));
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить копирование документа №401 в S3' }));
+    await screen.findByRole('option', { name: 'Запросы без подтверждения (2)' });
+
+    const filter = screen.getByLabelText('Состояние очереди в проверенных порциях');
+    fireEvent.change(filter, { target: { value: 'unconfirmed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Перепроверить запросы во всех порциях (2)' }));
+    expect(await screen.findByText('Временно недоступно')).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Запросы без подтверждения (1)' })).toBeTruthy();
+    expect(screen.getByText(/с подтверждённой копией 400.*без подтверждения 1/)).toBeTruthy();
+    expect(screen.queryByText('Документ №17 · версия 1')).toBeNull();
+    expect(screen.getByText('Документ №401 · версия 1')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Перепроверить эту порцию' }));
+    expect(await screen.findByText('В проверенных порциях все запросы уточнены.')).toBeTruthy();
+    expect(filter).toHaveProperty('value', 'unconfirmed');
+    expect(mocks.getCoverage.mock.calls.slice(3).map(([cursor, , caseId, throughId]) => [cursor, caseId, throughId]))
+      .toEqual([[0, 9, 401], [400, 9, 401], [400, 9, 401]]);
+    expect(mocks.retryCopy).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a document out of the queue when the confirmed plan is refused', async () => {
     mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
     mocks.getCoverage.mockResolvedValueOnce({ inspected: 1, verified: 0, unconfirmed: 1, nextAfterId: null, throughId: 18,
