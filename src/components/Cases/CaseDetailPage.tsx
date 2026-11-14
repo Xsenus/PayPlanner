@@ -122,6 +122,7 @@ interface CaseDetailPageProps {
   onOpenWorkOrderInvoice?: (paymentId: number) => void;
   onCreatePayment?: (caseItem: ClientCase) => void;
   onOpenTask?: (taskId: number) => void;
+  onOpenTaskChat?: (taskId: number) => void;
   canEdit?: boolean;
   canDelete?: boolean;
   canViewFinance?: boolean;
@@ -139,6 +140,7 @@ interface CaseDetailPageProps {
 }
 
 type CaseDetailTab = 'overview' | 'participants' | 'tasks' | 'court' | 'events' | 'finance' | 'workOrder' | 'documents' | 'conversation' | 'history';
+type CaseConversationSource = 'case' | 'tasks' | 'all';
 
 export interface CaseDetailNavigation {
   tab: CaseDetailTab;
@@ -470,6 +472,7 @@ const WORK_ORDER_STATUS_OPTIONS = [
 
 interface CaseDetailViewState {
   activeTab?: CaseDetailTab;
+  conversationSource?: CaseConversationSource;
   courtOverview?: boolean;
   taskFilter?: CaseTaskFilter;
   taskFiltersExpanded?: boolean;
@@ -534,6 +537,8 @@ function readCaseDetailViewState(caseId: number, actor: string | null): CaseDeta
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     return {
       activeTab: isCaseDetailTab(parsed.activeTab) ? parsed.activeTab : undefined,
+      conversationSource: parsed.conversationSource === 'tasks' || parsed.conversationSource === 'all'
+        ? parsed.conversationSource : undefined,
       courtOverview: parsed.courtOverview === true,
       taskFilter: isCaseTaskFilter(parsed.taskFilter) ? parsed.taskFilter : undefined,
       taskFiltersExpanded: typeof parsed.taskFiltersExpanded === 'boolean' ? parsed.taskFiltersExpanded : undefined,
@@ -1540,7 +1545,7 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     onOpenClient={guard(props.onOpenClient)} onOpenLegalEntity={guard(props.onOpenLegalEntity)}
     onOpenFinance={guard(props.onOpenFinance)} onCreateInvoice={guard(props.onCreateInvoice)}
     onOpenWorkOrderInvoice={guard(props.onOpenWorkOrderInvoice)}
-    onCreatePayment={guard(props.onCreatePayment)} onOpenTask={guard(props.onOpenTask)} />;
+    onCreatePayment={guard(props.onCreatePayment)} onOpenTask={guard(props.onOpenTask)} onOpenTaskChat={guard(props.onOpenTaskChat)} />;
 }
 
 function CaseDetailScreen({
@@ -1559,6 +1564,7 @@ function CaseDetailScreen({
   onOpenWorkOrderInvoice,
   onCreatePayment,
   onOpenTask,
+  onOpenTaskChat,
   canEdit = true,
   canDelete = true,
   canViewFinance = true,
@@ -1648,7 +1654,9 @@ function CaseDetailScreen({
   const [timeline, setTimeline] = useState<ClientCaseTimelineEntry[]>([]);
   const [conversation, setConversation] = useState<ClientCaseConversationEntry[]>([]);
   const [conversationSearch, setConversationSearch] = useState('');
-  const [conversationSource, setConversationSource] = useState<'case' | 'tasks' | 'all'>('case');
+  const [conversationSource, setConversationSource] = useState<CaseConversationSource>(
+    canViewTasks ? initialViewState.conversationSource ?? 'case' : 'case',
+  );
   const [financeDetail, setFinanceDetail] = useState<ClientCaseFinanceDetail | null>(null);
   const [workOrder, setWorkOrder] = useState<ClientCaseWorkOrder | null>(null);
   const workOrderReadSequence = useRef(0);
@@ -2047,6 +2055,7 @@ function CaseDetailScreen({
     if (!captureScreen()) return;
     writeCaseDetailViewState(caseId, viewStateActor, {
       activeTab,
+      conversationSource: canViewTasks ? conversationSource : undefined,
       courtOverview,
       taskFilter,
       taskFiltersExpanded,
@@ -2060,7 +2069,9 @@ function CaseDetailScreen({
     captureScreen,
     viewStateActor,
     activeTab,
+    canViewTasks,
     caseId,
+    conversationSource,
     documentStatusDraft,
     documentTemplateKey,
     documentTypeDraft,
@@ -5624,7 +5635,8 @@ function CaseDetailScreen({
                 <CaseTaskConversation key={conversationSource} caseId={caseId} includeCaseMessages={conversationSource === 'all'}
                   publication={conversationSource === 'all' ? conversationPublication : undefined}
                   timeZoneId={caseTimeZoneId}
-                  onOpenTask={onOpenTask} onDownloadCaseFile={(attachment) => void downloadConversationAttachment(attachment)} />
+                  onOpenTask={onOpenTask} onOpenTaskChat={onOpenTaskChat}
+                  onDownloadCaseFile={(attachment) => void downloadConversationAttachment(attachment)} />
               ) : conversationLoading ? (
                 <LoadingBlock label="Загрузка переписки по делу..." />
               ) : conversationLoadError ? (

@@ -224,6 +224,7 @@ type TaskJournalProps = {
   contextFilter?: TaskJournalContextFilter;
   underControlOnly?: boolean;
   routeTaskId?: number | null;
+  openRouteTaskChat?: boolean;
   onRouteTaskChange?: (taskId: number | null) => void;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
@@ -2568,6 +2569,7 @@ export function TaskJournal({
   contextFilter,
   underControlOnly = false,
   routeTaskId = null,
+  openRouteTaskChat = false,
   onRouteTaskChange,
   onOpenClient,
   onOpenCase,
@@ -6745,6 +6747,7 @@ export function TaskJournal({
           <TaskCardComponent
             key={`page-${routeTaskState.task!.id}-${routeTaskState.mode}-${currentUserId}`}
             presentation="page"
+            openChatInitially={openRouteTaskChat}
             state={routeTaskState}
             calendarView={shouldUseCalendarVisibility}
             assignees={assignees}
@@ -12038,6 +12041,7 @@ function TaskBillingCreateWizard({
 
 type TaskModalProps = {
   presentation?: 'modal' | 'page';
+  openChatInitially?: boolean;
   chrome?: TaskCardChrome;
   calendarView?: boolean;
   externalUploadStatusRevision?: number;
@@ -12132,6 +12136,7 @@ function ModernTaskModal(props: TaskModalProps) {
 
 function TaskModal({
   presentation = 'modal',
+  openChatInitially = false,
   chrome = 'legacy',
   calendarView = false,
   externalUploadStatusRevision = 0,
@@ -12327,8 +12332,9 @@ function TaskModal({
   const [uploadingDocumentKey, setUploadingDocumentKey] = useState<string | null>(null);
   const [uploadStatusRevision, setUploadStatusRevision] = useState(0);
   const [sendingYandexFileId, setSendingYandexFileId] = useState<number | null>(null);
-  const [activeDetailsTab, setActiveDetailsTab] = useState<'comments' | 'chat' | 'files' | 'timer' | 'activity'>('comments');
-  const [legacyChatOpen, setLegacyChatOpen] = useState(false);
+  const [activeDetailsTab, setActiveDetailsTab] = useState<'comments' | 'chat' | 'files' | 'timer' | 'activity'>(openChatInitially ? 'chat' : 'comments');
+  const [legacyChatOpen, setLegacyChatOpen] = useState(openChatInitially);
+  const initialChatPanel = useRef<HTMLDivElement>(null);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [cardLayoutMode, setCardLayoutMode] = useState<TaskCardLayoutMode>(() => readTaskCardLayoutMode(currentUserId));
   const [quickPanel, setQuickPanel] = useState<'assignee' | 'observer' | null>(null);
@@ -12429,10 +12435,13 @@ function TaskModal({
   );
 
   useEffect(() => {
-    setActiveDetailsTab('comments');
-    setLegacyChatOpen(false);
+    setActiveDetailsTab(openChatInitially ? 'chat' : 'comments');
+    setLegacyChatOpen(openChatInitially);
     setExecutorWorkflowGuideOpen(true);
-  }, [taskId]);
+  }, [openChatInitially, taskId]);
+  useEffect(() => {
+    if (taskId && openChatInitially) initialChatPanel.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [openChatInitially, taskId]);
   const caseReadOwner = useDocumentDeliveryOwner(JSON.stringify([caseReferenceScope, currentUserId, taskId,
     form.isInternal, form.clientId, form.legalEntityId, canViewCases]));
   const { cases: clientCases, loading: casesLoading, error: casesError, refresh: refreshCases } = useClientCases(form.clientId ?? undefined, {
@@ -14394,7 +14403,7 @@ function TaskModal({
                 </div>
                 <div className="min-h-[220px] space-y-3 p-3" role="tabpanel">
                   {activeDetailsTab === 'chat' && taskId ? (
-                    <TaskChatPanel taskId={taskId} onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} />
+                    <div ref={initialChatPanel}><TaskChatPanel taskId={taskId} onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div>
                   ) : null}
                   {activeDetailsTab === 'comments' && (taskId && commentsLoading ? (
                     <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">Загружаем комментарии...</div>
@@ -15760,7 +15769,7 @@ function TaskModal({
                 </span>
                 <ChevronDown className={`mt-1 h-5 w-5 shrink-0 text-slate-400 transition ${legacyChatOpen ? 'rotate-180' : ''}`} />
               </button>
-              {legacyChatOpen ? <div className="mt-3"><TaskChatPanel taskId={taskId} onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div> : null}
+              {legacyChatOpen ? <div ref={initialChatPanel} className="mt-3"><TaskChatPanel taskId={taskId} onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div> : null}
             </section>
           ) : null}
 

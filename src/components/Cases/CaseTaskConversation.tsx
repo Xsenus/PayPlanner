@@ -20,12 +20,13 @@ type TaskConversationRequest = {
   task?: Pick<CaseTaskConversationMessage, 'taskId' | 'taskTitle'>;
 };
 
-export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, timeZoneId, onOpenTask, onDownloadCaseFile }: {
+export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, timeZoneId, onOpenTask, onOpenTaskChat, onDownloadCaseFile }: {
   caseId: number;
   includeCaseMessages?: boolean;
   publication?: number;
   timeZoneId: string;
   onOpenTask?: (id: number) => void;
+  onOpenTaskChat?: (id: number) => void;
   onDownloadCaseFile?: (file: ClientCaseConversationAttachment) => void;
 }) {
   const [messages, setMessages] = useState<CaseConversationFeedPage['items']>([]);
@@ -228,9 +229,13 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
             onClick={() => void download(file)} className="mr-3 break-all text-sm text-blue-700 hover:underline disabled:opacity-50">
             {file.fileName}
           </button>)}
-          {!request.task ? <button type="button" aria-label={`Только сообщения задачи «${message.taskTitle}»`}
-            onClick={() => loadFirstPage({ ...request, task: { taskId: message.taskId, taskTitle: message.taskTitle } })}
-            className="text-xs text-blue-700 hover:underline">Только эта задача</button> : null}
+          {onOpenTaskChat || !request.task ? <div className="flex flex-wrap gap-x-3 gap-y-1">
+            {onOpenTaskChat ? <button type="button" aria-label={`Открыть чат задачи «${message.taskTitle}»`}
+              onClick={() => onOpenTaskChat(message.taskId)} className="text-xs text-blue-700 hover:underline">Открыть чат</button> : null}
+            {!request.task ? <button type="button" aria-label={`Только сообщения задачи «${message.taskTitle}»`}
+              onClick={() => loadFirstPage({ ...request, task: { taskId: message.taskId, taskTitle: message.taskTitle } })}
+              className="text-xs text-blue-700 hover:underline">Только эта задача</button> : null}
+          </div> : null}
         </article>
       ) : caseMessage ? (
         <article key={`case:${caseMessage.id}`} className="space-y-2 rounded-lg border border-slate-100 p-3">

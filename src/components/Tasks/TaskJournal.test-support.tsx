@@ -384,6 +384,7 @@ async function renderJournal(
     mode?: 'journal' | 'approvals' | 'untriaged';
     assignees?: TaskJournalAssignee[];
     withRoute?: boolean;
+    initialChatTaskId?: number;
     withRoleRerender?: boolean;
     unmountOnTaskClose?: boolean;
     nextRouteTaskId?: number;
@@ -493,7 +494,7 @@ async function renderJournal(
   }
 
   function RoutedJournal() {
-    const [routeTaskId, setRouteTaskId] = useState<number | null>(null);
+    const [routeTaskId, setRouteTaskId] = useState<number | null>(options.initialChatTaskId ?? null);
     const [returned, setReturned] = useState(false);
     const [, setRoleRevision] = useState(0);
     if (returned) return <div data-testid="returned-to-case">Возврат в дело</div>;
@@ -507,6 +508,7 @@ async function renderJournal(
         embedded={options.embedded}
         contextFilter={options.contextFilter}
         routeTaskId={routeTaskId}
+        openRouteTaskChat={routeTaskId !== null && routeTaskId === options.initialChatTaskId}
         onRouteTaskChange={(id) => { setRouteTaskId(id); if (id === null && routeTaskId !== null && options.unmountOnTaskClose) setReturned(true); }}
         onOpenClient={options.onOpenClient}
         onOpenCase={options.onOpenCase}

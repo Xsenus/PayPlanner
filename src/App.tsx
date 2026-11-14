@@ -369,6 +369,7 @@ function AppContent() {
   }, [activeTab]);
   const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(getInitialTaskId);
+  const [taskChatEntryId, setTaskChatEntryId] = useState<number | null>(null);
   const paymentTypeByIdRef = useRef<Map<number, PaymentKind>>(new Map());
   const [overdueTaskFilterSignal, setOverdueTaskFilterSignal] = useState(0);
   const [taskReturnTab, setTaskReturnTab] = useState<Tab | null>(null);
@@ -786,13 +787,14 @@ function AppContent() {
   }, [openCaseDetailSection, permissions.cases.canView, permissions.tasks.canView, permissionsLoaded, user]);
 
   const openTaskDetail = useCallback(
-    (taskId: number, options?: { returnTo?: Tab | null }) => {
+    (taskId: number, options?: { returnTo?: Tab | null; openChat?: boolean }) => {
       if (!permissions.tasks.canView || !(taskId > 0)) {
         return;
       }
 
       setTaskReturnTab(options?.returnTo ?? null);
       setSelectedTaskId(taskId);
+      setTaskChatEntryId(options?.openChat ? taskId : null);
       setActiveTab('tasks');
     },
     [permissions.tasks.canView],
@@ -800,6 +802,7 @@ function AppContent() {
 
   const handleRouteTaskChange = useCallback((taskId: number | null) => {
     setSelectedTaskId(taskId);
+    setTaskChatEntryId(null);
     if (taskId === null && taskReturnTab) {
       setActiveTab(taskReturnTab);
       setTaskReturnTab(null);
@@ -956,9 +959,11 @@ function AppContent() {
 
       if (tab !== 'tasks' && tab !== 'tasksApprovals' && tab !== 'tasksControl' && tab !== 'tasksUntriaged') {
         setSelectedTaskId(null);
+        setTaskChatEntryId(null);
         setTaskReturnTab(null);
       } else if (tab !== activeTab) {
         setSelectedTaskId(null);
+        setTaskChatEntryId(null);
         setTaskReturnTab(null);
       }
 
@@ -998,6 +1003,7 @@ function AppContent() {
       setSelectedInvoiceId(null);
       setSelectedPaymentId(null);
       setSelectedTaskId(null);
+      setTaskChatEntryId(null);
       setSelectedLegalEntityId(null);
       setContractOrganization(null);
       setSelectedCaseId(null);
@@ -1383,6 +1389,7 @@ function AppContent() {
                 key="tasks-list"
                 overdueFilterSignal={overdueTaskFilterSignal}
                 routeTaskId={selectedTaskId}
+                openRouteTaskChat={selectedTaskId !== null && taskChatEntryId === selectedTaskId}
                 onRouteTaskChange={handleRouteTaskChange}
                 onOpenClient={handleOpenTaskClient}
                 onOpenCase={openRelatedCase}
@@ -1603,6 +1610,7 @@ function AppContent() {
             caseAccessKey={JSON.stringify([permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit, permissions.yandexDisk, permissions.payments, permissions.accounts])}
             caseRefreshKey={taskAccessRevision}
             onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: 'caseDetail' }) : undefined}
+            onOpenTaskChat={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: 'caseDetail', openChat: true }) : undefined}
             canEdit={permissions.cases.canEdit}
             canDelete={permissions.cases.canDelete}
             canViewFinance={permissions.payments.canView}

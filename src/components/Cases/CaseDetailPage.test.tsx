@@ -4281,7 +4281,8 @@ describe('CaseDetailPage', () => {
       .mockResolvedValueOnce({ items: [message], nextBeforeId: 53 })
       .mockResolvedValueOnce({ items: [{ ...message, id: 15, text: 'Более раннее сообщение задачи' }] });
     const onOpenTask = vi.fn();
-    render(<CaseDetailPage caseId={15} onBack={vi.fn()} onOpenTask={onOpenTask} />);
+    const onOpenTaskChat = vi.fn();
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} onOpenTask={onOpenTask} onOpenTaskChat={onOpenTaskChat} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
     await screen.findByText('Проверить документы перед заседанием.');
@@ -4290,6 +4291,8 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText(message.text)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: message.taskTitle }));
     expect(onOpenTask).toHaveBeenCalledWith(17);
+    fireEvent.click(screen.getByRole('button', { name: `Открыть чат задачи «${message.taskTitle}»` }));
+    expect(onOpenTaskChat).toHaveBeenCalledExactlyOnceWith(17);
     fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
     expect(await screen.findByText('Более раннее сообщение задачи')).toBeTruthy();
     expect(screen.getByText(message.text)).toBeTruthy();
@@ -4297,6 +4300,23 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'По делу' }));
     expect(screen.queryByText(message.text)).toBeNull();
     expect(await screen.findByText('Проверить документы перед заседанием.')).toBeTruthy();
+  });
+
+  it('restores the conversation source after opening a task chat and returning to the case', async () => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ по задаче',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    vi.mocked(apiService.getCaseConversationFeed).mockResolvedValue({ items: [{ id: 17, taskMessage }] });
+    const props = { caseId: 15, onBack: vi.fn(), onOpenTaskChat: vi.fn() };
+    const page = render(<CaseDetailPage {...props} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть чат задачи «Проверить акт»' }));
+    expect(props.onOpenTaskChat).toHaveBeenCalledExactlyOnceWith(42);
+    page.unmount();
+    render(<CaseDetailPage {...props} />);
+    await screen.findByText(taskMessage.text);
+    expect(screen.getByRole('button', { name: 'Все сообщения' }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('keeps task and search filters across pages and resets the cursor when a filter changes', async () => {

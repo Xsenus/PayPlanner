@@ -7,6 +7,16 @@ import { TaskJournal } from './TaskJournal';
 describe('TaskJournal', () => {
   setupTaskJournalTests();
 
+  it.each(['legacy', 'modern'] as const)('opens the chat on arrival in the %s card without opening the next task chat', async (mode) => {
+    await renderJournal([createTask(), createTask({ id: 102, title: 'Следующая задача' })], {
+      settings: { taskCardWindowMode: mode }, withRoute: true, initialChatTaskId: 101, nextRouteTaskId: 102,
+    });
+    expect((await screen.findByTestId('task-chat-panel')).textContent).toBe('Чат задачи 101');
+    fireEvent.click(screen.getByRole('button', { name: 'Перейти в другую задачу' }));
+    expect(await screen.findByText('Следующая задача', { exact: true })).toBeTruthy();
+    expect(screen.queryByTestId('task-chat-panel')).toBeNull();
+  });
+
   it.each(['legacy', 'modern'] as const)('shows the same actual-time controls in the %s card', async (mode) => {
     await renderJournal([createTask()], { settings: { taskCardWindowMode: mode } });
     await openFirstTaskForEdit();
