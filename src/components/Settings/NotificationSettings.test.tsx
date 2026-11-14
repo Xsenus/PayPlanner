@@ -171,9 +171,12 @@ describe('журнал доставки', () => {
       };
       getMessages.mockResolvedValueOnce([
         { ...sent, providerMessageId: 'mid.first' },
-        { ...sent, publicId: 'same-event', sentAt: new Date(2026, 10, 13, 2, 1).toISOString(), providerMessageId: 'mid.second' },
-        { ...sent, publicId: 'other-schedule', eventKey: 'task:71:reminder:atDue:20261112090000', taskEventLabel: 'Напоминание по задаче' },
-        { ...sent, publicId: 'legacy-comment', eventKey: 'task:71:comment:10', taskId: null, taskEventLabel: 'Комментарий по задаче' },
+        { ...sent, publicId: 'same-event', sentAt: new Date(2026, 10, 13, 2, 1).toISOString(), providerMessageId: 'mid.second',
+          createdAt: new Date(2026, 10, 12, 0, 58, 59).toISOString() },
+        { ...sent, publicId: 'other-schedule', eventKey: 'task:71:reminder:atDue:20261112090000', taskEventLabel: 'Напоминание по задаче',
+          createdAt: sent.sentAt },
+        { ...sent, publicId: 'legacy-comment', eventKey: 'task:71:comment:10', taskId: null, taskEventLabel: 'Комментарий по задаче',
+          createdAt: new Date(2026, 10, 13, 2, 1).toISOString() },
         { ...sent, publicId: 'hashed-assignment', eventKey: 'sha256:assignment', taskEventLabel: 'Новая задача' },
         { ...sent, publicId: 'invalid-reminder', eventKey: 'task:71:reminder:dailyOverdue:20260230', taskEventLabel: 'Старое напоминание' },
       ]);
@@ -207,6 +210,9 @@ describe('журнал доставки', () => {
       expect(screen.getAllByText('ID сообщения в MAX:')).toHaveLength(2);
       expect(screen.getByText('mid.first', { selector: 'code' })).toBeTruthy();
       expect(screen.getByText('mid.second', { selector: 'code' })).toBeTruthy();
+      expect(screen.getByText('От создания до отправки 1 дн. 1 ч 2 мин 1 с')).toBeTruthy();
+      expect(screen.getByText('От создания до отправки менее 1 с')).toBeTruthy();
+      expect(screen.getByText('Комментарий по задаче').parentElement?.textContent).not.toContain('От создания до отправки');
       expect(screen.getByText('Напоминание в срок').parentElement?.textContent).not.toContain('По этому напоминанию');
       expect(getMessages).toHaveBeenLastCalledWith(21, {
         recipientUserId: 4, taskId: 71, status: 'sent', signal: expect.any(AbortSignal),
@@ -250,6 +256,7 @@ describe('журнал доставки', () => {
       expect(await screen.findByText('Напоминание больше не актуально или задача недоступна получателю.')).toBeTruthy();
       expect(screen.getByText(/^Отменено .*06:03:12$/)).toBeTruthy();
       expect(screen.getByText(/^Создано .*06:00:00$/)).toBeTruthy();
+      expect(screen.getByText('От создания до отмены 3 мин 12 с')).toBeTruthy();
       expect(screen.queryByText(/^Отправлено \d/)).toBeNull();
       expect(getMessages).toHaveBeenLastCalledWith(21, {
         recipientUserId: 4, taskId: 71, status: 'cancelled', signal: expect.any(AbortSignal),

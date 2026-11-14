@@ -2821,6 +2821,7 @@ export function MaxDiagnosticsPanel({
             const unconfirmed = item.status === 'failed'
               && (item.deliveryUnconfirmed === true || item.lastErrorCode === 'delivery-outcome-unknown');
             const canRetry = item.status === 'failed' && !unconfirmed && item.attemptCount < item.maxAttempts;
+            const elapsed = maxDeliveryElapsed(item);
             return (
               <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
                 <span className="font-semibold text-gray-800">{reminderLabel || item.taskEventLabel || item.scenario}</span>
@@ -2844,6 +2845,7 @@ export function MaxDiagnosticsPanel({
                   </span>
                 )}
                 {item.status === 'cancelled' && item.cancelledAt && <span>Отменено {formatDeliveryDate(item.cancelledAt, true)}</span>}
+                {elapsed && <span>От создания до {item.status === 'sent' ? 'отправки' : 'отмены'} {elapsed}</span>}
                 {item.nextAttemptAt && (item.status === 'queued' || canRetry)
                   && <span>Следующая попытка {formatDeliveryDate(item.nextAttemptAt, true)}</span>}
                 <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
@@ -2973,6 +2975,22 @@ function formatDeliveryDate(value?: string | null, includeSeconds = false) {
     minute: '2-digit',
     second: includeSeconds ? '2-digit' : undefined,
   }).format(date);
+}
+
+function maxDeliveryElapsed(item: MaxOutboxMessageDto) {
+  const end = item.status === 'sent' ? item.sentAt : item.status === 'cancelled' ? item.cancelledAt : null;
+  if (!end) return null;
+  const elapsed = Date.parse(end) - Date.parse(item.createdAt);
+  if (!Number.isFinite(elapsed) || elapsed < 0) return null;
+
+  const seconds = Math.floor(elapsed / 1000);
+  const parts = [
+    [Math.floor(seconds / 86400), 'дн.'],
+    [Math.floor(seconds / 3600) % 24, 'ч'],
+    [Math.floor(seconds / 60) % 60, 'мин'],
+    [seconds % 60, 'с'],
+  ] as const;
+  return parts.filter(([value]) => value > 0).map(([value, unit]) => `${value} ${unit}`).join(' ') || 'менее 1 с';
 }
 
 const maxDeliveryCancellationCodes = [
