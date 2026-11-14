@@ -2738,6 +2738,7 @@ public partial class NotificationServiceTests
         Assert.Equal(task.Id, notification.TaskJournalItemId);
         using var metadata = JsonDocument.Parse(notification.MetadataJson);
         Assert.Equal(task.Title, metadata.RootElement.GetProperty("taskTitle").GetString());
+        Assert.Equal(task.StatusTransitionToken, metadata.RootElement.GetProperty("statusTransitionToken").GetString());
         Assert.False(notification.IsRead);
         Assert.False(notification.IsArchived);
     }

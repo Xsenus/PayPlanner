@@ -993,7 +993,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     "amber",
                     task,
-                    new { actorUserId, actorName, taskTitle = task.Title, previousAssigneeUserId, previousAssigneeName, task.AssigneeUserId, task.AssigneeName, hasAssigneeChange = true },
+                    new
+                    {
+                        actorUserId, actorName, taskTitle = task.Title, previousAssigneeUserId, previousAssigneeName,
+                        task.AssigneeUserId, task.AssigneeName, hasAssigneeChange = true, statusTransitionToken = task.StatusTransitionToken,
+                    },
                     cancellationToken,
                     changedRecipientNotificationChannels[userId]);
             }
@@ -1043,7 +1047,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     "amber",
                     task,
-                    new { actorUserId, actorName, taskTitle = task.Title, changeLabels, previousAssigneeUserId, previousAssigneeName, task.AssigneeUserId, task.AssigneeName, hasAssigneeChange = true },
+                    new
+                    {
+                        actorUserId, actorName, taskTitle = task.Title, changeLabels, previousAssigneeUserId, previousAssigneeName,
+                        task.AssigneeUserId, task.AssigneeName, hasAssigneeChange = true, statusTransitionToken = task.StatusTransitionToken,
+                    },
                     cancellationToken,
                     changedRecipientNotificationChannels[userId]);
             }
@@ -4235,6 +4243,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     {
                         actorUserId, actorName, taskTitle = task.Title, changeLabels = relevantChanges, hasDueAtChange,
                         explicitlyIncludedRecipient = additionalRecipientUserIds?.Contains(userId) == true,
+                        statusTransitionToken = task.StatusTransitionToken,
                     },
                     cancellationToken,
                     recipientNotificationChannels[userId]);

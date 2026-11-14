@@ -746,6 +746,7 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("change-removed", false)]
     [InlineData("change-observer", true)]
     [InlineData("change-explicit", true)]
+    [InlineData("change-explicit-after-close", false)]
     [InlineData("change-former-assignee", true)]
     [InlineData("change-former-assignee-restored", false)]
     [InlineData("change-former-assignee-co-assignee", false)]
@@ -753,6 +754,7 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("change-former-assignee-wrong-recipient", false)]
     [InlineData("comment-removed-recipient", false)]
     [InlineData("comment-current", true)]
+    [InlineData("comment-on-closed-task", true)]
     [InlineData("comment-deleted", false)]
     public async Task TaskDiscussionNotification_RechecksRecipientAndComment(string scenario, bool shouldSend)
     {
@@ -776,7 +778,7 @@ public sealed partial class MaxOutboxServiceTests
             var recipientInKey = scenario == "change-former-assignee-wrong-recipient" ? fixture.UserId + 1 : fixture.UserId;
             key = $"task:{task.Id}:reassigned-from:{recipientInKey}:20261114044000000";
         }
-        if (scenario == "change-explicit")
+        if (scenario is "change-explicit" or "change-explicit-after-close")
         {
             fixture.Db.UserNotifications.Add(new UserNotification
             {
@@ -790,7 +792,8 @@ public sealed partial class MaxOutboxServiceTests
             EventKey = key, TaskId = task.Id,
         }, CancellationToken.None);
 
-        if (scenario is not ("comment-current" or "comment-deleted" or "change-former-assignee-restored")) task.AssigneeUserId = null;
+        if (scenario is not ("comment-current" or "comment-on-closed-task" or "comment-deleted" or "change-former-assignee-restored"))
+            task.AssigneeUserId = null;
         if (scenario is "change-observer" or "change-former-assignee-co-assignee" or "change-former-assignee-wrong-recipient")
             task.Participants.Add(new TaskJournalParticipant
             {
@@ -798,7 +801,7 @@ public sealed partial class MaxOutboxServiceTests
                 Role = scenario == "change-former-assignee-co-assignee" ? "assignee" : "observer",
                 DisplayName = "Участник",
             });
-        if (scenario == "change-former-assignee-closed") task.Status = "done";
+        if (scenario is "change-former-assignee-closed" or "change-explicit-after-close" or "comment-on-closed-task") task.Status = "done";
         if (scenario == "comment-deleted") comment!.ExternalDeletedAt = fixture.Now;
         await fixture.Db.SaveChangesAsync();
 
@@ -807,11 +810,58 @@ public sealed partial class MaxOutboxServiceTests
 
         Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
-        var cancellationCode = isRemoval ? "task-removal-no-longer-current" : "task-discussion-no-longer-current";
+        var cancellationCode = isRemoval ? "task-removal-no-longer-current"
+            : isComment ? "task-discussion-no-longer-current" : "task-change-no-longer-current";
         Assert.Equal(shouldSend ? null : cancellationCode, queued.LastErrorCode);
         if (isRemoval && shouldSend)
             Assert.Equal($"Задача: {task.Title}\nЗадача снята с вас\nhttps://crm.example.test/tasks/{task.Id}",
                 Assert.Single(api.Messages).Text);
+    }
+
+    [Theory]
+    [InlineData("current", true)]
+    [InlineData("closed", false)]
+    [InlineData("cancelled", false)]
+    [InlineData("reopened", false)]
+    [InlineData("new-change-after-reopen", true)]
+    public async Task TaskChangeNotification_RechecksOpenStatusAndOriginalTransition(string scenario, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        if (scenario == "new-change-after-reopen")
+        {
+            task.Status = "done";
+            await fixture.Db.SaveChangesAsync();
+            task.Status = "new";
+            await fixture.Db.SaveChangesAsync();
+        }
+        var key = $"task:{task.Id}:changed:fixture";
+        fixture.Db.UserNotifications.Add(new UserNotification
+        {
+            RecipientUserId = fixture.UserId, Type = UserNotificationTypes.TaskChanged, EventKey = key,
+            ObjectType = "task", ObjectId = task.Id, TaskJournalItemId = task.Id,
+            MetadataJson = JsonSerializer.Serialize(new { statusTransitionToken = task.StatusTransitionToken }),
+        });
+        await fixture.Db.SaveChangesAsync();
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskChanged) with
+        {
+            EventKey = key, TaskId = task.Id,
+        }, default);
+
+        if (scenario is "closed" or "reopened") task.Status = "done";
+        if (scenario == "cancelled") task.Status = "cancelled";
+        await fixture.Db.SaveChangesAsync();
+        if (scenario == "reopened")
+        {
+            task.Status = "new";
+            await fixture.Db.SaveChangesAsync();
+        }
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal(shouldSend ? null : "task-change-no-longer-current", queued.LastErrorCode);
+        Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
     }
 
     [Theory]
@@ -849,7 +899,9 @@ public sealed partial class MaxOutboxServiceTests
 
     [Theory]
     [InlineData("current", UserNotificationTypes.TaskChanged, true, null)]
-    [InlineData("removed", UserNotificationTypes.TaskChanged, false, "task-discussion-no-longer-current")]
+    [InlineData("removed", UserNotificationTypes.TaskChanged, false, "task-change-no-longer-current")]
+    [InlineData("closed", UserNotificationTypes.TaskChanged, false, "task-change-no-longer-current")]
+    [InlineData("unknown-task", UserNotificationTypes.TaskChanged, false, "task-link-invalid")]
     [InlineData("removed", UserNotificationTypes.TaskComment, false, "task-discussion-no-longer-current")]
     [InlineData("source-only", UserNotificationTypes.TaskChanged, true, null)]
     [InlineData("closed", UserNotificationTypes.TaskAssigned, false, "task-assignment-no-longer-current")]
@@ -862,6 +914,7 @@ public sealed partial class MaxOutboxServiceTests
         var task = await AddMaxTaskAsync(fixture);
         (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
         var key = type == UserNotificationTypes.TaskAssigned ? $"task:{task.Id}:assigned" : $"task:{task.Id}:changed:legacy";
+        if (state == "unknown-task") key = "legacy-task-change";
         if (type == UserNotificationTypes.TaskComment)
         {
             var comment = new TaskJournalComment { TaskJournalItemId = task.Id, AuthorName = "Автор", Text = "Синтетический комментарий" };

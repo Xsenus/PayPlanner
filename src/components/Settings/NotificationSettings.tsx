@@ -3032,6 +3032,8 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'Получателю недоступна задача.';
     case 'task-discussion-no-longer-current':
       return 'Получатель больше не участвует в задаче, задача недоступна или комментарий удалён.';
+    case 'task-change-no-longer-current':
+      return 'Задача закрыта, изменение устарело или получатель больше не участвует в задаче.';
     case 'task-due-at-no-longer-current':
       return 'Срок изменился, задача закрыта или получатель больше не участвует в задаче.';
     case 'task-removal-no-longer-current':

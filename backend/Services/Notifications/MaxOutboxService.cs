@@ -821,7 +821,8 @@ public sealed class MaxOutboxProcessor(
                             await CancelAsync(message, "task-reminder-link-invalid", ct);
                             continue;
                         }
-                        if ((notificationType is UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue
+                        if ((notificationType is UserNotificationTypes.TaskChanged
+                                or UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue
                                 or UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested)
                             && !hasTaskLink)
                         {
@@ -1052,7 +1053,8 @@ public sealed class MaxOutboxProcessor(
     {
         UserNotificationTypes.TaskCompleted => "task-completion-no-longer-current",
         UserNotificationTypes.TaskAssigned => "task-assignment-no-longer-current",
-        UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment => "task-discussion-no-longer-current",
+        UserNotificationTypes.TaskChanged => "task-change-no-longer-current",
+        UserNotificationTypes.TaskComment => "task-discussion-no-longer-current",
         UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue => "task-approval-no-longer-current",
         UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested => "task-approval-decision-no-longer-current",
         _ => "task-access-revoked",
@@ -1107,6 +1109,11 @@ public sealed class MaxOutboxProcessor(
         var tasks = visibleTasks.Where(task => task.Id == taskId);
         if (notificationType == UserNotificationTypes.TaskChanged)
         {
+            var (explicitRecipient, transitionToken) = ReadTaskChangeContext(changeMetadata);
+            tasks = tasks.WhereOpenForTaskNotification();
+            if (transitionToken is not null)
+                tasks = tasks.Where(task => task.StatusTransitionToken == transitionToken);
+
             var reassignmentPrefix = MaxTaskNotificationPresentation.ReassignedFromPrefix(taskId);
             if (eventKey.StartsWith(reassignmentPrefix, StringComparison.Ordinal))
             {
@@ -1114,10 +1121,10 @@ public sealed class MaxOutboxProcessor(
                 if (!eventKey.StartsWith(formerAssigneePrefix, StringComparison.Ordinal))
                     return Task.FromResult<string?>(null);
 
-                tasks = tasks.WhereOpenForTaskNotification().Where(task => task.AssigneeUserId != recipientId
+                tasks = tasks.Where(task => task.AssigneeUserId != recipientId
                     && !task.Participants.Any(participant => participant.UserId == recipientId && participant.Role.ToLower() == "assignee"));
             }
-            else if (!IsExplicitTaskChangeRecipient(changeMetadata))
+            else if (!explicitRecipient)
                 tasks = ForTaskParticipants(tasks, recipientId);
 
             var dueAtPrefix = MaxTaskNotificationPresentation.DueAtPrefix(taskId);
@@ -1129,7 +1136,7 @@ public sealed class MaxOutboxProcessor(
                     CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dueAt))
                     return Task.FromResult<string?>(null);
 
-                tasks = tasks.WhereOpenForTaskNotification().Where(task => task.DueAt >= dueAt);
+                tasks = tasks.Where(task => task.DueAt >= dueAt);
                 if (dueAt < DateTime.MaxValue.AddMinutes(-1))
                 {
                     var nextMinute = dueAt.AddMinutes(1);
@@ -1264,19 +1271,24 @@ public sealed class MaxOutboxProcessor(
         return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
     }
 
-    private static bool IsExplicitTaskChangeRecipient(string? metadata)
+    private static (bool ExplicitRecipient, string? TransitionToken) ReadTaskChangeContext(string? metadata)
     {
-        if (metadata is null) return false;
+        if (metadata is null) return default;
         try
         {
             using var document = JsonDocument.Parse(metadata);
-            return document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("explicitlyIncludedRecipient", out var value)
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return default;
+
+            var explicitRecipient = root.TryGetProperty("explicitlyIncludedRecipient", out var value)
                 && value.ValueKind == JsonValueKind.True;
+            var transitionToken = root.TryGetProperty("statusTransitionToken", out var token) && token.ValueKind == JsonValueKind.String
+                ? token.GetString() : null;
+            return (explicitRecipient, string.IsNullOrWhiteSpace(transitionToken) ? null : transitionToken);
         }
         catch (JsonException)
         {
-            return false;
+            return default;
         }
     }
 
