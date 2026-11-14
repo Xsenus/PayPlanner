@@ -185,9 +185,10 @@ const initialInvoiceFilters: { search: string; from: string; to: string; status:
 export type ReconciliationCase = { id: number; name: string };
 export type ReconciliationContract = { id: number; number: string };
 
-function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, onPositionChange }: {
+function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, onPositionChange, onRefresh }: {
   invoiceId: number; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
   position: LinkedTaskPosition; onPositionChange: React.Dispatch<React.SetStateAction<LinkedTaskPosition>>;
+  onRefresh: () => void;
 }) {
   const { page, searchInput, search } = position;
   const [retry, setRetry] = useState(0);
@@ -214,6 +215,12 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, o
   }, [expanded, invoiceId, onPositionChange, page, retry, search]);
 
   const current = result?.page === page ? result : null;
+  const refresh = () => {
+    setError('');
+    setResult(null);
+    onRefresh();
+    setRetry(value => value + 1);
+  };
   const changePage = (nextPage: number) => {
     setResult(null);
     onPositionChange(previous => ({ ...previous, page: nextPage }));
@@ -243,6 +250,8 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, o
             onPositionChange(previous => ({ ...previous, searchInput: value }));
           }} />
         <button type="submit" className="rounded border px-2">Найти в счёте</button>
+        {!error && <button type="button" disabled={!current} className="rounded border px-2 disabled:opacity-50"
+          onClick={refresh}>Обновить связанные задачи</button>}
         {search && <button type="button" className="underline" onClick={() => {
           setError('');
           setResult(null);
@@ -251,10 +260,7 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, o
       </form>
       {error ? <div role="alert" className="space-y-1 text-rose-700">
         <p>{error}</p>
-        <button type="button" className="font-medium underline" onClick={() => {
-          setError('');
-          setRetry(value => value + 1);
-        }}>Повторить загрузку связанных задач</button>
+        <button type="button" className="font-medium underline" onClick={refresh}>Повторить загрузку связанных задач</button>
       </div> : !current ? <p role="status">Загружаем связанные задачи…</p>
         : current.total === 0 ? <p>{search ? 'По этому запросу в счёте ничего не найдено.' : 'Нет доступных задач, привязанных к счёту.'}</p> : <>
           <p>{search ? 'Найдено связанных задач' : 'Доступно связанных задач'}: {current.total}</p>
@@ -1441,7 +1447,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                 taskSearchField.current?.focus();
               }}
               linkedTasks={<LinkedInvoiceTasks invoiceId={invoice.id} expanded={linkedTasksExpanded}
-                onExpandedChange={setLinkedTasksExpanded} position={linkedTaskPosition} onPositionChange={setLinkedTaskPosition} />} /> : null}
+                onExpandedChange={setLinkedTasksExpanded} position={linkedTaskPosition} onPositionChange={setLinkedTaskPosition}
+                onRefresh={() => { setLinkedMatchNames(null); setNamedMatchError(null); }} />} /> : null}
             {invoiceMissing && <p role="status" className="text-sm">Выбранного счёта больше нет на этой странице. Измените отбор или выберите другой счёт.</p>}
           </section>
         </div>

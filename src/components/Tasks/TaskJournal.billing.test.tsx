@@ -1028,6 +1028,14 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Найти в счёте' }));
     expect(await dialog.findByText('Найдено связанных задач: 1')).toBeTruthy();
     expect(dialog.getByRole('link', { name: /Ранее привязанная работа/ })).toBeTruthy();
+    const changed = { ...linkedTask, title: 'Ранее привязанная работа после обновления' };
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [changed], total: 1, page: 1, pageSize: 25 });
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить связанные задачи' }));
+    expect(await dialog.findByRole('link', { name: /Ранее привязанная работа после обновления/ })).toBeTruthy();
+    expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(expect.objectContaining({
+      billingInvoiceId: 987, search: 'Ранее привязанная', page: 1,
+    }), expect.anything());
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: 'Сбросить поиск задач в счёте' }));
     expect(await dialog.findByText('Доступно связанных задач: 1')).toBeTruthy();
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceReads);
