@@ -396,6 +396,7 @@ const ICS_REMINDER_PRESET_OPTIONS: Array<{ value: IcsReminderPreset; label: stri
   { value: 'twoHours', label: '2 ч + 30 мин', minutes: [120, 30] },
   { value: 'day', label: '1 день', minutes: [1440] },
 ];
+const TASK_CALENDAR_ICS_EXPORT_LIMIT = 1000;
 
 const BULK_STATUS_OPTIONS = STATUS_OPTIONS.filter((option) => option.value !== 'approved');
 
@@ -4545,32 +4546,6 @@ export function TaskJournal({
     from: filterFrom && filterFrom > calendarGridRange.from ? filterFrom : calendarGridRange.from,
     to: filterTo && filterTo < calendarGridRange.to ? filterTo : calendarGridRange.to,
   };
-  const taskCalendarExportParams = {
-    from: taskCalendarExportRange?.from,
-    to: taskCalendarExportRange?.to,
-    clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
-    clientId: contextFilter?.clientId ?? selectedFilterClientId,
-    legalEntityId: contextFilter?.legalEntityId ?? selectedFilterLegalEntityId,
-    reminderMinutes: icsReminderMinutes,
-    calendarView: calendarLayout || undefined,
-    assigneeUserIds: taskCalendarAssigneeIds,
-  };
-  const canExportTaskCalendar = canExportTasks && !calendarScopeUnconfirmed && !offlineCalendarSnapshot
-    && (!taskCalendarExportRange || (canViewTaskCalendar && taskCalendarExportRange.from <= taskCalendarExportRange.to));
-  const taskCalendarExportScope = JSON.stringify([
-    caseReferenceScope, calendarDepartmentScope, permissions.tasks, permissions.calendar,
-    canExportTaskCalendar, taskCalendarExportParams,
-  ]);
-  useLayoutEffect(() => {
-    return () => {
-      taskCalendarExportRequest.current?.abort();
-      taskCalendarExportRequest.current = null;
-    };
-  }, [taskCalendarExportScope]);
-  useEffect(() => {
-    setTaskCalendarExporting(false);
-  }, [taskCalendarExportScope]);
-
   useEffect(() => {
     setActiveTaskJournalTimeZoneId(effectiveTaskJournalTimeZoneId);
   }, [effectiveTaskJournalTimeZoneId]);
@@ -5177,6 +5152,33 @@ export function TaskJournal({
   );
   const canExportTaskCsv = !calendarLayout || (canViewTaskCalendar
     && loadedCalendarTaskScope === calendarTaskScope && !calendarScopeUnconfirmed && !calendarLoadError && !loading);
+  const visibleCalendarExportTasks = taskCalendarExportRange
+    ? filterTasksByCalendarRange(calendarTasks, taskCalendarExportRange)
+    : null;
+  const taskCalendarExportParams = {
+    from: taskCalendarExportRange?.from,
+    to: taskCalendarExportRange?.to,
+    clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
+    clientId: contextFilter?.clientId ?? selectedFilterClientId,
+    legalEntityId: contextFilter?.legalEntityId ?? selectedFilterLegalEntityId,
+    reminderMinutes: icsReminderMinutes,
+    calendarView: calendarLayout || undefined,
+    assigneeUserIds: taskCalendarAssigneeIds,
+    taskIds: visibleCalendarExportTasks?.map(task => task.id).sort((left, right) => left - right),
+  };
+  const canExportTaskCalendar = canExportTasks && !offlineCalendarSnapshot && canExportTaskCsv
+    && (!taskCalendarExportRange || taskCalendarExportRange.from <= taskCalendarExportRange.to);
+  const taskCalendarExportScope = JSON.stringify([
+    caseReferenceScope, calendarDepartmentScope, permissions.tasks, permissions.calendar,
+    canExportTaskCalendar, taskCalendarExportParams,
+  ]);
+  useLayoutEffect(() => () => {
+    taskCalendarExportRequest.current?.abort();
+    taskCalendarExportRequest.current = null;
+  }, [taskCalendarExportScope]);
+  useEffect(() => {
+    setTaskCalendarExporting(false);
+  }, [taskCalendarExportScope]);
   const waitingForCalendarTasks = loading || (!calendarLoadError && loadedCalendarTaskScope !== calendarTaskScope);
   const showCalendarTasks = !calendarScopeUnconfirmed
     && (!calendarLoadError || loadedCalendarTaskScope === calendarTaskScope);
@@ -6620,9 +6622,7 @@ export function TaskJournal({
     if (!canExportTaskCsv) return;
 
     const header = ['Контрагент', 'Дело', 'Наименование задачи', 'Исполнитель', 'Поручил', 'Срок', 'Длительность', 'Тип', 'Приоритет', 'Статус', 'Результат'];
-    const exportTasks = taskCalendarExportRange
-      ? filterTasksByCalendarRange(calendarTasks, taskCalendarExportRange)
-      : filteredTasks;
+    const exportTasks = visibleCalendarExportTasks ?? filteredTasks;
     const rows = exportTasks.map((task) => [
       getTaskClientName(task),
       getTaskCaseTitle(task),
@@ -6649,6 +6649,10 @@ export function TaskJournal({
 
   const handleCalendarExport = async () => {
     if (!canExportTaskCalendar || taskCalendarExportRequest.current) return;
+    if (visibleCalendarExportTasks && visibleCalendarExportTasks.length > TASK_CALENDAR_ICS_EXPORT_LIMIT) {
+      toast.error(`В ICS можно выгрузить до ${TASK_CALENDAR_ICS_EXPORT_LIMIT} задач. Сузьте период или фильтр и повторите выгрузку.`, 'Календарь задач');
+      return;
+    }
 
     const controller = new AbortController();
     taskCalendarExportRequest.current = controller;

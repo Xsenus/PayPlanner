@@ -8828,6 +8828,23 @@ public partial class TasksControllerTests : IDisposable
         var denied = await controller.ExportCalendar(null, null, null, null, null, null, CancellationToken.None,
             calendarView: true, assigneeUserIds: [employee.Id, hidden.Id]);
         Assert.IsType<ForbidResult>(denied);
+
+        var selection = new TaskCalendarExportRequest(null, null, null, null, null, [60], [employee.Id], [shared.Id]);
+        var selected = await controller.ExportVisibleCalendar(selection, CancellationToken.None);
+        var selectedContent = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(selected).FileContents);
+        Assert.Contains("SUMMARY:Соисполнитель ICS", selectedContent);
+        Assert.DoesNotContain("SUMMARY:Выбранный исполнитель ICS", selectedContent);
+        Assert.Contains("TRIGGER:-PT1H", selectedContent);
+
+        var empty = await controller.ExportVisibleCalendar(selection with { TaskIds = [] }, CancellationToken.None);
+        Assert.DoesNotContain("BEGIN:VEVENT", Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(empty).FileContents));
+
+        var inaccessible = await controller.ExportVisibleCalendar(
+            selection with { TaskIds = [assigned.Id, other.Id] }, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(inaccessible);
+        var excessive = await controller.ExportVisibleCalendar(
+            selection with { TaskIds = Enumerable.Range(1, 1001).ToArray() }, CancellationToken.None);
+        Assert.IsType<BadRequestObjectResult>(excessive);
     }
 
     [Fact]

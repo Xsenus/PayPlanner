@@ -1116,7 +1116,7 @@ describe('TaskJournal', () => {
       expect(apiMock.downloadTaskJournalCalendar).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           from: '2026-10-25T17:00:00.000Z', to: '2026-12-06T16:59:59.999Z',
-          assigneeUserIds: [8], calendarView: true,
+          assigneeUserIds: [8], calendarView: true, taskIds: [101, 102],
         }), { signal: expect.any(AbortSignal) });
       await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Календарь задач выгружен в ICS.', 'Календарь задач'));
     } finally {
@@ -1152,16 +1152,20 @@ describe('TaskJournal', () => {
     download.mockReturnValueOnce(new Promise(resolve => { finishExport = resolve; }));
     fireEvent.click(exportButton);
     expect(download).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      from: '2026-11-14T17:00:00.000Z', to: '2026-11-15T16:59:59.999Z', assigneeUserIds: [8],
+      from: '2026-11-14T17:00:00.000Z', to: '2026-11-15T16:59:59.999Z', assigneeUserIds: [8], taskIds: [102],
     }), { signal: expect.any(AbortSignal) });
     const request = download.mock.calls[0][1];
 
-    fireEvent.change(screen.getByLabelText('Дата исполнения с'), { target: { value: '2026-10-01' } });
-    fireEvent.change(screen.getByLabelText('Дата исполнения по'), { target: { value: '2026-10-01' } });
+    fireEvent.change(screen.getByLabelText('Поиск по контрагенту, делу или наименованию задачи'), { target: { value: 'Нет совпадений' } });
     expect(request.signal.aborted).toBe(true);
-    expect(exportButton).toHaveProperty('disabled', true);
     await act(async () => { finishExport({ blob: new Blob(['old']), fileName: 'old.ics' }); });
     expect(toastMock.success).not.toHaveBeenCalledWith('Календарь задач выгружен в ICS.', 'Календарь задач');
+    fireEvent.click(exportButton);
+    expect(download).toHaveBeenLastCalledWith(expect.objectContaining({ taskIds: [] }), { signal: expect.any(AbortSignal) });
+
+    fireEvent.change(screen.getByLabelText('Дата исполнения с'), { target: { value: '2026-10-01' } });
+    fireEvent.change(screen.getByLabelText('Дата исполнения по'), { target: { value: '2026-10-01' } });
+    expect(exportButton).toHaveProperty('disabled', true);
   });
 
   it('links an administrator from task calendar to the exact shared visibility setting', async () => {

@@ -2547,6 +2547,22 @@ describe('apiService case calendar', () => {
     expect(options?.signal).toBe(signal);
   });
 
+  it('posts the visible task selection, including an empty one, for calendar ICS', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('task-calendar'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { signal } = new AbortController();
+    await apiService.downloadTaskJournalCalendar({
+      from: '2026-06-01', to: '2026-06-30', assigneeUserIds: [7, 8], taskIds: [], reminderMinutes: [60],
+    }, { signal });
+
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/tasks\/calendar\.ics$/);
+    expect(options).toMatchObject({ method: 'POST', signal, headers: { 'Content-Type': 'application/json' } });
+    expect(JSON.parse(String(options?.body))).toEqual({
+      from: '2026-06-01', to: '2026-06-30', assigneeUserIds: [7, 8], taskIds: [], reminderMinutes: [60],
+    });
+  });
+
   it('downloads case calendar ICS with filters', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response('case-calendar', {
       headers: {

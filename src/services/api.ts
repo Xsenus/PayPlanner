@@ -5617,8 +5617,10 @@ export class ApiService {
     reminderMinutes?: number[];
     calendarView?: boolean;
     assigneeUserIds?: number[];
+    taskIds?: number[];
   }, options?: Pick<RequestInit, 'signal'>) {
-    const q = buildQuery({
+    const useVisibleSelection = params?.taskIds !== undefined;
+    const q = useVisibleSelection ? '' : buildQuery({
       from: params?.from,
       to: params?.to,
       clientCaseId: params?.clientCaseId,
@@ -5630,8 +5632,12 @@ export class ApiService {
     });
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/tasks/calendar.ics${q}`, {
-      method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      method: useVisibleSelection ? 'POST' : 'GET',
+      headers: {
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(useVisibleSelection && { 'Content-Type': 'application/json' }),
+      },
+      body: useVisibleSelection ? JSON.stringify(params) : undefined,
       signal: options?.signal,
     });
 

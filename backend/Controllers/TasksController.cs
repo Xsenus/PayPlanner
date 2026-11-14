@@ -32,6 +32,7 @@ public class TasksController : ControllerBase
 {
     private const long MaxTaskFileBytes = 25L * 1024L * 1024L;
     private const int PlanningReportTaskLimit = 5000;
+    private const int CalendarExportTaskLimit = 1000;
     private const string InternalTaskObjectName = "Внутренняя задача";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> AllowedStatuses = new(StringComparer.OrdinalIgnoreCase)
@@ -1199,6 +1200,24 @@ public class TasksController : ControllerBase
         CancellationToken ct,
         [FromQuery] bool calendarView = false,
         [FromQuery] int[]? assigneeUserIds = null)
+        => await ExportCalendarCore(from, to, clientCaseId, clientId, legalEntityId, reminderMinutes, ct, calendarView, assigneeUserIds);
+
+    [HttpPost("calendar.ics")]
+    public async Task<IActionResult> ExportVisibleCalendar([FromBody] TaskCalendarExportRequest request, CancellationToken ct)
+    {
+        if (request.TaskIds is null || request.TaskIds.Length > CalendarExportTaskLimit || request.TaskIds.Any(id => id <= 0))
+        {
+            return BadRequest($"Для выгрузки ICS укажите до {CalendarExportTaskLimit} задач открытого календаря.");
+        }
+
+        return await ExportCalendarCore(request.From, request.To, request.ClientCaseId, request.ClientId, request.LegalEntityId,
+            request.ReminderMinutes is null ? null : string.Join(",", request.ReminderMinutes), ct,
+            calendarView: true, assigneeUserIds: request.AssigneeUserIds, taskIds: request.TaskIds.Distinct().ToArray());
+    }
+
+    private async Task<IActionResult> ExportCalendarCore(
+        DateTime? from, DateTime? to, int? clientCaseId, int? clientId, int? legalEntityId, string? reminderMinutes,
+        CancellationToken ct, bool calendarView, int[]? assigneeUserIds, int[]? taskIds = null)
     {
         var access = await GetTaskAccessAsync(ct);
         if (access is null)
@@ -1284,11 +1303,18 @@ public class TasksController : ControllerBase
                 (task.Status.Trim().ToLower() != "done" && task.Status.Trim().ToLower() != "cancelled"));
         }
 
-        var tasks = await query
-            .OrderBy(task => task.DueAt)
-            .ThenBy(task => task.Id)
-            .Take(1000)
-            .ToListAsync(ct);
+        if (taskIds is { Length: > 0 })
+        {
+            query = query.Where(task => taskIds.Contains(task.Id));
+        }
+
+        var tasks = taskIds is { Length: 0 }
+            ? new List<TaskJournalItem>()
+            : await query.OrderBy(task => task.DueAt).ThenBy(task => task.Id).Take(CalendarExportTaskLimit).ToListAsync(ct);
+        if (taskIds is not null && tasks.Count != taskIds.Length)
+        {
+            return Conflict("Часть задач изменилась или недоступна для выгрузки. Обновите календарь и повторите выгрузку.");
+        }
 
         var reminders = IcsReminderOptions.Normalize(reminderMinutes);
         var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
@@ -1306,6 +1332,7 @@ public class TasksController : ControllerBase
                 clientCaseId,
                 calendarView,
                 assigneeUserIds,
+                visibleSelection = taskIds is not null,
             }));
         await _db.SaveChangesAsync(ct);
 
