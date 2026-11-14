@@ -254,12 +254,19 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, o
     }, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
+        if (!Number.isSafeInteger(data.total) || data.total < 0 || data.page !== page || data.pageSize !== invoicePageSize) {
+          throw new Error('Не удалось подтвердить количество и страницу связанных задач.');
+        }
+        const expectedCount = Math.min(invoicePageSize, Math.max(0, data.total - (page - 1) * invoicePageSize));
+        if (data.items.length !== expectedCount || new Set(data.items.map(task => task.id)).size !== data.items.length) {
+          throw new Error('Список связанных задач изменился при загрузке. Повторите запрос.');
+        }
+        if (data.items.some(task => task.billingInvoiceId !== invoiceId)) throw new Error('Не удалось подтвердить связь задач со счётом.');
         const lastPage = Math.max(1, Math.ceil(data.total / invoicePageSize));
         if (page > lastPage) {
           onPositionChange(previous => ({ ...previous, page: lastPage }));
           return;
         }
-        if (data.items.some(task => task.billingInvoiceId !== invoiceId)) throw new Error('Не удалось подтвердить связь задач со счётом.');
         setResult({ page, items: data.items, total: data.total });
       })
       .catch(reason => { if (!controller.signal.aborted) setError(extractDisplayErrorMessage(reason, 'Не удалось загрузить связанные задачи.')); });

@@ -1011,10 +1011,15 @@ describe('TaskJournal', () => {
     fireEvent(linkedDetails, new Event('toggle'));
     const retryLinkedTasks = await dialog.findByRole('button', { name: 'Повторить загрузку связанных задач' });
     expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [linkedTask, linkedTask], total: 2, page: 1, pageSize: 25 });
     fireEvent.click(retryLinkedTasks);
+    expect(await dialog.findByText('Список связанных задач изменился при загрузке. Повторите запрос.')).toBeTruthy();
+    expect(dialog.queryByText('Доступно связанных задач: 2')).toBeNull();
+    expect(dialog.queryByRole('link', { name: /Ранее привязанная работа/ })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Повторить загрузку связанных задач' }));
     const linkedTaskLink = await dialog.findByRole('link', { name: /Ранее привязанная работа/ });
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceReads);
-    expect(apiMock.getTaskJournalItems.mock.calls.filter(([params]) => params?.billingInvoiceId === 987)).toHaveLength(2);
+    expect(apiMock.getTaskJournalItems.mock.calls.filter(([params]) => params?.billingInvoiceId === 987)).toHaveLength(3);
     expect(linkedTaskLink.getAttribute('href')).toBe('/tasks/346');
     expect(dialog.getByText('Доступно связанных задач: 1')).toBeTruthy();
     const linkedSearch = dialog.getByRole('searchbox', { name: 'Поиск задач в счёте' });
