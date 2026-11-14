@@ -592,11 +592,11 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
               <button type="button" className="font-medium text-indigo-700 underline" onClick={() => setRetry(value => value + 1)}>Повторить</button>
             </div>
             : <>
-                <p className="mb-3 text-sm text-slate-600">Данные утверждённых записей за {year} год.</p>
+                <p className="mb-3 text-sm text-slate-600">Данные утверждённых записей за {year} год. Суммы начисленных налогов и сроки уплаты в регистре не отражаются.</p>
                 <Metrics rows={[
                   ['Доходы по регистру', money(result.data.totals.income, 'RUB')],
                   ['Расходы по регистру', money(result.data.totals.expense, 'RUB')],
-                  ['Налоговая база по регистру', money(result.data.totals.taxBase, 'RUB')],
+                  ['Разница между доходами и расходами', money(result.data.totals.taxBase, 'RUB')],
                   ['Статус года', result.data.isClosed ? 'Закрыт' : 'Открыт'],
                 ]} />
               </>}
@@ -618,13 +618,23 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
                     <thead><tr>
                       <th scope="col" className="px-1 py-2">Дата</th>
                       <th scope="col" className="px-1 py-2">Документ или описание</th>
+                      <th scope="col" className="px-1 py-2">Статья</th>
                       <th scope="col" className="px-1 py-2">Графа</th>
                       <th scope="col" className="px-1 py-2 text-right">Сумма</th>
                     </tr></thead>
                     <tbody className="divide-y">
                       {book.entries.map(entry => <tr key={entry.id}>
                         <td className="whitespace-nowrap px-1 py-2"><time dateTime={entry.operationDate}>{toRuDate(entry.operationDate)}</time></td>
-                        <td className="break-words px-1 py-2">{entry.documentRef || entry.description || `Запись №${entry.id}`}</td>
+                        <td className="break-words px-1 py-2">
+                          {entry.documentRef || entry.description || `Запись №${entry.id}`}
+                          {entry.bankStatementOperationId != null && (
+                            <div className="text-xs text-slate-600">Операция выписки №{entry.bankStatementOperationId}</div>
+                          )}
+                          {entry.correctsEntryId != null && (
+                            <div className="text-xs text-slate-600">Исправляет запись №{entry.correctsEntryId}</div>
+                          )}
+                        </td>
+                        <td className="break-words px-1 py-2">{entry.category?.trim() || '—'}</td>
                         <td className="px-1 py-2">{entry.direction === 'Income' ? 'Доход' : 'Расход'}
                           {entry.type === 'Correction' && ' (корректировка)'}</td>
                         <td className="whitespace-nowrap px-1 py-2 text-right">{money(entry.sign * entry.amount, 'RUB')}</td>
