@@ -2614,6 +2614,49 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
+  it('compares changed installments before confirming the updated closure', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canEdit = true;
+    const invoice = {
+      id: 41, number: 'Д-41', direction: 'Income' as const, amount: 500, paid: 0, outstanding: 500,
+      ownershipConfirmed: true, installmentCancellationVersion: 'first', closableInstallmentOutstanding: 500,
+      installments: [
+        { id: 51, dueDate: '2026-06-01', amount: 200, paid: 0, outstanding: 200, cancelledAmount: 0 },
+        { id: 52, dueDate: '2026-07-01', amount: 100, paid: 0, outstanding: 100, cancelledAmount: 0 },
+        { id: 53, dueDate: '2026-08-01', amount: 200, paid: 0, outstanding: 200, cancelledAmount: 0 },
+      ],
+    };
+    const [june, july, august] = invoice.installments;
+    const check = { hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 500, invoiceCount: 1 };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({ ...check, invoices: [invoice] })
+      .mockResolvedValueOnce({ ...check, unpaidInvoiceAmount: 450, invoices: [{
+        ...invoice, paid: 50, outstanding: 450, closableInstallmentOutstanding: 450, installmentCancellationVersion: 'fresh',
+        installments: [{ ...june, dueDate: '2026-06-02', paid: 50, outstanding: 150 }, july, { ...august, id: 54, dueDate: '2026-09-01' }],
+      }] });
+    vi.mocked(apiService.cancelInvoice).mockReset().mockRejectedValueOnce(new Error('HTTP 409 - {"message":"График изменился."}'));
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Закрыть остатки взносов' }));
+    fireEvent.change(dialog.getByLabelText('Сумма к закрытию по счёту Д-41'), { target: { value: '100' } });
+    fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
+    const apply = dialog.getByRole('button', { name: 'Подтвердить отмену взносов' });
+    fireEvent.click(apply);
+    const changes = within(await dialog.findByRole('table', { name: 'Изменившиеся взносы' }));
+    const row = changes.getByRole('rowheader', { name: '01.06.2026 → 02.06.2026' }).closest('tr')!;
+    expect(within(row).getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''))).toEqual(['0₽→50₽', '200₽→150₽']);
+    expect(changes.queryByRole('rowheader', { name: '01.07.2026' })).toBeNull();
+    expect(changes.getByRole('rowheader', { name: '01.08.2026 · исключён из графика' })).toBeTruthy();
+    expect(changes.getByRole('rowheader', { name: '01.09.2026 · добавлен' })).toBeTruthy();
+    const refreshedApply = dialog.getByRole('button', { name: 'Подтвердить отмену взносов' });
+    expect(refreshedApply).toHaveProperty('disabled', true);
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить расчёт по счёту' }));
+    expect(dialog.queryByRole('table', { name: 'Изменившиеся взносы' })).toBeNull();
+    expect(refreshedApply).toHaveProperty('disabled', false);
+    expect(apiService.cancelInvoice).toHaveBeenCalledTimes(1);
+  });
+
   it('aborts the invoice check when the termination dialog closes', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck).mockReturnValueOnce(new Promise(() => {}));

@@ -33,6 +33,23 @@ const invoiceHref = (invoice: { id: number; direction: string }) =>
 
 type TerminationInvoice = NonNullable<ContractTerminationCheck['invoices']>[number];
 type SettlementInvoice = Pick<TerminationInvoice, 'number' | 'paid' | 'outstanding'>;
+type Installment = NonNullable<TerminationInvoice['installments']>[number];
+type ReviewedCancellation = Pick<TerminationInvoice, 'paid' | 'outstanding' | 'installments'> & { version: string };
+
+function compareInstallments(previous: Installment[] | undefined, current: Installment[] | undefined) {
+  if (!previous || !current) return [];
+  const remaining = new Map(previous.map(item => [item.id, item]));
+  const changes: { id: number; before?: Installment; after?: Installment }[] = [];
+  for (const after of current) {
+    const before = remaining.get(after.id);
+    remaining.delete(after.id);
+    if (!before || before.dueDate !== after.dueDate || before.paid !== after.paid || before.outstanding !== after.outstanding) {
+      changes.push({ id: after.id, before, after });
+    }
+  }
+  for (const [id, before] of remaining) changes.push({ id, before });
+  return changes;
+}
 
 const closableInvoiceAmount = (invoice: TerminationInvoice | undefined) =>
   invoice?.closableDirectOutstanding || invoice?.closableInstallmentOutstanding || invoice?.cancellableInstallmentAmount || 0;
@@ -87,7 +104,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [cancellationInvoiceId, setCancellationInvoiceId] = useState<number | null>(null);
-  const [reviewedCancellation, setReviewedCancellation] = useState<{ version: string; paid: number; outstanding: number } | null>(null);
+  const [reviewedCancellation, setReviewedCancellation] = useState<ReviewedCancellation | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
   const [cancellationAmount, setCancellationAmount] = useState('');
   const [unconfirmedCancellation, setUnconfirmedCancellation] = useState<{
@@ -263,6 +280,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const partialClose = validCancellationAmount && amountToClose < cancellationCents;
   const cancellationConflict = cancellationLimit === 0;
   const cancellationNeedsReview = cancellation !== null && cancellation.version !== reviewedCancellation?.version;
+  const installmentChanges = cancellationNeedsReview
+    ? compareInstallments(reviewedCancellation?.installments, selectedInvoice?.installments)
+    : [];
   const installmentPreview = selectedInvoice && cancellation && validCancellationAmount && cancellation.scope !== 'DirectInvoiceRemainder'
     ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
     : [];
@@ -493,7 +513,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                                 const version = invoice.installmentCancellationVersion;
                                 if (!version) return;
                                 setCancellationInvoiceId(invoice.id);
-                                setReviewedCancellation({ version, paid: invoice.paid, outstanding: invoice.outstanding });
+                                setReviewedCancellation({ version, paid: invoice.paid, outstanding: invoice.outstanding, installments: invoice.installments });
                                 setCancellationAmount(String(limitCents / 100));
                                 setCancellationReason(reason);
                                 setSubmitError('');
@@ -612,8 +632,33 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                         <dd>{money(reviewedCancellation.outstanding)} → {money(cancellation.outstanding)}</dd>
                       </dl>
                     )}
+                    {installmentChanges.length > 0 && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full whitespace-nowrap text-right tabular-nums">
+                          <caption className="text-left font-semibold">Изменившиеся взносы</caption>
+                          <thead><tr>
+                            <th scope="col" className="p-1 text-left">Дата взноса</th>
+                            <th scope="col" className="p-1">Оплачено до и после</th>
+                            <th scope="col" className="p-1">Остаток до и после</th>
+                          </tr></thead>
+                          <tbody>{installmentChanges.map(({ id, before, after }) => (
+                            <tr key={id} className="border-t border-amber-200">
+                              <th scope="row" className="p-1 text-left font-normal">
+                                {before && after && before.dueDate !== after.dueDate
+                                  ? `${toRuDate(before.dueDate)} → ${toRuDate(after.dueDate)}`
+                                  : toRuDate(after?.dueDate ?? before?.dueDate)}
+                                {!before && ' · добавлен'}
+                                {!after && ' · исключён из графика'}
+                              </th>
+                              <td className="p-1">{before ? money(before.paid) : '—'} → {after ? money(after.paid) : '—'}</td>
+                              <td className="p-1">{before ? money(before.outstanding) : '—'} → {after ? money(after.outstanding) : '—'}</td>
+                            </tr>
+                          ))}</tbody>
+                        </table>
+                      </div>
+                    )}
                     <button type="button" className="font-semibold underline disabled:opacity-50" disabled={!validCancellationAmount}
-                      onClick={() => setReviewedCancellation(cancellation)}>Подтвердить расчёт по счёту</button>
+                      onClick={() => setReviewedCancellation({ ...cancellation, installments: selectedInvoice?.installments })}>Подтвердить расчёт по счёту</button>
                   </div>
                 )}
                 {!cancellationConflict && <label className="grid gap-1">Сумма к закрытию по счёту {cancellation.number}
