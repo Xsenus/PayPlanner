@@ -233,21 +233,34 @@ public partial class MoneyOperationsController : ControllerBase
             {
                 // The balance needs opening movements. The turnover uses only
                 // external income and expenses inside the requested dates.
-                var turnoverCurrencies = await query
+                const int maxCurrencyGroups = 32;
+                var turnoverGroups = await query
                     .Where(item => item.AccountingType == nameof(MoneyOperationAccountingType.Fact)
                         && !item.IsInternalTransfer
                         && (item.Direction == nameof(MoneyOperationDirection.Income)
                             || item.Direction == nameof(MoneyOperationDirection.Expense)))
-                    .Select(item => item.Currency == null ? null : item.Currency.Trim().ToUpper())
-                    .Distinct().Take(2).ToListAsync(cancellationToken);
-                periodTurnover = turnoverCurrencies.Count switch
+                    .GroupBy(item => item.Currency == null ? null : item.Currency.Trim().ToUpper())
+                    .Select(group => new
+                    {
+                        Currency = group.Key,
+                        Income = group.Where(item => item.Direction == nameof(MoneyOperationDirection.Income)).Sum(item => item.Amount),
+                        Expense = group.Where(item => item.Direction == nameof(MoneyOperationDirection.Expense)).Sum(item => item.Amount),
+                    })
+                    .OrderBy(group => group.Currency).Take(maxCurrencyGroups + 1).ToListAsync(cancellationToken);
+                var turnoverByCurrency = turnoverGroups.Where(group => group.Currency is { Length: 3 } code
+                        && code.All(letter => letter is >= 'A' and <= 'Z'))
+                    .Select(group => new MoneyCurrencyTurnoverDto(group.Currency!, group.Income, group.Expense)).ToArray();
+                periodTurnover = turnoverGroups.Count switch
                 {
-                    0 => new("empty", null, 0m, 0m),
-                    > 1 => new("mixed", null, null, null),
-                    _ when turnoverCurrencies[0] is { Length: 3 } periodCurrency
-                        && periodCurrency.All(letter => letter is >= 'A' and <= 'Z')
-                        => new("single", periodCurrency, factSummary?.ExternalIncome ?? 0m, factSummary?.ExternalExpense ?? 0m),
-                    _ => new("unknown", null, null, null),
+                    0 => new("empty", null, 0m, 0m) { ByCurrency = [] },
+                    1 when turnoverByCurrency.Length == 1 => new("single", turnoverByCurrency[0].Currency,
+                        turnoverByCurrency[0].Income, turnoverByCurrency[0].Expense) { ByCurrency = turnoverByCurrency },
+                    > maxCurrencyGroups => new("mixed", null, null, null),
+                    _ => new(turnoverByCurrency.Length == 0 ? "unknown" : "mixed", null, null, null)
+                    {
+                        ByCurrency = turnoverByCurrency,
+                        HasUnknownCurrency = turnoverByCurrency.Length != turnoverGroups.Count,
+                    },
                 };
             }
 

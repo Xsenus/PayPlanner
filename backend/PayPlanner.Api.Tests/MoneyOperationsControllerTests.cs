@@ -208,7 +208,8 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(12_000m, page.Summary.Expense);
         Assert.Equal(0m, page.Summary.ExternalIncome);
         Assert.Equal(0m, page.Summary.ExternalExpense);
-        Assert.Equal(new MoneyPeriodTurnoverDto("empty", null, 0m, 0m), page.Summary.PeriodTurnover);
+        Assert.Equal("empty", page.Summary.PeriodTurnover?.CurrencyStatus);
+        Assert.Empty(Assert.IsType<MoneyPeriodTurnoverDto>(page.Summary.PeriodTurnover).ByCurrency!);
         Assert.All(page.Items, item => Assert.True(item.IsInternalTransfer));
 
         var daily = await controller.GetDailyBalances(date, date, null, null);
@@ -2440,7 +2441,8 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             Entry(day, "EUR", 200m, MoneyOperationDirection.Income),
             Entry(day.AddHours(23), "EUR", 50m, MoneyOperationDirection.Expense),
             Entry(day, "USD", 900m, MoneyOperationDirection.Expense, MoneyOperationAccountingType.Plan),
-            Entry(day.AddDays(1), "USD", 300m, MoneyOperationDirection.Income));
+            Entry(day.AddDays(1), "USD", 300m, MoneyOperationDirection.Income),
+            Entry(day.AddDays(1), "???", 30m, MoneyOperationDirection.Expense));
         await db.SaveChangesAsync();
 
         var controller = await CreateAuthorizedJournalControllerAsync(db);
@@ -2453,9 +2455,19 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal("mixed", daily.CurrencyStatus);
         Assert.Null(daily.EndBalance);
         Assert.Null(daily.ExternalIncome);
-        Assert.Equal(new MoneyPeriodTurnoverDto("single", "EUR", 200m, 50m), daily.PeriodTurnover);
-        Assert.Equal(new MoneyPeriodTurnoverDto("mixed", null, null, null), (await ReadAsync(day, day.AddDays(1))).PeriodTurnover);
-        Assert.Equal(new MoneyPeriodTurnoverDto("empty", null, 0m, 0m), (await ReadAsync(day.AddDays(2), day.AddDays(2))).PeriodTurnover);
+        var single = Assert.IsType<MoneyPeriodTurnoverDto>(daily.PeriodTurnover);
+        Assert.Equal("single", single.CurrencyStatus);
+        Assert.Equal(new MoneyCurrencyTurnoverDto("EUR", 200m, 50m), Assert.Single(single.ByCurrency!));
+        var mixed = Assert.IsType<MoneyPeriodTurnoverDto>((await ReadAsync(day, day.AddDays(1))).PeriodTurnover);
+        Assert.Equal("mixed", mixed.CurrencyStatus);
+        Assert.Null(mixed.Income);
+        Assert.True(mixed.HasUnknownCurrency);
+        Assert.Collection(mixed.ByCurrency!,
+            euro => Assert.Equal(new MoneyCurrencyTurnoverDto("EUR", 200m, 50m), euro),
+            dollar => Assert.Equal(new MoneyCurrencyTurnoverDto("USD", 300m, 0m), dollar));
+        var empty = Assert.IsType<MoneyPeriodTurnoverDto>((await ReadAsync(day.AddDays(2), day.AddDays(2))).PeriodTurnover);
+        Assert.Equal("empty", empty.CurrencyStatus);
+        Assert.Empty(empty.ByCurrency!);
         Assert.Null((await ReadAsync(day, day, includeTurnover: false)).PeriodTurnover);
     }
 

@@ -2407,6 +2407,14 @@ export interface MoneyPeriodTurnover {
   currency: string | null;
   income: number | null;
   expense: number | null;
+  byCurrency?: MoneyCurrencyTurnover[] | null;
+  hasUnknownCurrency?: boolean;
+}
+
+export interface MoneyCurrencyTurnover {
+  currency: string;
+  income: number;
+  expense: number;
 }
 
 export interface CashFlowSourceBreakdown {

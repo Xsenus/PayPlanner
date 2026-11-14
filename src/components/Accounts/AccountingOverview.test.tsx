@@ -284,6 +284,39 @@ describe('AccountingOverview', () => {
     expect((await panel.findByText('Изменение поступлений')).nextElementSibling?.textContent).toContain('(+100');
   });
 
+  it('displays and compares mixed turnover in separate currencies', async () => {
+    vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ from } = {}) => ({
+      items: [], total: 2, page: 1, pageSize: 5,
+      summary: {
+        startBalance: null, endBalance: null, income: null, expense: null, currencyStatus: 'mixed',
+        incomeCount: 2, expenseCount: 1, bySource: [],
+        periodTurnover: { currencyStatus: 'mixed', currency: null, income: null, expense: null,
+          hasUnknownCurrency: from !== '2026-02-25',
+          byCurrency: from === '2026-02-25'
+            ? [{ currency: 'EUR', income: 100, expense: 20 }, { currency: 'USD', income: 40, expense: 0 }]
+            : [{ currency: 'EUR', income: 150, expense: 30 }, { currency: 'RUB', income: 500, expense: 0 }],
+        },
+      },
+    }));
+    const onOpenMoneyJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewMoney onOpenMoneyJournal={onOpenMoneyJournal} />);
+    const turnover = await screen.findByRole('table', { name: 'Обороты за период по валютам' });
+    expect(within(turnover).getAllByRole('rowheader').map(cell => cell.textContent)).toEqual(['EUR', 'RUB']);
+    fireEvent.click(within(turnover).getByRole('button', { name: 'Открыть расходы за период в EUR' }));
+    expect(onOpenMoneyJournal).toHaveBeenCalledWith('moneyTotal', {
+      from: '2026-03-01', to: '2026-03-04', turnoverCurrency: 'EUR', direction: 'Expense',
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }));
+    const comparison = await screen.findByRole('table', { name: 'Изменение оборотов по валютам' });
+    const cells = (currency: string) => within(within(comparison).getByRole('rowheader', { name: currency }).closest('tr')!).getAllByRole('cell');
+    expect(cells('EUR')[0].textContent).toContain('(+50');
+    expect(cells('RUB')[0].textContent).toBe(`+${formatCurrencySmart(500).full}`);
+    expect(cells('USD')[0].textContent).toContain('-100');
+    expect(screen.getByText(/Сравнение охватывает только операции с указанной валютой/)).toBeTruthy();
+  });
+
   it.each(['EUR', 'mixed', 'missingExternal', 'invalidEmpty'] as const)('does not compare incompatible turnover (%s)', async scenario => {
     vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);

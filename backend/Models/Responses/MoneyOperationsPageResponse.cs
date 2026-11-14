@@ -197,7 +197,13 @@ public sealed class MoneyOperationsSummaryDto
     public IReadOnlyList<MoneyOperationSourceSummaryDto> BySource { get; init; } = Array.Empty<MoneyOperationSourceSummaryDto>();
 }
 
-public sealed record MoneyPeriodTurnoverDto(string CurrencyStatus, string? Currency, decimal? Income, decimal? Expense);
+public sealed record MoneyPeriodTurnoverDto(string CurrencyStatus, string? Currency, decimal? Income, decimal? Expense)
+{
+    public IReadOnlyList<MoneyCurrencyTurnoverDto>? ByCurrency { get; init; }
+    public bool HasUnknownCurrency { get; init; }
+}
+
+public sealed record MoneyCurrencyTurnoverDto(string Currency, decimal Income, decimal Expense);
 
 public sealed class MoneyOperationsPageResponse : PagedResponse<MoneyOperationListItemDto>
 {

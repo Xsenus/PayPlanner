@@ -151,6 +151,16 @@ const hasEmptyTurnover = (turnover: Turnover) =>
 const turnoverCurrency = (turnover: Turnover) =>
   turnover.currencyStatus === 'single' && turnover.currency && /^[A-Z]{3}$/.test(turnover.currency) ? turnover.currency : null;
 
+function TurnoverChange({ now, before, currency }: { now: number; before: number; currency: string }) {
+  const difference = now - before;
+  return <>
+    {difference > 0 ? '+' : ''}{money(difference, currency)}
+    {before > 0 && <span className="ml-2 text-sm font-normal text-slate-700">
+      ({turnoverChangeFormat.format(difference / before)})
+    </span>}
+  </>;
+}
+
 function TurnoverComparison({ current, previous, period }: {
   current: MoneyOperationsSummary;
   previous: Result<Awaited<ReturnType<typeof loadMoney>>> | null;
@@ -165,9 +175,44 @@ function TurnoverComparison({ current, previous, period }: {
   if (currentEmpty && baselineEmpty) {
     return <p className="mt-3 text-sm text-slate-600">В обоих периодах нет фактических поступлений и расходов.</p>;
   }
+  const dates = `Предыдущий период ${toRuDate(period.from)} – ${toRuDate(period.to)}`;
   const currency = turnoverCurrency(currentTurnover) ?? turnoverCurrency(baseline);
-  if (!currency || (!currentEmpty && turnoverCurrency(currentTurnover) !== currency)
-    || (!baselineEmpty && turnoverCurrency(baseline) !== currency)) {
+  const sameCurrency = !!currency && (currentEmpty || turnoverCurrency(currentTurnover) === currency)
+    && (baselineEmpty || turnoverCurrency(baseline) === currency);
+  if (current.periodTurnover?.byCurrency && previous.data.summary.periodTurnover?.byCurrency) {
+    const currentAmounts = new Map(current.periodTurnover.byCurrency.map(row => [row.currency, row]));
+    const previousAmounts = new Map(previous.data.summary.periodTurnover.byCurrency.map(row => [row.currency, row]));
+    const currencies = [...new Set([...currentAmounts.keys(), ...previousAmounts.keys()])].sort();
+    if (currencies.length > 0 && !sameCurrency) {
+      return (
+        <div className="mt-4 border-t border-slate-200 pt-3">
+          <p className="mb-2 text-sm font-medium text-slate-700">{dates}</p>
+          {(current.periodTurnover.hasUnknownCurrency || previous.data.summary.periodTurnover.hasUnknownCurrency) &&
+            <p className="mb-2 text-sm text-slate-700">Сравнение охватывает только операции с указанной валютой.</p>}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <caption className="sr-only">Изменение оборотов по валютам</caption>
+              <thead><tr>
+                <th scope="col" className="px-1 py-2">Валюта</th>
+                <th scope="col" className="px-1 py-2">Изменение поступлений</th>
+                <th scope="col" className="px-1 py-2">Изменение расходов</th>
+              </tr></thead>
+              <tbody className="divide-y">{currencies.map(currency => (
+                <tr key={currency}>
+                  <th scope="row" className="px-1 py-2">{currency}</th>
+                  <td className="px-1 py-2"><TurnoverChange currency={currency}
+                    now={currentAmounts.get(currency)?.income ?? 0} before={previousAmounts.get(currency)?.income ?? 0} /></td>
+                  <td className="px-1 py-2"><TurnoverChange currency={currency}
+                    now={currentAmounts.get(currency)?.expense ?? 0} before={previousAmounts.get(currency)?.expense ?? 0} /></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+  }
+  if (!sameCurrency) {
     return <p className="mt-3 text-sm text-slate-600">Для сравнения нужны обороты в одной валюте за оба периода либо пустой период.</p>;
   }
   const entries = [
@@ -181,15 +226,8 @@ function TurnoverComparison({ current, previous, period }: {
   }
   return (
     <div className="mt-4 border-t border-slate-200 pt-3">
-      <p className="mb-2 text-sm font-medium text-slate-700">Предыдущий период {toRuDate(period.from)} – {toRuDate(period.to)}</p>
-      <Metrics rows={knownEntries.map(([label, now, before]) => {
-        const difference = now - before;
-        const ratio = before > 0 ? difference / before : null;
-        return [label, <>
-          {difference > 0 ? '+' : ''}{money(difference, currency)}
-          {ratio !== null && <span className="ml-2 text-sm font-normal text-slate-700">({turnoverChangeFormat.format(ratio)})</span>}
-        </>];
-      })} />
+      <p className="mb-2 text-sm font-medium text-slate-700">{dates}</p>
+      <Metrics rows={knownEntries.map(([label, now, before]) => [label, <TurnoverChange now={now} before={before} currency={currency} />])} />
     </div>
   );
 }
@@ -1431,12 +1469,15 @@ export default function AccountingOverview({
                 : balanceCurrency;
               const income = externalTurnover ? periodTurnover.income ?? null : summary.periodTurnover ? null : summary.income;
               const expense = externalTurnover ? periodTurnover.expense ?? null : summary.periodTurnover ? null : summary.expense;
-              const turnover = (value: number | null, direction: 'Income' | 'Expense') => {
-                const amount = money(value, currency);
-                if (!externalTurnover || value == null || !periodCurrency || !onOpenMoneyJournal) return amount;
+              const currencyRows = summary.periodTurnover?.byCurrency;
+              const showCurrencyRows = !periodCurrency && !!currencyRows?.length;
+              const turnover = (value: number | null, direction: 'Income' | 'Expense', code = periodCurrency ?? undefined) => {
+                const amount = money(value, code ?? currency);
+                if (value == null || !code || !onOpenMoneyJournal || (!externalTurnover && !showCurrencyRows)) return amount;
+                const label = direction === 'Income' ? 'Открыть поступления за период' : 'Открыть расходы за период';
                 return <button type="button" className="text-left text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
-                  aria-label={direction === 'Income' ? 'Открыть поступления за период' : 'Открыть расходы за период'}
-                  onClick={() => onOpenMoneyJournal('moneyTotal', { from, to, turnoverCurrency: periodCurrency, direction })}>
+                  aria-label={showCurrencyRows ? `${label} в ${code}` : label}
+                  onClick={() => onOpenMoneyJournal('moneyTotal', { from, to, turnoverCurrency: code, direction })}>
                   {amount}
                 </button>;
               };
@@ -1447,19 +1488,45 @@ export default function AccountingOverview({
                       ? 'Общий остаток недоступен. В журнале есть разные валюты или операции без валюты.'
                       : 'Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.'}</p>
                   )}
-                  {summary.periodTurnover && !externalTurnover && (
+                  {summary.periodTurnover && !externalTurnover && !showCurrencyRows && (
                     <p className="mb-3 text-sm text-amber-800">Обороты за период нельзя сложить из-за разных или неизвестных валют.</p>
                   )}
                   {currency && !externalTurnover && (income != null || expense != null) && (
                     <p className="mb-3 text-sm text-amber-800">В общих оборотах могут учитываться внутренние переводы.</p>
                   )}
-                  <Metrics wide rows={[
+                  {!showCurrencyRows && <Metrics wide rows={[
                     ['Поступления', turnover(income, 'Income')],
                     ['Расходы', turnover(expense, 'Expense')],
                     [externalTurnover || incomparable ? 'Чистый денежный поток' : 'Разница поступлений и расходов',
                       money(income == null || expense == null ? null : income - expense, currency)],
                     ['Остаток на конец периода', money(summary.endBalance, balanceCurrency)],
-                  ]} />
+                  ]} />}
+                  {showCurrencyRows && (
+                    <div className="mt-3 overflow-x-auto">
+                      {summary.periodTurnover?.hasUnknownCurrency &&
+                        <p className="mb-2 text-sm text-slate-700">В таблицу вошли только операции с указанной валютой.</p>}
+                      <table className="w-full text-left text-sm">
+                        <caption className="sr-only">Обороты за период по валютам</caption>
+                        <thead><tr>
+                          <th scope="col" className="px-1 py-2">Валюта</th>
+                          <th scope="col" className="px-1 py-2">Поступления</th>
+                          <th scope="col" className="px-1 py-2">Расходы</th>
+                          <th scope="col" className="px-1 py-2">Чистый денежный поток</th>
+                        </tr></thead>
+                        <tbody className="divide-y">{currencyRows.map(row => (
+                          <tr key={row.currency}>
+                            <th scope="row" className="px-1 py-2">{row.currency}</th>
+                            <td className="px-1 py-2">{turnover(row.income, 'Income', row.currency)}</td>
+                            <td className="px-1 py-2">{turnover(row.expense, 'Expense', row.currency)}</td>
+                            <td className="px-1 py-2">{money(row.income - row.expense, row.currency)}</td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                      {balanceCurrency && <Metrics rows={[
+                        ['Остаток на конец периода', money(summary.endBalance, balanceCurrency)],
+                      ]} />}
+                    </div>
+                  )}
                   {currentView.compareTurnover && comparisonPeriod &&
                     <TurnoverComparison current={summary} previous={comparison} period={comparisonPeriod} />}
                 </>
