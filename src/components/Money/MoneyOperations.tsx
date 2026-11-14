@@ -1828,6 +1828,16 @@ type MoneyOperationDraft = MoneyOperation & {
 };
 const MAX_INVOICES_PER_DISTRIBUTION = 20;
 
+class UnconfirmedInvoiceReconciliation extends Error {
+  constructor(
+    readonly operationId: number,
+    readonly shares: Pick<InvoiceDistributionShare, 'invoiceId' | 'amount'>[],
+    readonly overpayment = 0n,
+  ) {
+    super('Не удалось подтвердить сверку. Проверьте сохранённый результат.');
+  }
+}
+
 async function confirmSavedDistribution(
   operationId: number,
   shares: Pick<InvoiceDistributionShare, 'invoiceId' | 'amount'>[],
@@ -1939,7 +1949,7 @@ function MoneyOperationModal({
   categoryOptions?: MoneyOperationCategoryOption[];
   open: boolean;
   onClose: () => void;
-  onSave: (payload: MoneyOperationDraft) => Promise<void>;
+  onSave: (payload: MoneyOperationDraft, verification?: UnconfirmedInvoiceReconciliation) => Promise<void>;
   isSaving: boolean;
   preserveBankFact?: boolean;
   reconcileImportedInvoices?: boolean;
@@ -1949,6 +1959,7 @@ function MoneyOperationModal({
   const dateHelpId = useId();
   const [showRecognitionDate, setShowRecognitionDate] = useState(Boolean(initialData?.recognitionDate));
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmedReconciliation, setUnconfirmedReconciliation] = useState<UnconfirmedInvoiceReconciliation | null>(null);
   const [invoiceCandidates, setInvoiceCandidates] = useState<MoneyOperationInvoiceCandidate[]>([]);
   const [selectedInvoiceCandidate, setSelectedInvoiceCandidate] = useState<MoneyOperationInvoiceCandidate | null>(null);
   const [distribution, setDistribution] = useState<InvoiceDistributionRow[] | null>(null);
@@ -2073,6 +2084,7 @@ function MoneyOperationModal({
           : nextForm,
       );
       setError(null);
+      setUnconfirmedReconciliation(null);
       setInvoiceCandidateSearch('');
       setAppliedInvoiceCandidateSearch('');
       setInvoiceCandidatesError(null);
@@ -2280,6 +2292,16 @@ function MoneyOperationModal({
   };
 
   const handleSubmit = async () => {
+    if (isSaving) return;
+    if (unconfirmedReconciliation) {
+      setError(null);
+      try {
+        await onSave(form, unconfirmedReconciliation);
+      } catch (err) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось проверить результат сверки.'));
+      }
+      return;
+    }
     if (distribution !== null) {
       if (!distributionValid) return;
       setError(null);
@@ -2290,6 +2312,7 @@ function MoneyOperationModal({
           expectedOutstanding: row.candidate.outstandingAmount,
         })) });
       } catch (err) {
+        if (err instanceof UnconfirmedInvoiceReconciliation) setUnconfirmedReconciliation(err);
         if (isHttpErrorStatus(err, 412)) {
           setDistributionRefreshErrors({});
           setDistribution(rows => rows?.map(row => ({ ...row, needsReview: true })) ?? null);
@@ -2336,6 +2359,7 @@ function MoneyOperationModal({
         recognitionDate: fromInputToApiDate(form.recognitionDate) ?? '',
       });
     } catch (err) {
+      if (err instanceof UnconfirmedInvoiceReconciliation) setUnconfirmedReconciliation(err);
       if (isHttpErrorStatus(err, 412)) {
         setInvoiceSelectionNeedsConfirmation(true);
         if (selectedInvoiceCandidate) {
@@ -2415,7 +2439,7 @@ function MoneyOperationModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-        <fieldset disabled={historicalReadOnly || reconciliationSaving} className="m-0 min-w-0 space-y-3 border-0 p-3">
+        <fieldset disabled={historicalReadOnly || reconciliationSaving || unconfirmedReconciliation !== null} className="m-0 min-w-0 space-y-3 border-0 p-3">
           {preserveBankFact && <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
             Сумма, дата, направление и денежный счёт взяты из выписки. Здесь можно уточнить описание, категорию или выбрать счёт для сверки.
           </p>}
@@ -3042,10 +3066,11 @@ function MoneyOperationModal({
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isSaving || historicalReadOnly || (distributionActive ? !distributionValid
-              : requiresInvoiceSelection || needsInvoicePreview || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation))}
+            disabled={isSaving || historicalReadOnly || (!unconfirmedReconciliation && (distributionActive ? !distributionValid
+              : requiresInvoiceSelection || needsInvoicePreview || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation)))}
             className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
-            {isSaving ? 'Сохранение...' : distributionActive ? 'Подтвердить распределение'
+            {unconfirmedReconciliation ? (isSaving ? 'Проверяем результат…' : 'Проверить результат сверки')
+              : isSaving ? 'Сохранение...' : distributionActive ? 'Подтвердить распределение'
               : reconcileImportedInvoices ? 'Подтвердить сверку' : 'Сохранить'}
           </button>
           <button
@@ -5102,10 +5127,11 @@ export function MoneyOperations({
     }
   }, [page, totalConfirmed, totalPages]);
 
-  const savePreparedMoneyOperation = async (prepared: MoneyOperationDraft) => {
+  const savePreparedMoneyOperation = async (prepared: MoneyOperationDraft, verification?: UnconfirmedInvoiceReconciliation) => {
     const importEditor = bankImportOperationEditorRef.current;
-    const isCurrentImportEditor = () => !importEditor || (bankImportOperationEditorRef.current === importEditor
-      && editingOperation?.id === importEditor.operationId && isCurrentBankImportScope(importEditor.scope));
+    const scope = bankImportScopeRef.current;
+    const isCurrentImportEditor = () => isCurrentBankImportScope(scope) && (!importEditor
+      || (bankImportOperationEditorRef.current === importEditor && editingOperation?.id === importEditor.operationId));
     if (!isCurrentImportEditor()) return;
     if (editingOperation ? !canEditMoneyOperations : !canCreateMoneyOperations) {
       toast.error('У вас нет прав на сохранение операции денег.', 'Деньги');
@@ -5114,7 +5140,15 @@ export function MoneyOperations({
 
     setSaving(true);
     try {
-      if (editingOperation && prepared.invoiceReversal) {
+      if (verification) {
+        if (editingOperation?.id !== verification.operationId) return;
+        const confirmed = await confirmSavedDistribution(verification.operationId, verification.shares, verification.overpayment);
+        if (!isCurrentImportEditor()) return;
+        if (!confirmed) throw verification;
+        await reload();
+        if (!isCurrentImportEditor()) return;
+        toast.success(verification.shares.length > 1 ? 'Операция распределена по счетам.' : 'Операция сверена со счётом.', 'Деньги');
+      } else if (editingOperation && prepared.invoiceReversal) {
         const result = await apiService.reverseMoneyOperationInvoiceDistribution(editingOperation.id, prepared.invoiceReversal);
         if (result?.operationId !== editingOperation.id || result.requestId !== prepared.invoiceReversal.requestId
           || !result.reversedAtUtc) {
@@ -5141,7 +5175,7 @@ export function MoneyOperations({
         }
         if (!isCurrentImportEditor()) return;
         if (!confirmed && !await confirmSavedDistribution(operationId, shares)) {
-          throw new Error('Не удалось подтвердить результат. Повторите запрос с теми же счетами и суммами.');
+          throw new UnconfirmedInvoiceReconciliation(operationId, shares);
         }
         if (!isCurrentImportEditor()) return;
         await reload();
@@ -5168,7 +5202,10 @@ export function MoneyOperations({
           const invoiceId = prepared.linkedInvoiceId;
           if (invoiceId && amount !== null && outstanding !== null && amount > 0n && outstanding > 0n) {
             const applied = amount < outstanding ? amount : outstanding;
-            confirmed = await confirmSavedDistribution(operationId, [{ invoiceId, amount: Number(applied) / 100 }], amount - applied);
+            const shares = [{ invoiceId, amount: Number(applied) / 100 }];
+            confirmed = await confirmSavedDistribution(operationId, shares, amount - applied);
+            if (!isCurrentImportEditor()) return;
+            if (!confirmed) throw new UnconfirmedInvoiceReconciliation(operationId, shares, amount - applied);
           }
           if (!isCurrentImportEditor()) return;
           if (!confirmed) {
@@ -5256,9 +5293,9 @@ export function MoneyOperations({
     };
   };
 
-  const handleSave = async (payload: MoneyOperationDraft) => {
-    if (payload.invoiceDistribution || payload.invoiceReversal) {
-      await savePreparedMoneyOperation(payload);
+  const handleSave = async (payload: MoneyOperationDraft, verification?: UnconfirmedInvoiceReconciliation) => {
+    if (verification || payload.invoiceDistribution || payload.invoiceReversal) {
+      await savePreparedMoneyOperation(payload, verification);
       return;
     }
     const prepared = prepareMoneyOperationForSave(payload);

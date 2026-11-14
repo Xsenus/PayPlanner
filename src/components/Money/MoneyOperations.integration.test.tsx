@@ -3285,12 +3285,24 @@ describe('MoneyOperations integration', () => {
       await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Операция распределена по счетам.', 'Деньги'));
       await waitFor(() => expect(screen.queryByRole('button', { name: 'Подтвердить распределение' })).toBeNull());
     } else {
-      await screen.findByText('Не удалось подтвердить результат. Повторите запрос с теми же счетами и суммами.');
+      await screen.findByText('Не удалось подтвердить сверку. Проверьте сохранённый результат.');
       expect(screen.getByLabelText('Сумма для счёта А-34')).toHaveProperty('value', '60,10');
       expect(toastSuccessMock).not.toHaveBeenCalled();
     }
     expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(1);
     expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledExactlyOnceWith(8, expect.any(AbortSignal));
+    if (!matches) {
+      getMoneyOperationInvoiceAllocationsMock.mockResolvedValueOnce({
+        invoiceId: 33, items: [
+          { ...allocation, invoiceId: 33, paymentId: 330, amount: 40.05 },
+          { ...allocation, invoiceId: 34, paymentId: 340, amount: 60.10 },
+        ],
+      });
+      await user.click(screen.getByRole('button', { name: 'Проверить результат сверки' }));
+      await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Операция распределена по счетам.', 'Деньги'));
+      expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(1);
+      expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledTimes(2);
+    }
   }, 15000);
 
   it('keeps a stale draft open and reloads the journal for the next edit', async () => {
@@ -5265,7 +5277,7 @@ describe('MoneyOperations integration', () => {
         expect(await within(statement).findByRole('button', { name: 'Результат сверки строки 1' })).toBeTruthy();
         expect(toastSuccessMock).toHaveBeenCalledWith('Операция сверена со счётом.', 'Деньги');
       } else {
-        await editor.findByText(/Сервер не подтвердил сверку/);
+        await editor.findByText('Не удалось подтвердить сверку. Проверьте сохранённый результат.');
         expect(editor.getByRole('button', { name: /Счёт 201/ }).getAttribute('aria-pressed')).toBe('true');
         expect(toastSuccessMock).not.toHaveBeenCalledWith('Операция сверена со счётом.', 'Деньги');
       }
@@ -5273,6 +5285,17 @@ describe('MoneyOperations integration', () => {
         linkedInvoiceId: 201, expectedInvoiceOutstanding: 20000,
       }));
       expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledExactlyOnceWith(44, expect.any(AbortSignal));
+      if (!confirmed) {
+        getMoneyOperationInvoiceAllocationsMock.mockResolvedValueOnce({
+          invoiceId: 201, overpayment: 5000, items: [{ ...allocation, paymentId: 2010, amount: 20000 }],
+        });
+        expect(editor.queryByRole('button', { name: 'Подтвердить сверку' })).toBeNull();
+        await user.click(editor.getByRole('button', { name: 'Проверить результат сверки' }));
+        const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+        expect(await within(statement).findByRole('button', { name: 'Результат сверки строки 1' })).toBeTruthy();
+        expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1);
+        expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledTimes(2);
+      }
     }, 15000);
 
     it.each(['saved', 'lost-confirmed', 'lost-different', 'lost-retry'] as const)('confirms a transfer from a filtered bank statement (%s)', async mode => {
@@ -5388,7 +5411,7 @@ describe('MoneyOperations integration', () => {
       const editor = await screen.findByRole('dialog', { name: 'Сверка операции из выписки' });
       await user.click(await within(editor).findByRole('button', { name: /Счёт 201/ }));
       await user.click(within(editor).getByRole('button', { name: 'Подтвердить сверку' }));
-      expect(await within(editor).findByText(/Сервер не подтвердил сверку/)).toBeTruthy();
+      expect(await within(editor).findByText('Не удалось подтвердить сверку. Проверьте сохранённый результат.')).toBeTruthy();
       expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
       expect(toastSuccessMock).not.toHaveBeenCalledWith('Операция сверена со счётом.', 'Деньги');
     });
