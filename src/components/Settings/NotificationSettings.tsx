@@ -2378,6 +2378,7 @@ export function MaxDiagnosticsPanel({
   const [deliveryFilter, setDeliveryFilter] = useState<Omit<NonNullable<Parameters<typeof apiService.getMaxOutboxMessages>[1]>, 'signal'>>({});
   const [deliveryHistory, setDeliveryHistory] = useState<{
     reminderEventKey?: string; taskId: number; recipientUserId?: number; label: string; returnPage: number;
+    returnToTask?: { recipientUserId?: number; page: number };
   } | null>(null);
   const [deliverySearchError, setDeliverySearchError] = useState('');
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
@@ -2771,6 +2772,18 @@ export function MaxDiagnosticsPanel({
                 setDeliveryHistory({ ...deliveryHistory, recipientUserId: undefined });
               }}>Все получатели напоминания</button>
             )}
+            {deliveryHistory.returnToTask && (
+              <button type="button" className="font-semibold underline" onClick={() => {
+                const previous = deliveryHistory.returnToTask;
+                if (!previous) return;
+                setDeliveries([]);
+                setDeliveryPage(previous.page);
+                setDeliveryHistory({
+                  taskId: deliveryHistory.taskId, recipientUserId: previous.recipientUserId,
+                  label: 'История уведомлений MAX', returnPage: deliveryHistory.returnPage,
+                });
+              }}>Вернуться к истории задачи</button>
+            )}
             {(deliveryHistory.recipientUserId !== undefined || deliveryHistory.reminderEventKey !== undefined) && (
               <button type="button" className="font-semibold underline" onClick={() => {
                 setDeliveries([]);
@@ -2840,12 +2853,16 @@ export function MaxDiagnosticsPanel({
                     По этому напоминанию {item.reminderCounts ? 'по фильтрам' : 'на странице'} {counts.total} · отправлено {counts.sent}
                   </span>
                 )}
-                {!deliveryHistory && reminderLabel && taskId != null && (
+                {!deliveryHistory?.reminderEventKey && reminderLabel && taskId != null && (
                   <button type="button" className="font-semibold text-violet-700 underline"
                     onClick={() => {
                       setDeliveries([]);
                       setDeliveryPage(0);
-                      setDeliveryHistory({ reminderEventKey: item.eventKey, taskId, recipientUserId: recipientUserId ?? undefined, label: reminderLabel, returnPage: deliveryPage });
+                      setDeliveryHistory({
+                        reminderEventKey: item.eventKey, taskId, recipientUserId: recipientUserId ?? undefined,
+                        label: reminderLabel, returnPage: deliveryHistory?.returnPage ?? deliveryPage,
+                        returnToTask: deliveryHistory ? { recipientUserId: deliveryHistory.recipientUserId, page: deliveryPage } : undefined,
+                      });
                     }}>Все записи напоминания</button>
                 )}
                 {!deliveryHistory && taskId != null && (

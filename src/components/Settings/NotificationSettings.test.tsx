@@ -323,6 +323,25 @@ describe('журнал доставки', () => {
       expect(screen.getByText(/задача №71 · все получатели/)).toBeTruthy();
       const allRecipientsFilters = { taskId: 71, signal: expect.any(AbortSignal) };
       expect(getMessages).toHaveBeenLastCalledWith(21, allRecipientsFilters);
+      getMessages.mockResolvedValueOnce(Array.from({ length: 21 }, (_, index) => ({ ...older, publicId: `history-${index}` })));
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      await screen.findAllByText('Сотрудник №4');
+      getMessages.mockResolvedValueOnce([anotherRecipient]);
+      fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
+      await screen.findByText('Сотрудник №5');
+      expect(getMessages).toHaveBeenLastCalledWith(21, { ...allRecipientsFilters, skip: 20 });
+      getMessages.mockResolvedValueOnce([anotherRecipient]);
+      fireEvent.click(screen.getByRole('button', { name: 'Все записи напоминания' }));
+      expect(await screen.findByText(/Напоминание в срок · задача №71 · сотрудник №5/)).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, {
+        ...allRecipientsFilters, recipientUserId: 5, reminderEventKey: anotherRecipient.eventKey,
+      });
+      getMessages.mockResolvedValueOnce([anotherRecipient]);
+      fireEvent.click(screen.getByRole('button', { name: 'Вернуться к истории задачи' }));
+      expect(await screen.findByText(/задача №71 · все получатели/)).toBeTruthy();
+      await screen.findByText('Сотрудник №5');
+      expect(screen.getByText('Страница 2')).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, { ...allRecipientsFilters, skip: 20 });
       getMessages.mockResolvedValueOnce([{ ...anotherRecipient, eventKey: 'task:72:reminder:atDue:20261114090000', taskId: 72 }]);
       fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
       expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
