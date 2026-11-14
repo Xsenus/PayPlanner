@@ -961,7 +961,7 @@ function CashOrderModal({
 
         <div className="flex-1 overflow-y-auto p-6">
           {error && (
-            <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
+            <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
           )}
 
           <fieldset className="grid min-w-0 gap-4 md:grid-cols-3" disabled={isSaving} aria-label="Реквизиты кассового ордера">
@@ -976,6 +976,27 @@ function CashOrderModal({
                 <option value="Outgoing">Расходный кассовый ордер (РКО)</option>
               </SystemSelect>
             </label>
+            <div className="flex flex-col items-start gap-1 text-sm text-slate-600">
+              <label className="flex w-full flex-col gap-1">
+                Номер ордера
+                <input
+                  value={form.number}
+                  readOnly={isPersisted || isCancelled || !canSaveCurrentOrder}
+                  maxLength={64}
+                  placeholder={isPersisted ? undefined : 'При сохранении'}
+                  onChange={(event) => setField('number', event.target.value)}
+                  className="rounded-lg border border-slate-200 px-3 py-2 read-only:bg-slate-100"
+                />
+              </label>
+              {!isPersisted && !isCancelled && canSaveCurrentOrder && form.number.trim() && (
+                <button type="button" onClick={() => {
+                  setField('number', '');
+                  setError(null);
+                }} className="text-sm text-indigo-700 underline">
+                  Присвоить номер автоматически
+                </button>
+              )}
+            </div>
             <label className="flex flex-col gap-1 text-sm text-slate-600">
               Дата
               <SystemDateInput

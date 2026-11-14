@@ -961,6 +961,8 @@ public class CashOrdersController : ControllerBase
         var today = await ResolveCashOrderTodayAsync(ct);
         model.Date = model.Date == default ? today : model.Date.Date;
         var requestedNumber = Normalize(model.Number);
+        if (requestedNumber is { Length: > 64 })
+            return BadRequest("Номер кассового ордера должен содержать не более 64 символов.");
         if (requestedNumber is not null && await CashOrderNumbering.IsReservedAsync(_db, requestedNumber, null, ct))
             return Conflict(CashOrderNumbering.ConflictMessage);
         model.Number = requestedNumber ?? await GenerateNumberAsync(model.Type, model.Date, ct);

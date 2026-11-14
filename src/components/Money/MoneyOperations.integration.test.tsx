@@ -4333,6 +4333,44 @@ describe('MoneyOperations integration', () => {
     expect(screen.getByText('Кассовые ордера')).toBeTruthy();
   }, 15000);
 
+  it('keeps the cash order draft after a duplicate number and retries with automatic numbering', async () => {
+    const user = userEvent.setup();
+    operations = [];
+    createCashOrderMock.mockRejectedValueOnce(new Error('HTTP 409 - Номер кассового ордера уже занят.'));
+    createCashOrderMock.mockImplementationOnce(async (payload: CashOrder) => ({
+      ...payload, id: 77, number: 'ПКО-2027-0002',
+    }));
+
+    render(<MoneyOperations source="Cash" />);
+    await screen.findByText('Кассовые ордера');
+    await user.click(screen.getByRole('button', { name: 'Создать ордер' }));
+    const fields = within(await screen.findByRole('group', { name: 'Реквизиты кассового ордера' }));
+    const number = fields.getByLabelText('Номер ордера');
+    fireEvent.change(fields.getByLabelText('Дата'), { target: { value: '2027-01-01' } });
+    fireEvent.change(fields.getByLabelText('Сумма'), { target: { value: '25000' } });
+    await user.selectOptions(fields.getByLabelText('Счёт / касса'), '103');
+    await user.type(screen.getByLabelText('Основание'), 'Оплата по счёту');
+    await user.type(number, 'ПКО-2027-0001');
+
+    await user.click(getLastButton('Сохранить'));
+    expect(await screen.findByText('Номер кассового ордера уже занят.')).toBeTruthy();
+    expect(number).toHaveProperty('value', 'ПКО-2027-0001');
+    expect(screen.getByLabelText('Основание')).toHaveProperty('value', 'Оплата по счёту');
+    expect(createCashOrderMock).toHaveBeenCalledTimes(1);
+
+    await user.click(fields.getByRole('button', { name: 'Присвоить номер автоматически' }));
+    expect(number).toHaveProperty('value', '');
+    expect(createCashOrderMock).toHaveBeenCalledTimes(1);
+    await user.click(getLastButton('Сохранить'));
+    await screen.findByText('Приходный кассовый ордер ПКО-2027-0002');
+    expect(createCashOrderMock).toHaveBeenCalledTimes(2);
+    expect(createCashOrderMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      id: 0, number: '', date: '2027-01-01', amount: 25000, selectedMoneyAccountId: 103, basis: 'Оплата по счёту',
+    }));
+    expect(fields.getByLabelText('Номер ордера')).toHaveProperty('readOnly', true);
+    expect(updateCashOrderMock).not.toHaveBeenCalled();
+  });
+
   it('does not create a cash order with zero amount', async () => {
     const user = userEvent.setup();
     operations = [];
