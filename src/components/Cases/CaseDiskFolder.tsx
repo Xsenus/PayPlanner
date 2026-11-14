@@ -89,6 +89,9 @@ export function CaseDiskFolder({
     const controller = new AbortController();
     const current = () => operation.isCurrent() && !controller.signal.aborted;
     onBindingStatus({ kind: 'loading' });
+    setCopySelection(null);
+    setCopySearch('');
+    setMessage('');
     void apiService.getCaseDiskFolder(caseId, controller.signal).then(value => {
       if (!current()) return;
       setRelativePath('');
@@ -149,6 +152,7 @@ export function CaseDiskFolder({
     if (path !== relativePath) {
       setCopySelection(null);
       setCopySearch('');
+      setMessage('');
     }
     setRelativePath(path);
     setOffset(nextOffset);
@@ -312,9 +316,10 @@ export function CaseDiskFolder({
               </li>;
             })}
           </ul>}
-          {page && (offset > 0 || page.nextOffset !== null) && <div className="flex gap-3">
-            {offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, Math.max(0, offset - Math.max(1, page.pageSize)))}>Назад</button>}
-            {page.nextOffset !== null && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, page.nextOffset ?? 0)}>Далее</button>}
+          {(offset > 0 || page?.nextOffset != null) && <div className="flex flex-wrap gap-3">
+            {offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath)}>Первая страница</button>}
+            {page && offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, Math.max(0, offset - Math.max(1, page.pageSize)))}>Назад</button>}
+            {page?.nextOffset != null && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, page.nextOffset ?? 0)}>Далее</button>}
           </div>}
           {canEdit && binding.version && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
             <label className="grid min-w-0 max-w-full gap-1">Поиск документа для копирования

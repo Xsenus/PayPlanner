@@ -29,12 +29,12 @@ const owner = {
 
 beforeEach(() => vi.resetAllMocks());
 
-function StaffDiskFolder({ revision = 0, administrator = false, documents = [] }: {
-  revision?: number; administrator?: boolean; documents?: ClientCaseDocument[];
+function StaffDiskFolder({ revision = 0, bindingRevision = 0, administrator = false, documents = [] }: {
+  revision?: number; bindingRevision?: number; administrator?: boolean; documents?: ClientCaseDocument[];
 }) {
   const [status, setStatus] = useState<CaseDiskBindingStatus>({ kind: 'loading' });
   return <CaseDiskFolder caseId={42} canConfigure={administrator} canEdit={documents.length > 0} documents={documents}
-    owner={owner} revision={revision}
+    owner={owner} revision={revision} bindingRevision={bindingRevision}
     bindingStatus={status} onBindingStatus={setStatus} />;
 }
 
@@ -126,6 +126,7 @@ it('hides stale files during refresh and retries the same folder and page after 
     .mockResolvedValueOnce({ items: [], nextOffset: 100, pageSize: 100 })
     .mockResolvedValueOnce({ items: [{ name: 'Старый.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100 })
     .mockRejectedValueOnce(new Error('Не удалось прочитать список'))
+    .mockResolvedValueOnce({ items: [], nextOffset: null, pageSize: 100 })
     .mockResolvedValueOnce({ items: [{ name: 'Новый.pdf', isDirectory: false, size: 321, modified: null }], nextOffset: null, pageSize: 100 });
   const { rerender } = render(<StaffDiskFolder />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
@@ -137,10 +138,15 @@ it('hides stale files during refresh and retries the same folder and page after 
   expect(screen.getByText('Загружаем файлы…')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Скачать' })).toBeNull();
   expect((await screen.findByRole('alert')).textContent).toBe('Не удалось прочитать список');
+  expect(screen.getByRole('button', { name: 'Первая страница' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку списка' }));
+  expect(await screen.findByText('На этой странице нет файлов и папок.')).toBeTruthy();
+  expect(list.mock.calls.slice(-2).map(call => call.slice(0, 3))).toEqual([[42, 'Суд', 100], [42, 'Суд', 100]]);
+  fireEvent.click(screen.getByRole('button', { name: 'Первая страница' }));
   expect(await screen.findByText('Новый.pdf')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
-  expect(list.mock.calls.slice(-2).map(call => call.slice(0, 3))).toEqual([[42, 'Суд', 100], [42, 'Суд', 100]]);
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  expect(screen.queryByRole('button', { name: 'Первая страница' })).toBeNull();
 });
 
 it('hides old files after a rejected download and lists the new folder only after refreshing the binding', async () => {
@@ -295,7 +301,7 @@ it('copies into the open subfolder and keeps that folder open', async () => {
     originalFileName: 'Решение.pdf', contentType: 'application/pdf', sizeBytes: 321,
     uploadedByName: 'Сотрудник', uploadedAt: '2026-11-13T08:00:00Z', isLatestVersion: true,
   };
-  render(<StaffDiskFolder documents={[document]} />);
+  const { rerender } = render(<StaffDiskFolder documents={[document]} />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   const openFolder = await screen.findByRole('button', { name: 'Открыть' });
   const selection = screen.getByLabelText('Документ из карточки дела');
@@ -310,5 +316,17 @@ it('copies into the open subfolder and keeps that folder open', async () => {
   expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
   expect(copy).toHaveBeenCalledExactlyOnceWith(42, 17, '"bound"', undefined, 'Суд');
   expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
-  expect(screen.getByRole('button', { name: 'На уровень выше' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'На уровень выше' }));
+  expect(screen.queryByText('Документ сохранён в папке дела.')).toBeNull();
+  await screen.findByRole('button', { name: 'Открыть' });
+  expect(list).toHaveBeenLastCalledWith(42, '', 0, '"bound"', expect.any(AbortSignal));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Открыть' }));
+  await screen.findByText('На этой странице нет файлов и папок.');
+  fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
+  rerender(<StaffDiskFolder documents={[document]} bindingRevision={1} />);
+  await screen.findByRole('button', { name: 'Открыть' });
+  expect(screen.getByRole('button', { name: 'Сохранить в папку дела' })).toHaveProperty('disabled', true);
+  expect(screen.getByLabelText('Документ из карточки дела')).toHaveProperty('value', '');
+  expect(copy).toHaveBeenCalledTimes(1);
 });
