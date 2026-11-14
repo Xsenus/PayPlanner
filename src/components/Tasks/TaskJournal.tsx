@@ -10099,7 +10099,12 @@ function CaseCalendarEventsPanel({
   onReminderPresetChange: (value: IcsReminderPreset) => void;
   onExport: () => void;
 }) {
-  const visibleEvents = events.slice(0, 12);
+  const pageSize = 12;
+  const [eventPage, setEventPage] = useState<{ events: CaseCalendarEvent[]; page: number } | null>(null);
+  const page = eventPage?.events === events ? eventPage.page : 1;
+  const totalPages = Math.ceil(events.length / pageSize);
+  const offset = (page - 1) * pageSize;
+  const visibleEvents = events.slice(offset, offset + pageSize);
   const headingId = useId();
   const totalEventCount = summary?.totalEventCount ?? events.length;
   const overdueCount = summary?.overdueCount ?? events.filter((event) => event.isOverdue).length;
@@ -10168,33 +10173,50 @@ function CaseCalendarEventsPanel({
           На выбранный период сроков и судебных событий нет.
         </div>
       ) : (
-        <div className="mt-4 grid gap-2 lg:grid-cols-2 2xl:grid-cols-3">
-          {visibleEvents.map((event) => (
-            <article key={event.id} className={`rounded-xl border px-3 py-3 ${getCaseCalendarEventTone(event)}`}>
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-semibold">{event.title}</div>
-                  {Number.isSafeInteger(event.clientCaseId) && event.clientCaseId > 0 ? (
-                    <a href={`/cases/${event.clientCaseId}${event.kind === 'court' ? `?${CASE_DETAIL_TAB_QUERY_PARAM}=court` : ''}`}
-                      target="_blank" rel="noopener noreferrer"
-                      className="mt-1 block truncate text-xs font-medium underline underline-offset-2"
-                      aria-label={`Открыть дело «${event.caseTitle}» в новой вкладке`}>
-                      {event.caseTitle}
-                    </a>
-                  ) : <div className="mt-1 truncate text-xs opacity-80">{event.caseTitle}</div>}
+        <>
+          <div className="mt-4 grid gap-2 lg:grid-cols-2 2xl:grid-cols-3">
+            {visibleEvents.map((event) => (
+              <article key={event.id} className={`rounded-xl border px-3 py-3 ${getCaseCalendarEventTone(event)}`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold">{event.title}</div>
+                    {Number.isSafeInteger(event.clientCaseId) && event.clientCaseId > 0 ? (
+                      <a href={`/cases/${event.clientCaseId}${event.kind === 'court' ? `?${CASE_DETAIL_TAB_QUERY_PARAM}=court` : ''}`}
+                        target="_blank" rel="noopener noreferrer"
+                        className="mt-1 block truncate text-xs font-medium underline underline-offset-2"
+                        aria-label={`Открыть дело «${event.caseTitle}» в новой вкладке`}>
+                        {event.caseTitle}
+                      </a>
+                    ) : <div className="mt-1 truncate text-xs opacity-80">{event.caseTitle}</div>}
+                  </div>
+                  <span className="shrink-0 rounded-full bg-white/80 px-2 py-1 text-xs font-semibold text-slate-700">
+                    {formatCaseCalendarEventDate(event, timeZoneId)}
+                  </span>
                 </div>
-                <span className="shrink-0 rounded-full bg-white/80 px-2 py-1 text-xs font-semibold text-slate-700">
-                  {formatCaseCalendarEventDate(event, timeZoneId)}
-                </span>
-              </div>
-              <div className="mt-2 flex flex-wrap gap-1.5 text-xs font-semibold">
-                <span className="rounded-full bg-white/70 px-2 py-1 text-slate-700">{getCaseCalendarEventKindLabel(event.kind)}</span>
-                {event.courtName ? <span className="rounded-full bg-white/70 px-2 py-1 text-slate-700">{event.courtName}</span> : null}
-                {event.responsibleName ? <span className="rounded-full bg-white/70 px-2 py-1 text-slate-700">{event.responsibleName}</span> : null}
-              </div>
-            </article>
-          ))}
-        </div>
+                <div className="mt-2 flex flex-wrap gap-1.5 text-xs font-semibold">
+                  <span className="rounded-full bg-white/70 px-2 py-1 text-slate-700">{getCaseCalendarEventKindLabel(event.kind)}</span>
+                  {event.courtName ? <span className="rounded-full bg-white/70 px-2 py-1 text-slate-700">{event.courtName}</span> : null}
+                  {event.responsibleName ? <span className="rounded-full bg-white/70 px-2 py-1 text-slate-700">{event.responsibleName}</span> : null}
+                </div>
+              </article>
+            ))}
+          </div>
+          {totalPages > 1 && (
+            <nav aria-label="Страницы событий календаря дел" className="mt-3 flex flex-wrap items-center gap-3 text-sm text-slate-700">
+              <button type="button" disabled={page === 1} onClick={() => setEventPage({ events, page: page - 1 })}
+                className="rounded border border-slate-200 px-3 py-1.5 font-medium disabled:opacity-50">
+                Предыдущие события
+              </button>
+              <span role="status">{visibleEvents.length === 1 ? 'Событие' : 'События'}{' '}
+                {visibleEvents.length === 1 ? offset + 1 : `${offset + 1}–${offset + visibleEvents.length}`} из {events.length}
+              </span>
+              <button type="button" disabled={page === totalPages} onClick={() => setEventPage({ events, page: page + 1 })}
+                className="rounded border border-slate-200 px-3 py-1.5 font-medium disabled:opacity-50">
+                Следующие события
+              </button>
+            </nav>
+          )}
+        </>
       )}
     </section>
   );

@@ -699,6 +699,7 @@ describe('TaskJournal', () => {
       event,
       { ...event, id: 'case-deadline:3', kind: 'case-deadline', title: 'Срок по другому делу', clientCaseId: 101, caseTitle: 'Другое дело' },
       { ...event, id: 'case-deadline:4', kind: 'case-deadline', title: 'Срок без привязки', clientCaseId: 0, caseTitle: 'Без дела' },
+      ...Array.from({ length: 10 }, (_, index) => ({ ...event, id: `court:${index + 10}`, title: `Заседание №${index + 10}` })),
     ]);
     fireEvent.change(selector, { target: { value: 'department:1' } });
     const oldSignal = request.mock.lastCall?.[1]?.signal;
@@ -723,6 +724,22 @@ describe('TaskJournal', () => {
     expect(request).toHaveBeenLastCalledWith(failedParams, { signal: expect.any(AbortSignal) });
     expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(failedParams, { signal: expect.any(AbortSignal) });
     expect((events.getByRole('button', { name: 'ICS' }) as HTMLButtonElement).disabled).toBe(false);
+    const reads = request.mock.calls.length;
+    expect(events.queryByText('Заседание №19')).toBeNull();
+    expect(events.getByText('События 1–12 из 13')).toBeTruthy();
+    fireEvent.click(events.getByRole('button', { name: 'Следующие события' }));
+    expect(events.getByText('Заседание №19')).toBeTruthy();
+    expect(events.getByText('Событие 13 из 13')).toBeTruthy();
+    expect(events.getByRole('button', { name: 'Следующие события' })).toHaveProperty('disabled', true);
+    fireEvent.click(events.getByRole('button', { name: 'Предыдущие события' }));
+    expect(events.getByText('Заседание юриста')).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(reads);
+    fireEvent.click(events.getByRole('button', { name: 'Следующие события' }));
+    request.mockResolvedValueOnce([{ ...event, id: 'court:22', title: 'Событие другого календаря',
+      responsibleUserId: 7, responsibleName: 'Администратор' }]);
+    fireEvent.change(selector, { target: { value: 'department:1' } });
+    expect(await events.findByText('Событие другого календаря')).toBeTruthy();
+    expect(events.queryByText('Заседание №19')).toBeNull();
   });
 
   it('restores a selected department in the same browser and ignores it after losing calendar access', async () => {
