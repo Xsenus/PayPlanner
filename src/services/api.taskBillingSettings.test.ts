@@ -25,6 +25,22 @@ describe('task contract billing settings and decision transport', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the current mode independently of an older in-flight settings request', async () => {
+    let finishOlder!: (response: Response) => void;
+    const older = new Promise<Response>(resolve => { finishOlder = resolve; });
+    const request = vi.fn<typeof fetch>().mockReturnValueOnce(older)
+      .mockResolvedValueOnce(Response.json({ contractTaskBillingMode: 'retainContractTasks' }));
+    vi.stubGlobal('fetch', request);
+
+    const ordinaryRead = apiService.getTaskJournalSettings();
+    const freshRead = apiService.getTaskJournalSettings({ fresh: true });
+    finishOlder(Response.json({ contractTaskBillingMode: 'allowFutureClassification' }));
+    const [ordinary, fresh] = await Promise.all([ordinaryRead, freshRead]);
+    expect(ordinary.contractTaskBillingMode).toBe('allowFutureClassification');
+    expect(fresh.contractTaskBillingMode).toBe('retainContractTasks');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][1]?.cache).toBe('no-store');
+  });
   it('sends the chosen mode in a settings update and normalises an unknown response conservatively', async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ contractTaskBillingMode: 'future-policy' }));
     vi.stubGlobal('fetch', request);

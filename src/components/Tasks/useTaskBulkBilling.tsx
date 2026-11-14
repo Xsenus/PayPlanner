@@ -66,7 +66,7 @@ export function useTaskBulkBilling(params: Params) {
     const pending: ContractPolicy = { operationId: owner.operationId, authorityRevision: revision, status: 'loading', mode: 'retainContractTasks', error: '' };
     setPolicy(pending);
     try {
-      const settings = await apiService.getTaskJournalSettings();
+      const settings = await apiService.getTaskJournalSettings({ fresh: true });
       if (!isCurrent()) return null;
       if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('Не удалось подтвердить настройку учёта договорных задач.');
       const ready: ContractPolicy = { ...pending, status: 'ready', mode: settings.contractTaskBillingMode === 'allowFutureClassification'

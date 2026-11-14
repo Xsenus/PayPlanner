@@ -779,6 +779,7 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
     submit(); await screen.findByText(/Запрос не отправлен; выбор и параметры сохранены/);
     expect(mocks.bulk).not.toHaveBeenCalled();
+    expect(mocks.settings).toHaveBeenNthCalledWith(2, { fresh: true });
     expect((screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }) as HTMLInputElement).checked).toBe(true);
     expect(screen.getByLabelText('Построчный итог смены учёта').children).toHaveLength(2);
   });

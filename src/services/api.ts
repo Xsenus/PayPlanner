@@ -5472,14 +5472,18 @@ export class ApiService {
     return this.request<TaskBillingContext>(`/tasks/billing-context${q}`, { ...options, cache: 'no-store' });
   }
 
-  async getTaskJournalSettings() {
+  async getTaskJournalSettings(options?: { fresh?: boolean }) {
+    const normalize = (response: TaskJournalSettingsDto): TaskJournalSettingsDto => ({
+      ...response,
+      contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
+        ? 'allowFutureClassification'
+        : 'retainContractTasks',
+    });
+    if (options?.fresh) {
+      return this.request<TaskJournalSettingsDto>('/tasks/settings', { cache: 'no-store' }).then(normalize);
+    }
     if (!this.taskJournalSettingsRequest) {
-      const request = this.request<TaskJournalSettingsDto>('/tasks/settings').then((response): TaskJournalSettingsDto => ({
-        ...response,
-        contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
-          ? 'allowFutureClassification'
-          : 'retainContractTasks',
-      }));
+      const request = this.request<TaskJournalSettingsDto>('/tasks/settings').then(normalize);
       this.taskJournalSettingsRequest = request;
       request.then(
         () => {
