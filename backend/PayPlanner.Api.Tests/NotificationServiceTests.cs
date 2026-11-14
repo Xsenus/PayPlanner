@@ -10977,6 +10977,75 @@ public partial class NotificationServiceTests
         Assert.Equal(shouldSend ? NotificationDeliveryStatus.Sent : NotificationDeliveryStatus.Skipped, delivery.Status);
         Assert.Equal(shouldSend ? 1 : 0, email.Messages.Count);
         Assert.Equal(NotificationDeliveryStatus.Failed, original.Status);
+
+        if (shouldSend)
+        {
+            Assert.Empty(await service.RetryDeliveryAsync(original.Id));
+            Assert.Empty(await service.NotifyTaskReminderAsync(task, reminder, now));
+            Assert.Single(email.Messages);
+        }
+    }
+
+    [Theory]
+    [InlineData(NotificationDeliveryStatus.Sent, false)]
+    [InlineData(NotificationDeliveryStatus.Pending, false)]
+    [InlineData(NotificationDeliveryStatus.Failed, true)]
+    public async Task RetryDeliveryAsync_UsesTheSameReminderKeyAcrossOldRetries(string previousStatus, bool shouldSend)
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var user = await CreateUserAsync(db, "task-reminder-old-retry@example.com");
+        var now = new DateTime(2026, 6, 4, 17, 30, 0, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело",
+            Title = "Напоминание",
+            AssigneeUserId = user.Id,
+            DueAt = now,
+            Status = "new",
+            RemindersJson = "[\"atDue\"]",
+            ChannelsJson = "[\"email\"]",
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var eventKey = $"task:{task.Id}:reminder:atDue:20260604173000";
+        var olderRetry = new NotificationDelivery
+        {
+            EventKey = eventKey + ":retry:20260604173000000:11111111111111111111111111111111",
+            Channel = NotificationChannels.Email,
+            RecipientUserId = user.Id,
+            RecipientAddress = user.Email,
+            Subject = "Напоминание",
+            Status = NotificationDeliveryStatus.Failed,
+        };
+        db.NotificationDeliveries.Add(olderRetry);
+        db.NotificationDeliveries.Add(new NotificationDelivery
+        {
+            EventKey = olderRetry.EventKey + ":retry:20260604173001000:22222222222222222222222222222222",
+            Channel = olderRetry.Channel,
+            RecipientUserId = user.Id,
+            RecipientAddress = user.Email,
+            Subject = olderRetry.Subject,
+            Status = previousStatus,
+        });
+        await db.SaveChangesAsync();
+        var email = new RecordingEmailService();
+        var service = CreateService(db, email, new RecordingTelegramService(), timeProvider: new FixedTimeProvider(now));
+
+        var deliveries = await service.RetryDeliveryAsync(olderRetry.Id);
+
+        if (shouldSend)
+        {
+            var delivery = Assert.Single(deliveries);
+            Assert.StartsWith(eventKey + ":retry:", delivery.EventKey, StringComparison.Ordinal);
+            Assert.Equal(1, delivery.EventKey.Split(":retry:", StringSplitOptions.None).Length - 1);
+            Assert.Single(email.Messages);
+        }
+        else
+        {
+            Assert.Empty(deliveries);
+            Assert.Empty(email.Messages);
+        }
     }
 
     [Theory]

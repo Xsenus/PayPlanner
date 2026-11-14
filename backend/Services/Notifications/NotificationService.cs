@@ -4553,10 +4553,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             throw new InvalidOperationException("NotificationDeliveryChannelInvalid");
         }
 
+        var reminderEventKey = GetTaskReminderRootKey(original.EventKey);
         var message = new NotificationMessage(
             string.IsNullOrWhiteSpace(original.Subject) ? "Повтор уведомления PayPlanner" : original.Subject,
             string.IsNullOrWhiteSpace(original.BodyPreview) ? "Повторная отправка уведомления PayPlanner." : original.BodyPreview);
-        var eventKey = $"{original.EventKey}:retry:{DateTime.UtcNow:yyyyMMddHHmmssfff}:{Guid.NewGuid():N}";
+        var eventKey = $"{reminderEventKey ?? original.EventKey}:retry:{DateTime.UtcNow:yyyyMMddHHmmssfff}:{Guid.NewGuid():N}";
 
         if (original.RecipientUserId.HasValue)
         {
@@ -4802,17 +4803,29 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
     {
         var recipientUserId = recipient.UserId;
         var recipientAddress = ResolveRecipientAddress(recipient, channel);
+        var reminderEventKey = GetTaskReminderRootKey(eventKey);
+        var retryPrefix = reminderEventKey + ":retry:";
         return await _context.NotificationDeliveries
             .AsNoTracking()
             .AnyAsync(delivery =>
-                delivery.EventKey == eventKey
-                && delivery.Channel == channel
+                delivery.Channel == channel
                 && delivery.NotificationSenderId == senderId
-                && delivery.Status != NotificationDeliveryStatus.Failed
+                && ((delivery.EventKey == eventKey && delivery.Status != NotificationDeliveryStatus.Failed)
+                    || (reminderEventKey != null
+                        && (delivery.EventKey == reminderEventKey || delivery.EventKey.StartsWith(retryPrefix))
+                        && (delivery.Status == NotificationDeliveryStatus.Sent || delivery.Status == NotificationDeliveryStatus.Pending)))
                 && (recipientUserId.HasValue
                     ? delivery.RecipientUserId == recipientUserId
                     : delivery.RecipientAddress == recipientAddress),
                 cancellationToken);
+    }
+
+    private static string? GetTaskReminderRootKey(string eventKey)
+    {
+        var parts = eventKey.Split(':', 6);
+        if (parts.Length < 5 || parts[0] != "task" || parts[2] != "reminder"
+            || (parts.Length == 6 && !parts[5].StartsWith("retry:", StringComparison.Ordinal))) return null;
+        return parts.Length == 5 ? eventKey : eventKey[..^(parts[5].Length + 1)];
     }
 
     private Task<bool> CreateUserNotificationAsync(
