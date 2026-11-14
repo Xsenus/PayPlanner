@@ -423,6 +423,38 @@ describe('TaskJournal', () => {
     }), expect.anything());
   });
 
+  it('rechecks selected tasks in reconciliation before opening an invoice draft', async () => {
+    const onCreateInvoiceDraft = vi.fn();
+    const billed = createTask({ id: 340, title: 'Работа, которую выставили в другом окне', billingStatus: 'unbilled' });
+    const remaining = createTask({ id: 341, title: 'Работа без счёта', billingStatus: 'unbilled' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([billed, remaining], { billingAnalysisMode: true, onCreateInvoiceDraft });
+    fireEvent.click(await screen.findByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${billed.title}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    await dialog.findByText('Выбрано задач: 1');
+    fireEvent.click(await dialog.findByRole('checkbox', { name: /Работа без счёта/ }));
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+
+    apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('Сверка временно недоступна.'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Подготовить новый счёт' }));
+    expect(await dialog.findByText('Сверка временно недоступна.')).toBeTruthy();
+    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+
+    const fresh = { ...remaining, title: 'Уточнённая работа без счёта' };
+    apiMock.getTaskJournalItems.mockResolvedValue({ items: [fresh], total: 1, page: 1, pageSize: 100 });
+    fireEvent.click(dialog.getByRole('button', { name: 'Подготовить новый счёт' }));
+    expect(await dialog.findByText(/Для нового счёта больше не подходят задачи: 1/)).toBeTruthy();
+    expect(await dialog.findByRole('checkbox', { name: /Уточнённая работа без счёта/ })).toHaveProperty('checked', true);
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Подготовить новый счёт' }));
+    await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      billingTaskIds: [341], lineItems: [expect.objectContaining({ name: expect.stringContaining(fresh.title) })],
+    })));
+  });
+
   it('changes the reconciliation counterparty and clears the previous task selection', async () => {
     const clientTask = createTask({ id: 340, title: 'Работа для Иванова', billingStatus: 'unbilled' });
     const legalTask = createTask({ id: 341, title: 'Работа для организации', clientId: null,

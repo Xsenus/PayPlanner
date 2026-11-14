@@ -294,6 +294,8 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const [detailError, setDetailError] = useState('');
   const [result, setResult] = useState<{ summary: string; unresolved?: { id: number; reason: TaskBillingBulkReason }[] } | null>(null);
   const [writeError, setWriteError] = useState('');
+  const [draftError, setDraftError] = useState('');
+  const draftCheck = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(() =>
     initialSelection.current.length ? initialSelection.current : null);
@@ -394,6 +396,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     return () => {
       active.current = false;
       pendingLinkConfirmation.current?.abort();
+      draftCheck.current?.abort();
     };
   }, []);
   useEffect(() => { notifyChanged.current = onChanged; }, [onChanged]);
@@ -662,6 +665,67 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     setRefreshNotice('');
     setTasks(null);
     setTaskListRetry(value => value + 1);
+  };
+  const prepareDraft = async () => {
+    if (saving.current || bulk.busy || !canCreate || !tasks || !hasCases || selectionToRefresh || writeError) return;
+    const controller = new AbortController();
+    draftCheck.current = controller;
+    saving.current = true;
+    setBusy(true);
+    setDraftError('');
+    setRefreshNotice('');
+    try {
+      const refreshed = new Map<number, TaskJournalItem>();
+      for (let index = 0; index < selected.length; index += taskRefreshBatchSize) {
+        const taskIds = selected.slice(index, index + taskRefreshBatchSize).map(task => task.id);
+        const requested = new Set(taskIds);
+        const page = await apiService.getTaskJournalItems({
+          clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
+          billingStatus: 'unbilled', status: 'all', billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
+          taskIds, page: 1, pageSize: taskIds.length,
+        }, { signal: controller.signal });
+        if (controller.signal.aborted || !active.current) return;
+        if (page.total !== page.items.length || !page.items.every(task => requested.delete(task.id) && hasOwner(task)
+          && task.billingStatus === 'unbilled' && (!contractFilter || task.billingContractId === contractFilter.id)
+          && (taskCaseId === undefined || task.clientCaseId === taskCaseId))) {
+          throw new Error('Получен неполный или неожиданный список выбранных задач.');
+        }
+        for (const task of page.items) {
+          if (task.status !== 'cancelled' && task.billingInvoiceId == null && task.clientCaseId
+            && task.billingMode !== 'Fixed' && (task.clientBillingClassification ?? 'billable') === 'billable') {
+            refreshed.set(task.id, task);
+          }
+        }
+      }
+      const current = selected.flatMap(task => {
+        const fresh = refreshed.get(task.id);
+        return fresh ? [fresh] : [];
+      });
+      const removed = selected.length - current.length;
+      const updated = current.some(task => {
+        const previous = selection.get(task.id);
+        return !previous || previous.updatedAt !== task.updatedAt || previous.clientCaseId !== task.clientCaseId
+          || previous.billingContractId !== task.billingContractId || previous.title !== task.title
+          || previous.result !== task.result || previous.status !== task.status || previous.createdAt !== task.createdAt
+          || previous.clientCaseTitle !== task.clientCaseTitle || previous.objectName !== task.objectName;
+      });
+      if (removed > 0 || updated) {
+        setSelection(new Map(current.map(task => [task.id, task])));
+        setTasks(null);
+        setTaskListRetry(value => value + 1);
+        setRefreshNotice(removed > 0
+          ? `Для нового счёта больше не подходят задачи: ${removed}. Проверьте оставшиеся отметки перед подготовкой счёта.`
+          : 'Данные выбранных задач изменились. Проверьте список и снова нажмите «Подготовить новый счёт».');
+        return;
+      }
+      onCreate(current);
+    } catch (error) {
+      if (!controller.signal.aborted) setDraftError(extractDisplayErrorMessage(error, 'Не удалось проверить задачи для нового счёта. Повторите подготовку.'));
+    } finally {
+      if (draftCheck.current === controller) draftCheck.current = null;
+      saving.current = false;
+      if (active.current) setBusy(false);
+    }
   };
   const linkSelected = async () => {
     if (saving.current || bulk.busy || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
@@ -1027,6 +1091,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
           </div>
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
         {refreshNotice && <p role="status" className="text-sm text-slate-700">{refreshNotice}</p>}
+        {draftError && <p role="alert" className="text-sm text-rose-700">{draftError}</p>}
         {linkCheckResult && (
           <section aria-label={linkCheckResult.confirmedAtSave ? 'Итог последней привязки' : 'Итог последней проверки привязки'}
             className="space-y-1 rounded border px-2 py-1.5 text-sm text-slate-700">
@@ -1081,7 +1146,8 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || bulk.busy || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={taskActionsDisabled || bulk.busy || !tasks || !hasCases || Boolean(writeError)} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
+            disabled={taskActionsDisabled || bulk.busy || !tasks || !hasCases || Boolean(writeError)}
+            onClick={() => void prepareDraft()}>{draftCheck.current ? 'Проверяем задачи для счёта…' : 'Подготовить новый счёт'}</button> : null}
           {canEdit && bulk.hasDraft && selected.length > 0 ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50"
             disabled={taskActionsDisabled || bulk.busy || !tasks || !allEditable || Boolean(writeError)} onClick={() => void bulk.replace()}>
             Начать смену учёта для отмеченных
