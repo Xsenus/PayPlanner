@@ -1168,6 +1168,45 @@ describe('TaskJournal', () => {
     expect(exportButton).toHaveProperty('disabled', true);
   });
 
+  it('exports filtered calendar reports and discards an old report when the selection changes', async () => {
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис', timeZoneId: 'Asia/Novosibirsk' },
+      { id: 9, name: 'Другой сотрудник', email: 'other@example.com', departmentId: 2, department: 'Юристы' },
+    ];
+    await renderJournal([
+      createTask({ id: 101, title: 'Подготовить отчёт', assigneeUserId: 8, dueAt: todayAt(11) }),
+      createTask({ id: 102, title: 'Подготовить отчёт другого отдела', assigneeUserId: 9, dueAt: todayAt(11) }),
+      createTask({ id: 103, title: 'Назначить встречу', assigneeUserId: 7, dueAt: todayAt(11) }),
+    ], { initialView: 'calendar', waitForTitle: null, assignees });
+    const filter = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(filter).findByText('Офис (отдел)');
+    fireEvent.change(filter, { target: { value: 'department:1' } });
+    fireEvent.change(screen.getByLabelText('Поиск по контрагенту, делу или наименованию задачи'), { target: { value: 'отчёт' } });
+    expect(await screen.findByTestId('task-calendar-task-101')).toBeTruthy();
+    const toolbar = within(screen.getByRole('button', { name: 'CSV' }).parentElement!);
+    const download = apiMock.downloadTaskPlanningReport;
+    let finishExport!: (result: { blob: Blob; fileName: string }) => void;
+    download.mockReturnValueOnce(new Promise(resolve => { finishExport = resolve; }));
+    await waitFor(() => expect(toolbar.getByRole('button', { name: 'PDF' })).toHaveProperty('disabled', false));
+    fireEvent.click(toolbar.getByRole('button', { name: 'PDF' }));
+    expect(download).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      format: 'pdf', assigneeUserIds: [7, 8], taskIds: [101], from: expect.any(String), to: expect.any(String),
+    }), { signal: expect.any(AbortSignal) });
+    const request = download.mock.calls[0][1];
+    expect(toolbar.getByRole('button', { name: 'HTML' })).toHaveProperty('disabled', true);
+
+    fireEvent.change(filter, { target: { value: '8' } });
+    expect(request.signal.aborted).toBe(true);
+    await act(async () => { finishExport({ blob: new Blob(['old']), fileName: 'old.pdf' }); });
+    expect(toastMock.success).not.toHaveBeenCalledWith('Отчет по задачам выгружен в PDF.', 'Отчет по задачам');
+    fireEvent.click(toolbar.getByRole('button', { name: 'Word' }));
+    expect(download).toHaveBeenLastCalledWith(expect.objectContaining({
+      format: 'word', assigneeUserIds: [8], taskIds: [101], calendarTimeZoneId: 'Asia/Novosibirsk',
+    }), { signal: expect.any(AbortSignal) });
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Отчет по задачам выгружен в Word.', 'Отчет по задачам'));
+  });
+
   it('links an administrator from task calendar to the exact shared visibility setting', async () => {
     await renderJournal([], { initialView: 'calendar', waitForTitle: null });
     const link = await screen.findByRole('link', { name: 'Выполненные и отменённые задачи в календарях' });

@@ -552,7 +552,8 @@ describe('TaskJournal', () => {
       clientId: 10,
       legalEntityId: undefined,
       clientCaseId: undefined,
-    })));
+      taskIds: [101],
+    }), { signal: expect.any(AbortSignal) }));
 
     fireEvent.change(counterpartySearch, { target: { value: 'Ромашка' } });
     fireEvent.click(screen.getByRole('option', { name: 'ООО Ромашка' }));

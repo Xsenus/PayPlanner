@@ -8,4 +8,5 @@ public sealed record TaskCalendarExportRequest(
     int? LegalEntityId,
     int[]? ReminderMinutes,
     int[]? AssigneeUserIds,
-    int[]? TaskIds);
+    int[]? TaskIds,
+    string? CalendarTimeZoneId = null);

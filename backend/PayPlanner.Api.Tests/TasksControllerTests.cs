@@ -8845,6 +8845,17 @@ public partial class TasksControllerTests : IDisposable
         var excessive = await controller.ExportVisibleCalendar(
             selection with { TaskIds = Enumerable.Range(1, 1001).ToArray() }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(excessive);
+
+        var calendarReport = await controller.ExportCalendarPlanningReport("html", selection, CancellationToken.None);
+        var reportContent = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(calendarReport).FileContents);
+        Assert.Contains("Соисполнитель ICS", reportContent);
+        Assert.DoesNotContain("Выбранный исполнитель ICS", reportContent);
+        var inaccessibleReport = await controller.ExportCalendarPlanningReport(
+            "html", selection with { TaskIds = [assigned.Id, other.Id] }, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(inaccessibleReport);
+        var deniedReport = await controller.ExportCalendarPlanningReport(
+            "html", selection with { AssigneeUserIds = [hidden.Id] }, CancellationToken.None);
+        Assert.IsType<ForbidResult>(deniedReport);
     }
 
     [Fact]

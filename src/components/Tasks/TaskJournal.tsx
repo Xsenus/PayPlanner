@@ -397,6 +397,7 @@ const ICS_REMINDER_PRESET_OPTIONS: Array<{ value: IcsReminderPreset; label: stri
   { value: 'day', label: '1 день', minutes: [1440] },
 ];
 const TASK_CALENDAR_ICS_EXPORT_LIMIT = 1000;
+const TASK_CALENDAR_REPORT_EXPORT_LIMIT = 5000;
 
 const BULK_STATUS_OPTIONS = STATUS_OPTIONS.filter((option) => option.value !== 'approved');
 
@@ -2722,6 +2723,8 @@ export function TaskJournal({
   const [caseCalendarExporting, setCaseCalendarExporting] = useState(false);
   const caseCalendarExportRequest = useRef<AbortController | null>(null);
   const taskCalendarExportRequest = useRef<AbortController | null>(null);
+  const calendarPlanningReportRequest = useRef<AbortController | null>(null);
+  const [calendarPlanningReportExporting, setCalendarPlanningReportExporting] = useState(false);
   const [taskCalendarExporting, setTaskCalendarExporting] = useState(false);
   const [taskSettings, setTaskSettings] = useState<TaskJournalSettingsDto>(DEFAULT_TASK_JOURNAL_SETTINGS);
   const [taskSettingsReady, setTaskSettingsReady] = useState(false);
@@ -5155,23 +5158,34 @@ export function TaskJournal({
   const visibleCalendarExportTasks = taskCalendarExportRange
     ? filterTasksByCalendarRange(calendarTasks, taskCalendarExportRange)
     : null;
-  const taskCalendarExportParams = {
+  const calendarExportSelection = {
     from: taskCalendarExportRange?.from,
     to: taskCalendarExportRange?.to,
     clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
     clientId: contextFilter?.clientId ?? selectedFilterClientId,
     legalEntityId: contextFilter?.legalEntityId ?? selectedFilterLegalEntityId,
-    reminderMinutes: icsReminderMinutes,
-    calendarView: calendarLayout || undefined,
     assigneeUserIds: taskCalendarAssigneeIds,
     taskIds: visibleCalendarExportTasks?.map(task => task.id).sort((left, right) => left - right),
   };
+  const taskCalendarExportParams = {
+    ...calendarExportSelection,
+    reminderMinutes: icsReminderMinutes,
+    calendarView: calendarLayout || undefined,
+  };
   const canExportTaskCalendar = canExportTasks && !offlineCalendarSnapshot && canExportTaskCsv
     && (!taskCalendarExportRange || taskCalendarExportRange.from <= taskCalendarExportRange.to);
-  const taskCalendarExportScope = JSON.stringify([
+  const calendarExportScope = JSON.stringify([
     caseReferenceScope, calendarDepartmentScope, permissions.tasks, permissions.calendar,
-    canExportTaskCalendar, taskCalendarExportParams,
+    canExportTaskCalendar, calendarExportSelection, effectiveTaskJournalTimeZoneId,
   ]);
+  const taskCalendarExportScope = JSON.stringify([calendarExportScope, icsReminderMinutes]);
+  useLayoutEffect(() => () => {
+    calendarPlanningReportRequest.current?.abort();
+    calendarPlanningReportRequest.current = null;
+  }, [calendarExportScope]);
+  useEffect(() => {
+    setCalendarPlanningReportExporting(false);
+  }, [calendarExportScope]);
   useLayoutEffect(() => () => {
     taskCalendarExportRequest.current?.abort();
     taskCalendarExportRequest.current = null;
@@ -6728,12 +6742,34 @@ export function TaskJournal({
     }
 
     const label = format === 'word' ? 'Word' : format.toUpperCase();
+    let controller: AbortController | undefined;
+    if (visibleCalendarExportTasks) {
+      if (!canExportTaskCalendar || calendarPlanningReportRequest.current) return;
+      if (visibleCalendarExportTasks.length > TASK_CALENDAR_REPORT_EXPORT_LIMIT) {
+        toast.error(`В отчёт можно выгрузить до ${TASK_CALENDAR_REPORT_EXPORT_LIMIT} задач. Сузьте период или фильтр.`, 'Отчет по задачам');
+        return;
+      }
+      controller = new AbortController();
+      calendarPlanningReportRequest.current = controller;
+      setCalendarPlanningReportExporting(true);
+    }
     try {
-      const response = await apiService.downloadTaskPlanningReport(buildPlanningReportParams(format));
+      const response = controller
+        ? await apiService.downloadTaskPlanningReport({ ...calendarExportSelection, format,
+          calendarTimeZoneId: effectiveTaskJournalTimeZoneId }, { signal: controller.signal })
+        : await apiService.downloadTaskPlanningReport(buildPlanningReportParams(format));
+      if (controller?.signal.aborted) return;
       downloadBlob(response.fileName, response.blob);
       toast.success(`Отчет по задачам выгружен в ${label}.`, 'Отчет по задачам');
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось выгрузить отчет по задачам.'), 'Отчет по задачам');
+      if (!controller?.signal.aborted) {
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось выгрузить отчет по задачам.'), 'Отчет по задачам');
+      }
+    } finally {
+      if (controller && calendarPlanningReportRequest.current === controller) {
+        calendarPlanningReportRequest.current = null;
+        setCalendarPlanningReportExporting(false);
+      }
     }
   };
 
@@ -6961,6 +6997,7 @@ export function TaskJournal({
                   <button
                     type="button"
                     onClick={() => void handlePlanningReportExport('word')}
+                    disabled={calendarLayout && (!canExportTaskCalendar || calendarPlanningReportExporting)}
                     className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
                   >
                     <FileText className="h-4 w-4" />
@@ -6969,6 +7006,7 @@ export function TaskJournal({
                   <button
                     type="button"
                     onClick={() => void handlePlanningReportExport('pdf')}
+                    disabled={calendarLayout && (!canExportTaskCalendar || calendarPlanningReportExporting)}
                     className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
                   >
                     <FileText className="h-4 w-4" />
@@ -6977,6 +7015,7 @@ export function TaskJournal({
                   <button
                     type="button"
                     onClick={() => void handlePlanningReportExport('html')}
+                    disabled={calendarLayout && (!canExportTaskCalendar || calendarPlanningReportExporting)}
                     className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
                   >
                     <Download className="h-4 w-4" />

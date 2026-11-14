@@ -5656,9 +5656,11 @@ export class ApiService {
     'search' | 'status' | 'type' | 'priority' | 'underControl' | 'assigneeUserId' | 'authorUserId'
     | 'participantRole' | 'approvalScope' | 'metric' | 'billingStatus' | 'untriaged'
     | 'from' | 'to' | 'todayFrom' | 'todayTo' | 'clientCaseId' | 'clientId' | 'legalEntityId'
-  > & { format?: 'html' | 'word' | 'pdf' }) {
+  > & { format?: 'html' | 'word' | 'pdf'; assigneeUserIds?: number[]; taskIds?: number[]; calendarTimeZoneId?: string },
+  options?: Pick<RequestInit, 'signal'>) {
     const format = params?.format ?? 'html';
-    const q = buildQuery({
+    const useVisibleSelection = params?.taskIds !== undefined;
+    const q = useVisibleSelection ? '' : buildQuery({
       search: params?.search,
       status: params?.status,
       type: params?.type,
@@ -5681,8 +5683,13 @@ export class ApiService {
     });
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/tasks/planning-report.${format}${q}`, {
-      method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      method: useVisibleSelection ? 'POST' : 'GET',
+      headers: {
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(useVisibleSelection && { 'Content-Type': 'application/json' }),
+      },
+      body: useVisibleSelection ? JSON.stringify(params) : undefined,
+      signal: options?.signal,
     });
 
     if (!response.ok) {

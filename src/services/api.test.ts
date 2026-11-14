@@ -2563,6 +2563,20 @@ describe('apiService case calendar', () => {
     });
   });
 
+  it('posts filtered calendar tasks to the requested planning report format', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('report'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { signal } = new AbortController();
+    const params = { format: 'word' as const, taskIds: [103, 108], assigneeUserIds: [7, 8], calendarTimeZoneId: 'Asia/Novosibirsk' };
+    const result = await apiService.downloadTaskPlanningReport(params, { signal });
+
+    expect(result.fileName).toBe('task-planning-report.docx');
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/tasks\/planning-report\.word$/);
+    expect(options).toMatchObject({ method: 'POST', signal, headers: { 'Content-Type': 'application/json' } });
+    expect(JSON.parse(String(options?.body))).toEqual(params);
+  });
+
   it('downloads case calendar ICS with filters', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response('case-calendar', {
       headers: {

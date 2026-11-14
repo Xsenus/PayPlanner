@@ -1245,63 +1245,13 @@ public class TasksController : ControllerBase
 
         if (calendarView)
         {
-            var calendarAccess = await GetTaskAccessAsync(ct, RolePermissionCatalog.Calendar);
-            if (calendarAccess is null || (!calendarAccess.IsAdmin && calendarAccess.Permission?.CanView != true))
-            {
-                return Forbid();
-            }
-
-            query = query.ApplyTaskVisibility(calendarAccess.Visibility, _db);
-            if (assigneeUserIds is { Length: > 0 })
-            {
-                var selectedIds = assigneeUserIds.Distinct().ToArray();
-                var permittedIds = calendarAccess.Visibility.VisibleUserIds.ToArray();
-                var availableUsers = await _db.Users.AsNoTracking().CountAsync(user =>
-                    selectedIds.Contains(user.Id) && user.IsActive && user.IsApproved
-                    && (calendarAccess.Visibility.SeesAll || permittedIds.Contains(user.Id)), ct);
-                if (availableUsers != selectedIds.Length)
-                {
-                    return Forbid();
-                }
-
-                query = query.Where(task =>
-                    (task.AssigneeUserId.HasValue && selectedIds.Contains(task.AssigneeUserId.Value))
-                    || task.Participants.Any(participant => participant.Role == "assignee"
-                        && participant.UserId.HasValue && selectedIds.Contains(participant.UserId.Value)));
-            }
+            var calendarQuery = await ApplyCalendarExportVisibilityAsync(query, assigneeUserIds, ct);
+            if (calendarQuery is null) return Forbid();
+            query = calendarQuery;
         }
 
-        if (from.HasValue)
-        {
-            query = query.Where(task => task.DueAt >= from.Value);
-        }
-
-        if (to.HasValue)
-        {
-            query = query.Where(task => task.DueAt <= to.Value);
-        }
-
-        if (clientCaseId.HasValue)
-        {
-            query = query.Where(task => task.ClientCaseId == clientCaseId.Value);
-        }
-
-        if (clientId.HasValue)
-        {
-            query = query.Where(task => task.ClientId == clientId.Value);
-        }
-
-        if (legalEntityId.HasValue)
-        {
-            query = query.Where(task => task.LegalEntityId == legalEntityId.Value);
-        }
-
-        var calendarSyncSettings = await LoadCalendarSyncSettingsAsync(ct);
-        if (string.Equals(calendarSyncSettings.CompletedTaskCalendarAction, "hide", StringComparison.Ordinal))
-        {
-            query = query.Where(task => task.Status == null ||
-                (task.Status.Trim().ToLower() != "done" && task.Status.Trim().ToLower() != "cancelled"));
-        }
+        query = ApplyCalendarExportRange(query, from, to, clientCaseId, clientId, legalEntityId);
+        query = await ApplyCalendarStatusFilterAsync(query, ct);
 
         if (taskIds is { Length: > 0 })
         {
@@ -1340,6 +1290,51 @@ public class TasksController : ControllerBase
             Encoding.UTF8.GetBytes(calendar),
             "text/calendar; charset=utf-8",
             "task-calendar.ics");
+    }
+
+    private async Task<IQueryable<TaskJournalItem>?> ApplyCalendarExportVisibilityAsync(
+        IQueryable<TaskJournalItem> query, int[]? assigneeUserIds, CancellationToken ct)
+    {
+        var calendarAccess = await GetTaskAccessAsync(ct, RolePermissionCatalog.Calendar);
+        if (calendarAccess is null || (!calendarAccess.IsAdmin && calendarAccess.Permission?.CanView != true))
+        {
+            return null;
+        }
+
+        query = query.ApplyTaskVisibility(calendarAccess.Visibility, _db);
+        if (assigneeUserIds is not { Length: > 0 }) return query;
+
+        var selectedIds = assigneeUserIds.Distinct().ToArray();
+        var permittedIds = calendarAccess.Visibility.VisibleUserIds.ToArray();
+        var availableUsers = await _db.Users.AsNoTracking().CountAsync(user =>
+            selectedIds.Contains(user.Id) && user.IsActive && user.IsApproved
+            && (calendarAccess.Visibility.SeesAll || permittedIds.Contains(user.Id)), ct);
+        if (availableUsers != selectedIds.Length) return null;
+
+        return query.Where(task =>
+            (task.AssigneeUserId.HasValue && selectedIds.Contains(task.AssigneeUserId.Value))
+            || task.Participants.Any(participant => participant.Role == "assignee"
+                && participant.UserId.HasValue && selectedIds.Contains(participant.UserId.Value)));
+    }
+
+    private async Task<IQueryable<TaskJournalItem>> ApplyCalendarStatusFilterAsync(IQueryable<TaskJournalItem> query, CancellationToken ct)
+    {
+        var settings = await LoadCalendarSyncSettingsAsync(ct);
+        return string.Equals(settings.CompletedTaskCalendarAction, "hide", StringComparison.Ordinal)
+            ? query.Where(task => task.Status == null ||
+                (task.Status.Trim().ToLower() != "done" && task.Status.Trim().ToLower() != "cancelled"))
+            : query;
+    }
+
+    private static IQueryable<TaskJournalItem> ApplyCalendarExportRange(IQueryable<TaskJournalItem> query,
+        DateTime? from, DateTime? to, int? clientCaseId, int? clientId, int? legalEntityId)
+    {
+        if (from.HasValue) query = query.Where(task => task.DueAt >= from.Value);
+        if (to.HasValue) query = query.Where(task => task.DueAt <= to.Value);
+        if (clientCaseId.HasValue) query = query.Where(task => task.ClientCaseId == clientCaseId.Value);
+        if (clientId.HasValue) query = query.Where(task => task.ClientId == clientId.Value);
+        if (legalEntityId.HasValue) query = query.Where(task => task.LegalEntityId == legalEntityId.Value);
+        return query;
     }
 
     [HttpGet("planning-report.{format}")]
@@ -1393,7 +1388,58 @@ public class TasksController : ControllerBase
             legalEntityId, priority, underControl, authorUserId, participantRole, approvalScope,
             metric, todayFrom, todayTo, billingStatus);
         query = ApplyTaskUntriagedFilter(query, untriaged);
-        var tasks = await query
+        var tasks = await LoadPlanningReportTasks(query, ct);
+
+        if (tasks.Count > PlanningReportTaskLimit)
+        {
+            return BadRequest($"В планинг можно выгрузить не более {PlanningReportTaskLimit} задач за один раз. Сузьте отбор по датам, клиенту или другим фильтрам и повторите выгрузку.");
+        }
+
+        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+        var effectiveStatus = IsUnbilledTaskFilter(billingStatus) ? null : status;
+        var filterText = BuildTaskPlanningReportFilterText(effectiveStatus, type, priority, from, to, search, assigneeUserId, clientCaseId, clientId, legalEntityId, timeZone,
+            underControl, authorUserId, participantRole, approvalScope, metric, billingStatus, untriaged);
+        return await RenderPlanningReport(normalizedFormat, tasks, filterText, timeZone, ct);
+    }
+
+    [HttpPost("planning-report.{format}")]
+    public async Task<IActionResult> ExportCalendarPlanningReport(string format, [FromBody] TaskCalendarExportRequest request, CancellationToken ct)
+    {
+        var access = await GetTaskAccessAsync(ct);
+        if (access is null) return Unauthorized();
+        if (!access.IsAdmin && access.Permission is not { CanView: true, CanExport: true }) return Forbid();
+
+        var normalizedFormat = NormalizePlanningReportFormat(format);
+        if (normalizedFormat is null) return BadRequest("Поддерживаются форматы html, word и pdf.");
+        if (request.TaskIds is null || request.TaskIds.Length > PlanningReportTaskLimit || request.TaskIds.Any(id => id <= 0))
+        {
+            return BadRequest($"Для отчёта укажите до {PlanningReportTaskLimit} задач открытого календаря.");
+        }
+
+        var query = await ApplyCalendarExportVisibilityAsync(BuildVisibleTasksQuery(access).AsNoTracking(), request.AssigneeUserIds, ct);
+        if (query is null) return Forbid();
+
+        var ids = request.TaskIds.Distinct().ToArray();
+        query = ApplyCalendarExportRange(query, request.From, request.To, request.ClientCaseId, request.ClientId, request.LegalEntityId);
+        query = await ApplyCalendarStatusFilterAsync(query, ct);
+
+        var tasks = ids.Length == 0 ? new List<TaskJournalItem>() : await LoadPlanningReportTasks(query.Where(task => ids.Contains(task.Id)), ct);
+        if (tasks.Count != ids.Length)
+        {
+            return Conflict("Часть задач изменилась или недоступна для выгрузки. Обновите календарь и повторите выгрузку.");
+        }
+
+        var timeZone = string.IsNullOrWhiteSpace(request.CalendarTimeZoneId)
+            ? await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct)
+            : CalendarTimeZoneHelper.ResolveTimeZone(request.CalendarTimeZoneId);
+        var filterText = BuildTaskPlanningReportFilterText(null, null, null, request.From, request.To, null,
+            null, request.ClientCaseId, request.ClientId, request.LegalEntityId, timeZone,
+            null, null, null, false, null, null, false);
+        return await RenderPlanningReport(normalizedFormat, tasks, filterText, timeZone, ct);
+    }
+
+    private static Task<List<TaskJournalItem>> LoadPlanningReportTasks(IQueryable<TaskJournalItem> query, CancellationToken ct)
+        => query
             .Include(task => task.Client)
             .Include(task => task.LegalEntity)
             .Include(task => task.ClientCase)
@@ -1405,17 +1451,11 @@ public class TasksController : ControllerBase
             .Take(PlanningReportTaskLimit + 1)
             .ToListAsync(ct);
 
-        if (tasks.Count > PlanningReportTaskLimit)
-        {
-            return BadRequest($"В планинг можно выгрузить не более {PlanningReportTaskLimit} задач за один раз. Сузьте отбор по датам, клиенту или другим фильтрам и повторите выгрузку.");
-        }
-
-        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+    private async Task<IActionResult> RenderPlanningReport(string normalizedFormat, IReadOnlyList<TaskJournalItem> tasks,
+        string filterText, TimeZoneInfo timeZone, CancellationToken ct)
+    {
         var generatedAtUtc = NormalizeUtcInstant(DateTime.UtcNow);
         var generatedAtLocal = CalendarTimeZoneHelper.ToUserLocal(generatedAtUtc, timeZone);
-        var effectiveStatus = IsUnbilledTaskFilter(billingStatus) ? null : status;
-        var filterText = BuildTaskPlanningReportFilterText(effectiveStatus, type, priority, from, to, search, assigneeUserId, clientCaseId, clientId, legalEntityId, timeZone,
-            underControl, authorUserId, participantRole, approvalScope, metric, billingStatus, untriaged);
         var fileStamp = generatedAtLocal.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture);
 
         if (normalizedFormat == "pdf")
