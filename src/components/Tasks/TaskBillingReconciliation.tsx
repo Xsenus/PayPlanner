@@ -340,6 +340,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     initialSelection.current.length ? initialSelection.current : null);
   const [refreshNotice, setRefreshNotice] = useState('');
   const [linkCheckResult, setLinkCheckResult] = useState<LinkCheckResult | null>(null);
+  const [linkCheckDetailsCollapsed, setLinkCheckDetailsCollapsed] = useState(false);
 
   const { clientId, legalEntityId } = owner;
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
@@ -806,6 +807,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const retryLinkCheck = (attempt: InvoiceLinkAttempt) => {
     if (taskActionsDisabled || saving.current || bulk.busy || pendingLinkCheck.current) return;
     pendingLinkCheck.current = attempt;
+    setLinkCheckDetailsCollapsed(false);
     refresh();
   };
   const refreshTaskList = () => {
@@ -907,6 +909,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (!accepted || confirmation.signal.aborted || !active.current) return;
       setResult(null);
       setLinkCheckResult(null);
+      setLinkCheckDetailsCollapsed(false);
       pendingLinkCheck.current = { invoiceId: invoice.id, invoiceNumber: invoice.number, taskIds: selected.map(task => task.id) };
       const versions = Object.fromEntries(selected.map(task => [task.id, task.updatedAt ?? null]));
       const linked = await apiService.bulkLinkTaskBillingInvoice(invoice.id, invoice.billingReconciliationUpdatedAt ?? null, versions);
@@ -1332,9 +1335,17 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             className="space-y-1 rounded border px-2 py-1.5 text-sm text-slate-700">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="font-medium">{linkCheckResult.confirmedAtSave ? 'Итог последней привязки' : 'Итог последней проверки привязки'}</h3>
-              <button type="button" className="underline" onClick={() => setLinkCheckResult(null)}>Скрыть итог</button>
+              {linkCheckResult.attempt ? (
+                <button type="button" className="underline" aria-expanded={!linkCheckDetailsCollapsed}
+                  onClick={() => setLinkCheckDetailsCollapsed(value => !value)}>
+                  {linkCheckDetailsCollapsed ? 'Показать подробности' : 'Свернуть подробности'}
+                </button>
+              ) : <button type="button" className="underline" onClick={() => setLinkCheckResult(null)}>Скрыть итог</button>}
             </div>
-            <div role="status" className="space-y-1 break-words">
+            {linkCheckResult.attempt && linkCheckDetailsCollapsed && (
+              <p role="status">По счёту №{linkCheckResult.invoiceNumber} ещё нужно проверить {linkCheckResult.unconfirmedIds.length} задач.</p>
+            )}
+            <div role="status" hidden={Boolean(linkCheckResult.attempt && linkCheckDetailsCollapsed)} className="space-y-1 break-words">
               {linkCheckResult.confirmedAtSave ? (
                 <div>
                   <p>К счёту №{linkCheckResult.invoiceNumber} привязано задач: {linkCheckResult.linkedIds.length}.</p>

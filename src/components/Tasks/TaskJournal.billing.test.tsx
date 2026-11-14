@@ -1469,6 +1469,11 @@ describe('TaskJournal', () => {
       expect(dialog.queryByRole('region', { name: 'Итог последней проверки привязки' })).toBeNull();
     }
     if (outcome === 'other invoice check failed') {
+      const summary = dialog.getByRole('region', { name: 'Итог последней проверки привязки' });
+      fireEvent.click(within(summary).getByRole('button', { name: 'Свернуть подробности' }));
+      expect(within(summary).getByRole('button', { name: 'Показать подробности' }).getAttribute('aria-expanded')).toBe('false');
+      expect(within(summary).queryByRole('link', { name: 'Открыть задачу №342 в новой вкладке' })).toBeNull();
+      expect(within(summary).getByText(/По счёту №СВ-987 ещё нужно проверить 1/)).toBeTruthy();
       fireEvent.click(dialog.getByRole('button', { name: 'Повторить проверку привязки' }));
       expect(dialog.getByRole('link', { name: 'Открыть задачу №342 в новой вкладке' })).toBeTruthy();
       const verified = await dialog.findByRole('link', { name: 'Открыть задачу №343 в новой вкладке' });
