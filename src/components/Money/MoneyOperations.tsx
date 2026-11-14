@@ -933,6 +933,17 @@ function CashOrderModal({
       return;
     }
 
+    if (!isPersisted && form.date) {
+      const series = /^(ПКО|РКО)-(\d{4})-(\d+)$/.exec(form.number.trim());
+      const sequence = series?.[3].replace(/^0+/, '');
+      if (series && sequence && sequence.padStart(4, '0') === series[3]
+        && (editedYear >= 2027 || Number(series[2]) >= 2027)
+        && (Number(series[2]) !== editedYear || series[1] !== (form.type === 'Incoming' ? 'ПКО' : 'РКО'))) {
+        setError('В номере кассового ордера должны совпадать вид и год с реквизитами ордера.');
+        return;
+      }
+    }
+
     if (form.amount <= 0) {
       setError('Сумма кассового ордера должна быть больше нуля.');
       return;

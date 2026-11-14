@@ -4468,6 +4468,11 @@ describe('MoneyOperations integration', () => {
     fireEvent.change(fields.getByLabelText('Сумма'), { target: { value: '25000' } });
     await user.selectOptions(fields.getByLabelText('Счёт / касса'), '103');
     await user.type(screen.getByLabelText('Основание'), 'Оплата по счёту');
+    fireEvent.change(number, { target: { value: 'РКО-2027-0001' } });
+    await user.click(getLastButton('Сохранить'));
+    expect(await screen.findByText('В номере кассового ордера должны совпадать вид и год с реквизитами ордера.')).toBeTruthy();
+    expect(createCashOrderMock).not.toHaveBeenCalled();
+    fireEvent.change(number, { target: { value: '' } });
     await user.type(number, 'ПКО-2027-0001');
 
     await user.click(getLastButton('Сохранить'));

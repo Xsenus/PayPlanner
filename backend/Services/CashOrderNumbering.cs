@@ -12,6 +12,22 @@ internal static class CashOrderNumbering
 {
     internal const int MaxNumberLength = 64;
     internal const string ConflictMessage = "Номер кассового ордера уже занят. Обновите данные, затем оставьте номер пустым для автоматической выдачи или укажите свободный номер.";
+    internal const string WrongSeriesMessage = "В номере кассового ордера должны совпадать вид и год с реквизитами ордера.";
+
+    internal static bool MatchesAssignedSeries(string number, CashOrderType type, DateTime date)
+    {
+        var parts = number.Split('-', 4);
+        if (parts.Length != 3 || parts[0] is not ("ПКО" or "РКО") || parts[1].Length != 4
+            || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var year)
+            || !BigInteger.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out var sequence)
+            || sequence <= 0 || sequence.ToString("0000", CultureInfo.InvariantCulture) != parts[2])
+            return true;
+
+        return (year < 2027 && date.Year < 2027) || number.StartsWith(SeriesPrefix(type, date), StringComparison.Ordinal);
+    }
+
+    private static string SeriesPrefix(CashOrderType type, DateTime date) => (type == CashOrderType.Incoming ? "ПКО-" : "РКО-")
+        + date.ToString("yyyy", CultureInfo.InvariantCulture) + "-";
 
     internal static bool IsNumberConflict(Exception error)
     {
@@ -25,8 +41,7 @@ internal static class CashOrderNumbering
 
     internal static async Task<string> FindNextAsync(PaymentContext db, CashOrderType type, DateTime date, CancellationToken ct)
     {
-        var prefix = (type == CashOrderType.Incoming ? "ПКО-" : "РКО-")
-            + date.ToString("yyyy", CultureInfo.InvariantCulture) + "-";
+        var prefix = SeriesPrefix(type, date);
         // Existing numbers, including cancelled orders, stay reserved by the unique index.
         var series = ReservedOrders(db)
             .Where(order => order.Number.StartsWith(prefix));

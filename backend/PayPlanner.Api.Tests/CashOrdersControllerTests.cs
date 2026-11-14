@@ -846,6 +846,36 @@ public class CashOrdersControllerTests
         Assert.Contains(orders, order => order.Number == "ПКО-2028-0001" && order.Date == new DateTime(2028, 1, 1));
     }
 
+    [Theory]
+    [InlineData(2027, "ПКО-2026-0001", false)]
+    [InlineData(2026, "ПКО-2027-0001", false)]
+    [InlineData(2027, "РКО-2027-0001", false)]
+    [InlineData(2027, "ПКО-2027-0001", true)]
+    [InlineData(2027, "Архив-42", true)]
+    [InlineData(2026, "РКО-2025-0001", true)]
+    public async Task Create_ValidatesSeriesOfManualCashOrderNumbers(int year, string number, bool allowed)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canCreate: true);
+        var controller = CreateController(db, actor, isAdminClaim: false);
+        var result = await controller.Create(new CashOrder
+        {
+            Number = number, Date = new DateTime(year, 1, 1), Type = CashOrderType.Incoming,
+            Status = CashOrderStatus.Draft, Amount = 100m,
+        }, default);
+
+        if (allowed)
+        {
+            Assert.IsType<CreatedResult>(result);
+            Assert.Equal(number, (await db.CashOrders.SingleAsync()).Number);
+        }
+        else
+        {
+            Assert.IsType<BadRequestObjectResult>(result);
+            Assert.Empty(await db.CashOrders.ToListAsync());
+        }
+    }
+
     [Fact]
     public async Task Create_DoesNotReuseArchivedDraftNumberOrRestartAtNumberLengthLimit()
     {
