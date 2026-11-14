@@ -100,7 +100,7 @@ import type {
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
-import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationPosition } from './CaseTaskConversation';
+import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationPosition, type CaseConversationSearchDraft } from './CaseTaskConversation';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } from '../../utils/courtAmounts';
 import { buildCaseTaskPayload, getCaseStageTaskTemplates, isPretrialCaseStage, type CaseStageTaskTemplate } from '../../utils/caseTaskPayload';
@@ -1536,16 +1536,16 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
   const retained = useRef({
     scope: accessScope,
     draft: { current: null as CaseEditDraft | null },
-    conversationFilters: { current: undefined as CaseConversationFilters | undefined },
+    conversation: { filters: undefined as CaseConversationFilters | undefined, searchDraft: undefined as CaseConversationSearchDraft | undefined },
   });
   if (retained.current.scope !== accessScope)
-    retained.current = { scope: accessScope, draft: { current: null }, conversationFilters: { current: undefined } };
+    retained.current = { scope: accessScope, draft: { current: null }, conversation: { filters: undefined, searchDraft: undefined } };
   const owner = useDocumentDeliveryOwner(JSON.stringify([accessScope, props.caseRefreshKey]));
   const guard = <Args extends unknown[],>(callback: ((...args: Args) => void) | undefined) => callback
     ? (...args: Args) => { if (owner.capture()) callback(...args); } : undefined;
   if (!captureAuthSessionIdentity().authenticated) return <p className="p-3 text-sm text-slate-600">Войдите в систему, чтобы открыть дело.</p>;
   return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retained.current.draft}
-    conversationFilters={retained.current.conversationFilters} markedViewedCaseIdRef={markedViewedCaseIdRef}
+    retainedConversation={retained.current.conversation} markedViewedCaseIdRef={markedViewedCaseIdRef}
     onBack={() => { if (owner.capture()) props.onBack(); }}
     onOpenClient={guard(props.onOpenClient)} onOpenLegalEntity={guard(props.onOpenLegalEntity)}
     onOpenFinance={guard(props.onOpenFinance)} onCreateInvoice={guard(props.onCreateInvoice)}
@@ -1556,7 +1556,7 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
 function CaseDetailScreen({
   screenOwner,
   retainedEditorDraft,
-  conversationFilters,
+  retainedConversation,
   markedViewedCaseIdRef,
   caseId,
   navigation,
@@ -1586,7 +1586,7 @@ function CaseDetailScreen({
 }: CaseDetailPageProps & {
   screenOwner: CaseOperationParent;
   retainedEditorDraft: { current: CaseEditDraft | null };
-  conversationFilters: { current: CaseConversationFilters | undefined };
+  retainedConversation: { filters?: CaseConversationFilters; searchDraft?: CaseConversationSearchDraft };
   markedViewedCaseIdRef: { current: number | null };
 }) {
   const { confirm, prompt } = useDialog();
@@ -5646,13 +5646,18 @@ function CaseDetailScreen({
               {canViewTasks && conversationSource !== 'case' ? (
                 <CaseTaskConversation key={conversationSource} caseId={caseId} includeCaseMessages={conversationSource === 'all'}
                   initialPosition={conversationPosition.current?.source === conversationSource ? conversationPosition.current : undefined}
-                  initialFilters={conversationFilters.current}
+                  initialFilters={retainedConversation.filters}
+                  initialSearchDraft={retainedConversation.searchDraft}
                   onFiltersApplied={filters => {
-                    if (captureScreen()) conversationFilters.current = filters;
+                    if (captureScreen()) retainedConversation.filters = filters;
+                  }}
+                  onSearchDraftChange={draft => {
+                    if (captureScreen()) retainedConversation.searchDraft = draft;
                   }}
                   onPositionApplied={filters => {
                     if (!conversationPosition.current || !captureScreen()) return;
-                    conversationFilters.current = filters;
+                    retainedConversation.filters = filters;
+                    retainedConversation.searchDraft = undefined;
                     conversationPosition.current = undefined;
                   }}
                   publication={conversationSource === 'all' ? conversationPublication : undefined}

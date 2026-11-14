@@ -21,6 +21,7 @@ type TaskConversationRequest = {
 };
 
 export type CaseConversationFilters = Omit<TaskConversationRequest, 'before' | 'publication'>;
+export type CaseConversationSearchDraft = { searchInput: string; taskNumber: string; fromDate: string; toDate: string };
 
 export type CaseConversationPosition = {
   source: 'all' | 'tasks';
@@ -34,7 +35,10 @@ function filtersFromPosition({ filters, taskId }: CaseConversationPosition): Cas
   return { ...filters, ...(taskId ? { task: { taskId, taskTitle: `Задача №${taskId}` } } : {}) };
 }
 
-export function CaseTaskConversation({ caseId, includeCaseMessages = false, publication, timeZoneId, initialPosition, initialFilters, onFiltersApplied, onPositionApplied, onOpenTask, onOpenTaskChat, onDownloadCaseFile }: {
+export function CaseTaskConversation({
+  caseId, includeCaseMessages = false, publication, timeZoneId, initialPosition, initialFilters, initialSearchDraft,
+  onFiltersApplied, onSearchDraftChange, onPositionApplied, onOpenTask, onOpenTaskChat, onDownloadCaseFile,
+}: {
   caseId: number;
   includeCaseMessages?: boolean;
   publication?: number;
@@ -42,7 +46,9 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   onOpenTask?: (id: number) => void;
   initialPosition?: CaseConversationPosition;
   initialFilters?: CaseConversationFilters;
+  initialSearchDraft?: CaseConversationSearchDraft;
   onFiltersApplied?: (filters: CaseConversationFilters) => void;
+  onSearchDraftChange?: (draft: CaseConversationSearchDraft) => void;
   onPositionApplied?: (filters: CaseConversationFilters) => void;
   onOpenTaskChat?: (id: number, position: CaseConversationPosition) => void;
   onDownloadCaseFile?: (file: ClientCaseConversationAttachment) => void;
@@ -52,10 +58,17 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   const [request, setRequest] = useState<TaskConversationRequest>(() => ({
     ...(initialPosition ? filtersFromPosition(initialPosition) : initialFilters),
   }));
-  const [searchInput, setSearchInput] = useState(request.search ?? '');
-  const [taskNumber, setTaskNumber] = useState(request.task ? String(request.task.taskId) : '');
-  const [fromDate, setFromDate] = useState(request.fromDate ?? '');
-  const [toDate, setToDate] = useState(request.toDate ?? '');
+  const [searchDraft, setSearchDraft] = useState<CaseConversationSearchDraft>(() => ({
+    searchInput: request.search ?? '', taskNumber: request.task ? String(request.task.taskId) : '',
+    fromDate: request.fromDate ?? '', toDate: request.toDate ?? '',
+    ...(!initialPosition ? initialSearchDraft : undefined),
+  }));
+  const { searchInput, taskNumber, fromDate, toDate } = searchDraft;
+  const updateSearchDraft = (change: Partial<CaseConversationSearchDraft>) => {
+    const next = { ...searchDraft, ...change };
+    setSearchDraft(next);
+    onSearchDraftChange?.(next);
+  };
   const invalidPeriod = Boolean(fromDate && toDate && fromDate > toDate);
   const taskNumberText = taskNumber.trim();
   const taskId = taskNumberText ? Number(taskNumberText) : undefined;
@@ -265,27 +278,25 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
         <input type="search" value={searchInput} maxLength={120}
           aria-label="Текст сообщения, название задачи, автор или имя файла"
           placeholder="Текст, задача, автор или имя файла"
-          onChange={(event) => setSearchInput(event.target.value)}
+          onChange={event => updateSearchDraft({ searchInput: event.target.value })}
           className="min-w-0 flex-1 basis-48 rounded-lg border border-slate-200 px-3 py-2 text-sm" />
         <label className="grid gap-1 text-xs text-slate-700">Номер задачи
           <input type="text" inputMode="numeric" maxLength={10} value={taskNumber} aria-invalid={invalidTaskNumber || undefined}
-            onChange={event => setTaskNumber(event.target.value)} className="w-28 rounded-lg border border-slate-200 px-2 py-1 text-sm" />
+            onChange={event => updateSearchDraft({ taskNumber: event.target.value })} className="w-28 rounded-lg border border-slate-200 px-2 py-1 text-sm" />
         </label>
         <label className="grid gap-1 text-xs text-slate-700">С даты
           <input type="date" value={fromDate} min="0001-01-02" max={toDate || '9999-12-30'}
-            onChange={event => setFromDate(event.target.value)} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" />
+            onChange={event => updateSearchDraft({ fromDate: event.target.value })} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" />
         </label>
         <label className="grid gap-1 text-xs text-slate-700">По дату
           <input type="date" value={toDate} min={fromDate || '0001-01-02'} max="9999-12-30"
-            onChange={event => setToDate(event.target.value)} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" />
+            onChange={event => updateSearchDraft({ toDate: event.target.value })} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" />
         </label>
         <button type="submit" disabled={invalidPeriod || invalidTaskNumber}
           className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium disabled:opacity-50">Найти</button>
         {request.search || request.fromDate || request.toDate ? <button type="button" className="px-2 text-sm text-blue-700 hover:underline"
           onClick={() => {
-            setSearchInput('');
-            setFromDate('');
-            setToDate('');
+            updateSearchDraft({ searchInput: '', fromDate: '', toDate: '' });
             loadFirstPage({ task: request.task, unreadOnly: request.unreadOnly });
           }}>Сбросить поиск</button> : null}
       </form>
@@ -306,7 +317,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
         <span className="font-medium">{messages[0]?.taskMessage?.taskTitle ?? request.task.taskTitle}</span>
         <button type="button" className="text-blue-700 hover:underline"
           onClick={() => {
-            setTaskNumber('');
+            updateSearchDraft({ taskNumber: '' });
             loadFirstPage({ ...request, task: undefined });
           }}>{includeCaseMessages ? 'Показать всю переписку' : 'Показать все задачи'}</button>
       </div> : null}
@@ -338,7 +349,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
               })} className="text-xs text-blue-700 hover:underline">Открыть чат</button> : null}
             {!request.task ? <button type="button" aria-label={`Только сообщения задачи «${message.taskTitle}»`}
               onClick={() => {
-                setTaskNumber(String(message.taskId));
+                updateSearchDraft({ taskNumber: String(message.taskId) });
                 loadFirstPage({ ...request, task: { taskId: message.taskId, taskTitle: message.taskTitle } });
               }}
               className="text-xs text-blue-700 hover:underline">Только эта задача</button> : null}

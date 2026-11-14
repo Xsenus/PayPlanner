@@ -4576,19 +4576,30 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
     await screen.findByText(first.text);
     const previousSignal = byTask.mock.lastCall?.[1]?.signal;
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Новый запрос' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Номер задачи' }), { target: { value: '84' } });
+    fireEvent.change(screen.getByLabelText('С даты'), { target: { value: '2026-05-19' } });
+    expect(byTask).toHaveBeenCalledTimes(1);
     byTask.mockResolvedValueOnce({ items: [{ ...first, id: 18, text: 'Сообщение после обновления' }] });
 
     view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} />);
     expect(await screen.findByText('Сообщение после обновления')).toBeTruthy();
     expect(previousSignal?.aborted).toBe(true);
     expect(screen.queryByText(first.text)).toBeNull();
-    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '42');
+    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '84');
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'Новый запрос');
+    expect(screen.getByLabelText('С даты')).toHaveProperty('value', '2026-05-19');
     expect(byTask).toHaveBeenLastCalledWith(15, expect.objectContaining({ taskId: 42, search: 'Сверка', beforeId: undefined }));
+    byTask.mockResolvedValueOnce({ items: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    await screen.findByText('По этому запросу ничего не найдено.');
+    expect(byTask).toHaveBeenLastCalledWith(15, expect.objectContaining({ taskId: 84, search: 'Новый запрос', fromDate: '2026-05-19' }));
 
     view.rerender(<CaseDetailPage {...props} taskAccessKey="department" caseRefreshKey={2} />);
     await screen.findByText('Пока нет доступных сообщений.');
     expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '');
     expect(screen.getByRole('searchbox')).toHaveProperty('value', '');
+    expect(screen.getByLabelText('С даты')).toHaveProperty('value', '');
     expect(feed).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: undefined, before: undefined }));
   });
 
