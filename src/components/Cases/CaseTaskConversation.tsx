@@ -16,6 +16,7 @@ type TaskConversationRequest = {
   search?: string;
   fromDate?: string;
   toDate?: string;
+  unreadOnly?: boolean;
   task?: Pick<CaseTaskConversationMessage, 'taskId' | 'taskTitle'>;
 };
 
@@ -51,7 +52,10 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     setLoading(true);
     setReadError(null);
     if (!before) setRefreshAvailable(false);
-    const options = { search: request.search, fromDate: request.fromDate, toDate: request.toDate, signal: controller.signal };
+    const options = {
+      search: request.search, fromDate: request.fromDate, toDate: request.toDate,
+      unreadOnly: request.unreadOnly, signal: controller.signal,
+    };
     const load = allSources
       ? apiService.getCaseConversationFeed(caseId, {
           ...options, before: typeof before === 'string' ? before : undefined,
@@ -187,14 +191,21 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
             setSearchInput('');
             setFromDate('');
             setToDate('');
-            loadFirstPage({ task: request.task });
+            loadFirstPage({ task: request.task, unreadOnly: request.unreadOnly });
           }}>Сбросить поиск</button> : null}
       </form>
       {invalidPeriod && <p role="alert" className="text-sm text-amber-900">Дата начала должна быть не позже даты окончания.</p>}
-      <button type="button" disabled={loading} onClick={() => loadFirstPage(request)}
-        className="text-sm font-medium text-blue-700 hover:underline disabled:opacity-50">
-        {refreshAvailable ? 'Проверить новые сообщения' : 'Обновить переписку'}
-      </button>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <label className="inline-flex items-center gap-2 text-sm text-slate-700">
+          <input type="checkbox" checked={request.unreadOnly ?? false}
+            onChange={(event) => loadFirstPage({ ...request, unreadOnly: event.target.checked || undefined })} />
+          {includeCaseMessages ? 'Непрочитанные по задачам' : 'Только непрочитанные'}
+        </label>
+        <button type="button" disabled={loading} onClick={() => loadFirstPage(request)}
+          className="text-sm font-medium text-blue-700 hover:underline disabled:opacity-50">
+          {refreshAvailable ? 'Проверить новые сообщения' : 'Обновить переписку'}
+        </button>
+      </div>
       {request.task ? <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">{request.task.taskTitle}</span>
         <button type="button" className="text-blue-700 hover:underline"
@@ -248,7 +259,8 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       </div> : null}
       {loading ? <p role="status" className="text-sm text-slate-500">Загрузка переписки…</p> : null}
       {!loading && !readError && messages.length === 0 ? <p className="text-sm text-slate-500">
-        {request.search || request.fromDate || request.toDate ? 'По этому запросу ничего не найдено.' : 'Пока нет доступных сообщений.'}
+        {request.search || request.fromDate || request.toDate ? 'По этому запросу ничего не найдено.'
+          : request.unreadOnly ? 'Нет непрочитанных сообщений по задачам.' : 'Пока нет доступных сообщений.'}
       </p> : null}
       {!loading && !readError && nextBefore ? <button type="button" onClick={() => setRequest({ ...request, before: nextBefore, publication })}
         className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">Загрузить более ранние сообщения</button> : null}

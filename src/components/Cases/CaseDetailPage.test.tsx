@@ -4332,6 +4332,31 @@ describe('CaseDetailPage', () => {
     }));
   });
 
+  it('filters unread task messages from the combined feed and resets paging when switching back', async () => {
+    const message = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Новое сообщение по задаче',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    load.mockResolvedValueOnce({ items: [], nextBefore: 'all-older' })
+      .mockResolvedValueOnce({ items: [{ id: 17, taskMessage: message }], nextBefore: 'unread-older' })
+      .mockResolvedValueOnce({ items: [{ id: 8, taskMessage: { ...message, id: 8, text: 'Раннее непрочитанное' } }] })
+      .mockResolvedValueOnce({ items: [] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' });
+    const filter = screen.getByRole('checkbox', { name: 'Непрочитанные по задачам' });
+    fireEvent.click(filter);
+    await screen.findByText(message.text);
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined, unreadOnly: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Раннее непрочитанное');
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'unread-older', unreadOnly: true }));
+    fireEvent.click(filter);
+    await screen.findByText('Пока нет доступных сообщений.');
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined, unreadOnly: undefined }));
+  });
+
   it('shows a single chronological feed without merging messages that share a numeric ID', async () => {
     const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ по задаче', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
     const caseMessage = { id: 17, clientCaseId: 15, text: 'Решение по делу', occurredAt: '2026-05-18T10:00:00Z', kind: 'message' };

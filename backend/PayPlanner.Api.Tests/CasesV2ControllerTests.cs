@@ -14420,9 +14420,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         }));
         await db.SaveChangesAsync();
 
-        async Task<CasesV2Controller.CaseTaskConversationPage> Read(User actor, int? beforeId = null, int? taskId = null, string? search = null)
+        async Task<CasesV2Controller.CaseTaskConversationPage> Read(
+            User actor, int? beforeId = null, int? taskId = null, string? search = null, bool unreadOnly = false)
         {
-            var result = await CreateController(db, actor).GetTaskConversation(original.Id, beforeId, taskId, search, default);
+            var result = await CreateController(db, actor).GetTaskConversation(original.Id, beforeId, taskId, search, default, unreadOnly: unreadOnly);
             return Assert.IsType<CasesV2Controller.CaseTaskConversationPage>(Assert.IsType<OkObjectResult>(result.Result).Value);
         }
 
@@ -14434,6 +14435,15 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal("Сообщение 1", Assert.Single(older.Items).Text);
         Assert.Null(older.NextBeforeId);
         Assert.Empty((await Read(outsider)).Items);
+        var unreadPage = await Read(owner, taskId: task.Id, unreadOnly: true);
+        Assert.Equal(50, unreadPage.Items.Count);
+        Assert.Null(unreadPage.NextBeforeId);
+        Assert.DoesNotContain(unreadPage.Items, item => item.Id == older.Items[0].Id);
+        member.LastReadMessageId = unreadPage.Items[1].Id;
+        await db.SaveChangesAsync();
+        var unread = await Read(owner, taskId: task.Id, search: "СООБЩЕНИЕ", unreadOnly: true);
+        Assert.Equal(unreadPage.Items[0].Id, Assert.Single(unread.Items).Id);
+        Assert.Empty((await Read(outsider, unreadOnly: true)).Items);
         var matchingMessage = await db.InternalChatMessages.SingleAsync(message => message.Id == older.Items[0].Id);
         matchingMessage.Attachments.Add(new InternalChatAttachment
         {
@@ -14517,6 +14527,16 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             item => Assert.Equal("Более ранний акт", item.TaskMessage?.Text));
         Assert.Null(second.NextBefore);
         Assert.NotNull(Assert.Single((await Read(outsider)).Items).CaseMessage);
+        var unread = await controller.GetConversationFeed(clientCase.Id, null, "АКТ", default, unreadOnly: true);
+        var unreadPage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(unread.Result).Value);
+        Assert.All(unreadPage.Items, item => Assert.NotNull(item.TaskMessage));
+        Assert.NotNull(unreadPage.NextBefore);
+        var unreadOlder = await controller.GetConversationFeed(clientCase.Id, unreadPage.NextBefore, "АКТ", default, unreadOnly: true);
+        var unreadOlderPage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(unreadOlder.Result).Value);
+        Assert.Collection(unreadOlderPage.Items,
+            item => Assert.Equal("Акт по задаче 1", item.TaskMessage?.Text),
+            item => Assert.Equal("Более ранний акт", item.TaskMessage?.Text));
+        Assert.IsType<ConflictObjectResult>((await controller.GetConversationFeed(clientCase.Id, first.NextBefore, "АКТ", default, unreadOnly: true)).Result);
 
         var byTitle = await controller.GetConversationFeed(clientCase.Id, null, "ПОДГОТОВИТЬ АКТ", default);
         var titlePage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(byTitle.Result).Value);

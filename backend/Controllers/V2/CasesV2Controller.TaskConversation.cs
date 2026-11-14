@@ -11,7 +11,7 @@ public partial class CasesV2Controller
     [HttpGet("{id:int}/conversation/tasks")]
     public async Task<ActionResult<CaseTaskConversationPage>> GetTaskConversation(
         int id, [FromQuery] int? beforeId, [FromQuery] int? taskId, [FromQuery] string? search, CancellationToken ct,
-        [FromQuery] DateOnly? fromDate = null, [FromQuery] DateOnly? toDate = null)
+        [FromQuery] DateOnly? fromDate = null, [FromQuery] DateOnly? toDate = null, [FromQuery] bool unreadOnly = false)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
             return forbidden;
@@ -22,7 +22,7 @@ public partial class CasesV2Controller
 
         var taskVisibility = await ResolveTaskVisibilityAsync(ct);
         if (taskVisibility is null) return Forbid();
-        var query = BuildTaskConversationQuery(id, visibleCase, taskVisibility);
+        var query = BuildTaskConversationQuery(id, visibleCase, taskVisibility, unreadOnly);
         if (beforeId.HasValue) query = query.Where(message => message.Id < beforeId.Value);
         if (taskId.HasValue) query = query.Where(message => message.Thread.TaskJournalItemId == taskId.Value);
 
@@ -50,7 +50,7 @@ public partial class CasesV2Controller
     }
 
     private IQueryable<InternalChatMessage> BuildTaskConversationQuery(int caseId,
-        IQueryable<ClientCase> visibleCase, DataVisibilityAccess taskVisibility)
+        IQueryable<ClientCase> visibleCase, DataVisibilityAccess taskVisibility, bool unreadOnly)
     {
         var visibleTasks = _db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(taskVisibility, _db);
         var memberships = InternalChatAccess.ActiveAuthorizedMembers(_db)
@@ -61,10 +61,12 @@ public partial class CasesV2Controller
                 && message.Thread.TaskJournalItemId.HasValue
                 && message.DeletedAt == null
                 && message.Kind != InternalChatMessageKinds.System
+                && (!unreadOnly || message.AuthorUserId != taskVisibility.UserId)
                 && visibleCase.Any()
                 && visibleTasks.Any(task => task.Id == message.Thread.TaskJournalItemId)
                 && memberships.Any(member => member.ThreadId == message.ThreadId
-                    && message.Id > (member.HistoryHiddenThroughMessageId ?? 0)));
+                    && message.Id > (member.HistoryHiddenThroughMessageId ?? 0)
+                    && (!unreadOnly || message.Id > (member.LastReadMessageId ?? 0))));
     }
 
     private async Task<List<CaseTaskConversationMessage>> ReadTaskConversationRowsAsync(
