@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiService } from '../../services/api';
-import type { Invoice, PaymentStatus } from '../../types';
+import type { Invoice, InvoiceLineItem, PaymentStatus } from '../../types';
 import type { TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { toRuDate } from '../../utils/dateUtils';
@@ -78,6 +78,13 @@ function getInvoiceWorkPreview(invoice: Invoice) {
 }
 
 const normalizeWorkName = (value: string) => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru-RU');
+
+function InvoiceLineQuantity({ item }: { item: InvoiceLineItem }) {
+  return <span className="text-xs text-slate-600">
+    {quantityFormatter.format(item.quantity)} {item.unit}
+    {Number.isFinite(item.price) ? ` · Цена за единицу ${amountFormatter.format(item.price)}` : ''}
+  </span>;
+}
 
 export type BillingReconciliationOwner = {
   clientId?: number | null;
@@ -231,10 +238,7 @@ function ReconciliationInvoiceDetails({ invoice, linkedTasks, onSearchTasks, tas
           {invoice.lineItems.map((item, index) => (
             <li key={item.id ?? index} className="py-1">
               <span className="block whitespace-pre-wrap break-words">{item.name}</span>
-              <span className="text-xs text-slate-600">
-                {quantityFormatter.format(item.quantity)} {item.unit}
-                {Number.isFinite(item.price) ? ` · Цена за единицу ${amountFormatter.format(item.price)}` : ''}
-              </span>
+              <InvoiceLineQuantity item={item} />
               {item.name.trim() && <button type="button"
                 className="ml-2 text-xs text-indigo-700 underline disabled:opacity-50"
                 aria-label={`Найти задачи по позиции ${index + 1} «${item.name}»`}
@@ -337,29 +341,34 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
   const pageTasks = tasks?.items ?? [];
-  const invoiceWorkCounts = new Map<string, number>();
+  const invoiceWorkPositions = new Map<string, { item: InvoiceLineItem; position: number }[]>();
   if (invoiceReady) {
-    for (const item of invoice.lineItems ?? []) {
+    (invoice.lineItems ?? []).forEach((item, index) => {
       const name = normalizeWorkName(item.name);
-      if (name) invoiceWorkCounts.set(name, (invoiceWorkCounts.get(name) ?? 0) + 1);
-    }
+      if (!name) return;
+      const entry = { item, position: index + 1 };
+      const positions = invoiceWorkPositions.get(name);
+      if (positions) positions.push(entry);
+      else invoiceWorkPositions.set(name, [entry]);
+    });
   }
-  const namedPageTasks: { task: TaskJournalItem; name: string }[] = [];
+  const positionsByTask = new Map<number, { item: InvoiceLineItem; position: number }[]>();
   const taskWorkCounts = new Map<string, number>();
-  if (invoiceWorkCounts.size) {
+  if (invoiceWorkPositions.size) {
     for (const task of pageTasks) {
       const name = normalizeWorkName(task.title);
-      if (!invoiceWorkCounts.has(name) || linkBlockReason(task)) continue;
-      namedPageTasks.push({ task, name });
+      const positions = invoiceWorkPositions.get(name);
+      if (!positions || linkBlockReason(task)) continue;
+      positionsByTask.set(task.id, positions);
       taskWorkCounts.set(name, (taskWorkCounts.get(name) ?? 0) + 1);
     }
   }
-  const namedPageTaskIds = new Set(namedPageTasks.map(({ task }) => task.id));
-  const repeatedNameTaskIds = new Set(namedPageTasks
-    .filter(({ name }) => invoiceWorkCounts.get(name) !== 1 || taskWorkCounts.get(name) !== 1)
-    .map(({ task }) => task.id));
+  const repeatedNameTaskIds = new Set(pageTasks
+    .filter(task => positionsByTask.has(task.id)
+      && (positionsByTask.get(task.id)?.length !== 1 || taskWorkCounts.get(normalizeWorkName(task.title)) !== 1))
+    .map(task => task.id));
   const onlyNamedMatches = invoiceReady && matchFilterInvoiceId === invoice.id;
-  const shownPageTasks = onlyNamedMatches ? pageTasks.filter(task => namedPageTaskIds.has(task.id)) : pageTasks;
+  const shownPageTasks = onlyNamedMatches ? pageTasks.filter(task => positionsByTask.has(task.id)) : pageTasks;
   const matchingPageTasks = canLink && invoiceReady
     ? shownPageTasks.filter(task => !selection.has(task.id) && !linkBlockReason(task)
       && (!onlyNamedMatches || !repeatedNameTaskIds.has(task.id))) : [];
@@ -881,12 +890,12 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                 {!canAddMatchingPageTasks && <span>За одну привязку можно выбрать до {invoiceLinkTaskLimit} задач.</span>}
               </div>
             ) : null}
-            {namedPageTaskIds.size > 0 && (
+            {positionsByTask.size > 0 && (
               <p className="text-sm text-slate-600">
-                На этой странице совпало названий задач с позициями счёта: {namedPageTaskIds.size}. Перед привязкой сверьте, что это те же работы.
+                На этой странице совпало названий задач с позициями счёта: {positionsByTask.size}. Перед привязкой сверьте, что это те же работы.
               </p>
             )}
-            {invoiceReady && tasks && (namedPageTaskIds.size > 0 || onlyNamedMatches) && (
+            {invoiceReady && tasks && (positionsByTask.size > 0 || onlyNamedMatches) && (
               <label className="flex items-start gap-2 text-sm">
                 <input type="checkbox" checked={onlyNamedMatches} disabled={taskActionsDisabled || bulk.busy}
                   onChange={event => setMatchFilterInvoiceId(event.target.checked ? invoice.id : null)} />
@@ -901,7 +910,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                 Задачи с повторяющимися названиями проверьте и отметьте вручную. Быстрая отметка их пропускает.
               </p>
             )}
-            {onlyNamedMatches && selected.some(task => !namedPageTaskIds.has(task.id)) && (
+            {onlyNamedMatches && selected.some(task => !positionsByTask.has(task.id)) && (
               <p className="text-sm text-slate-600">В выбор также входят задачи, скрытые этим видом.</p>
             )}
             {pageGroups.size ? <div className="max-h-80 space-y-2 overflow-y-auto">
@@ -939,38 +948,54 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                     </button> : null}
                   </div>
                   <ul className="divide-y">
-                    {group.map(task => <li key={task.id}>
-                      <label className="flex items-start gap-2 py-2 text-sm">
-                        <input type="checkbox" checked={selection.has(task.id)} disabled={taskActionsDisabled}
-                          onChange={event => event.target.checked ? selectTasks([task]) : unselectTasks([task.id])} />
-                        <span><span className="block font-medium">{task.title}</span>
-                          <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
-                          {namedPageTaskIds.has(task.id) && <span className="block text-xs font-medium text-indigo-700">
-                            {repeatedNameTaskIds.has(task.id) ? 'Название повторяется в счёте или среди задач на странице' : 'Название совпадает с позицией счёта'}
-                          </span>}
-                        </span>
-                      </label>
-                      {canLink && linkBlocks.has(task.id) && (
-                        <p className="mb-2 ml-5 text-xs text-amber-800">{linkBlocks.get(task.id)}</p>
-                      )}
-                      {task.description || task.result ? <details className="mb-2 ml-5 text-xs text-slate-700">
-                        <summary className="cursor-pointer">Описание и результат</summary>
-                        {task.description ? <p className="mt-1 whitespace-pre-wrap">{task.description}</p> : null}
-                        {task.result ? <p className="mt-1 whitespace-pre-wrap">Результат: {task.result}</p> : null}
-                      </details> : null}
-                      {task.title.trim() && <button type="button"
-                        className="mb-2 ml-5 text-xs text-indigo-700 underline disabled:opacity-50"
-                        aria-label={`Найти счета по названию задачи «${task.title}»`}
-                        disabled={busy || bulk.busy || invalidInvoicePeriod}
-                        onClick={() => {
-                          const search = task.title.trim();
-                          setInvoiceFilterInput(previous => ({ ...previous, search }));
-                          applyInvoiceFilters(search);
-                          invoiceSearchField.current?.focus();
-                        }}>
-                        Найти счета по названию задачи
-                      </button>}
-                    </li>)}
+                    {group.map(task => {
+                      const positions = positionsByTask.get(task.id);
+                      return <li key={task.id}>
+                        <label className="flex items-start gap-2 py-2 text-sm">
+                          <input type="checkbox" checked={selection.has(task.id)} disabled={taskActionsDisabled}
+                            onChange={event => event.target.checked ? selectTasks([task]) : unselectTasks([task.id])} />
+                          <span><span className="block font-medium">{task.title}</span>
+                            <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
+                            {positions && <span className="block text-xs font-medium text-indigo-700">
+                              {repeatedNameTaskIds.has(task.id) ? 'Название повторяется в счёте или среди задач на странице' : 'Название совпадает с позицией счёта'}
+                            </span>}
+                          </span>
+                        </label>
+                        {positions && <details key={invoiceId} className="mb-2 ml-5 text-xs text-slate-700">
+                          <summary className="cursor-pointer font-medium text-indigo-700">
+                            Позиции счёта для проверки ({positions.length})
+                          </summary>
+                          <ul className="mt-1 divide-y rounded border bg-slate-50 px-2">
+                            {positions.map(({ item, position }) => (
+                              <li key={position} className="py-1">
+                                <span className="block whitespace-pre-wrap break-words">№{position} {item.name}</span>
+                                <InvoiceLineQuantity item={item} />
+                              </li>
+                            ))}
+                          </ul>
+                        </details>}
+                        {canLink && linkBlocks.has(task.id) && (
+                          <p className="mb-2 ml-5 text-xs text-amber-800">{linkBlocks.get(task.id)}</p>
+                        )}
+                        {task.description || task.result ? <details className="mb-2 ml-5 text-xs text-slate-700">
+                          <summary className="cursor-pointer">Описание и результат</summary>
+                          {task.description ? <p className="mt-1 whitespace-pre-wrap">{task.description}</p> : null}
+                          {task.result ? <p className="mt-1 whitespace-pre-wrap">Результат: {task.result}</p> : null}
+                        </details> : null}
+                        {task.title.trim() && <button type="button"
+                          className="mb-2 ml-5 text-xs text-indigo-700 underline disabled:opacity-50"
+                          aria-label={`Найти счета по названию задачи «${task.title}»`}
+                          disabled={busy || bulk.busy || invalidInvoicePeriod}
+                          onClick={() => {
+                            const search = task.title.trim();
+                            setInvoiceFilterInput(previous => ({ ...previous, search }));
+                            applyInvoiceFilters(search);
+                            invoiceSearchField.current?.focus();
+                          }}>
+                          Найти счета по названию задачи
+                        </button>}
+                      </li>;
+                    })}
                   </ul>
                 </div>;
               })}

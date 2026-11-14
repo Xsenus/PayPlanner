@@ -643,8 +643,11 @@ describe('TaskJournal', () => {
       lineItems: [first.title, 'Подготовка отчёта', ' ПОДГОТОВКА   отчёта ', 'Согласование документов']
         .map((name, index) => ({ id: index + 1, name, quantity: 1, unit: 'шт', price: 250 })),
     };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
-    apiMock.getInvoice.mockResolvedValue(invoice);
+    const anotherInvoice = { ...invoice, id: 988, number: 'SYNTHETIC-988', lineItems: [
+      { id: 11, name: 'Подготовка отчёта', quantity: 2, unit: 'шт', price: 450 },
+    ] };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice, anotherInvoice], total: 2 });
+    apiMock.getInvoice.mockImplementation(async id => id === anotherInvoice.id ? anotherInvoice : invoice);
     await renderJournal(tasks, { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: /4 задачи без счёта/ }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Изучение материалов' }));
@@ -657,12 +660,27 @@ describe('TaskJournal', () => {
     expect(dialog.getAllByText('Название повторяется в счёте или среди задач на странице')).toHaveLength(3);
     expect(dialog.getByText(/Быстрая отметка их пропускает/)).toBeTruthy();
     expect(dialog.queryByRole('button', { name: /^Выбрать все задачи:/ })).toBeNull();
+    const reportTask = dialog.getByRole('checkbox', { name: /№333/ }).closest('li')!;
+    const positionDetails = within(reportTask).getByText('Позиции счёта для проверки (2)').closest('details')!;
+    expect(positionDetails.open).toBe(false);
+    expect(within(positionDetails).getByText('№2 Подготовка отчёта')).toBeTruthy();
+    expect(within(positionDetails).getByText('№3 ПОДГОТОВКА отчёта')).toBeTruthy();
+    expect(within(positionDetails).getAllByText(/Цена за единицу 250,00/)).toHaveLength(2);
     fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
     expect(dialog.getByRole('checkbox', { name: /Согласование документов/ })).toHaveProperty('checked', true);
     expect(dialog.getByRole('checkbox', { name: /Подготовка отчёта/ })).toHaveProperty('checked', false);
     expect(dialog.getByRole('checkbox', { name: /№332/ })).toHaveProperty('checked', false);
     expect(dialog.getByRole('checkbox', { name: /№331/ })).toHaveProperty('checked', true);
     fireEvent.click(dialog.getByRole('checkbox', { name: /№332/ }));
+    expect(dialog.getByText('Выбрано задач: 3')).toBeTruthy();
+
+    positionDetails.open = true;
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /SYNTHETIC-988/ }));
+    const newDetails = (await dialog.findByText('№1 Подготовка отчёта')).closest('details')!;
+    expect(newDetails.open).toBe(false);
+    expect(within(newDetails).getByText(/2 шт.*450,00/)).toBeTruthy();
+    expect(dialog.queryByText('№3 ПОДГОТОВКА отчёта')).toBeNull();
     expect(dialog.getByText('Выбрано задач: 3')).toBeTruthy();
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
@@ -713,6 +731,10 @@ describe('TaskJournal', () => {
     expect(within(match).getByRole('checkbox')).toHaveProperty('checked', false);
     expect(match.textContent).toContain(second.title);
     expect(match.textContent).not.toContain(wrongCase.title);
+    expect(within(match).getByText('Позиции счёта для проверки (1)')).toBeTruthy();
+    expect(within(match).getByText('№3 ПОДАЧА заявления')).toBeTruthy();
+    expect(within(dialog.getByRole('checkbox', { name: /№344/ }).closest('li')!)
+      .queryByText(/Позиции счёта для проверки/)).toBeNull();
     expect(dialog.getByText('Состав счёта №SYNTHETIC-987 от 30.10.2026')).toBeTruthy();
     const invoiceLink = dialog.getByRole('link', { name: 'Открыть счёт в новой вкладке' });
     expect(invoiceLink.getAttribute('href')).toBe('/invoices/987');
