@@ -3792,7 +3792,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
     {
         var actorUserId = request.RequestedByUserId ?? 0;
         var recipients = ResolveDeadlineChangeRequestRecipientUserIds(task, request, actorUserId, includeReviewer: true, includeRequester: false, includeObservers: true);
-        var eventKey = $"task:{task.Id}:deadline-change-request:{request.Id}:requested";
+        var eventKey = FormattableString.Invariant($"task:{task.Id}:deadline-change-request:{request.Id}:requested");
         return NotifyTaskDeadlineChangeRequestedCoreAsync(task, request, recipients, eventKey, cancellationToken);
     }
 
@@ -3810,7 +3810,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             || !await _context.TaskJournalDeadlineChangeRequests.AsNoTracking().AnyAsync(item => item.Id == request.Id && item.TaskJournalItemId == task.Id && item.Status == "pending" && item.ReviewerUserId == reviewerId && item.UpdatedAt == request.UpdatedAt, cancellationToken))
             return Array.Empty<NotificationDelivery>();
 
-        var eventKey = $"task:{task.Id}:deadline-change-request:{request.Id}:reviewer:{reviewerId}:{request.UpdatedAt?.Ticks ?? 0}";
+        var eventKey = FormattableString.Invariant($"task:{task.Id}:deadline-change-request:{request.Id}:reviewer:{reviewerId}:{request.UpdatedAt?.Ticks ?? 0}");
         return await NotifyTaskDeadlineChangeRequestedCoreAsync(task, request, recipients, eventKey, cancellationToken, retryMaxQueue: true);
     }
 

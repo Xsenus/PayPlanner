@@ -743,6 +743,78 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("reviewer", true)]
+    [InlineData("legacy-link", true)]
+    [InlineData("fallback-author", true)]
+    [InlineData("observer", true)]
+    [InlineData("requester", false)]
+    [InlineData("unrelated", false)]
+    [InlineData("removed-observer", false)]
+    [InlineData("approved", false)]
+    [InlineData("rejected", false)]
+    [InlineData("closed", false)]
+    [InlineData("cancelled", false)]
+    [InlineData("reassigned-before-send", false)]
+    [InlineData("current-reassignment", true)]
+    [InlineData("reassignment-invalid-ticks", false)]
+    [InlineData("reassignment-wrong-reviewer", false)]
+    [InlineData("reassigned-again", false)]
+    [InlineData("unconfirmed-request", false)]
+    public async Task DeadlineChangeRequestDeliveryRechecksPendingRequestAndAudience(string scenario, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        if (scenario == "fallback-author") task.AuthorUserId = fixture.UserId;
+        var isObserver = scenario is "observer" or "removed-observer";
+        var observer = new TaskJournalParticipant { Role = "observer", UserId = fixture.UserId };
+        if (isObserver) task.Participants.Add(observer);
+        var isReassignment = scenario is "current-reassignment" or "reassigned-again"
+            or "reassignment-invalid-ticks" or "reassignment-wrong-reviewer";
+        var request = new TaskJournalDeadlineChangeRequest
+        {
+            TaskJournalItemId = task.Id,
+            ReviewerUserId = isObserver || scenario is "unrelated" or "fallback-author" ? null : fixture.UserId,
+            RequestedByUserId = scenario == "requester" ? fixture.UserId : null,
+            CurrentDueAt = task.DueAt, RequestedDueAt = task.DueAt.AddDays(1),
+            CreatedAt = fixture.Now.AddMinutes(-10), UpdatedAt = isReassignment ? fixture.Now.AddMinutes(-5) : null,
+        };
+        fixture.Db.TaskJournalDeadlineChangeRequests.Add(request);
+        await fixture.Db.SaveChangesAsync();
+
+        var requestId = scenario == "unconfirmed-request" ? request.Id + 1 : request.Id;
+        var reviewerId = scenario == "reassignment-wrong-reviewer" ? fixture.UserId + 1 : fixture.UserId;
+        var revisionTicks = scenario == "reassignment-invalid-ticks" ? long.MaxValue : request.UpdatedAt?.Ticks;
+        var key = isReassignment
+            ? FormattableString.Invariant($"task:{task.Id}:deadline-change-request:{requestId}:reviewer:{reviewerId}:{revisionTicks}")
+            : FormattableString.Invariant($"task:{task.Id}:deadline-change-request:{requestId}:requested");
+        var notification = TaskRequest(fixture, task, UserNotificationTypes.TaskDeadlineChangeRequested);
+        var legacy = scenario == "legacy-link";
+        var queued = await fixture.Outbox.QueueAsync(notification with
+        {
+            EventKey = key,
+            TaskId = legacy ? null : task.Id,
+            ActionUrl = legacy ? "https://crm.example.test/" : notification.ActionUrl,
+        }, default);
+
+        if (scenario is "approved" or "rejected") request.Status = scenario;
+        if (scenario is "closed" or "cancelled") task.Status = scenario == "closed" ? "done" : "cancelled";
+        if (scenario == "removed-observer") fixture.Db.TaskJournalParticipants.Remove(observer);
+        if (scenario == "reassigned-before-send") request.ReviewerUserId = null;
+        if (scenario is "reassigned-before-send" or "reassigned-again") request.UpdatedAt = fixture.Now;
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal(shouldSend ? null : "task-deadline-request-no-longer-current", queued.LastErrorCode);
+        if (shouldSend)
+            Assert.Equal(notification.ActionUrl, Assert.Single(api.Messages).Url?.AbsoluteUri);
+        else
+            Assert.Empty(api.Messages);
+    }
+
+    [Theory]
     [InlineData("change-removed", false)]
     [InlineData("change-observer", true)]
     [InlineData("change-explicit", true)]
