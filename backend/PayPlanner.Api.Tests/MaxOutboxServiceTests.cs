@@ -39,6 +39,30 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Fact]
+    public async Task AdminDeliveryJournalFiltersByActualSendTimeBeforeLimit()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var from = new DateTimeOffset(2026, 11, 13, 0, 0, 0, TimeSpan.FromHours(7));
+        var before = from.AddDays(1);
+        var match = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:dailyOverdue:20261113" }, CancellationToken.None);
+        match.Status = MaxOutboxStatuses.Sent;
+        match.SentAt = from.UtcDateTime;
+
+        fixture.MoveTimeTo(new DateTimeOffset(fixture.Now.AddMinutes(1), TimeSpan.Zero));
+        var later = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:dailyOverdue:20261114" }, CancellationToken.None);
+        later.Status = MaxOutboxStatuses.Sent;
+        later.SentAt = before.UtcDateTime;
+        await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:dailyOverdue:20261115" }, CancellationToken.None);
+        await fixture.Db.SaveChangesAsync();
+
+        var controller = new MaxMessengerController(null!, fixture.Outbox, null!, fixture.Db);
+        var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, taskId: 7, sentFrom: from, sentBefore: before));
+        var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
+        Assert.Equal(match.PublicId, row.GetProperty("PublicId").GetGuid());
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(sentFrom: before, sentBefore: from));
+    }
+
+    [Fact]
     public async Task AdminDeliveryJournalFindsTaskWithHashedEventKey()
     {
         await using var fixture = await Fixture.CreateAsync();

@@ -2361,13 +2361,17 @@ export function MaxDiagnosticsPanel({
 }) {
   const toast = useToast();
   const max = settings?.max;
+  const deliveryLimit = 20;
   const [deliveries, setDeliveries] = useState<MaxOutboxMessageDto[]>([]);
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
   const [deliveriesFailed, setDeliveriesFailed] = useState(false);
   const [recipientSearch, setRecipientSearch] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
   const [deliveryStatusSearch, setDeliveryStatusSearch] = useState('');
-  const [deliveryFilter, setDeliveryFilter] = useState<{ recipientUserId?: number; taskId?: number; status?: string }>({});
+  const [sentDateSearch, setSentDateSearch] = useState('');
+  const [deliveryFilter, setDeliveryFilter] = useState<{
+    recipientUserId?: number; taskId?: number; status?: string; sentFrom?: string; sentBefore?: string;
+  }>({});
   const [deliverySearchError, setDeliverySearchError] = useState('');
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -2375,12 +2379,16 @@ export function MaxDiagnosticsPanel({
     const request = new AbortController();
     setDeliveriesLoading(true);
     setDeliveriesFailed(false);
-    void apiService.getMaxOutboxMessages(20, { ...deliveryFilter, signal: request.signal })
+    void apiService.getMaxOutboxMessages(deliveryLimit, { ...deliveryFilter, signal: request.signal })
       .then(items => {
         if (request.signal.aborted) return;
         if (items.some(item =>
           (deliveryFilter.recipientUserId !== undefined && item.recipientUserId !== deliveryFilter.recipientUserId)
           || (deliveryFilter.status && item.status !== deliveryFilter.status)
+          || (deliveryFilter.sentFrom && deliveryFilter.sentBefore && !(
+            Date.parse(item.sentAt ?? '') >= Date.parse(deliveryFilter.sentFrom)
+            && Date.parse(item.sentAt ?? '') < Date.parse(deliveryFilter.sentBefore)
+          ))
           || (deliveryFilter.taskId !== undefined && (item.scenario !== 'notifications'
             || (item.taskId != null ? item.taskId !== deliveryFilter.taskId
               : !item.eventKey.startsWith(`task:${deliveryFilter.taskId}:`)))))) {
@@ -2404,9 +2412,20 @@ export function MaxDiagnosticsPanel({
       setDeliverySearchError('Укажите положительный номер сотрудника или задачи.');
       return;
     }
+    let sentPeriod = {};
+    if (sentDateSearch) {
+      const start = new Date(`${sentDateSearch}T00:00:00`);
+      if (Number.isNaN(start.getTime())) {
+        setDeliverySearchError('Укажите дату отправки.');
+        return;
+      }
+      const end = new Date(start);
+      end.setDate(end.getDate() + 1);
+      sentPeriod = { sentFrom: start.toISOString(), sentBefore: end.toISOString() };
+    }
     setDeliverySearchError('');
     setDeliveries([]);
-    setDeliveryFilter({ recipientUserId, taskId, ...(deliveryStatusSearch && { status: deliveryStatusSearch }) });
+    setDeliveryFilter({ recipientUserId, taskId, ...sentPeriod, ...(deliveryStatusSearch && { status: deliveryStatusSearch }) });
   };
   const retryDelivery = async (item: MaxOutboxMessageDto) => {
     setRetryingId(item.publicId);
@@ -2644,16 +2663,24 @@ export function MaxDiagnosticsPanel({
               ))}
             </SystemSelect>
           </label>
+          <label className="grid gap-1 text-xs text-gray-600">Дата отправки
+            <input type="date" value={sentDateSearch} onChange={event => setSentDateSearch(event.target.value)}
+              className="rounded-md border border-gray-300 bg-white px-2 py-1.5" />
+          </label>
           <button type="submit" className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs font-semibold text-gray-700">Найти</button>
         </form>
         {deliverySearchError && <p role="alert" className="mt-2 text-xs text-rose-600">{deliverySearchError}</p>}
+        {deliveryFilter.sentFrom && (
+          <p className="mt-2 text-xs text-gray-600">Дата и время отправки указаны по часовому поясу браузера.</p>
+        )}
         {deliveryFilter.taskId !== undefined && (
           <p className="mt-2 text-xs text-gray-600">В старых записях журнала поиск по задаче доступен, если её номер сохранился в ключе события.</p>
         )}
         <div className="mt-2 space-y-1.5">
           {deliveries.map((item) => (
             <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
-              <span className="font-semibold text-gray-800">{item.scenario}</span>
+              <span className="font-semibold text-gray-800">{maxReminderLabel(item) ?? item.scenario}</span>
+              {item.taskId != null && <span>Задача №{item.taskId}</span>}
               {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
               <span>Создано {formatDeliveryDate(item.createdAt)}</span>
               <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
@@ -2678,6 +2705,9 @@ export function MaxDiagnosticsPanel({
           ))}
           {deliveriesLoading && <p role="status" className="text-xs text-gray-500">Загружаем доставки MAX…</p>}
           {deliveriesFailed && <p role="status" className="text-xs text-rose-600">Не удалось обновить журнал MAX.</p>}
+          {!deliveriesLoading && !deliveriesFailed && deliveries.length === deliveryLimit && (
+            <p className="text-xs text-gray-600">Показаны последние {deliveryLimit} записей по выбранным фильтрам.</p>
+          )}
           {!deliveriesLoading && !deliveriesFailed && deliveries.length === 0
             ? <div className="py-2 text-xs text-gray-500">Доставки не найдены.</div> : null}
         </div>
@@ -2699,6 +2729,22 @@ function SummaryTile({ label, value, ready }: { label: string; value: number; re
       </div>
     </div>
   );
+}
+
+const maxReminderLabels: ReadonlyMap<string, string> = new Map([
+  ['before7d', 'Напоминание за 7 дней'], ['before3d', 'Напоминание за 3 дня'],
+  ['before1d', 'Напоминание за день'], ['before1h', 'Напоминание за час'],
+  ['before15m', 'Напоминание за 15 минут'], ['atDue', 'Напоминание в срок'],
+  ['dailyOverdue', 'Ежедневное напоминание о просрочке'],
+]);
+
+function maxReminderLabel(item: MaxOutboxMessageDto) {
+  if (item.scenario !== 'notifications') return undefined;
+  const key = /^task:(\d+):reminder:([A-Za-z0-9]+):(\d{8}|\d{14})$/.exec(item.eventKey);
+  if (!key || (item.taskId != null && item.taskId !== Number(key[1]))) return undefined;
+  const [, , reminder, dateKey] = key;
+  if (dateKey.length !== (reminder === 'dailyOverdue' ? 8 : 14)) return undefined;
+  return maxReminderLabels.get(reminder);
 }
 
 function formatDeliveryDate(value?: string | null) {

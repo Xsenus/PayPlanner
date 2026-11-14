@@ -65,12 +65,20 @@ public sealed class MaxMessengerController(
     [Authorize(Roles = "admin")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> GetMessages([FromQuery] int take = 50, CancellationToken ct = default,
-        [FromQuery] int? recipientUserId = null, [FromQuery] int? taskId = null, [FromQuery] string? status = null)
+        [FromQuery] int? recipientUserId = null, [FromQuery] int? taskId = null, [FromQuery] string? status = null,
+        [FromQuery] DateTimeOffset? sentFrom = null, [FromQuery] DateTimeOffset? sentBefore = null)
     {
         if (recipientUserId is <= 0 || taskId is <= 0)
             return BadRequest(new { message = "Укажите положительный номер сотрудника или задачи." });
 
+        if (sentFrom.HasValue && sentBefore.HasValue && sentFrom.Value >= sentBefore.Value)
+            return BadRequest(new { message = "Проверьте период отправки MAX." });
+
         var query = db.MaxOutboxMessages.AsNoTracking();
+        if (sentFrom is { } first)
+            query = query.Where(item => item.SentAt >= first.UtcDateTime);
+        if (sentBefore is { } last)
+            query = query.Where(item => item.SentAt < last.UtcDateTime);
         if (status is not null)
         {
             if (status is not (MaxOutboxStatuses.Queued or MaxOutboxStatuses.Processing or MaxOutboxStatuses.Sent
@@ -104,8 +112,8 @@ public sealed class MaxMessengerController(
                 item.MaxAttempts,
                 item.NextAttemptAt,
                 item.LastErrorCode,
-                item.CreatedAt,
-                item.SentAt
+                CreatedAt = DateTime.SpecifyKind(item.CreatedAt, DateTimeKind.Utc),
+                SentAt = item.SentAt.HasValue ? DateTime.SpecifyKind(item.SentAt.Value, DateTimeKind.Utc) : (DateTime?)null
             })
             .ToListAsync(ct);
         return Ok(items);

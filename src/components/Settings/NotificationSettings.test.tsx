@@ -137,24 +137,28 @@ describe('журнал доставки', () => {
       expect(screen.getAllByText(/^Следующая попытка /)).toHaveLength(1);
 
       const sent = {
-        publicId: 'matching', eventKey: 'sha256:fixture', taskId: 71, scenario: 'notifications', bodyPreview: 'Текст сообщения',
+        publicId: 'matching', eventKey: 'task:71:reminder:dailyOverdue:20261113', taskId: 71, scenario: 'notifications', bodyPreview: 'Текст сообщения',
         recipientUserId: 4, status: 'sent', attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
-        sentAt: '2026-11-13T02:00:00Z',
+        sentAt: new Date(2026, 10, 13, 2).toISOString(),
       };
       getMessages.mockResolvedValueOnce([sent]);
       fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер сотрудника' }), { target: { value: '4' } });
       fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер задачи' }), { target: { value: '71' } });
+      fireEvent.change(screen.getByLabelText('Дата отправки'), { target: { value: '2026-11-13' } });
       fireEvent.click(screen.getByRole('combobox', { name: /^Статус доставки/ }));
       fireEvent.click(screen.getByRole('option', { name: 'Отправлено' }));
       fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
       expect(await screen.findByText('Сотрудник №4')).toBeTruthy();
+      expect(screen.getByText('Задача №71')).toBeTruthy();
+      expect(screen.getByText('Ежедневное напоминание о просрочке')).toBeTruthy();
       expect(screen.getByText(/^Отправлено \d/)).toBeTruthy();
       expect(getMessages).toHaveBeenLastCalledWith(20, {
         recipientUserId: 4, taskId: 71, status: 'sent', signal: expect.any(AbortSignal),
+        sentFrom: new Date(2026, 10, 13).toISOString(), sentBefore: new Date(2026, 10, 14).toISOString(),
       });
       expect(screen.queryByText('future-reason')).toBeNull();
 
-      getMessages.mockResolvedValueOnce([{ ...sent, status: 'cancelled', lastErrorCode: 'future-reason' }]);
+      getMessages.mockResolvedValueOnce([{ ...sent, sentAt: new Date(2026, 10, 14).toISOString(), lastErrorCode: 'future-reason' }]);
       fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
       expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
       expect(toast.error).toHaveBeenCalledWith('Сервер не применил фильтр журнала MAX.', 'MAX');
