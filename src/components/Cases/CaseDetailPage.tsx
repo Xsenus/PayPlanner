@@ -9305,6 +9305,7 @@ function DocumentList({
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [backupFilter, setBackupFilter] = useState('all');
   const [latestOnly, setLatestOnly] = useState(false);
   const [dateSortDirection, setDateSortDirection] = useState<'asc' | 'desc'>('desc');
   const [deliveryDocument, setDeliveryDocument] = useState<ClientCaseDocument | null>(null);
@@ -9330,6 +9331,7 @@ function DocumentList({
       if (latestOnly && !document.isLatestVersion) return false;
       if (typeFilter !== 'all' && document.documentType !== typeFilter) return false;
       if (statusFilter !== 'all' && document.status !== statusFilter) return false;
+      if (backupFilter !== 'all' && (getDocumentUploadTimestamp(document.s3CopyVerifiedAt) !== null) !== (backupFilter === 'verified')) return false;
       if (!query) return true;
 
       return [
@@ -9341,7 +9343,7 @@ function DocumentList({
         document.templateLabel,
       ].some((value) => normalizeDocumentFilter(value).includes(query));
     });
-  }, [documents, latestOnly, searchTerm, statusFilter, typeFilter]);
+  }, [backupFilter, documents, latestOnly, searchTerm, statusFilter, typeFilter]);
 
   const sortedDocuments = useMemo(() => visibleDocuments
     .map((document) => ({ document, timestamp: getDocumentUploadTimestamp(document.uploadedAt) }))
@@ -9360,7 +9362,7 @@ function DocumentList({
   return (
     <div className="space-y-3">
       <section className="rounded-lg bg-slate-50 p-3">
-        <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-[minmax(220px,1fr)_180px_180px_auto]">
+        <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-[minmax(180px,1fr)_repeat(3,minmax(140px,1fr))_auto]">
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Поиск</span>
             <input
@@ -9396,6 +9398,16 @@ function DocumentList({
               {documentStatuses.map((status) => (
                 <option key={status} value={status}>{status}</option>
               ))}
+            </SystemSelect>
+          </label>
+          <label className="text-sm font-medium text-slate-700">
+            <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Копия в S3</span>
+            <SystemSelect aria-label="Фильтр документов по копии в S3" value={backupFilter}
+              onChange={event => setBackupFilter(event.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+              <option value="all">Все документы</option>
+              <option value="verified">Копия проверена</option>
+              <option value="unconfirmed">Без подтверждённой копии</option>
             </SystemSelect>
           </label>
           <label className="flex items-end gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 lg:self-end">
@@ -9662,7 +9674,7 @@ function DocumentTableRow({ uploadedAtTimestamp, ...cardProps }: DocumentTableRo
 }
 
 function DocumentBackupStatus({ verifiedAt }: { verifiedAt?: string | null }) {
-  if (!verifiedAt) return null;
+  if (!verifiedAt || getDocumentUploadTimestamp(verifiedAt) === null) return null;
   const label = formatRuDateTime(verifiedAt);
   if (!label) return null;
   return <span className="text-emerald-700">Копия в S3 проверена <time dateTime={verifiedAt}>{label}</time></span>;

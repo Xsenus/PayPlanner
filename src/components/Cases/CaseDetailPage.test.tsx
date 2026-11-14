@@ -2180,11 +2180,12 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('shows S3 verification only on the version with a confirmed copy', async () => {
+  it('shows and filters S3 verification by individual document version', async () => {
     const verifiedAt = '2026-11-13T09:00:00Z';
     vi.mocked(apiService.getCaseDocuments).mockResolvedValue([
-      createCaseDocument({ id: 71, documentKey: 'one', originalFileName: 'Проверенный.pdf', s3CopyVerifiedAt: verifiedAt }),
-      createCaseDocument({ id: 72, documentKey: 'two', originalFileName: 'Обычный.pdf' }),
+      createCaseDocument({ id: 71, documentKey: 'one', originalFileName: 'Проверенный.pdf', s3CopyVerifiedAt: verifiedAt, isLatestVersion: false }),
+      createCaseDocument({ id: 72, documentKey: 'one', originalFileName: 'Обычный.pdf', version: 2 }),
+      createCaseDocument({ id: 73, documentKey: 'two', originalFileName: 'Другой.pdf', s3CopyVerifiedAt: 'invalid' }),
     ]);
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
@@ -2193,6 +2194,18 @@ describe('CaseDetailPage', () => {
     const status = within(confirmed).getByText('Копия в S3 проверена');
     expect(status.querySelector('time')?.dateTime).toBe(verifiedAt);
     expect(within(ordinary).queryByText('Копия в S3 проверена')).toBeNull();
+    const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;
+    const backupFilter = screen.getByLabelText('Фильтр документов по копии в S3');
+    fireEvent.change(backupFilter, { target: { value: 'verified' } });
+    expect(screen.getByText('Показано 1 из 3')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Открыть предпросмотр документа Обычный.pdf' })).toBeNull();
+    fireEvent.click(screen.getByLabelText('Только актуальные версии'));
+    expect(screen.getByText('По текущим фильтрам документов нет.')).toBeTruthy();
+    fireEvent.change(backupFilter, { target: { value: 'unconfirmed' } });
+    expect(screen.getByText('Показано 2 из 3')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Открыть предпросмотр документа Обычный.pdf' })).toBeTruthy();
+    expect(screen.queryByText('Копия в S3 проверена')).toBeNull();
+    expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads);
   });
 
   it('finds canonically equivalent document names without changing their stored names', async () => {
