@@ -1529,16 +1529,25 @@ export default function AccountingOverview({
               <p className="mb-3 text-sm text-slate-600">Текущий остаток по доступным доходным счетам с датой до сегодня включительно.</p>
               <Metrics rows={[
                 ['Всего к получению', money(summary.totalOutstanding, 'RUB')],
+                ...(summary.overdueOutstanding === undefined ? [] : [
+                  ['Просрочено к получению', money(summary.overdueOutstanding, 'RUB')] as [string, ReactNode],
+                ]),
                 ['Счетов с остатком', summary.invoiceCount],
               ]} />
               {summary.debtors.length === 0 ? <p className="mt-3 text-sm text-slate-600">Открытых долгов по счетам нет.</p> : (
                 <ul className="mt-3 divide-y divide-slate-100 text-sm">
                   {summary.debtors.map((debtor, index) => {
                     const groupKey = debtor.groupKey ?? `invoice:${debtor.invoices?.[0]?.id ?? index}`;
+                    const overdue = debtor.overdueOutstanding ?? 0;
                     return (
                         <li key={groupKey} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                           <span className="min-w-0 break-words font-medium text-slate-900">{debtor.name}</span>
-                          <span className="whitespace-nowrap font-medium tabular-nums">{money(debtor.outstanding, 'RUB')}</span>
+                          <div className="text-right tabular-nums">
+                            <p className="whitespace-nowrap font-medium">{money(debtor.outstanding, 'RUB')}</p>
+                            {overdue > 0 && (
+                              <p className="text-xs text-rose-700">Просрочено {money(overdue, 'RUB')}</p>
+                            )}
+                          </div>
                           <DebtDocuments label="Счета с остатком" total={debtor.invoiceCount}
                             page={debtor.documentPage == null ? undefined : currentView.debtorDocuments?.[groupKey] ?? 1}
                             onPageChange={debtor.groupKey ? page => setDebtDocumentPage('debtorDocuments', groupKey, page) : undefined}

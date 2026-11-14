@@ -4,11 +4,13 @@ public sealed record InvoiceReceivablesDto(
     decimal TotalOutstanding, int InvoiceCount, int CounterpartyCount, IReadOnlyList<InvoiceDebtorDto> Debtors)
 {
     public int DebtorPage { get; init; } = 1;
+    public decimal OverdueOutstanding { get; init; }
 }
 
 public sealed record InvoiceDebtorDto(string Name, decimal Outstanding, int InvoiceCount)
 {
     public string? GroupKey { get; init; }
+    public decimal OverdueOutstanding { get; init; }
     public int DocumentPage { get; init; } = 1;
     public IReadOnlyList<ReceivableInvoiceDto> Invoices { get; init; } = [];
 }

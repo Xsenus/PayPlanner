@@ -557,7 +557,8 @@ public class InvoicesController : ControllerBase
             from: null, to: today, clientId: null, legalEntityId: null, clientIds: null,
             contractId: null, actId: null, paymentId: null, caseId: null,
             responsibleId: null, search: null,
-            type: PaymentType.Income, workflowStatus: null, clientRole: null, includeMetadata: false, ct, visibility);
+            type: PaymentType.Income, workflowStatus: null, clientRole: null, includeMetadata: false, ct, visibility,
+            receivablesToday: today);
         var debts = invoices.Where(invoice => invoice.OutstandingAmount > 0m
                 && (invoice.Status is PaymentStatus.Pending or PaymentStatus.Processing or PaymentStatus.Overdue)
                 && InvoiceWorkflowStatus.Normalize(invoice.WorkflowStatus) != InvoiceWorkflowStatus.Cancelled)
@@ -576,6 +577,7 @@ public class InvoicesController : ControllerBase
                 {
                     GroupKey = group.Key.LegalEntityId is int entityId ? $"entity:{entityId}"
                         : group.Key.ClientId is int clientId ? $"client:{clientId}" : $"name:{group.Key.Label}",
+                    OverdueOutstanding = group.Sum(row => row.Invoice.ReceivableOverdueOutstanding),
                 },
                 Invoices = group.Select(row => row.Invoice),
             })
@@ -602,7 +604,11 @@ public class InvoicesController : ControllerBase
                             .Select(invoice => new ReceivableInvoiceDto(invoice.Id, invoice.Number,
                                 DateOnly.FromDateTime(invoice.Date), invoice.OutstandingAmount)).ToList(),
                     };
-                }).ToList()) { DebtorPage = debtorPage });
+                }).ToList())
+        {
+            DebtorPage = debtorPage,
+            OverdueOutstanding = debts.Sum(debtor => debtor.Summary.OverdueOutstanding),
+        });
     }
 
     [HttpGet("{id:int}")]
@@ -5124,7 +5130,8 @@ public class InvoicesController : ControllerBase
         CancellationToken ct,
         DataVisibilityAccess? visibility = null,
         bool installmentsOnly = false,
-        bool activeOnly = false)
+        bool activeOnly = false,
+        DateTime? receivablesToday = null)
     {
         var query = BuildInvoiceQuery(visibility);
         query = ApplyFilters(query, from, to, null, clientId, legalEntityId, contractId, caseId, responsibleId, type, clientRole, clientIds);
@@ -5152,7 +5159,7 @@ public class InvoicesController : ControllerBase
         }
         else
         {
-            await ApplyEffectiveInvoiceStateAsync(items, ct);
+            await ApplyEffectiveInvoiceStateAsync(items, ct, receivablesToday);
         }
 
         return items;
@@ -5230,11 +5237,20 @@ public class InvoicesController : ControllerBase
         }
     }
 
-    private async Task ApplyEffectiveInvoiceStateAsync(List<InvoiceDto> items, CancellationToken ct)
+    private async Task ApplyEffectiveInvoiceStateAsync(List<InvoiceDto> items, CancellationToken ct, DateTime? receivablesToday = null)
     {
         if (items.Count == 0)
         {
             return;
+        }
+
+        if (receivablesToday is { } today)
+        {
+            foreach (var item in items)
+            {
+                if (item.DueDate is { } due && due.Date < today)
+                    item.ReceivableOverdueOutstanding = item.OutstandingAmount;
+            }
         }
 
         var invoiceEntityIds = items
@@ -5361,6 +5377,13 @@ public class InvoicesController : ControllerBase
                     relatedPayments.Any(payment => payment.Status == PaymentStatus.Cancelled));
                 item.OutstandingAmount = Math.Max(0m, item.OutstandingAmount
                     - relatedPayments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(payment => payment.Amount));
+                if (receivablesToday is { } dueBefore)
+                {
+                    var overdueSourceOutstanding = statusSourcePayments
+                        .Where(payment => InvoicePaymentStateService.EffectivePlannedDate(payment) < dueBefore)
+                        .Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
+                    item.ReceivableOverdueOutstanding = Math.Min(item.OutstandingAmount, NormalizeMoneyAmount(overdueSourceOutstanding));
+                }
             }
         }
     }

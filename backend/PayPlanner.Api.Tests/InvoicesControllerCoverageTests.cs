@@ -37,7 +37,12 @@ public class InvoicesControllerCoverageTests
             new Payment
             {
                 InvoiceId = parent.InvoiceId, ClientId = client, Date = date.AddMonths(1), Type = PaymentType.Income, DocumentKind = DocumentKind.Payment,
-                Amount = 300m, Status = PaymentStatus.Cancelled, SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+                Amount = 100m, Status = PaymentStatus.Pending, SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+            },
+            new Payment
+            {
+                InvoiceId = parent.InvoiceId, ClientId = client, Date = date, Type = PaymentType.Income, DocumentKind = DocumentKind.Payment,
+                Amount = 200m, Status = PaymentStatus.Cancelled, SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
             });
         await db.SaveChangesAsync();
         await CreateInvoicePaymentAsync(db, "DEBT-3", other, date, 200m, PaymentStatus.Pending, PaymentType.Income);
@@ -49,10 +54,12 @@ public class InvoicesControllerCoverageTests
 
         var result = await CreateController(db, isAdmin: true, userId: null).GetReceivables(default);
         var debt = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
-        Assert.Equal(1100m, debt.TotalOutstanding);
+        Assert.Equal(1200m, debt.TotalOutstanding);
+        Assert.Equal(1100m, debt.OverdueOutstanding);
         Assert.Equal(3, debt.InvoiceCount);
         Assert.Equal(2, debt.CounterpartyCount);
-        Assert.Equal(new[] { 900m, 200m }, debt.Debtors.Select(debtor => debtor.Outstanding));
+        Assert.Equal(new[] { 1000m, 200m }, debt.Debtors.Select(debtor => debtor.Outstanding));
+        Assert.Equal(new[] { 900m, 200m }, debt.Debtors.Select(debtor => debtor.OverdueOutstanding));
         Assert.Equal(new[] { $"client:{client}", $"client:{other}" }, debt.Debtors.Select(debtor => debtor.GroupKey));
     }
 
@@ -76,6 +83,7 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(6, debt.CounterpartyCount);
         Assert.Equal(6, debt.InvoiceCount);
         Assert.Equal(2100m, debt.TotalOutstanding);
+        Assert.Equal(2100m, debt.OverdueOutstanding);
         Assert.Equal(smallestInvoice, Assert.Single(Assert.Single(debt.Debtors).Invoices).Id);
     }
 
@@ -117,6 +125,7 @@ public class InvoicesControllerCoverageTests
         var result = await CreateController(db, isAdmin: false, userId: owner).GetReceivables(default);
         var debt = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(300m, debt.TotalOutstanding);
+        Assert.Equal(300m, debt.OverdueOutstanding);
         Assert.Equal(1, debt.InvoiceCount);
         var invoice = Assert.Single(Assert.Single(debt.Debtors).Invoices);
         Assert.Equal(visible, invoice.Id);

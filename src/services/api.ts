@@ -4846,6 +4846,7 @@ export class ApiService {
     const query = buildQuery({ debtorPage: options?.debtorPage, debtorGroup: options?.debtorGroup, documentPage: options?.documentPage });
     return this.request<{
       totalOutstanding: number;
+      overdueOutstanding?: number;
       invoiceCount: number;
       counterpartyCount: number;
       debtorPage?: number;
@@ -4854,6 +4855,7 @@ export class ApiService {
         documentPage?: number;
         name: string;
         outstanding: number;
+        overdueOutstanding?: number;
         invoiceCount: number;
         invoices?: Array<{ id: number; number: string; date: string; outstandingAmount: number }>;
       }>;

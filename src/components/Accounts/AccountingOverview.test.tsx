@@ -816,8 +816,8 @@ describe('AccountingOverview', () => {
       totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
     });
     vi.mocked(apiService.getInvoiceReceivables).mockResolvedValue({
-      totalOutstanding: 5200, invoiceCount: 7, counterpartyCount: 6, debtorPage: 1,
-      debtors: [{ name: 'Клиент по договору', outstanding: 1400, invoiceCount: 2,
+      totalOutstanding: 5200, overdueOutstanding: 1900, invoiceCount: 7, counterpartyCount: 6, debtorPage: 1,
+      debtors: [{ name: 'Клиент по договору', outstanding: 1400, overdueOutstanding: 500, invoiceCount: 2,
         invoices: [{ id: 71, number: 'Д-71', date: '2026-11-01', outstandingAmount: 900 }] }],
     });
     const view = render(<AccountingOverview {...props} canViewAccounts />);
@@ -835,6 +835,9 @@ describe('AccountingOverview', () => {
     expect(await panel.findByText(/^5 200 ₽$/)).toBeTruthy();
     expect(panel.getByText('Клиент по договору')).toBeTruthy();
     expect(panel.getByText(/^1 400 ₽$/)).toBeTruthy();
+    expect(panel.getByText('Просрочено к получению').nextElementSibling?.textContent)
+      .toBe(formatCurrencySmart(1900, { currency: 'RUB' }).full);
+    expect(panel.getByText(/^Просрочено 500 ₽$/)).toBeTruthy();
     expect(panel.getByText('Показано 1 из 6 позиций.')).toBeTruthy();
     fireEvent.click(panel.getByText('Счета с остатком'));
     fireEvent.click(panel.getByRole('button', { name: 'Счёт № Д-71' }));
@@ -842,12 +845,15 @@ describe('AccountingOverview', () => {
     expect(panel.getByText('Показано 1 из 2.')).toBeTruthy();
     expect(apiService.getInvoiceReceivables).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
     vi.mocked(apiService.getInvoiceReceivables).mockResolvedValueOnce({
-      totalOutstanding: 5200, invoiceCount: 7, counterpartyCount: 6, debtorPage: 2,
-      debtors: [{ name: 'Клиент на второй странице', outstanding: 400, invoiceCount: 1 }],
+      totalOutstanding: 5200, overdueOutstanding: 1900, invoiceCount: 7, counterpartyCount: 6, debtorPage: 2,
+      debtors: [{ name: 'Клиент на второй странице', outstanding: 400, overdueOutstanding: 0, invoiceCount: 1 }],
     });
     fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
     expect(headline.getByText('7')).toBeTruthy();
     expect(await panel.findByText('Клиент на второй странице')).toBeTruthy();
+    expect(panel.getByText('Просрочено к получению').nextElementSibling?.textContent)
+      .toBe(formatCurrencySmart(1900, { currency: 'RUB' }).full);
+    expect(panel.queryByText(/^Просрочено 0 ₽$/)).toBeNull();
     expect(panel.getByText(/^5 200 ₽$/)).toBeTruthy();
     expect(apiService.getInvoiceReceivables).toHaveBeenLastCalledWith({ debtorPage: 2, signal: expect.any(AbortSignal) });
     fireEvent.click(panel.getByRole('button', { name: 'Перейти к доходным счетам' }));
