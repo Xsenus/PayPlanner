@@ -31,11 +31,11 @@ const owner = {
 
 beforeEach(() => vi.resetAllMocks());
 
-function StaffDiskFolder({ revision = 0, bindingRevision = 0, administrator = false, documents = [] }: {
-  revision?: number; bindingRevision?: number; administrator?: boolean; documents?: ClientCaseDocument[];
+function StaffDiskFolder({ revision = 0, bindingRevision = 0, administrator = false, documents = [], timeZoneId }: {
+  revision?: number; bindingRevision?: number; administrator?: boolean; documents?: ClientCaseDocument[]; timeZoneId?: string;
 }) {
   const [status, setStatus] = useState<CaseDiskBindingStatus>({ kind: 'loading' });
-  return <CaseDiskFolder caseId={42} canConfigure={administrator} canEdit={documents.length > 0} documents={documents}
+  return <CaseDiskFolder caseId={42} timeZoneId={timeZoneId} canConfigure={administrator} canEdit={documents.length > 0} documents={documents}
     owner={owner} revision={revision} bindingRevision={bindingRevision}
     bindingStatus={status} onBindingStatus={setStatus} />;
 }
@@ -44,8 +44,11 @@ it('lets staff browse the bound folder without loading the shared connection cat
   vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   vi.mocked(apiService.listCaseDiskFolder)
     .mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
-    .mockResolvedValueOnce({ items: [{ name: 'Решение.pdf', isDirectory: false, size: 321, modified: null }], nextOffset: null, pageSize: 100 });
-  render(<StaffDiskFolder />);
+    .mockResolvedValueOnce({ items: [
+      { name: 'Решение.pdf', isDirectory: false, size: 321, modified: '2026-11-13T22:45:00Z' },
+      { name: 'Вложение.pdf', isDirectory: false, size: null, modified: 'неизвестно' },
+    ], nextOffset: null, pageSize: 100 });
+  render(<StaffDiskFolder timeZoneId="Asia/Novosibirsk" />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   expect(await screen.findByText('Суд')).toBeTruthy();
@@ -53,7 +56,13 @@ it('lets staff browse the bound folder without loading the shared connection cat
   expect(apiService.listCaseDiskFolderChoices).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: 'Привязать' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Открыть' }));
-  expect(await screen.findByText('Решение.pdf')).toBeTruthy();
+  const file = within((await screen.findByText('Решение.pdf')).closest('li')!);
+  expect(file.getByText('321 Б')).toBeTruthy();
+  const updated = file.getByText('14.11.2026, 05:45');
+  expect(updated.getAttribute('datetime')).toBe('2026-11-13T22:45:00Z');
+  const incomplete = (await screen.findByText('Вложение.pdf')).closest('li')!;
+  expect(incomplete.querySelector('time')).toBeNull();
+  expect(within(incomplete).queryByText('0 Б')).toBeNull();
   expect(apiService.listCaseDiskFolder).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
 });
 

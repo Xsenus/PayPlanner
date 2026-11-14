@@ -108,6 +108,7 @@ import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } fro
 import { buildCaseTaskPayload, getCaseStageTaskTemplates, isPretrialCaseStage, type CaseStageTaskTemplate } from '../../utils/caseTaskPayload';
 import { buildCourtCaseProcessSummary, buildCourtInstanceStage, type CourtProcessSummaryTone } from '../../utils/courtCaseSummary';
 import { formatDateTimeInTimeZone, fromTimeZoneDateTimeInput, getEffectiveScheduleTime, parseInstant, toTimeZoneDateKey, toTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
+import { formatFileSize } from '../../utils/formatFileSize';
 import { normalizeUserTimeZoneId, USER_TIME_ZONE_OPTIONS, USER_TIME_ZONE_SETTING_KEY } from '../../utils/timeZoneOptions';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 
@@ -611,13 +612,6 @@ function buildCourtSyncOverviewMessage(result: ClientCaseCourtSyncRun) {
   }
 
   return `Судебный источник обновлён: ${parts.join(', ')}${checkedAt ? `. Проверено ${checkedAt}` : ''}.`;
-}
-
-function formatFileSize(value?: number | null) {
-  if (!value || value <= 0) return '0 Б';
-  if (value < 1024) return `${value} Б`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} КБ`;
-  return `${(value / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
 function formatRuDateTime(
@@ -5680,7 +5674,7 @@ function CaseDetailScreen({
                     className="font-medium text-indigo-700 underline disabled:opacity-50">Скачать копию с Яндекс.Диска</button>
                 </div>
               )}
-              <CaseDiskFolder caseId={caseItem.id} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
+              <CaseDiskFolder caseId={caseItem.id} timeZoneId={caseTimeZoneId} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
                 documents={documents} owner={childCaseOwner} revision={diskFolderRevision} bindingRevision={diskBindingRevision}
                 bindingStatus={caseDiskBindingStatus} onBindingStatus={handleCaseDiskBindingStatus} onCopied={clearPendingDiskCopy} />
               {canManageDocuments ? <CaseDocumentUploadStatusPanel key={caseItem.id} caseId={caseItem.id} revision={uploadRevision}

@@ -5,6 +5,8 @@ import { ApiHttpFailure, apiService, type CaseDiskFolderPage, type CaseDiskFolde
 import type { ClientCaseDocument } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { formatFileSize } from '../../utils/formatFileSize';
+import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
 
 export type CaseDiskBindingStatus =
@@ -18,6 +20,7 @@ type FolderListing = { kind: 'ready'; page: CaseDiskFolderPage } | { kind: 'unav
 
 type Props = {
   caseId: number;
+  timeZoneId?: string | null;
   canConfigure: boolean;
   canEdit: boolean;
   documents: ClientCaseDocument[];
@@ -30,7 +33,7 @@ type Props = {
 };
 
 export function CaseDiskFolder({
-  caseId, canConfigure, canEdit, documents, owner, revision, bindingRevision = 0, bindingStatus, onBindingStatus, onCopied,
+  caseId, timeZoneId, canConfigure, canEdit, documents, owner, revision, bindingRevision = 0, bindingStatus, onBindingStatus, onCopied,
 }: Props) {
   const [open, setOpen] = useState(false);
   const binding = bindingStatus.kind === 'ready' ? bindingStatus.folder : null;
@@ -410,12 +413,19 @@ export function CaseDiskFolder({
           {page && <ul className="divide-y divide-slate-100">
             {page.items.map(item => {
               const path = relativePath ? `${relativePath}/${item.name}` : item.name;
+              const modified = item.modified && formatDateTimeInTimeZone(item.modified, timeZoneId);
+              const size = !item.isDirectory && item.size !== null && Number.isFinite(item.size) && item.size >= 0
+                ? formatFileSize(item.size) : null;
               return <li key={item.name} className="flex items-center justify-between gap-2 py-2">
-                <span className="break-all">
+                <span className="min-w-0 break-all">
                   {item.name}
                   {!item.isDirectory && item.name === savedCopyName && (
                     <span className="ml-2 text-xs font-medium text-emerald-800">Сохранённая копия</span>
                   )}
+                  {(size || modified) && <span className="mt-0.5 flex flex-wrap gap-x-3 break-normal text-xs text-slate-600">
+                    {size && <span>{size}</span>}
+                    {modified && <span>Изменено <time dateTime={item.modified ?? undefined}>{modified}</time></span>}
+                  </span>}
                 </span>
                 {item.isDirectory ? <button type="button" disabled={busy} className="text-indigo-700" onClick={() => openSubfolder(path)}>Открыть</button>
                   : <button type="button" disabled={busy} className="text-indigo-700 disabled:opacity-50"
