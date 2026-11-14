@@ -28,6 +28,8 @@ type Props = {
 };
 
 const documentLinkClass = 'font-medium text-indigo-700 underline';
+const invoiceHref = (invoice: { id: number; direction: string }) =>
+  `/invoices/${invoice.id}?ppTab=${invoice.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}`;
 
 function previewInstallmentClosure(invoice: NonNullable<ContractTerminationCheck['invoices']>[number], amount: number, unpaidOnly: boolean) {
   const schedule = invoice.installments ?? [];
@@ -71,7 +73,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [cancellationReason, setCancellationReason] = useState('');
   const [cancellationAmount, setCancellationAmount] = useState('');
   const [unconfirmedCancellation, setUnconfirmedCancellation] = useState<{
-    invoiceId: number; number: string; requested: number; outstandingBefore: number;
+    invoiceId: number; number: string; requested: number; outstandingBefore: number; paidBefore: number; cancelledBefore: number;
   } | null>(null);
   const [notice, setNotice] = useState('');
 
@@ -159,6 +161,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
           setUnconfirmedCancellation({
             invoiceId: cancellation.id, number: cancellation.number, requested: amountToClose / 100,
             outstandingBefore: cancellation.outstanding,
+            paidBefore: cancellation.paid,
+            cancelledBefore: cancellation.cancelledOutstanding,
           });
         }
         if (!conflict) setCancellationInvoiceId(null);
@@ -181,7 +185,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const closable = direct || installment || selectedInvoice?.cancellableInstallmentAmount || 0;
   const cancellation = selectedInvoice && selectedInvoice.installmentCancellationVersion && closable > 0 ? {
     id: selectedInvoice.id, number: selectedInvoice.number || `№ ${selectedInvoice.id}`,
-    amount: closable, outstanding: selectedInvoice.outstanding, version: selectedInvoice.installmentCancellationVersion,
+    amount: closable, outstanding: selectedInvoice.outstanding, paid: selectedInvoice.paid,
+    cancelledOutstanding: selectedInvoice.cancelledOutstanding ?? 0, version: selectedInvoice.installmentCancellationVersion,
     scope: direct > 0 ? 'DirectInvoiceRemainder' as const : installment > 0 ? 'InstallmentRemainders' as const : 'UnpaidInstallmentsOnly' as const,
   } : null;
   const standalonePayments = check?.standalonePayments ?? [];
@@ -338,7 +343,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                   <tbody>{invoices.map(invoice => (
                     <tr key={invoice.id} className="border-t border-slate-100">
                       <th scope="row" className="px-3 py-2 text-left font-normal">
-                        <a href={`/invoices/${invoice.id}?ppTab=${invoice.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}`}
+                        <a href={invoiceHref(invoice)}
                           target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
                           {invoice.number || `№ ${invoice.id}`}
                         </a>
@@ -496,9 +501,15 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 {invoiceToReview ? (
                   <>
                     <p>Текущий остаток {money(invoiceToReview.outstanding)}. Всего отменено {money(invoiceToReview.cancelledOutstanding ?? 0)}.</p>
-                    <button type="button" className="font-semibold underline" onClick={() => setUnconfirmedCancellation(null)}>
-                      Остаток проверен
-                    </button>
+                    <p>До запроса оплачено {money(unconfirmedCancellation.paidBefore)}, отменено {money(unconfirmedCancellation.cancelledBefore)}. Сейчас оплачено {money(invoiceToReview.paid)}.</p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <a href={invoiceHref(invoiceToReview)} target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
+                        Открыть счёт для сверки
+                      </a>
+                      <button type="button" className="font-semibold underline" onClick={() => setUnconfirmedCancellation(null)}>
+                        Остаток проверен
+                      </button>
+                    </div>
                   </>
                 ) : check && <p>Счёт недоступен в расчёте. Проверьте его в журнале счетов.</p>}
               </div>

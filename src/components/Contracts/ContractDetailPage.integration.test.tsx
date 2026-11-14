@@ -2328,8 +2328,13 @@ describe('ContractDetailPage integration', () => {
     expect(await dialog.findByText('Запрошено к закрытию 60 ₽. Остаток до запроса 400 ₽.')).toBeTruthy();
     const retry = await dialog.findByRole('button', { name: 'Проверить счета ещё раз' });
     expect(dialog.queryByRole('button', { name: 'Остаток проверен' })).toBeNull();
+    expect(dialog.queryByRole('link', { name: 'Открыть счёт для сверки' })).toBeNull();
     fireEvent.click(retry);
     expect(await dialog.findByText('Текущий остаток 340 ₽. Всего отменено 60 ₽.')).toBeTruthy();
+    expect(dialog.getByText('До запроса оплачено 600 ₽, отменено 0 ₽. Сейчас оплачено 600 ₽.')).toBeTruthy();
+    const invoiceLink = dialog.getByRole('link', { name: 'Открыть счёт для сверки' });
+    expect(invoiceLink.getAttribute('href')).toBe('/invoices/41?ppTab=accountsIncome');
+    expect(invoiceLink.getAttribute('target')).toBe('_blank');
     expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
     expect(dialog.getByRole('button', { name: 'Закрыть остаток счёта' })).toHaveProperty('disabled', true);
     expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'Соглашение сторон');
