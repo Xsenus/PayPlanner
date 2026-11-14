@@ -236,6 +236,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const [taskListRetry, setTaskListRetry] = useState(0);
   const [invoiceListRetry, setInvoiceListRetry] = useState(0);
   const [invoiceDetailRetry, setInvoiceDetailRetry] = useState(0);
+  const invoiceSearchField = useRef<HTMLInputElement>(null);
   const [invoiceFilterInput, setInvoiceFilterInput] = useState(initialInvoiceFilters);
   const [invoiceFilters, setInvoiceFilters] = useState(initialInvoiceFilters);
   const invalidInvoicePeriod = Boolean(invoiceFilterInput.from && invoiceFilterInput.to
@@ -531,6 +532,17 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     if (selection.size) setSelectionToRefresh([...selection.keys()]);
     setTaskSearch(query);
   };
+  const applyInvoiceFilters = (search: string) => {
+    if (saving.current || bulk.busy || invalidInvoicePeriod) return;
+    const filters = { ...invoiceFilterInput, search: search.trim() };
+    if (filters.search === invoiceFilters.search && filters.from === invoiceFilters.from
+      && filters.to === invoiceFilters.to && filters.status === invoiceFilters.status) {
+      if (invoicePage !== 1) changeInvoicePage(1);
+      return;
+    }
+    changeInvoicePage(1);
+    setInvoiceFilters(filters);
+  };
   const refresh = () => {
     if (selectionToRefresh || saving.current || bulk.busy) return;
     const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
@@ -698,6 +710,18 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                         {task.description ? <p className="mt-1 whitespace-pre-wrap">{task.description}</p> : null}
                         {task.result ? <p className="mt-1 whitespace-pre-wrap">Результат: {task.result}</p> : null}
                       </details> : null}
+                      {task.title.trim() && <button type="button"
+                        className="mb-2 ml-5 text-xs text-indigo-700 underline disabled:opacity-50"
+                        aria-label={`Найти счета по названию задачи «${task.title}»`}
+                        disabled={busy || bulk.busy || invalidInvoicePeriod}
+                        onClick={() => {
+                          const search = task.title.trim();
+                          setInvoiceFilterInput(previous => ({ ...previous, search }));
+                          applyInvoiceFilters(search);
+                          invoiceSearchField.current?.focus();
+                        }}>
+                        Найти счета по названию задачи
+                      </button>}
                     </li>)}
                   </ul>
                 </div>;
@@ -730,18 +754,10 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             </div>}
             <form className="space-y-2" onSubmit={event => {
               event.preventDefault();
-              if (busy || invalidInvoicePeriod) return;
-              const filters = { ...invoiceFilterInput, search: invoiceFilterInput.search.trim() };
-              if (filters.search === invoiceFilters.search && filters.from === invoiceFilters.from
-                && filters.to === invoiceFilters.to && filters.status === invoiceFilters.status) {
-                if (invoicePage !== 1) changeInvoicePage(1);
-                return;
-              }
-              changeInvoicePage(1);
-              setInvoiceFilters(filters);
+              applyInvoiceFilters(invoiceFilterInput.search);
             }}>
               <div className="flex gap-2">
-                <input aria-label="Поиск счетов по номеру, описанию или позиции" className="form-input min-w-0 flex-1"
+                <input ref={invoiceSearchField} aria-label="Поиск счетов по номеру, описанию или позиции" className="form-input min-w-0 flex-1"
                   placeholder="Номер, описание или позиция"
                   value={invoiceFilterInput.search} disabled={busy} onChange={event => {
                     const search = event.target.value;
@@ -786,6 +802,10 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
               </div>
               {invalidInvoicePeriod && <p role="alert" className="text-sm text-rose-700">Дата начала позже даты окончания.</p>}
             </form>
+            {invoiceFilters.search && !invoiceError && <p role="status" className="break-words text-sm">
+              {invoices ? `Найдено счетов: ${invoices.total}` : 'Ищем счета'} по запросу «{invoiceFilters.search}»
+              {invoices && invoices.total > 0 && '. Перед привязкой проверьте состав счёта.'}
+            </p>}
             {invoiceError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
               <p>{invoiceError}</p>
               <button type="button" disabled={busy} className="font-medium underline"

@@ -718,6 +718,7 @@ describe('TaskJournal', () => {
       clientId: task.clientId, clientCaseId: task.clientCaseId, description: 'Состав старого счёта' };
     const pendingInvoice = { ...invoice, id: 988, number: 'СВ-988', status: 'Pending' };
     apiMock.getInvoices.mockImplementation(async query => {
+      if (query?.search === task.title) return { items: [invoice], total: 1 };
       const items = query?.from === '2026-10-01'
         ? [invoice, pendingInvoice].filter(item => !query.status || item.status === query.status) : [];
       return { items, total: items.length };
@@ -762,6 +763,22 @@ describe('TaskJournal', () => {
     expect(dialog.queryByText('Состав старого счёта')).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Повторить загрузку состава счёта' }));
     await dialog.findByText('Состав старого счёта');
+
+    fireEvent.click(dialog.getByRole('button', { name: `Найти счета по названию задачи «${task.title}»` }));
+    expect(await dialog.findByText(`Найдено счетов: 1 по запросу «${task.title}». Перед привязкой проверьте состав счёта.`)).toBeTruthy();
+    const invoiceSearch = dialog.getByRole('textbox', { name: 'Поиск счетов по номеру, описанию или позиции' });
+    expect(invoiceSearch).toHaveProperty('value', task.title);
+    expect(document.activeElement).toBe(invoiceSearch);
+    expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      search: task.title, from: '2026-10-01', to: '2026-10-31', status: 'Completed',
+      caseId: task.clientCaseId, clientId: task.clientId, page: 1,
+    }), expect.anything());
+    expect(apiMock.getInvoice).toHaveBeenCalledTimes(2);
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(taskReads);
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(dialog.queryByText('Состав старого счёта')).toBeNull();
+
     fireEvent.click(dialog.getByRole('button', { name: 'Снять отбор по делу' }));
     await waitFor(() => expect(apiMock.getInvoices).toHaveBeenLastCalledWith(
       expect.objectContaining({ from: '2026-10-01', to: '2026-10-31', status: 'Completed', caseId: undefined, page: 1 }), expect.anything()));
