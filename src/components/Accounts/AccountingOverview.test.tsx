@@ -205,11 +205,11 @@ describe('AccountingOverview', () => {
   it('compares external cash turnover over equally long calendar periods on demand', async () => {
     vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
-    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ pageSize } = {}) => ({
-      items: [], total: 2, page: 1, pageSize: pageSize ?? 5,
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ from } = {}) => ({
+      items: [], total: 2, page: 1, pageSize: 5,
       summary: {
         startBalance: 0, endBalance: 200, income: 1_000, expense: 800,
-        externalIncome: pageSize === 1 ? 200 : 250, externalExpense: pageSize === 1 ? 0 : 50,
+        externalIncome: from === '2026-02-25' ? 200 : 250, externalExpense: from === '2026-02-25' ? 0 : 50,
         currency: 'RUB', currencyStatus: 'single', incomeCount: 1, expenseCount: 1, bySource: [],
       },
     }));
@@ -220,7 +220,7 @@ describe('AccountingOverview', () => {
     fireEvent.click(panel.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }));
     await panel.findByText('Изменение поступлений');
     expect(apiService.getMoneyOperationsPaged).toHaveBeenLastCalledWith({
-      from: '2026-02-25', to: '2026-02-28', accountingType: 'Fact', pageSize: 1,
+      from: '2026-02-25', to: '2026-02-28', accountingType: 'Fact', pageSize: 5,
     }, { signal: expect.any(AbortSignal) });
     expect(panel.getByText('Изменение поступлений').nextElementSibling?.textContent).toContain('(+25');
     expect(panel.getByText('Изменение расходов').nextElementSibling?.textContent).toBe(`+${formatCurrencySmart(50).full}`);
@@ -229,15 +229,46 @@ describe('AccountingOverview', () => {
     expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['EUR', 'mixed', 'missingExternal'] as const)('does not compare incompatible turnover (%s)', async scenario => {
+  it.each(['previous', 'current', 'both'] as const)('compares periods with confirmed absence of turnover (%s)', async empty => {
+    vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
-    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ pageSize } = {}) => ({
-      items: [], total: 2, page: 1, pageSize: pageSize ?? 5,
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ from } = {}) => {
+      const previous = from === '2026-02-25';
+      const noOperations = empty === 'both' || (previous ? empty === 'previous' : empty === 'current');
+      return {
+        items: [], total: noOperations ? 0 : 2, page: 1, pageSize: 5,
+        summary: {
+          startBalance: 0, endBalance: noOperations ? 0 : 100, income: noOperations ? 0 : 250, expense: noOperations ? 0 : 150,
+          externalIncome: noOperations ? 0 : 250, externalExpense: noOperations ? 0 : 150,
+          currency: noOperations ? null : 'EUR', currencyStatus: noOperations ? 'empty' : 'single',
+          incomeCount: noOperations ? 0 : 1, expenseCount: noOperations ? 0 : 1, bySource: [],
+        },
+      };
+    });
+    render(<AccountingOverview {...props} canViewMoney />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }));
+    if (empty === 'both') {
+      expect(await screen.findByText('В обоих периодах нет фактических поступлений и расходов.')).toBeTruthy();
+      expect(screen.queryByText('Изменение поступлений')).toBeNull();
+      return;
+    }
+    const value = (await screen.findByText('Изменение поступлений')).nextElementSibling?.textContent;
+    expect(value).toContain(formatCurrencySmart(empty === 'current' ? -250 : 250, { currency: 'EUR' }).full);
+    if (empty === 'current') expect(value).toContain('-100');
+    else expect(value).not.toContain('%');
+  });
+
+  it.each(['EUR', 'mixed', 'missingExternal', 'invalidEmpty'] as const)('does not compare incompatible turnover (%s)', async scenario => {
+    vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ from } = {}) => ({
+      items: [], total: 2, page: 1, pageSize: 5,
       summary: {
         startBalance: 0, endBalance: 100, income: 200, expense: 100,
-        externalIncome: pageSize === 1 && scenario === 'missingExternal' ? undefined : 200, externalExpense: 100,
-        currency: pageSize === 1 && scenario === 'EUR' ? 'EUR' : 'RUB',
-        currencyStatus: pageSize === 1 && scenario === 'mixed' ? 'mixed' : 'single',
+        externalIncome: from === '2026-02-25' && scenario === 'missingExternal' ? undefined : 200, externalExpense: 100,
+        currency: from === '2026-02-25' && scenario === 'EUR' ? 'EUR' : 'RUB',
+        currencyStatus: from === '2026-02-25' && scenario === 'mixed' ? 'mixed'
+          : from === '2026-02-25' && scenario === 'invalidEmpty' ? 'empty' : 'single',
         incomeCount: 1, expenseCount: 1, bySource: [],
       },
     }));

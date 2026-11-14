@@ -6,7 +6,7 @@ import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { InvoiceAllocationHistory } from '../Money/InvoiceAllocationHistory';
 import { apiService } from '../../services/api';
-import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationDirection, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
+import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationDirection, MoneyOperationsSummary, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -135,21 +135,29 @@ const loadMoney = ({ from, to, page }: Period & { page?: number }, signal: Abort
   apiService.getMoneyOperationsPaged({
     from, to, accountingType: 'Fact', pageSize: operationPageSize, ...(page !== undefined && { page }),
   }, { signal });
-const loadComparisonMoney = ({ from, to }: Period, signal: AbortSignal) =>
-  apiService.getMoneyOperationsPaged({ from, to, accountingType: 'Fact', pageSize: 1 }, { signal });
+const hasEmptyTurnover = (summary: MoneyOperationsSummary) => summary.currencyStatus === 'empty'
+  && summary.incomeCount === 0 && summary.expenseCount === 0 && summary.externalIncome === 0 && summary.externalExpense === 0;
+
+const turnoverCurrency = (summary: MoneyOperationsSummary) =>
+  summary.currencyStatus === 'single' && summary.currency && /^[A-Z]{3}$/.test(summary.currency) ? summary.currency : null;
 
 function TurnoverComparison({ current, previous, period }: {
-  current: Awaited<ReturnType<typeof loadMoney>>['summary'];
+  current: MoneyOperationsSummary;
   previous: Result<Awaited<ReturnType<typeof loadMoney>>> | null;
   period: Period;
 }) {
   if (!previous) return <p role="status" className="mt-3 text-sm text-slate-600">Загрузка оборотов за предыдущий период…</p>;
   if ('error' in previous) return <p role="alert" className="mt-3 text-sm text-red-700">{previous.error}</p>;
   const baseline = previous.data.summary;
-  const currency = current.currency;
-  if (current.currencyStatus !== 'single' || !currency || !/^[A-Z]{3}$/.test(currency)
-    || baseline.currencyStatus !== 'single' || baseline.currency !== currency) {
-    return <p className="mt-3 text-sm text-slate-600">Для сравнения нужны обороты в одной валюте за оба периода.</p>;
+  const currentEmpty = hasEmptyTurnover(current);
+  const baselineEmpty = hasEmptyTurnover(baseline);
+  if (currentEmpty && baselineEmpty) {
+    return <p className="mt-3 text-sm text-slate-600">В обоих периодах нет фактических поступлений и расходов.</p>;
+  }
+  const currency = turnoverCurrency(current) ?? turnoverCurrency(baseline);
+  if (!currency || (!currentEmpty && turnoverCurrency(current) !== currency)
+    || (!baselineEmpty && turnoverCurrency(baseline) !== currency)) {
+    return <p className="mt-3 text-sm text-slate-600">Для сравнения нужны обороты в одной валюте за оба периода либо пустой период.</p>;
   }
   const entries = [
     ['Изменение поступлений', current.externalIncome, baseline.externalIncome],
@@ -1243,7 +1251,7 @@ export default function AccountingOverview({
   const comparisonSnapshot = useMemo(() => ({ from: comparisonPeriod?.from ?? '', to: comparisonPeriod?.to ?? '', refreshCount }),
     [comparisonPeriod, refreshCount]);
   const comparison = useOverviewData(canViewMoney && validPeriod && currentView.compareTurnover === true && comparisonPeriod !== null,
-    comparisonSnapshot, loadComparisonMoney);
+    comparisonSnapshot, loadMoney);
   const operations = useOverviewData(canViewMoney && validPeriod && operationPage > 1, operationsSnapshot, loadMoney);
   const operationResult = operationPage === 1 ? moneyResult : operations;
   const operationData = operationResult && 'data' in operationResult ? operationResult.data : null;
