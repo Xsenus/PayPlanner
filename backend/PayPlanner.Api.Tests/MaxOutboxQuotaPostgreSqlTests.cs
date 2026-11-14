@@ -1,5 +1,8 @@
+using System.Data.Common;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -158,17 +161,156 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
         Assert.Equal(2, await secondDb.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Sent));
     }
 
+    [Fact]
+    public async Task ConcurrentWorkersStartingDifferentRowsForTheSameReminderCallMaxOnce()
+    {
+        await using var lease = await databases.CreateDatabaseAsync("pp_max_reminder_duplicate_");
+        var race = new ReminderStartRace();
+        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString)
+            .AddInterceptors(race).Options;
+        await using var firstDb = new PostgreSqlPaymentContext(options, useObjectAuditModel: false);
+        await using var secondDb = new PostgreSqlPaymentContext(options, useObjectAuditModel: false);
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 11, 13, 6, 0, 0, TimeSpan.Zero));
+        var settings = new FixedMaxSettings(dailyLimit: 2);
+        var protection = new EphemeralDataProtectionProvider();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://crm.example.test/" }).Build();
+        var user = new User
+        {
+            Email = "max-reminder-duplicate@example.test",
+            FullName = "Тест повторного напоминания MAX",
+            PasswordHash = "hash",
+            Role = new Role { Name = "max-reminder-duplicate-test", Description = "Тест" },
+            IsActive = true,
+            IsApproved = true,
+        };
+        var link = new MaxRecipientLink
+        {
+            User = user,
+            MaxUserId = 7001,
+            Status = MaxRecipientLinkStatuses.Verified,
+            VerifiedAt = clock.Now.UtcDateTime,
+            LinkTokenHash = Guid.NewGuid().ToString("N"),
+        };
+        firstDb.MaxRecipientLinks.Add(link);
+        await firstDb.SaveChangesAsync();
+        firstDb.RolePermissions.Add(new RolePermission
+        {
+            RoleId = user.RoleId,
+            Section = RolePermissionCatalog.Tasks,
+            CanView = true,
+            ViewScope = DataVisibilityScope.Own,
+        });
+        var task = new TaskJournalItem
+        {
+            Title = "Задача с повторным напоминанием",
+            ObjectName = "Тест MAX",
+            AssigneeUserId = user.Id,
+            DueAt = clock.Now.UtcDateTime,
+            ChannelsJson = """["inApp"]""",
+            RemindersJson = """["atDue"]""",
+        };
+        firstDb.TaskJournalItems.Add(task);
+        await firstDb.SaveChangesAsync();
+        var first = await new MaxOutboxService(firstDb, settings, protection, clock, configuration).QueueAsync(
+            new MaxQueueRequest(user.Id, MaxMessengerScenarios.Notifications,
+                FormattableString.Invariant($"task:{task.Id}:reminder:atDue:{task.DueAt:yyyyMMddHHmmss}"), string.Empty,
+                "Открыть задачу", $"https://crm.example.test/tasks/{task.Id}", UserNotificationTypes.TaskReminder, TaskId: task.Id),
+            CancellationToken.None);
+        var duplicate = new MaxOutboxMessage
+        {
+            EventKey = first.EventKey,
+            Scenario = first.Scenario,
+            TaskId = task.Id,
+            RecipientUserId = user.Id,
+            RecipientLinkId = link.Id,
+            ProtectedText = first.ProtectedText,
+            ProtectedActionUrl = first.ProtectedActionUrl,
+            IdempotencyKey = Guid.NewGuid().ToString("N"),
+            CreatedAt = clock.Now.UtcDateTime,
+            UpdatedAt = clock.Now.UtcDateTime,
+            NextAttemptAt = clock.Now.UtcDateTime.AddMinutes(1),
+        };
+        firstDb.MaxOutboxMessages.Add(duplicate);
+        await firstDb.SaveChangesAsync();
+        firstDb.ChangeTracker.Clear();
+        var api = new BlockingMaxApi();
+        api.Release.TrySetResult();
+        var firstWorker = new MaxOutboxProcessor(firstDb, settings, api, protection, clock,
+            NullLogger<MaxOutboxProcessor>.Instance, configuration);
+        var secondWorker = new MaxOutboxProcessor(secondDb, settings, api, protection, clock,
+            NullLogger<MaxOutboxProcessor>.Instance, configuration);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var firstRun = firstWorker.ProcessBatchAsync(timeout.Token);
+        try
+        {
+            await race.FirstStartWrite.Task.WaitAsync(timeout.Token);
+            await secondDb.MaxOutboxMessages.Where(item => item.Id == duplicate.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.NextAttemptAt, clock.Now.UtcDateTime), timeout.Token);
+            Assert.Equal(1, await secondWorker.ProcessBatchAsync(timeout.Token));
+        }
+        finally
+        {
+            race.BothStartWrites.TrySetResult();
+            await firstRun;
+        }
+
+        Assert.Equal(1, await firstRun);
+        Assert.Equal(2, race.StartWrites);
+        Assert.Equal(1, api.Calls);
+        // PostgreSQL can abort one start transaction. The next pass recovers its unstarted claim.
+        clock.Now = clock.Now.AddMinutes(6);
+        secondDb.ChangeTracker.Clear();
+        await secondWorker.ProcessBatchAsync(timeout.Token);
+        var rows = await secondDb.MaxOutboxMessages.AsNoTracking().ToListAsync(timeout.Token);
+        Assert.Equal(2, rows.Count);
+        Assert.NotNull(Assert.Single(rows, row => row.Status == MaxOutboxStatuses.Sent).SentAt);
+        var cancelled = Assert.Single(rows, row => row.Status == MaxOutboxStatuses.Cancelled);
+        Assert.Equal(MaxOutboxService.DuplicateTaskReminder, cancelled.LastErrorCode);
+        Assert.Null(cancelled.SentAt);
+        Assert.Equal(1, api.Calls);
+    }
+
+    private sealed class ReminderStartRace : DbCommandInterceptor
+    {
+        private int _startWrites;
+        public int StartWrites => Volatile.Read(ref _startWrites);
+        public TaskCompletionSource FirstStartWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource BothStartWrites { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("UPDATE \"MaxOutboxMessages\"", StringComparison.Ordinal)
+                && (command.CommandText.Contains($"'{MaxOutboxService.UnknownDeliveryError}'", StringComparison.Ordinal)
+                    || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, MaxOutboxService.UnknownDeliveryError))))
+            {
+                if (Interlocked.Increment(ref _startWrites) == 1)
+                {
+                    FirstStartWrite.TrySetResult();
+                    await BothStartWrites.Task.WaitAsync(cancellationToken);
+                }
+                else
+                {
+                    BothStartWrites.TrySetResult();
+                }
+            }
+            return result;
+        }
+    }
+
     private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = now;
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private sealed class FixedMaxSettings : IMaxNotificationService
+    private sealed class FixedMaxSettings(int dailyLimit = 1) : IMaxNotificationService
     {
         public Task<MaxRuntimeSettings> GetRuntimeSettingsAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(new MaxRuntimeSettings(true, false, "test-token", "test-secret", true, false, false, false,
-                false, new TimeOnly(20, 0), new TimeOnly(9, 0), "Asia/Novosibirsk", 1, 30));
+                false, new TimeOnly(20, 0), new TimeOnly(9, 0), "Asia/Novosibirsk", dailyLimit, 30));
         public Task<MaxNotificationDiagnosticsDto> GetSettingsAsync(CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
         public Task<MaxNotificationDiagnosticsDto> UpdateSettingsAsync(UpdateMaxNotificationSettingsRequest request, CancellationToken cancellationToken = default)
