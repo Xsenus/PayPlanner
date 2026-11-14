@@ -4406,6 +4406,7 @@ describe('ClientDetail integration', () => {
           status: 'Completed',
           isPaid: true,
           contractId: 11,
+          actIds: [1185],
           createdAt: '2026-05-18T00:00:00Z',
         } as Invoice,
       ],
@@ -4424,8 +4425,16 @@ describe('ClientDetail integration', () => {
           status: 'Created',
           createdAt: '2026-05-19T00:00:00Z',
         } as Act,
+        {
+          id: 1184, number: '1184', date: '2027-01-01', amount: 100,
+          invoiceNumber: '154', status: 'Created', createdAt: '2027-01-01T00:00:00Z',
+        } as Act,
+        {
+          id: 1185, number: '1185', date: '2026-05-20', amount: 100,
+          status: 'Created', createdAt: '2026-05-20T00:00:00Z',
+        } as Act,
       ],
-      total: 1,
+      total: 3,
       page: 1,
       pageSize: 200,
     });
@@ -4458,6 +4467,8 @@ describe('ClientDetail integration', () => {
     expect(await screen.findByText('Подписан клиентом')).toBeTruthy();
     expect(await screen.findByText('Счет №154')).toBeTruthy();
     expect(await screen.findByText('Акт №1183')).toBeTruthy();
+    expect(await screen.findByText('Акт №1185')).toBeTruthy();
+    expect(screen.queryByText('Акт №1184')).toBeNull();
     await waitFor(() => {
       expect(
         screen.getAllByText((content) =>

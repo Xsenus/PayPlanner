@@ -4031,20 +4031,20 @@ function ClientDetailScreen({
     ? relatedPaymentById.get(relatedPaymentId)
     : null;
 
+  const invoicesByActId = useMemo(() => {
+    const links = new Map<number, Invoice | null>();
+    for (const invoice of relatedInvoiceOptions) {
+      const actIds = new Set([...(invoice.actIds ?? []), ...(invoice.acts ?? []).map(act => act.id)]);
+      for (const id of actIds) links.set(id, links.has(id) ? null : invoice);
+    }
+    return links;
+  }, [relatedInvoiceOptions]);
+
   const getInvoiceActs = useCallback(
-    (invoice: Invoice) => {
-      const explicitIds = new Set<number>([
-        ...(invoice.actIds ?? []),
-        ...((invoice.acts ?? []).map((act) => act.id)),
-      ]);
-      return relatedActOptions.filter(
-        (act) =>
-          explicitIds.has(act.id) ||
-          act.invoiceId === invoice.id ||
-          (!act.invoiceId && Boolean(act.invoiceNumber) && act.invoiceNumber === invoice.number),
-      );
-    },
-    [relatedActOptions],
+    (invoice: Invoice) => relatedActOptions.filter(
+      act => (act.invoiceId ?? invoicesByActId.get(act.id)?.id) === invoice.id,
+    ),
+    [invoicesByActId, relatedActOptions],
   );
 
   const getInvoicePayments = useCallback(
@@ -4075,13 +4075,9 @@ function ClientDetailScreen({
     [relatedInvoiceByEntityId, relatedInvoiceById],
   );
 
-  const getActInvoice = useCallback(
-    (act: Act) =>
-      act.invoiceId
-        ? relatedInvoiceById.get(act.invoiceId) ?? null
-        : relatedInvoiceOptions.find((invoice) => invoice.number === act.invoiceNumber) ?? null,
-    [relatedInvoiceById, relatedInvoiceOptions],
-  );
+  const getActInvoice = useCallback((act: Act) =>
+    (act.invoiceId ? relatedInvoiceById.get(act.invoiceId) : invoicesByActId.get(act.id)) ?? null,
+    [invoicesByActId, relatedInvoiceById]);
 
   const getActPayments = useCallback(
     (act: Act) => {
@@ -10209,6 +10205,11 @@ function ClientDetailScreen({
                                         ) : column.key === "linkedInvoice" ? (
                                           (() => {
                                             const invoice = getActInvoice(act);
+                                            if (!invoice && !act.invoiceId && act.invoiceNumber && accountPermissions.canView) {
+                                              return <span className="text-xs text-slate-600">
+                                                №{act.invoiceNumber} · связь со счётом не подтверждена
+                                              </span>;
+                                            }
                                             return renderRelatedChips(
                                               invoice ? [createInvoiceChip(invoice)] : [],
                                             );
