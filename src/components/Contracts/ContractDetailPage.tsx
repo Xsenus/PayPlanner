@@ -13,6 +13,7 @@ import { apiService, type ContractAttachmentDto, type ContractRulesSettingsDto }
 import type { Act, ActsSummary, Contract, ContractInput, ContractLegalEntity, Invoice, InvoiceSettlementSummary, Payment } from '../../types';
 import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import {
+  CONTRACT_COUNTERPARTY_ROLE_LABELS,
   DEFAULT_CONTRACT_STATUS_LABELS,
   getContractBillingModeLabel,
   getContractEffectiveAmount,
@@ -142,7 +143,7 @@ function mapVisibleColumns<K extends string>(
 
 const tabLabels: Record<Tab, string> = {
   overview: 'Обзор',
-  clients: 'Контрагенты',
+  clients: 'Стороны',
   invoices: 'Счета',
   acts: 'Акты',
   money: 'Деньги',
@@ -560,6 +561,7 @@ export function ContractDetailPage({
   const terminationAgreementHeading = useRef<HTMLHeadingElement>(null);
   const attachmentsHeading = useRef<HTMLHeadingElement>(null);
   const chronologyHeading = useRef<HTMLHeadingElement>(null);
+  const partiesHeading = useRef<HTMLHeadingElement>(null);
 
   const showContractActs = (signedWithDateOnly = false) => {
     if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts' || signedActsOnly !== signedWithDateOnly || actSearch) {
@@ -575,6 +577,7 @@ export function ContractDetailPage({
     } else if (focusOpenedSection.current === activeTab) {
       if (activeTab === 'documents') terminationAgreementHeading.current?.focus();
       else if (activeTab === 'chronology') chronologyHeading.current?.focus();
+      else if (activeTab === 'clients') partiesHeading.current?.focus();
       else financialListHeading.current?.focus();
     }
     focusOpenedSection.current = null;
@@ -1022,6 +1025,14 @@ export function ContractDetailPage({
     } finally {
       operation.finish();
     }
+  };
+
+  const handleContractSellerChanged = ({ companyId, branchId }: { companyId: number | null; branchId: number | null }) => {
+    if (detailScopeRef.current !== detailScope) return;
+    setContract(previous => previous?.id === contractId
+      ? { ...previous, sellerCompanyId: companyId, sellerBranchId: branchId } : previous);
+    setEditSnapshot(previous => previous?.scope === detailScope
+      ? { ...previous, contract: { ...previous.contract, sellerCompanyId: companyId, sellerBranchId: branchId } } : previous);
   };
 
   const toggleId = (key: 'actIds' | 'invoiceIds' | 'paymentIds', id: number) => {
@@ -1791,76 +1802,88 @@ export function ContractDetailPage({
         />
       </nav>
 
-      <section aria-labelledby="contract-overview-heading" hidden={activeTab !== 'overview'} className="space-y-3">
-        <h2 id="contract-overview-heading" className="sr-only">Обзор договора</h2>
-        {!editMode && contract.billingMode === 'Fixed' && (
-          <section aria-labelledby="contract-invoicing-heading" className="rounded border bg-white p-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 id="contract-invoicing-heading" className="font-semibold">Выставлено по договору</h3>
-              <p className="text-sm font-medium text-slate-700">{invoicing.label}</p>
+      <section aria-labelledby={activeTab === 'clients' ? 'contract-parties-heading' : 'contract-overview-heading'}
+        hidden={activeTab !== 'overview' && activeTab !== 'clients'} className="space-y-3">
+        <div hidden={activeTab !== 'overview'} className="space-y-3">
+          <h2 id="contract-overview-heading" className="sr-only">Обзор договора</h2>
+          {!editMode && contract.billingMode === 'Fixed' && (
+            <section aria-labelledby="contract-invoicing-heading" className="rounded border bg-white p-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 id="contract-invoicing-heading" className="font-semibold">Выставлено по договору</h3>
+                <p className="text-sm font-medium text-slate-700">{invoicing.label}</p>
+              </div>
+              {invoicing.percent !== null && (
+                <>
+                  <p className="mt-1 text-sm text-slate-600">Действующие доходные счета</p>
+                  <progress aria-labelledby="contract-invoicing-heading"
+                    aria-valuetext={`${invoicing.percent}% от суммы договора`}
+                    className="mt-2 h-2 w-full accent-emerald-600" max={100} value={Math.min(invoicing.percent, 100)} />
+                  <p className="mt-1 text-sm text-slate-600">
+                    {invoicing.percent}%
+                    {invoicing.delta !== null && (
+                      invoicing.delta < 0
+                        ? ` · Сверх суммы ${formatAmount(-invoicing.delta)}`
+                        : invoicing.delta > 0 ? ` · Осталось выставить ${formatAmount(invoicing.delta)}` : ''
+                    )}
+                  </p>
+                </>
+              )}
+            </section>
+          )}
+          {!editMode && (
+            <div className="rounded border bg-white p-3">
+              <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                {[
+                  ['Дата договора', formatDate(contract.date)],
+                  ['Дата начала действия', formatDate(contract.startDate)],
+                  ['Срок действия', contract.isOpenEnded ? 'До исполнения обязательств' : formatDate(contract.validUntil)],
+                  ['Режим договора', getContractBillingModeLabel(contract.billingMode)],
+                ].map(([label, value]) => (
+                  <div key={label}><dt className="text-slate-600">{label}</dt><dd className="mt-1 font-medium text-slate-900">{value}</dd></div>
+                ))}
+                {[
+                  ['Описание', contract.description],
+                  ['Причина расторжения', contract.terminationReason],
+                  ['Условия расторжения', contract.terminationTerms],
+                  ['Финансовые условия расторжения', contract.terminationFinancialTerms],
+                  ['Причина аннулирования', contract.cancelledReason],
+                ].map(([label, value]) => value && (
+                  <div key={label} className="sm:col-span-2 lg:col-span-4">
+                    <dt className="text-slate-600">{label}</dt>
+                    <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              {canCreateTerminationAgreement && canExport && (
+                <button type="button" className="mt-3 text-sm font-medium text-blue-700 hover:underline"
+                  onClick={() => {
+                    focusOpenedSection.current = 'documents';
+                    setActiveTab('documents');
+                  }}>
+                  Открыть соглашение о расторжении
+                </button>
+              )}
             </div>
-            {invoicing.percent !== null && (
-              <>
-                <p className="mt-1 text-sm text-slate-600">Действующие доходные счета</p>
-                <progress aria-labelledby="contract-invoicing-heading"
-                  aria-valuetext={`${invoicing.percent}% от суммы договора`}
-                  className="mt-2 h-2 w-full accent-emerald-600" max={100} value={Math.min(invoicing.percent, 100)} />
-                <p className="mt-1 text-sm text-slate-600">
-                  {invoicing.percent}%
-                  {invoicing.delta !== null && (
-                    invoicing.delta < 0
-                      ? ` · Сверх суммы ${formatAmount(-invoicing.delta)}`
-                      : invoicing.delta > 0 ? ` · Осталось выставить ${formatAmount(invoicing.delta)}` : ''
-                  )}
-                </p>
-              </>
-            )}
-          </section>
-        )}
-        {!editMode && (
-          <div className="rounded border bg-white p-3">
-            <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-              {[
-                ['Дата договора', formatDate(contract.date)],
-                ['Дата начала действия', formatDate(contract.startDate)],
-                ['Срок действия', contract.isOpenEnded ? 'До исполнения обязательств' : formatDate(contract.validUntil)],
-                ['Режим договора', getContractBillingModeLabel(contract.billingMode)],
-              ].map(([label, value]) => (
-                <div key={label}><dt className="text-slate-600">{label}</dt><dd className="mt-1 font-medium text-slate-900">{value}</dd></div>
-              ))}
-              {[
-                ['Описание', contract.description],
-                ['Причина расторжения', contract.terminationReason],
-                ['Условия расторжения', contract.terminationTerms],
-                ['Финансовые условия расторжения', contract.terminationFinancialTerms],
-                ['Причина аннулирования', contract.cancelledReason],
-              ].map(([label, value]) => value && (
-                <div key={label} className="sm:col-span-2 lg:col-span-4">
-                  <dt className="text-slate-600">{label}</dt>
-                  <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{value}</dd>
-                </div>
-              ))}
-            </dl>
-            {canCreateTerminationAgreement && canExport && (
-              <button type="button" className="mt-3 text-sm font-medium text-blue-700 hover:underline"
-                onClick={() => {
-                  focusOpenedSection.current = 'documents';
-                  setActiveTab('documents');
-                }}>
-                Открыть соглашение о расторжении
-              </button>
-            )}
-          </div>
-        )}
-        <section aria-labelledby="contract-parties-heading" className="rounded border bg-white p-3">
+          )}
+        </div>
+        <div role={activeTab === 'overview' ? 'region' : undefined} aria-labelledby={activeTab === 'overview' ? 'contract-parties-heading' : undefined}
+          className="rounded border bg-white p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 id="contract-parties-heading" className="font-semibold">Стороны договора</h3>
-            <button type="button" onClick={() => setActiveTab('clients')}
-              className="text-sm font-medium text-blue-700 hover:underline">Открыть список контрагентов</button>
+            <h2 id="contract-parties-heading" ref={partiesHeading} tabIndex={-1} className="font-semibold">Стороны договора</h2>
+            {activeTab === 'overview' && (
+              <button type="button" onClick={() => {
+                focusOpenedSection.current = 'clients';
+                setActiveTab('clients');
+              }} className="text-sm font-medium text-blue-700 hover:underline">Открыть список контрагентов</button>
+            )}
           </div>
           <div className="mt-2 grid gap-3 text-sm lg:grid-cols-2">
             <div className="min-w-0">
-              <h4 className="font-medium text-slate-600">Контрагенты</h4>
+              <h3 className="font-medium text-slate-600">Контрагенты</h3>
+              <p className="mt-1 text-slate-600">
+                Роль по договору{' '}
+                <span className="font-medium">{CONTRACT_COUNTERPARTY_ROLE_LABELS[contract.counterpartyRole ?? 'Unspecified']}</span>
+              </p>
               {!contract.clients?.length && !contract.legalEntities?.length ? (
                 <p className="mt-1 text-slate-600">Контрагенты не указаны.</p>
               ) : (
@@ -1889,7 +1912,7 @@ export function ContractDetailPage({
               )}
             </div>
             <div className="min-w-0">
-              <h4 className="mb-1 font-medium text-slate-600">Наша организация</h4>
+              <h3 className="mb-1 font-medium text-slate-600">Наша организация</h3>
               <DocumentSellerPicker
                 kind="contract"
                 documentId={contract.id}
@@ -1898,200 +1921,262 @@ export function ContractDetailPage({
                 frozen={contract.sellerFrozen}
                 snapshotInfo={contract.sellerSnapshotInfo}
                 canEdit={rolePermissions.contracts.canEdit}
+                onChanged={handleContractSellerChanged}
                 showSingleCompany
               />
             </div>
           </div>
-        </section>
-        {!editMode && (datedLifecycle.length > 0 || canViewAudit) && (
-          <section aria-label="Этапы договора" className="rounded border bg-white p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-semibold">Этапы договора</h3>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => {
-                  focusOpenedSection.current = 'chronology';
-                  setActiveTab('chronology');
-                }} className="text-sm font-medium text-blue-700 hover:underline">Открыть хронологию</button>
-                {canViewAudit && (
-                  <button type="button" onClick={() => setActiveTab('history')}
-                    className="text-sm font-medium text-blue-700 hover:underline">Открыть историю договора</button>
-                )}
+        </div>
+        <div hidden={activeTab !== 'overview'} className="space-y-3">
+          {!editMode && (datedLifecycle.length > 0 || canViewAudit) && (
+            <section aria-label="Этапы договора" className="rounded border bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-semibold">Этапы договора</h3>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => {
+                    focusOpenedSection.current = 'chronology';
+                    setActiveTab('chronology');
+                  }} className="text-sm font-medium text-blue-700 hover:underline">Открыть хронологию</button>
+                  {canViewAudit && (
+                    <button type="button" onClick={() => setActiveTab('history')}
+                      className="text-sm font-medium text-blue-700 hover:underline">Открыть историю договора</button>
+                  )}
+                </div>
+              </div>
+              {datedLifecycle.length > 0
+                ? renderLifecycle(datedLifecycle, 'mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4')
+                : <p className="mt-2 text-sm text-slate-600">Даты этапов пока не указаны.</p>}
+            </section>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="rounded border bg-white p-4">
+              <div className="text-xs uppercase tracking-wide text-slate-500">Сумма договора</div>
+              <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(effectiveAmount)}</div>
+              <div className="mt-1 text-xs text-slate-500">{getContractBillingModeLabel(contract.billingMode)}</div>
+            </div>
+            <div className="rounded border bg-white p-4">
+              <div className="text-xs uppercase tracking-wide text-slate-500">Сумма всех связанных счетов</div>
+              <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.invoiceAmountTotal)}</div>
+              <div className="mt-1 text-xs text-slate-500">Доходные и расходные, включая аннулированные</div>
+              {!editMode && canViewInvoices && (
+                <button type="button" onClick={() => openFinancialList('invoices')}
+                  className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть счета договора</button>
+              )}
+            </div>
+            <div className="rounded border bg-white p-4">
+              <div className="text-xs uppercase tracking-wide text-slate-500">Сумма актов</div>
+              <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.actAmountTotal)}</div>
+              <div className="mt-1 text-xs text-slate-500">Ручные акты и акты по счетам договора</div>
+              {loadedActSummary?.lastSignedAt && <p className="mt-1 text-sm">Последнее подписание акта <time dateTime={loadedActSummary.lastSignedAt}>{formatDate(loadedActSummary.lastSignedAt)}</time></p>}
+              {actSummaryFailed && (
+                <p className="mt-1 text-sm text-rose-700">Не удалось загрузить дату подписания акта.{' '}
+                  <button type="button" onClick={() => setSettlementRevision(value => value + 1)} className="underline">Повторить</button>
+                </p>
+              )}
+              {!editMode && canViewActs && (
+                <button type="button" onClick={() => openFinancialList('acts')}
+                  className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть акты договора</button>
+              )}
+            </div>
+            <div className="rounded border bg-white p-4">
+              <div className="text-xs uppercase tracking-wide text-slate-500">Сумма платежей</div>
+              <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.paymentAmountTotal)}</div>
+              <div className="mt-1 text-xs text-slate-500">По платежам, связанным с договором</div>
+              {!editMode && canViewPayments && (
+                <button type="button" onClick={() => openFinancialList('money')}
+                  className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть платежи договора</button>
+              )}
+            </div>
+          </div>
+
+          {activeTab === 'overview' && settlementPanels}
+          {reconciliationWarnings.length > 0 ? (
+            <div className="flex gap-3 rounded border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-1">
+                {reconciliationWarnings.map((warning) => (
+                  <div key={warning.kind}>
+                    {warning.label}: {formatAmount(warning.amount)} · разница {formatAmount(warning.difference)}
+                  </div>
+                ))}
               </div>
             </div>
-            {datedLifecycle.length > 0
-              ? renderLifecycle(datedLifecycle, 'mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4')
-              : <p className="mt-2 text-sm text-slate-600">Даты этапов пока не указаны.</p>}
-          </section>
-        )}
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <div className="rounded border bg-white p-4">
-            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма договора</div>
-            <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(effectiveAmount)}</div>
-            <div className="mt-1 text-xs text-slate-500">{getContractBillingModeLabel(contract.billingMode)}</div>
-          </div>
-          <div className="rounded border bg-white p-4">
-            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма всех связанных счетов</div>
-            <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.invoiceAmountTotal)}</div>
-            <div className="mt-1 text-xs text-slate-500">Доходные и расходные, включая аннулированные</div>
-            {!editMode && canViewInvoices && (
-              <button type="button" onClick={() => openFinancialList('invoices')}
-                className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть счета договора</button>
-            )}
-          </div>
-          <div className="rounded border bg-white p-4">
-            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма актов</div>
-            <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.actAmountTotal)}</div>
-            <div className="mt-1 text-xs text-slate-500">Ручные акты и акты по счетам договора</div>
-            {loadedActSummary?.lastSignedAt && <p className="mt-1 text-sm">Последнее подписание акта <time dateTime={loadedActSummary.lastSignedAt}>{formatDate(loadedActSummary.lastSignedAt)}</time></p>}
-            {actSummaryFailed && (
-              <p className="mt-1 text-sm text-rose-700">Не удалось загрузить дату подписания акта.{' '}
-                <button type="button" onClick={() => setSettlementRevision(value => value + 1)} className="underline">Повторить</button>
-              </p>
-            )}
-            {!editMode && canViewActs && (
-              <button type="button" onClick={() => openFinancialList('acts')}
-                className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть акты договора</button>
-            )}
-          </div>
-          <div className="rounded border bg-white p-4">
-            <div className="text-xs uppercase tracking-wide text-slate-500">Сумма платежей</div>
-            <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.paymentAmountTotal)}</div>
-            <div className="mt-1 text-xs text-slate-500">По платежам, связанным с договором</div>
-            {!editMode && canViewPayments && (
-              <button type="button" onClick={() => openFinancialList('money')}
-                className="mt-1 text-sm font-medium text-blue-700 hover:underline">Открыть платежи договора</button>
-            )}
-          </div>
+          ) : null}
+          {activeTab === 'overview' && !editMode && canView && contract.id === contractId && (
+            <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id}
+              canEdit={false} canExport={canExport} onOpenDocuments={() => {
+                focusOpenedSection.current = 'attachments';
+                setActiveTab('documents');
+              }} />
+          )}
+          {activeTab === 'overview' && !editMode && contract.id === contractId && (
+            <ContractCommentsPanel key={editOwner.scope} contractId={contract.id} canPost={canEditContract}
+              onOpenDiscussion={() => setActiveTab('comments')} />
+          )}
         </div>
 
-        {activeTab === 'overview' && settlementPanels}
-        {reconciliationWarnings.length > 0 ? (
-          <div className="flex gap-3 rounded border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="space-y-1">
-              {reconciliationWarnings.map((warning) => (
-                <div key={warning.kind}>
-                  {warning.label}: {formatAmount(warning.amount)} · разница {formatAmount(warning.difference)}
-                </div>
-              ))}
+        {activeTab === 'clients' && (
+          <div className="rounded border bg-white">
+            <div className="flex items-center justify-between border-b px-4 py-3">
+              <h3 className="font-semibold">Контрагенты договора</h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-1.5 text-sm text-slate-700"
+                >
+                  <Settings2 className="h-4 w-4" />
+                  {settingsOpen ? 'Скрыть настройки' : 'Настроить таблицу'}
+                </button>
+                <button
+                  onClick={() => {
+                    if (canSelectCounterparties) {
+                      setPickerOpen(true);
+                    }
+                  }}
+                  disabled={!editMode || !canSelectCounterparties}
+                  className="inline-flex items-center gap-2 rounded border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-sm text-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Plus className="h-4 w-4" />
+                  Добавить контрагента
+                </button>
+              </div>
             </div>
-          </div>
-        ) : null}
-        {activeTab === 'overview' && !editMode && canView && contract.id === contractId && (
-          <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id}
-            canEdit={false} canExport={canExport} onOpenDocuments={() => {
-              focusOpenedSection.current = 'attachments';
-              setActiveTab('documents');
-            }} />
-        )}
-        {activeTab === 'overview' && !editMode && contract.id === contractId && (
-          <ContractCommentsPanel key={editOwner.scope} contractId={contract.id} canPost={canEditContract}
-            onOpenDiscussion={() => setActiveTab('comments')} />
-        )}
-      </section>
-
-      {activeTab === 'clients' && (
-        <div className="rounded border bg-white">
-          <div className="flex items-center justify-between border-b px-4 py-3">
-            <h3 className="font-semibold">Контрагенты договора</h3>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSettingsOpen((prev) => !prev)}
-                className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-1.5 text-sm text-slate-700"
+            {settingsOpen ? (
+              <div className="border-b border-slate-100 p-4">
+                <TableColumnSettings
+                  columns={CLIENT_TABLE_COLUMNS.map((column) => ({
+                    key: column.key,
+                    label: column.label,
+                  }))}
+                  columnOrder={clientColumnOrder}
+                  visibleColumns={clientVisibleColumns}
+                  draggingColumn={draggingClientColumn}
+                  onToggleColumn={toggleClientColumn}
+                  onMoveColumn={moveClientColumn}
+                  onDragStart={handleClientColumnDragStart}
+                  onDragOver={handleClientColumnDragOver}
+                  onDrop={handleClientColumnDrop}
+                  onDragEnd={handleClientColumnDragEnd}
+                  onReset={resetClientTableSettings}
+                />
+              </div>
+            ) : null}
+            <div className="overflow-x-auto">
+              <table
+                className="min-w-full table-fixed divide-y text-sm"
+                style={{ width: getClientTableWidth(110), minWidth: '100%' }}
               >
-                <Settings2 className="h-4 w-4" />
-                {settingsOpen ? 'Скрыть настройки' : 'Настроить таблицу'}
-              </button>
-              <button
-                onClick={() => {
-                  if (canSelectCounterparties) {
-                    setPickerOpen(true);
-                  }
-                }}
-                disabled={!editMode || !canSelectCounterparties}
-                className="inline-flex items-center gap-2 rounded border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-sm text-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <Plus className="h-4 w-4" />
-                Добавить контрагента
-              </button>
-            </div>
-          </div>
-          {settingsOpen ? (
-            <div className="border-b border-slate-100 p-4">
-              <TableColumnSettings
-                columns={CLIENT_TABLE_COLUMNS.map((column) => ({
-                  key: column.key,
-                  label: column.label,
-                }))}
-                columnOrder={clientColumnOrder}
-                visibleColumns={clientVisibleColumns}
-                draggingColumn={draggingClientColumn}
-                onToggleColumn={toggleClientColumn}
-                onMoveColumn={moveClientColumn}
-                onDragStart={handleClientColumnDragStart}
-                onDragOver={handleClientColumnDragOver}
-                onDrop={handleClientColumnDrop}
-                onDragEnd={handleClientColumnDragEnd}
-                onReset={resetClientTableSettings}
-              />
-            </div>
-          ) : null}
-          <div className="overflow-x-auto">
-            <table
-              className="min-w-full table-fixed divide-y text-sm"
-              style={{ width: getClientTableWidth(110), minWidth: '100%' }}
-            >
-              <colgroup>
-                {visibleClientColumns.map((column) => (
-                  <col key={column.key} style={{ width: getClientColumnWidth(column.key) }} />
-                ))}
-                <col style={{ width: 110 }} />
-              </colgroup>
-              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                <tr>
+                <colgroup>
                   {visibleClientColumns.map((column) => (
-                    <th
-                      key={column.key}
-                      style={{ width: getClientColumnWidth(column.key) }}
-                      className={`relative px-3 py-2 text-left ${
-                        draggingClientColumn === column.key ? 'bg-blue-50 text-blue-700' : ''
-                      }`}
-                      onDragOver={handleClientColumnDragOver}
-                      onDrop={(event) => handleClientColumnDrop(column.key, event)}
-                    >
-                      <div
-                        className="inline-flex min-w-0 select-none items-center gap-2"
-                        draggable
-                        onDragStart={(event) => handleClientColumnDragStart(column.key, event)}
-                        onDragEnd={handleClientColumnDragEnd}
-                        title="Перетащите, чтобы изменить порядок"
-                      >
-                        <GripVertical className="h-4 w-4 text-slate-400" />
-                        <span className="truncate">{column.label}</span>
-                      </div>
-                      <div
-                        role="separator"
-                        aria-label={`Изменить ширину колонки ${column.label}`}
-                        className="absolute right-0 top-0 h-full w-2 cursor-col-resize"
-                        onMouseDown={(event) => handleClientResizeStart(column.key, event)}
-                        onDragStart={(event) => event.preventDefault()}
-                      />
-                    </th>
+                    <col key={column.key} style={{ width: getClientColumnWidth(column.key) }} />
                   ))}
-                  <th className="px-3 py-2 text-right">Действия</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {((contract.clients ?? []).length + (contract.legalEntities ?? []).length) === 0 ? (
+                  <col style={{ width: 110 }} />
+                </colgroup>
+                <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                   <tr>
-                    <td colSpan={visibleClientColumns.length + 1} className="px-3 py-6 text-center text-slate-500">
-                      Контрагенты не найдены
-                    </td>
+                    {visibleClientColumns.map((column) => (
+                      <th
+                        key={column.key}
+                        style={{ width: getClientColumnWidth(column.key) }}
+                        className={`relative px-3 py-2 text-left ${
+                          draggingClientColumn === column.key ? 'bg-blue-50 text-blue-700' : ''
+                        }`}
+                        onDragOver={handleClientColumnDragOver}
+                        onDrop={(event) => handleClientColumnDrop(column.key, event)}
+                      >
+                        <div
+                          className="inline-flex min-w-0 select-none items-center gap-2"
+                          draggable
+                          onDragStart={(event) => handleClientColumnDragStart(column.key, event)}
+                          onDragEnd={handleClientColumnDragEnd}
+                          title="Перетащите, чтобы изменить порядок"
+                        >
+                          <GripVertical className="h-4 w-4 text-slate-400" />
+                          <span className="truncate">{column.label}</span>
+                        </div>
+                        <div
+                          role="separator"
+                          aria-label={`Изменить ширину колонки ${column.label}`}
+                          className="absolute right-0 top-0 h-full w-2 cursor-col-resize"
+                          onMouseDown={(event) => handleClientResizeStart(column.key, event)}
+                          onDragStart={(event) => event.preventDefault()}
+                        />
+                      </th>
+                    ))}
+                    <th className="px-3 py-2 text-right">Действия</th>
                   </tr>
-                ) : (
-                  (contract.clients ?? []).map((client) => (
-                    <tr key={client.id}>
+                </thead>
+                <tbody className="divide-y">
+                  {((contract.clients ?? []).length + (contract.legalEntities ?? []).length) === 0 ? (
+                    <tr>
+                      <td colSpan={visibleClientColumns.length + 1} className="px-3 py-6 text-center text-slate-500">
+                        Контрагенты не найдены
+                      </td>
+                    </tr>
+                  ) : (
+                    (contract.clients ?? []).map((client) => (
+                      <tr key={client.id}>
+                        {visibleClientColumns.map((column) => (
+                          <td
+                            key={column.key}
+                            style={{ width: getClientColumnWidth(column.key) }}
+                            className="max-w-0 overflow-hidden px-3 py-2 align-top"
+                          >
+                            {column.key === 'name' ? (
+                              canViewClients && onOpenClient ? (
+                              <button
+                                className="text-blue-700 hover:underline"
+                                onClick={() => onOpenClient(client.id)}
+                              >
+                                {client.name}
+                              </button>
+                              ) : (
+                                <span>{client.name}</span>
+                              )
+                            ) : column.key === 'company' ? (
+                              client.company || '—'
+                            ) : (
+                              <input
+                                disabled={!editMode}
+                                value={client.comment ?? ''}
+                                onChange={(event) =>
+                                  setContract((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          clients: prev.clients.map((item) =>
+                                            item.id === client.id ? { ...item, comment: event.target.value } : item,
+                                          ),
+                                        }
+                                      : prev,
+                                  )
+                                }
+                                className="w-full rounded border px-2 py-1"
+                              />
+                            )}
+                          </td>
+                        ))}
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            disabled={!editMode}
+                            onClick={() =>
+                              setContract((prev) =>
+                                prev
+                                  ? { ...prev, clients: prev.clients.filter((item) => item.id !== client.id) }
+                                  : prev,
+                              )
+                            }
+                            className="rounded border border-rose-200 p-1 text-rose-600 disabled:opacity-60"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                  {(contract.legalEntities ?? []).map((entity) => (
+                    <tr key={`legal:${entity.id}`}>
                       {visibleClientColumns.map((column) => (
                         <td
                           key={column.key}
@@ -2099,29 +2184,25 @@ export function ContractDetailPage({
                           className="max-w-0 overflow-hidden px-3 py-2 align-top"
                         >
                           {column.key === 'name' ? (
-                            canViewClients && onOpenClient ? (
-                            <button
-                              className="text-blue-700 hover:underline"
-                              onClick={() => onOpenClient(client.id)}
-                            >
-                              {client.name}
-                            </button>
-                            ) : (
-                              <span>{client.name}</span>
-                            )
+                            canViewLegalEntities && onOpenLegalEntity ? (
+                              <button type="button" className="text-left font-medium text-blue-700 hover:underline"
+                                onClick={() => onOpenLegalEntity(entity.id)}>
+                                {entity.shortName || entity.fullName || `Юрлицо #${entity.id}`}
+                              </button>
+                            ) : <span className="font-medium text-slate-700">{entity.shortName || entity.fullName || `Юрлицо #${entity.id}`}</span>
                           ) : column.key === 'company' ? (
-                            client.company || '—'
+                            [entity.inn ? `ИНН ${entity.inn}` : '', entity.kpp ? `КПП ${entity.kpp}` : ''].filter(Boolean).join(', ') || entity.fullName || '—'
                           ) : (
                             <input
                               disabled={!editMode}
-                              value={client.comment ?? ''}
+                              value={entity.comment ?? ''}
                               onChange={(event) =>
                                 setContract((prev) =>
                                   prev
                                     ? {
                                         ...prev,
-                                        clients: prev.clients.map((item) =>
-                                          item.id === client.id ? { ...item, comment: event.target.value } : item,
+                                        legalEntities: (prev.legalEntities ?? []).map((item) =>
+                                          item.id === entity.id ? { ...item, comment: event.target.value } : item,
                                         ),
                                       }
                                     : prev,
@@ -2138,7 +2219,7 @@ export function ContractDetailPage({
                           onClick={() =>
                             setContract((prev) =>
                               prev
-                                ? { ...prev, clients: prev.clients.filter((item) => item.id !== client.id) }
+                                ? { ...prev, legalEntities: (prev.legalEntities ?? []).filter((item) => item.id !== entity.id) }
                                 : prev,
                             )
                           }
@@ -2148,68 +2229,14 @@ export function ContractDetailPage({
                         </button>
                       </td>
                     </tr>
-                  ))
-                )}
-                {(contract.legalEntities ?? []).map((entity) => (
-                  <tr key={`legal:${entity.id}`}>
-                    {visibleClientColumns.map((column) => (
-                      <td
-                        key={column.key}
-                        style={{ width: getClientColumnWidth(column.key) }}
-                        className="max-w-0 overflow-hidden px-3 py-2 align-top"
-                      >
-                        {column.key === 'name' ? (
-                          canViewLegalEntities && onOpenLegalEntity ? (
-                            <button type="button" className="text-left font-medium text-blue-700 hover:underline"
-                              onClick={() => onOpenLegalEntity(entity.id)}>
-                              {entity.shortName || entity.fullName || `Юрлицо #${entity.id}`}
-                            </button>
-                          ) : <span className="font-medium text-slate-700">{entity.shortName || entity.fullName || `Юрлицо #${entity.id}`}</span>
-                        ) : column.key === 'company' ? (
-                          [entity.inn ? `ИНН ${entity.inn}` : '', entity.kpp ? `КПП ${entity.kpp}` : ''].filter(Boolean).join(', ') || entity.fullName || '—'
-                        ) : (
-                          <input
-                            disabled={!editMode}
-                            value={entity.comment ?? ''}
-                            onChange={(event) =>
-                              setContract((prev) =>
-                                prev
-                                  ? {
-                                      ...prev,
-                                      legalEntities: (prev.legalEntities ?? []).map((item) =>
-                                        item.id === entity.id ? { ...item, comment: event.target.value } : item,
-                                      ),
-                                    }
-                                  : prev,
-                              )
-                            }
-                            className="w-full rounded border px-2 py-1"
-                          />
-                        )}
-                      </td>
-                    ))}
-                    <td className="px-3 py-2 text-right">
-                      <button
-                        disabled={!editMode}
-                        onClick={() =>
-                          setContract((prev) =>
-                            prev
-                              ? { ...prev, legalEntities: (prev.legalEntities ?? []).filter((item) => item.id !== entity.id) }
-                              : prev,
-                          )
-                        }
-                        className="rounded border border-rose-200 p-1 text-rose-600 disabled:opacity-60"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+
+      </section>
 
       {activeTab === 'invoices' && canViewInvoices && (
         <div className="rounded border bg-white">

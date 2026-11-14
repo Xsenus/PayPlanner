@@ -106,6 +106,7 @@ vi.mock('../../services/api', async importOriginal => ({
   ApiHttpFailure: (await importOriginal<typeof import('../../services/api')>()).ApiHttpFailure,
   apiService: {
     getOwnCompanyOptions: vi.fn().mockResolvedValue([]),
+    setContractSeller: vi.fn(),
     getMessengerRecipients: vi.fn(),
     getMessengerDocumentDeliveryHistory: vi.fn(),
     prepareFinancialDocumentMessengerDelivery: vi.fn(),
@@ -205,6 +206,8 @@ describe('ContractDetailPage integration', () => {
     Object.assign(rolePermissionsResult.tasks, { canView: false, viewScope: 'own' });
     Object.assign(rolePermissionsResult.cases, { canView: false, viewScope: 'own' });
     rolePermissionsResult.audit.canView = false;
+    vi.mocked(apiService.getOwnCompanyOptions).mockReset().mockResolvedValue([]);
+    vi.mocked(apiService.setContractSeller).mockReset();
     vi.mocked(apiService.getContract).mockReset();
     vi.mocked(apiService.getContractRulesSettings).mockReset();
     vi.mocked(apiService.getInvoices).mockReset();
@@ -336,7 +339,38 @@ describe('ContractDetailPage integration', () => {
     expect(restricted.queryByRole('button', { name: 'Клиент 1' })).toBeNull();
     expect(restricted.queryByRole('button', { name: 'ООО Контрагент' })).toBeNull();
     fireEvent.click(restricted.getByRole('button', { name: 'Открыть список контрагентов' }));
-    expect(await screen.findByRole('heading', { name: 'Контрагенты договора' })).toBeTruthy();
+    const section = within(screen.getByRole('region', { name: 'Стороны договора' }));
+    expect(section.getByRole('heading', { name: 'Контрагенты договора' })).toBeTruthy();
+    expect(document.activeElement).toBe(section.getByRole('heading', { name: 'Стороны договора' }));
+    expect(section.getByText('Наша организация')).toBeTruthy();
+    expect(section.getByText('ООО Исполнитель', { exact: false })).toBeTruthy();
+    expect(apiService.getOwnCompanyOptions).toHaveBeenCalledOnce();
+  });
+
+  it('shows the contract role and preserves the saved own company while switching tabs and discarding draft edits', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, counterpartyRole: 'Supplier', sellerCompanyId: 8 });
+    vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValue([
+      { id: 8, shortName: 'ООО Первая', isDefault: true, branches: [] },
+      { id: 9, shortName: 'ООО Вторая', isDefault: false, branches: [] },
+    ]);
+    vi.mocked(apiService.setContractSeller).mockResolvedValue({ companyId: 9, branchId: null, frozen: false });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Редактировать' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Стороны' }));
+    const section = within(screen.getByRole('region', { name: 'Стороны договора' }));
+    expect(section.getByText('Поставщик')).toBeTruthy();
+    fireEvent.click(await section.findByRole('combobox', { name: /^Компания-продавец/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'ООО Вторая' }));
+    expect(apiService.setContractSeller).toHaveBeenCalledExactlyOnceWith(77, { companyId: 9, branchId: null });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /Компания-продавец.*ООО Вторая/ }).hasAttribute('disabled')).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Отменить редактирование' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Стороны' }));
+    expect(screen.getByRole('combobox', { name: /Компания-продавец.*ООО Вторая/ })).toBeTruthy();
+    expect(apiService.updateContract).not.toHaveBeenCalled();
+    expect(apiService.getOwnCompanyOptions).toHaveBeenCalledOnce();
   });
 
   it('switches the invoices tab between contract documents and all client invoices', async () => {
@@ -1128,7 +1162,7 @@ describe('ContractDetailPage integration', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Контрагенты' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Стороны' }));
     expect(screen.queryByRole('region', { name: 'Обзор договора' })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Контрагенты договора' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
@@ -1262,7 +1296,7 @@ describe('ContractDetailPage integration', () => {
       expect(apiService.getContract).toHaveBeenCalledWith(77);
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Контрагенты' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Стороны' }));
     expect(within(screen.getByRole('table')).getByText('Клиент 1')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Клиент 1' })).toBeNull();
     expect(onOpenClient).not.toHaveBeenCalled();
@@ -1285,7 +1319,7 @@ describe('ContractDetailPage integration', () => {
     });
 
     fireEvent.click(await screen.findByRole('button', { name: 'Редактировать' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Контрагенты' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Стороны' }));
 
     const addCounterpartyButton = screen.getByRole('button', { name: 'Добавить контрагента' }) as HTMLButtonElement;
     expect(addCounterpartyButton.disabled).toBe(true);
