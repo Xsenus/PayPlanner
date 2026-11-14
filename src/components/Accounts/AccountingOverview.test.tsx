@@ -892,6 +892,25 @@ describe('AccountingOverview', () => {
     expect(expense.getByText('Просрочено к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(700).full);
     expect(expense.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('1');
 
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+    vi.mocked(apiService.getInvoices).mockResolvedValueOnce({
+      total: 1, page: 1, pageSize: 5,
+      items: [{ id: 48, number: 'Р-48', date: '2026-11-12', createdAt: '2026-11-12',
+        amount: 1250, outstandingAmount: 700, type: 'Expense', status: 'Overdue', isPaid: false }],
+    });
+    const outstandingToggle = expense.getByText('Посмотреть счета с остатком');
+    fireEvent.click(outstandingToggle);
+    fireEvent.click(await expense.findByRole('button', { name: 'Счёт № Р-48' }));
+    expect(props.onOpenInvoice).toHaveBeenCalledWith(48, 'Expense');
+    expect(expense.getByText(/^Остаток 700 ₽$/)).toBeTruthy();
+    expect(apiService.getInvoices).toHaveBeenCalledExactlyOnceWith(
+      { from: '2026-11-01', to: '2026-11-13', type: 'Expense', outstandingOnly: true, page: 1,
+        pageSize: 5, sortBy: 'date', sortDir: 'desc' },
+      { signal: expect.any(AbortSignal) },
+    );
+    fireEvent.click(outstandingToggle);
+    await waitFor(() => expect(expense.queryByRole('button', { name: 'Счёт № Р-48' })).toBeNull());
+
     fireEvent.click(expense.getByRole('button', { name: 'Открыть расходные счета' }));
     expect(openJournal).toHaveBeenCalledExactlyOnceWith('Expense', { from: '2026-11-01', to: '2026-11-13' });
     fireEvent.click(screen.getByRole('button', { name: 'Сегодня' }));
@@ -901,7 +920,7 @@ describe('AccountingOverview', () => {
     expect(within(emptyIssued as HTMLElement).getByText(/^0 ₽$/)).toBeTruthy();
     expect(income.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('0');
     expect(apiService.getInvoicesSummary).toHaveBeenCalledTimes(4);
-    expect(apiService.getInvoices).not.toHaveBeenCalled();
+    expect(apiService.getInvoices).toHaveBeenCalledOnce();
   });
 
   it.each([[false, true], [true, false], [true, undefined], [true, true]])('requires a payment handler (%s) and confirmed access (%s)', async (hasHandler, canOpenPayment) => {

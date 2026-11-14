@@ -239,6 +239,17 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(5, summary.Overdue.Count);
         Assert.Equal(2_500m, summary.Overdue.Amount);
         Assert.Equal(6, summary.OutstandingInvoiceCount);
+        var list = await controller.Get(today.AddDays(-121), today.AddDays(6), null,
+            clientId, null, null, null, null, null, PaymentType.Income, "date", "desc",
+            page: 2, pageSize: 5, outstandingOnly: true);
+        var filtered = Assert.IsType<OkObjectResult>(list);
+        Assert.Equal(summary.OutstandingInvoiceCount, GetAnonymousProperty<int>(filtered.Value, "total"));
+        var last = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(filtered.Value, "items"));
+        Assert.Equal("SUM-007", last.Number);
+        Assert.Equal(700m, last.OutstandingAmount);
+        var unbounded = await controller.Get(null, today, null, null, null, null, null, null, null,
+            PaymentType.Income, null, null, outstandingOnly: true);
+        Assert.IsType<BadRequestObjectResult>(unbounded);
         Assert.Equal(300m, summary.OverdueAging.Day0To10);
         Assert.Equal(400m, summary.OverdueAging.Day11To30);
         Assert.Equal(500m, summary.OverdueAging.Day31To60);

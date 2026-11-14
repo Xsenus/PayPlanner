@@ -291,9 +291,9 @@ public class InvoicesController : ControllerBase
             return BadRequest("Unknown invoice workflow status.");
         }
 
-        if (outstandingOnly && !contractId.HasValue)
+        if (outstandingOnly && !contractId.HasValue && (!from.HasValue || !to.HasValue || !type.HasValue || from > to))
         {
-            return BadRequest("A contract is required when filtering invoices by outstanding balance.");
+            return BadRequest("Укажите договор или период и направление счетов для отбора по остатку.");
         }
 
         if (status.HasValue || outstandingOnly || activeOnly)
@@ -323,7 +323,9 @@ public class InvoicesController : ControllerBase
             var filteredItems = invoiceItems.Where(item =>
                 (!status.HasValue || item.Status == status.Value)
                 && (!activeOnly || IsActiveForContractSettlement(item))
-                && (!outstandingOnly || (item.OutstandingAmount > 0m && IsActiveForContractSettlement(item))));
+                && (!outstandingOnly || (contractId.HasValue
+                    ? item.OutstandingAmount > 0m && IsActiveForContractSettlement(item)
+                    : HasOutstandingSummaryBalance(item))));
             var orderedItems = ApplyInvoiceSort(filteredItems, sortBy, sortDir).ToList();
             var filteredTotal = orderedItems.Count;
             var filteredTotalPages = Math.Max(1, (int)Math.Ceiling(filteredTotal / (double)pageSize));
@@ -528,7 +530,7 @@ public class InvoicesController : ControllerBase
                 Amount = overdueItems.Sum(item => item.OutstandingAmount),
                 Count = overdueItems.Count,
             },
-            OutstandingInvoiceCount = pendingItems.Count + overdueItems.Count(item => item.OutstandingAmount > 0m),
+            OutstandingInvoiceCount = items.Count(HasOutstandingSummaryBalance),
             OverdueAging = new InvoiceOverdueAgingDto
             {
                 Day0To10 = overdue0To10,
@@ -544,6 +546,9 @@ public class InvoicesController : ControllerBase
 
         return Ok(summary);
     }
+
+    private static bool HasOutstandingSummaryBalance(InvoiceDto item)
+        => item.OutstandingAmount > 0m && item.Status is PaymentStatus.Pending or PaymentStatus.Processing or PaymentStatus.Overdue;
 
     private static bool IsActiveForContractSettlement(InvoiceDto item)
         => item.Status != PaymentStatus.Cancelled
