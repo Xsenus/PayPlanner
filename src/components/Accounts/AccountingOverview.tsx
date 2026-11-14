@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
@@ -1092,6 +1092,8 @@ export default function AccountingOverview({
   const [localView, setLocalView] = useState(defaultView);
   const [selectedOperationId, setSelectedOperationId] = useState<number | null>(null);
   const receivablesHeading = useRef<HTMLHeadingElement>(null);
+  const payablesHeading = useRef<HTMLHeadingElement>(null);
+  const currentDebtTitleId = useId();
   const currentView = view ?? localView;
   const { selection, annualMovements, expandedInvoices, expandedDebtDocuments } = currentView;
   const setView = (patch: Partial<AccountingOverviewView>) => {
@@ -1204,6 +1206,13 @@ export default function AccountingOverview({
     if (onOpenMoneyJournal) onOpenMoneyJournal(tab, { from, to });
     else onNavigate(tab);
   };
+  const debtMetric = (result: Result<{ totalOutstanding: number }> | null, label: string, heading: RefObject<HTMLHeadingElement>) => {
+    if (result === null) return <span className="text-sm font-normal text-slate-500">Загрузка…</span>;
+    if ('error' in result) return <span className="text-sm font-normal text-red-700">Не удалось загрузить</span>;
+    const amount = money(result.data.totalOutstanding, 'RUB');
+    return <button type="button" className="text-left text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
+      aria-label={`${label} · ${amount}`} onClick={() => heading.current?.focus()}>{amount}</button>;
+  };
   return (
     <div className="mx-auto max-w-7xl space-y-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -1291,6 +1300,15 @@ export default function AccountingOverview({
             </Panel>
           )}
         </div>
+      )}
+      {canViewAccounts && (
+        <section aria-labelledby={currentDebtTitleId} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <h2 id={currentDebtTitleId} className="mb-2 text-lg font-semibold text-slate-900">Задолженность на сегодня</h2>
+          <Metrics rows={[
+            ['Дебиторская задолженность', debtMetric(receivablesOverview, 'Открыть список «Нам должны»', receivablesHeading)],
+            ['Кредиторская задолженность', debtMetric(payables, 'Открыть список «Мы должны»', payablesHeading)],
+          ]} />
+        </section>
       )}
       <div className="grid gap-4 lg:grid-cols-2">
         {canViewMoney && validPeriod && (
@@ -1481,7 +1499,7 @@ export default function AccountingOverview({
           </section>
         )}
         {canViewAccounts && (
-          <Panel title="Мы должны" result={supplierResult} footer={
+          <Panel title="Мы должны" headingRef={payablesHeading} result={supplierResult} footer={
             <OverviewPagination label="Страницы поставщиков" page={supplierPage} displayedPage={supplierSummary?.supplierPage}
               total={supplierSummary?.supplierGroupCount ?? 0}
               onPageChange={page => setView({ supplierPage: page })} />

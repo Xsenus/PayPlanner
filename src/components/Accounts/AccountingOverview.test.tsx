@@ -782,6 +782,11 @@ describe('AccountingOverview', () => {
     });
     render(<AccountingOverview {...props} canViewAccounts />);
     const panel = within((await screen.findByRole('heading', { name: 'Мы должны' })).closest('section')!);
+    const headline = within(screen.getByRole('region', { name: 'Задолженность на сегодня' }));
+    const payablesTotal = await headline.findByRole('button', { name: /Открыть список «Мы должны»/ });
+    expect(payablesTotal.textContent).toBe(formatCurrencySmart(7500, { currency: 'RUB' }).full);
+    fireEvent.click(payablesTotal);
+    expect(document.activeElement).toBe(panel.getByRole('heading', { name: 'Мы должны' }));
     expect(await panel.findByText(/^7 500 ₽$/)).toBeTruthy();
     const row = within(panel.getByText('Поставщик 1').closest('li')!);
     expect(row.getByText(/^1 250 ₽$/)).toBeTruthy();
@@ -796,6 +801,7 @@ describe('AccountingOverview', () => {
       suppliers: [{ supplierId: 6, supplierName: 'Поставщик 6', totalOutstanding: 1250, overdueOutstanding: 0, paymentCount: 1, caseCount: 0 }],
     });
     fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+    expect(payablesTotal.textContent).toBe(formatCurrencySmart(7500, { currency: 'RUB' }).full);
     expect(await panel.findByText('Поставщик 6')).toBeTruthy();
     expect(panel.getByText(/^7 500 ₽$/)).toBeTruthy();
     expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({ supplierPage: 2 }, { signal: expect.any(AbortSignal) });
@@ -821,6 +827,11 @@ describe('AccountingOverview', () => {
     expect(await headline.findByText('7')).toBeTruthy();
     fireEvent.click(headline.getByRole('button', { name: 'Посмотреть, кто должен' }));
     expect(document.activeElement).toBe(debtHeading);
+    const debtTotals = within(screen.getByRole('region', { name: 'Задолженность на сегодня' }));
+    const receivablesTotal = debtTotals.getByRole('button', { name: /Открыть список «Нам должны»/ });
+    expect(receivablesTotal.textContent).toBe(formatCurrencySmart(5200, { currency: 'RUB' }).full);
+    fireEvent.click(receivablesTotal);
+    expect(document.activeElement).toBe(debtHeading);
     expect(await panel.findByText(/^5 200 ₽$/)).toBeTruthy();
     expect(panel.getByText('Клиент по договору')).toBeTruthy();
     expect(panel.getByText(/^1 400 ₽$/)).toBeTruthy();
@@ -844,6 +855,21 @@ describe('AccountingOverview', () => {
     expect(apiService.getInvoiceReceivables).toHaveBeenCalledTimes(2);
     view.rerender(<AccountingOverview {...props} />);
     expect(screen.queryByRole('heading', { name: 'Доходные счета с остатком на сегодня' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Задолженность на сегодня' })).toBeNull();
+  });
+
+  it('shows current debt independently when one summary request fails', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockRejectedValue(new Error('Расходные платежи недоступны'));
+    render(<AccountingOverview {...props} canViewAccounts />);
+    const totals = within(screen.getByRole('region', { name: 'Задолженность на сегодня' }));
+    expect(await totals.findByText('Не удалось загрузить')).toBeTruthy();
+    expect(totals.getByRole('button', { name: /Открыть список «Нам должны»/ }).textContent)
+      .toBe(formatCurrencySmart(0, { currency: 'RUB' }).full);
+    expect(totals.queryByRole('button', { name: /Открыть список «Мы должны»/ })).toBeNull();
+    expect(apiService.getPayablesDashboard).toHaveBeenCalledOnce();
+    expect(apiService.getInvoiceReceivables).toHaveBeenCalledOnce();
   });
 
   it('opens an outstanding supplier payment and drops the details when payment access is removed', async () => {
