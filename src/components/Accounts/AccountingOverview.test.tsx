@@ -167,6 +167,7 @@ describe('AccountingOverview', () => {
 
     expect(await screen.findByText(/Общие суммы недоступны/)).toBeTruthy();
     expect(screen.getAllByText('—')).toHaveLength(4);
+    expect(screen.queryByRole('button', { name: 'Открыть поступления за период' })).toBeNull();
     expect((await screen.findByRole('alert')).textContent).toContain('График недоступен');
     expect(screen.getByRole('button', { name: 'Открыть журнал операций' })).toBeTruthy();
   });
@@ -199,6 +200,14 @@ describe('AccountingOverview', () => {
     expect((await turnover.findByText('Поступления')).nextElementSibling?.textContent).toBe(formatCurrencySmart(325).full);
     expect(turnover.getByText('Расходы').nextElementSibling?.textContent).toBe(formatCurrencySmart(5).full);
     expect(turnover.getByText('Остаток на конец периода').nextElementSibling?.textContent).toBe(formatCurrencySmart(320).full);
+    fireEvent.click(turnover.getByRole('button', { name: 'Открыть поступления за период' }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', {
+      from: '2026-01-01', to: '2026-01-15', turnoverCurrency: 'RUB', direction: 'Income',
+    });
+    fireEvent.click(turnover.getByRole('button', { name: 'Открыть расходы за период' }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', {
+      from: '2026-01-01', to: '2026-01-15', turnoverCurrency: 'RUB', direction: 'Expense',
+    });
 
     const panel = within(screen.getByRole('heading', { name: 'Динамика операций' }).closest('section')!);
     const period = panel.getByLabelText('Период графика');

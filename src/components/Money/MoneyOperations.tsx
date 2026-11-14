@@ -2991,7 +2991,9 @@ export function MoneyOperations({
   const [expenseSlice, setExpenseSlice] = useState(overviewPeriod?.expenseSlice);
   const [turnoverCurrency, setTurnoverCurrency] = useState(overviewPeriod?.turnoverCurrency);
   const turnoverFilterLabel = turnoverCurrency ? `Оборот без внутренних переводов · ${turnoverCurrency}` : null;
-  const [directionFilter, setDirectionFilter] = useState<'all' | MoneyOperationDirection>(expenseSlice ? 'Expense' : 'all');
+  const [directionFilter, setDirectionFilter] = useState<'all' | MoneyOperationDirection>(
+    expenseSlice ? 'Expense' : overviewPeriod?.direction ?? 'all',
+  );
   const [accountingTypeFilter, setAccountingTypeFilter] = useState<'all' | MoneyOperationAccountingType>(overviewPeriod ? 'Fact' : 'all');
   const [totalSourceFilter, setTotalSourceFilter] = useState<'all' | MoneyOperationSource>('all');
   const [moneyAccountId, setMoneyAccountId] = useState<number | ''>('');

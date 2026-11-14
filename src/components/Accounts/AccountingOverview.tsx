@@ -6,7 +6,7 @@ import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { InvoiceAllocationHistory } from '../Money/InvoiceAllocationHistory';
 import { apiService } from '../../services/api';
-import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
+import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationDirection, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -19,7 +19,11 @@ type Period = { from: string; to: string };
 export type AccountingActPeriod = Period & { workflowStatus?: ActWorkflowStatus };
 export type AccountingInvoicePeriod = Period & { workflowStatus?: InvoiceWorkflowStatus };
 export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
-export type AccountingMoneyPeriod = Period & { expenseSlice?: MoneyExpenseSlice; turnoverCurrency?: string };
+export type AccountingMoneyPeriod = Period & {
+  expenseSlice?: MoneyExpenseSlice;
+  turnoverCurrency?: string;
+  direction?: Extract<MoneyOperationDirection, 'Income' | 'Expense'>;
+};
 type QuickPeriod = 'today' | 'current_week' | 'current_month';
 type TaxRegisterView = { companyId?: number; year?: string; expanded?: boolean; page?: number };
 export type AccountingOverviewView = {
@@ -1141,16 +1145,26 @@ export default function AccountingOverview({
           {canViewMoney && validPeriod && (
             <Panel title="Денежные остатки и обороты" result={moneyResult}>{({ summary }) => {
               const currency = summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
-              const income = summary.externalIncome === undefined ? summary.income : summary.externalIncome;
-              const expense = summary.externalExpense === undefined ? summary.expense : summary.externalExpense;
+              const { externalIncome, externalExpense } = summary;
+              const income = externalIncome === undefined ? summary.income : externalIncome;
+              const expense = externalExpense === undefined ? summary.expense : externalExpense;
+              const turnover = (value: number | null, direction: 'Income' | 'Expense', confirmed: boolean) => {
+                const amount = money(value, currency);
+                if (!confirmed || value == null || summary.currencyStatus !== 'single' || !currency || !onOpenMoneyJournal) return amount;
+                return <button type="button" className="text-left text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
+                  aria-label={direction === 'Income' ? 'Открыть поступления за период' : 'Открыть расходы за период'}
+                  onClick={() => onOpenMoneyJournal('moneyTotal', { from, to, turnoverCurrency: currency, direction })}>
+                  {amount}
+                </button>;
+              };
               return (
                 <>
                   {(summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown') && (
                     <p className="mb-3 text-sm text-amber-800">Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.</p>
                   )}
                   <Metrics wide rows={[
-                    ['Поступления', money(income, currency)],
-                    ['Расходы', money(expense, currency)],
+                    ['Поступления', turnover(income, 'Income', externalIncome !== undefined)],
+                    ['Расходы', turnover(expense, 'Expense', externalExpense !== undefined)],
                     ['Чистый денежный поток', money(income == null || expense == null ? null : income - expense, currency)],
                     ['Остаток на конец периода', money(summary.endBalance, currency)],
                   ]} />

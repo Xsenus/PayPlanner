@@ -1706,20 +1706,20 @@ describe('MoneyOperations integration', () => {
     expect(getMoneyOperationsPagedMock.mock.lastCall?.[0]).toEqual(expect.objectContaining({ direction: 'Expense', accountingType: 'Fact' }));
   });
 
-  it('opens actual turnover in the chart currency and can clear the turnover filter', async () => {
+  it.each([undefined, 'Income', 'Expense'] as const)('opens actual turnover with direction %s and can clear the turnover filter', async (direction) => {
     const user = userEvent.setup();
     const range = { from: '2026-06-01', to: '2026-06-30' };
-    render(<MoneyOperations source="Total" overviewPeriod={{ ...range, turnoverCurrency: 'USD' }} />);
+    render(<MoneyOperations source="Total" overviewPeriod={{ ...range, turnoverCurrency: 'USD', direction }} />);
 
     await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ ...range, accountingType: 'Fact', turnoverCurrency: 'USD' }), expectAbortOptions(),
+      expect.objectContaining({ ...range, direction, accountingType: 'Fact', turnoverCurrency: 'USD' }), expectAbortOptions(),
     ));
     expect(screen.getByRole('heading', { name: 'Журнал движений' })).toBeTruthy();
     expect(screen.queryByText('Общий баланс')).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'Сбросить фильтр Оборот без внутренних переводов · USD' }));
     await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ ...range, accountingType: 'Fact', turnoverCurrency: undefined }), expectAbortOptions(),
+      expect.objectContaining({ ...range, direction, accountingType: 'Fact', turnoverCurrency: undefined }), expectAbortOptions(),
     ));
     expect(screen.getByText('Общий баланс')).toBeTruthy();
   });
