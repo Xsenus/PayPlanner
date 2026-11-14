@@ -15,4 +15,5 @@ public sealed record InvoiceDebtorDto(string Name, decimal Outstanding, int Invo
     public IReadOnlyList<ReceivableInvoiceDto> Invoices { get; init; } = [];
 }
 
-public sealed record ReceivableInvoiceDto(int Id, string Number, DateOnly Date, decimal OutstandingAmount);
+public sealed record ReceivableInvoiceDto(
+    int Id, string Number, DateOnly Date, decimal OutstandingAmount, decimal OverdueOutstanding);

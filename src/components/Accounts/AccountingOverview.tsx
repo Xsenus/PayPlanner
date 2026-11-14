@@ -159,7 +159,9 @@ const loadReceivables = ({ page, documents }: {
   signal, ...(page > 1 && { debtorPage: page }),
   ...(documents && { debtorGroup: documents.groupKey, documentPage: documents.page }),
 });
-type DebtDocument = { id: number; title: string; date: string; outstandingAmount: number; expenseInvoiceId?: number | null };
+type DebtDocument = {
+  id: number; title: string; date: string; outstandingAmount: number; expenseInvoiceId?: number | null; overdueOutstanding?: number;
+};
 type DebtDocumentPage = { rows: DebtDocument[]; total: number; page: number };
 type SupplierDocumentSelection = { supplierId?: number; supplierName: string; supplierGroup?: string };
 type DebtDocumentRequest = { groupPage: number; page: number } &
@@ -749,6 +751,7 @@ function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expan
           <ul className="mt-1 divide-y divide-slate-100 pl-3">
             {displayedRows.map(row => {
               const invoiceId = row.expenseInvoiceId;
+              const overdue = row.overdueOutstanding ?? 0;
               return (
                 <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-1.5">
                   <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -760,7 +763,10 @@ function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expan
                         onClick={() => onOpenExpenseInvoice(invoiceId)}>Открыть счёт</button>
                     )}
                   </div>
-                  <span className="text-slate-600">{toRuDate(row.date)} · {money(row.outstandingAmount, 'RUB')}</span>
+                  <div className="ml-auto text-right tabular-nums">
+                    <p className="text-slate-600">{toRuDate(row.date)} · {money(row.outstandingAmount, 'RUB')}</p>
+                    {overdue > 0 && <p className="text-xs text-rose-700">Просрочено {money(overdue, 'RUB')}</p>}
+                  </div>
                 </li>
               );
             })}

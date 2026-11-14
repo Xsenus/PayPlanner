@@ -61,6 +61,9 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(new[] { 1000m, 200m }, debt.Debtors.Select(debtor => debtor.Outstanding));
         Assert.Equal(new[] { 900m, 200m }, debt.Debtors.Select(debtor => debtor.OverdueOutstanding));
         Assert.Equal(new[] { $"client:{client}", $"client:{other}" }, debt.Debtors.Select(debtor => debtor.GroupKey));
+        var installment = Assert.Single(debt.Debtors[0].Invoices, invoice => invoice.Id == installmentId);
+        Assert.Equal(400m, installment.OutstandingAmount);
+        Assert.Equal(300m, installment.OverdueOutstanding);
     }
 
     [Fact]
@@ -105,7 +108,9 @@ public class InvoicesControllerCoverageTests
         var debtor = Assert.Single(debt.Debtors, row => row.GroupKey == $"client:{client}");
         Assert.Equal(2, debtor.DocumentPage);
         Assert.Equal(6, debtor.InvoiceCount);
-        Assert.Equal("MAIN-1", Assert.Single(debtor.Invoices).Number);
+        var lastInvoice = Assert.Single(debtor.Invoices);
+        Assert.Equal("MAIN-1", lastInvoice.Number);
+        Assert.Equal(100m, lastInvoice.OverdueOutstanding);
         Assert.Equal(1, Assert.Single(debt.Debtors, row => row.GroupKey == $"client:{other}").DocumentPage);
     }
 

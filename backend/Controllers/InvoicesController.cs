@@ -602,7 +602,8 @@ public class InvoicesController : ControllerBase
                         Invoices = debtor.Invoices.OrderByDescending(invoice => invoice.OutstandingAmount).ThenBy(invoice => invoice.Id)
                             .Skip((page - 1) * pageSize).Take(pageSize)
                             .Select(invoice => new ReceivableInvoiceDto(invoice.Id, invoice.Number,
-                                DateOnly.FromDateTime(invoice.Date), invoice.OutstandingAmount)).ToList(),
+                                DateOnly.FromDateTime(invoice.Date), invoice.OutstandingAmount,
+                                invoice.ReceivableOverdueOutstanding)).ToList(),
                     };
                 }).ToList())
         {

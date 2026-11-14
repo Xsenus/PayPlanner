@@ -4857,7 +4857,7 @@ export class ApiService {
         outstanding: number;
         overdueOutstanding?: number;
         invoiceCount: number;
-        invoices?: Array<{ id: number; number: string; date: string; outstandingAmount: number }>;
+        invoices?: Array<{ id: number; number: string; date: string; outstandingAmount: number; overdueOutstanding?: number }>;
       }>;
     }>(`/invoices/receivables${query}`, { signal: options?.signal, cache: 'no-store' });
   }

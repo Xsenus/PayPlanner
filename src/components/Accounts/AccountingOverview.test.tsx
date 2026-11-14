@@ -919,7 +919,8 @@ describe('AccountingOverview', () => {
         const page = options?.debtorGroup === groupKey ? options.documentPage ?? 1 : 1;
         const invoiceId = id * 100 + page;
         return { groupKey, name: `Клиент ${id}`, outstanding: 6000, invoiceCount: 6, documentPage: page,
-          invoices: [{ id: invoiceId, number: `Д-${invoiceId}`, date: '2026-11-01', outstandingAmount: 1000 }] };
+          invoices: [{ id: invoiceId, number: `Д-${invoiceId}`, date: '2026-11-01', outstandingAmount: 1000,
+            overdueOutstanding: id === 7 && page === 1 ? 0 : page === 2 ? 250 : undefined }] };
       });
       return {
         totalOutstanding: 12000, invoiceCount: 12, counterpartyCount: 2, debtorPage: 1, debtors,
@@ -930,14 +931,18 @@ describe('AccountingOverview', () => {
     const second = within(screen.getByText('Клиент 8').closest('li')!);
     fireEvent.click(first.getByRole('button', { name: 'Счета с остатком' }));
     fireEvent.click(second.getByRole('button', { name: 'Счета с остатком' }));
+    expect(first.queryByText(/^Просрочено /)).toBeNull();
+    expect(second.queryByText(/^Просрочено /)).toBeNull();
     fireEvent.click(first.getByRole('button', { name: 'Следующая страница' }));
     expect(await first.findByRole('button', { name: 'Счёт № Д-702' })).toBeTruthy();
+    expect(first.getByText(/^Просрочено 250 ₽$/)).toBeTruthy();
     fireEvent.click(second.getByRole('button', { name: 'Следующая страница' }));
     expect(await second.findByRole('alert')).toBeTruthy();
     expect(first.getByRole('button', { name: 'Счёт № Д-702' })).toBeTruthy();
     fireEvent.click(second.getByRole('button', { name: 'Повторить загрузку документов' }));
     fireEvent.click(await second.findByRole('button', { name: 'Счёт № Д-802' }));
     expect(props.onOpenInvoice).toHaveBeenCalledWith(802, 'Income');
+    expect(second.getByText(/^Просрочено 250 ₽$/)).toBeTruthy();
     expect(first.getByRole('button', { name: 'Счёт № Д-702' })).toBeTruthy();
     expect(vi.mocked(apiService.getInvoiceReceivables).mock.calls.map(([options]) =>
       [options?.debtorGroup, options?.documentPage])).toEqual([
