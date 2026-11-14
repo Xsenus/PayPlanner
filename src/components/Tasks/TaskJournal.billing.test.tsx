@@ -1455,7 +1455,7 @@ describe('TaskJournal', () => {
     });
   });
 
-  it.each(['partial', 'all', 'mixed', 'retry check', 'other invoice check failed', 'case changed', 'billing changed'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
+  it.each(['partial', 'all', 'mixed', 'retry check', 'other invoice check failed', 'case changed', 'billing changed', 'cancelled'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
     const allLinked = outcome === 'all';
     const mixed = outcome === 'mixed' || outcome === 'other invoice check failed';
     const first = createTask({ id: 341, title: 'Работа для сверки', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled' });
@@ -1463,7 +1463,9 @@ describe('TaskJournal', () => {
     const third = createTask({ ...first, id: 343, title: 'Работа в другом счёте' });
     const caseChanged = outcome === 'case changed';
     const billingChanged = outcome === 'billing changed';
-    const tasks = mixed || caseChanged || billingChanged ? [first, second, third] : [first, second];
+    const cancelled = outcome === 'cancelled';
+    const verifyThird = mixed || caseChanged || billingChanged || cancelled;
+    const tasks = verifyThird ? [first, second, third] : [first, second];
     const original = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
       description: 'Старый состав' };
@@ -1479,6 +1481,7 @@ describe('TaskJournal', () => {
       if (mixed) tasks[2] = { ...third, billingStatus: 'invoiced', billingInvoiceId: 988 };
       if (caseChanged) tasks[2] = { ...third, clientCaseId: 104, clientCaseTitle: 'Другое дело' };
       if (billingChanged) tasks[2] = { ...third, billingStatus: 'internal' };
+      if (cancelled) tasks[2] = { ...third, status: 'cancelled' };
       throw new Error('Ответ сервера не получен.');
     });
     if (!allLinked) apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...first, billingInvoiceId: original.id }]);
@@ -1545,7 +1548,7 @@ describe('TaskJournal', () => {
     }
     fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи и счёт' }));
     expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
-    const checkedIds = allLinked ? [first.id, second.id] : mixed || caseChanged || billingChanged ? [second.id, third.id] : [second.id];
+    const checkedIds = allLinked ? [first.id, second.id] : verifyThird ? [second.id, third.id] : [second.id];
     const confirmedLink = await dialog.findByRole('link', { name: 'Открыть задачу №342 в новой вкладке' });
     expect(confirmedLink.getAttribute('href')).toBe('/tasks/342');
     expect(confirmedLink.getAttribute('target')).toBe('_blank');
@@ -1565,7 +1568,12 @@ describe('TaskJournal', () => {
     expect(recoveredNotice.textContent?.includes('Уже включены в другой счёт задачи: №343.')).toBe(outcome === 'mixed');
     expect(recoveredNotice.textContent?.includes('Нужно проверить отдельно задачи: №343.')).toBe(outcome === 'other invoice check failed');
     const otherInvoiceLink = within(recoveredNotice as HTMLElement).queryByRole('link', { name: 'Открыть задачу №343 в новой вкладке' });
-    expect(otherInvoiceLink?.getAttribute('href') ?? null).toBe(outcome === 'mixed' || caseChanged || billingChanged ? '/tasks/343' : null);
+    expect(otherInvoiceLink?.getAttribute('href') ?? null).toBe(verifyThird && outcome !== 'other invoice check failed' ? '/tasks/343' : null);
+    if (cancelled) {
+      expect(otherInvoiceLink?.closest('li')?.textContent).toContain('Задача отменена');
+      expect(recoveredNotice.textContent).not.toContain('Задачи без счёта вне проверенного отбора');
+      expect(dialog.queryByRole('button', { name: 'Повторить проверку привязки' })).toBeNull();
+    }
     if (billingChanged) {
       expect(otherInvoiceLink?.closest('li')?.textContent).toContain('Внутренняя задача');
       expect(dialog.queryByRole('button', { name: 'Повторить проверку привязки' })).toBeNull();

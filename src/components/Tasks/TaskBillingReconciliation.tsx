@@ -24,6 +24,7 @@ const changedBillingLabels = {
   internal: 'Внутренняя задача',
   fixed: 'Учтена в фиксированной стоимости договора',
   legacy: 'Тип оплаты не определён',
+  cancelled: 'Задача отменена',
 } as const;
 type ChangedBillingStatus = keyof typeof changedBillingLabels;
 type InvoiceLinkAttempt = { invoiceId: number; invoiceNumber: string; taskIds: number[] };
@@ -678,7 +679,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         const requested = new Set(taskIds);
         if (page.total !== page.items.length || !page.items.every(task => requested.delete(task.id)
           && (task.clientId ?? null) === (clientId ?? null) && (task.legalEntityId ?? null) === (legalEntityId ?? null)
-          && task.billingStatus === 'unbilled' && (!contractFilter || task.billingContractId === contractFilter.id)
+          && task.billingStatus === 'unbilled' && task.billingInvoiceId == null && task.status !== 'cancelled'
+          && (!contractFilter || task.billingContractId === contractFilter.id)
           && (taskCaseId === undefined || task.clientCaseId === taskCaseId))) {
           throw new Error('Получен неполный или неожиданный список выбранных задач.');
         }
@@ -733,6 +735,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                   const invoiceTasks = otherInvoiceTasks.get(task.billingInvoiceId) ?? [];
                   invoiceTasks.push(task.id);
                   otherInvoiceTasks.set(task.billingInvoiceId, invoiceTasks);
+                } else if (task.status === 'cancelled') {
+                  changedBilling.push({ id: task.id, status: 'cancelled' });
                 } else if (task.billingStatus === 'unbilled') {
                   outsideSelectionIds.push(task.id);
                 } else if (task.billingStatus === 'internal' || task.billingStatus === 'fixed' || task.billingStatus === 'legacy') {
@@ -1605,7 +1609,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               )}
               {linkCheckResult.changedBilling.length > 0 && (
                 <div>
-                  <p>Изменился учёт задач:</p>
+                  <p>Задачи с изменившимся статусом или типом оплаты</p>
                   <ul className="list-disc pl-5">
                     {linkCheckResult.changedBilling.map(({ id, status }) => (
                       <li key={id}><CheckedTaskLinks ids={[id]} /> · {changedBillingLabels[status]}</li>
