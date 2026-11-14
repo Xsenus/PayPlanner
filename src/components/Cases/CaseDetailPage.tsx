@@ -1664,6 +1664,9 @@ function CaseDetailScreen({
   const [participantsLoading, setParticipantsLoading] = useState(false);
   const [documentsLoading, setDocumentsLoading] = useState(false);
   const [documentsLoadError, setDocumentsLoadError] = useState(false);
+  const [documentListFilters, setDocumentListFilters] = useState<DocumentListFilters>({
+    searchTerm: '', typeFilter: 'all', statusFilter: 'all', backupFilter: 'all', latestOnly: false, dateSortDirection: 'desc',
+  });
   const [courtEventsLoading, setCourtEventsLoading] = useState(true);
   const [courtEventsError, setCourtEventsError] = useState<string | null>(null);
   const [courtInstancesLoading, setCourtInstancesLoading] = useState(true);
@@ -5461,6 +5464,9 @@ function CaseDetailScreen({
                 <DocumentList
                   key={`documents-${caseItem.id}`}
                   documents={documents}
+                  filters={documentListFilters}
+                  onFilterChange={changes => setDocumentListFilters(previous => ({ ...previous, ...changes }))}
+                  onRefresh={() => setDocumentReloadToken(value => value + 1)}
                   clientId={caseItem.clientId ?? null}
                   downloadingDocumentId={downloadingDocumentId}
                   previewingDocumentId={previewingDocumentId}
@@ -9253,8 +9259,20 @@ function CourtPanel({
   );
 }
 
+type DocumentListFilters = {
+  searchTerm: string;
+  typeFilter: string;
+  statusFilter: string;
+  backupFilter: string;
+  latestOnly: boolean;
+  dateSortDirection: 'asc' | 'desc';
+};
+
 function DocumentList({
   documents,
+  filters,
+  onFilterChange,
+  onRefresh,
   clientId,
   downloadingDocumentId,
   previewingDocumentId,
@@ -9279,6 +9297,9 @@ function DocumentList({
   onDelete,
 }: {
   documents: ClientCaseDocument[];
+  filters: DocumentListFilters;
+  onFilterChange: (changes: Partial<DocumentListFilters>) => void;
+  onRefresh: () => void;
   clientId: number | null;
   downloadingDocumentId: number | null;
   previewingDocumentId: number | null;
@@ -9302,12 +9323,7 @@ function DocumentList({
   onUpdate: (caseDocument: ClientCaseDocument, payload: { documentType: string; status: string }) => void;
   onDelete: (caseDocument: ClientCaseDocument) => void;
 }) {
-  const [searchTerm, setSearchTerm] = useState('');
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [backupFilter, setBackupFilter] = useState('all');
-  const [latestOnly, setLatestOnly] = useState(false);
-  const [dateSortDirection, setDateSortDirection] = useState<'asc' | 'desc'>('desc');
+  const { searchTerm, typeFilter, statusFilter, backupFilter, latestOnly, dateSortDirection } = filters;
   const [deliveryDocument, setDeliveryDocument] = useState<ClientCaseDocument | null>(null);
   const openMessengerDelivery = (document: ClientCaseDocument) => {
     const operation = canSendMessenger ? actionOwner.begin('document:messenger') : null;
@@ -9355,10 +9371,6 @@ function DocumentList({
       return (dateSortDirection === 'desc' ? -dateDifference : dateDifference) || left.document.id - right.document.id;
     }), [dateSortDirection, visibleDocuments]);
 
-  if (documents.length === 0) {
-    return <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Документы по делу пока не загружены.</div>;
-  }
-
   return (
     <div className="space-y-3">
       <section className="rounded-lg bg-slate-50 p-3">
@@ -9369,7 +9381,7 @@ function DocumentList({
               aria-label="Поиск документов дела"
               type="search"
               value={searchTerm}
-              onChange={(event) => setSearchTerm(event.target.value)}
+              onChange={event => onFilterChange({ searchTerm: event.target.value })}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
               placeholder="Файл, тип, статус, шаблон, автор"
             />
@@ -9379,9 +9391,10 @@ function DocumentList({
             <SystemSelect
               aria-label="Фильтр документов по типу"
               value={typeFilter}
-              onChange={(event) => setTypeFilter(event.target.value)}
+              onChange={event => onFilterChange({ typeFilter: event.target.value })}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
               <option value="all">Все типы</option>
+              {typeFilter !== 'all' && !documentTypes.includes(typeFilter) && <option value={typeFilter}>{typeFilter}</option>}
               {documentTypes.map((type) => (
                 <option key={type} value={type}>{type}</option>
               ))}
@@ -9392,9 +9405,10 @@ function DocumentList({
             <SystemSelect
               aria-label="Фильтр документов по статусу"
               value={statusFilter}
-              onChange={(event) => setStatusFilter(event.target.value)}
+              onChange={event => onFilterChange({ statusFilter: event.target.value })}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
               <option value="all">Все статусы</option>
+              {statusFilter !== 'all' && !documentStatuses.includes(statusFilter) && <option value={statusFilter}>{statusFilter}</option>}
               {documentStatuses.map((status) => (
                 <option key={status} value={status}>{status}</option>
               ))}
@@ -9403,7 +9417,7 @@ function DocumentList({
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Копия в S3</span>
             <SystemSelect aria-label="Фильтр документов по копии в S3" value={backupFilter}
-              onChange={event => setBackupFilter(event.target.value)}
+              onChange={event => onFilterChange({ backupFilter: event.target.value })}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
               <option value="all">Все документы</option>
               <option value="verified">Копия проверена</option>
@@ -9414,20 +9428,22 @@ function DocumentList({
             <SystemCheckbox
               type="checkbox"
               checked={latestOnly}
-              onChange={(event) => setLatestOnly(event.target.checked)}
+              onChange={event => onFilterChange({ latestOnly: event.target.checked })}
               className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
             />
             Только актуальные версии
           </label>
         </div>
-        <div className="mt-3 text-xs text-slate-500" aria-live="polite">
-          Показано {visibleDocuments.length} из {documents.length}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-500" aria-live="polite">Показано {visibleDocuments.length} из {documents.length}</span>
+          <button type="button" disabled={mutating} onClick={onRefresh}
+            className="font-medium text-indigo-700 underline disabled:opacity-50">Обновить список документов</button>
         </div>
       </section>
 
       {visibleDocuments.length === 0 ? (
         <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">
-          По текущим фильтрам документов нет.
+          {documents.length === 0 ? 'Документы по делу пока не загружены.' : 'По текущим фильтрам документов нет.'}
         </div>
       ) : (
         <div className="max-w-full overflow-x-auto rounded-xl border border-slate-200">
@@ -9440,7 +9456,7 @@ function DocumentList({
                     type="button"
                     aria-label="Сортировать документы по дате"
                     title={dateSortDirection === 'desc' ? 'Сначала новые документы' : 'Сначала старые документы'}
-                    onClick={() => setDateSortDirection((current) => current === 'desc' ? 'asc' : 'desc')}
+                    onClick={() => onFilterChange({ dateSortDirection: dateSortDirection === 'desc' ? 'asc' : 'desc' })}
                     className="inline-flex items-center gap-1 rounded text-left hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                   >
                     Дата

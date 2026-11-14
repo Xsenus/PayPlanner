@@ -2206,6 +2206,20 @@ describe('CaseDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Открыть предпросмотр документа Обычный.pdf' })).toBeTruthy();
     expect(screen.queryByText('Копия в S3 проверена')).toBeNull();
     expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads);
+
+    vi.mocked(apiService.getCaseDocuments)
+      .mockRejectedValueOnce(new Error('Не удалось прочитать документы'))
+      .mockResolvedValueOnce([
+        createCaseDocument({ id: 72, documentKey: 'one', originalFileName: 'Обычный.pdf', version: 2, s3CopyVerifiedAt: verifiedAt }),
+        createCaseDocument({ id: 73, documentKey: 'two', originalFileName: 'Другой.pdf' }),
+      ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список документов' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку документов' }));
+    expect(await screen.findByText('Показано 1 из 2')).toBeTruthy();
+    expect(screen.getByLabelText('Фильтр документов по копии в S3')).toHaveProperty('value', 'unconfirmed');
+    expect(screen.getByLabelText('Только актуальные версии')).toHaveProperty('checked', true);
+    expect(screen.queryByRole('button', { name: 'Открыть предпросмотр документа Обычный.pdf' })).toBeNull();
+    expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads + 2);
   });
 
   it('finds canonically equivalent document names without changing their stored names', async () => {
