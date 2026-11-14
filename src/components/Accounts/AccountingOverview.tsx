@@ -88,6 +88,7 @@ const money = (value: number | null, currency: string | null | undefined) => {
 
 const millisecondsPerDay = 86_400_000;
 const maxContinuousMovementDays = 62;
+const maxContinuousMovementMonths = 120;
 const turnoverChangeFormat = new Intl.NumberFormat('ru-RU', {
   style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero',
 });
@@ -1071,14 +1072,22 @@ function ExpenseCategories({ rows, selectedCurrency, expanded, onCurrencyChange,
   );
 }
 
-function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, onOpen }: {
+function Movements({ rows, period, annual, selectedCurrency, onCurrencyChange, onOpen }: {
   rows: MoneyOperationDailyBalance[];
   period: Period;
-  monthly: boolean;
+  annual: boolean;
   selectedCurrency?: string;
   onCurrencyChange: (currency: string) => void;
   onOpen?: (period: AccountingMoneyPeriod) => void;
 }) {
+  const startDay = Date.parse(`${period.from}T00:00:00Z`);
+  const endDay = Date.parse(`${period.to}T00:00:00Z`);
+  const dayCount = (endDay - startDay) / millisecondsPerDay + 1;
+  const monthly = annual || dayCount > maxContinuousMovementDays;
+  const [startYear, startMonth] = period.from.split('-').map(Number);
+  const [endYear, endMonth] = period.to.split('-').map(Number);
+  const monthCount = (endYear - startYear) * 12 + endMonth - startMonth + 1;
+  const sparseMonths = monthly && monthCount > maxContinuousMovementMonths;
   const byCurrency = useMemo(() => {
     const grouped = new Map<string, Map<string, {
       income: number; expense: number; externalIncome: number; externalExpense: number; balanceChange: number;
@@ -1128,21 +1137,11 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
   const externalTurnover = Boolean(currency && !byCurrency.unconfirmedTurnoverCurrencies.has(currency));
   const canOpenTurnover = Boolean(onOpen && externalTurnover);
   const showBalance = Boolean(currency && !byCurrency.incompleteCurrencies.has(currency));
-  const startDay = Date.parse(`${period.from}T00:00:00Z`);
-  const endDay = Date.parse(`${period.to}T00:00:00Z`);
-  const dayCount = (endDay - startDay) / millisecondsPerDay + 1;
-  const continuousDays = dayCount >= 1 && dayCount <= maxContinuousMovementDays;
-  const useTimeAxis = !monthly && !continuousDays;
-  let dates: string[] = [];
-  if (totals) {
-    if (monthly) {
-      dates = Array.from({ length: 12 }, (_, index) => monthOffset(period.from, index));
-    } else if (continuousDays) {
-      dates = Array.from({ length: dayCount }, (_, index) => new Date(startDay + index * millisecondsPerDay).toISOString().slice(0, 10));
-    } else {
-      dates = [...new Set([period.from, period.to, ...totals.keys()])].sort();
-    }
-  }
+  const dates = !totals ? [] : monthly
+    ? sparseMonths
+      ? [...new Set([monthOffset(period.from, 0), monthOffset(period.to, 0), ...totals.keys()])].sort()
+      : Array.from({ length: monthCount }, (_, index) => monthOffset(period.from, index))
+    : Array.from({ length: dayCount }, (_, index) => new Date(startDay + index * millisecondsPerDay).toISOString().slice(0, 10));
   let balance = byCurrency.openingByCurrency.get(currency) ?? 0;
   const chart = dates.map(day => {
     const amounts = totals?.get(day);
@@ -1160,10 +1159,13 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
       onOpen({ from: day, to: day, ...filters });
       return;
     }
-    const nextMonth = new Date(`${monthOffset(day, 1)}T00:00:00Z`);
-    nextMonth.setUTCDate(0);
-    const lastDay = nextMonth.toISOString().slice(0, 10);
-    onOpen({ from: day < period.from ? period.from : day, to: lastDay > period.to ? period.to : lastDay, ...filters });
+    const from = day < period.from ? period.from : day;
+    if (day === monthOffset(period.to, 0)) {
+      onOpen({ from, to: period.to, ...filters });
+      return;
+    }
+    const lastDay = new Date(Date.parse(`${monthOffset(day, 1)}T00:00:00Z`) - millisecondsPerDay).toISOString().slice(0, 10);
+    onOpen({ from, to: lastDay, ...filters });
   };
   const turnoverAmount = (day: string, value: number, direction: NonNullable<AccountingMoneyPeriod['direction']>) =>
     canOpenTurnover && value !== 0 ? (
@@ -1194,12 +1196,12 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chart}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                {useTimeAxis
+                {sparseMonths
                   ? <XAxis dataKey="time" type="number" scale="utc" domain={['dataMin', 'dataMax']}
-                      tickFormatter={time => formatDate(new Date(Number(time)).toISOString().slice(0, 10)).slice(0, 5)} />
+                      tickFormatter={time => formatDate(new Date(Number(time)).toISOString().slice(0, 10))} />
                   : <XAxis dataKey="day" tickFormatter={day => monthly ? formatDate(String(day)) : formatDate(String(day)).slice(0, 5)} />}
                 <YAxis width={68} />
-                <Tooltip labelFormatter={label => formatDate(useTimeAxis ? new Date(Number(label)).toISOString().slice(0, 10) : String(label))}
+                <Tooltip labelFormatter={label => formatDate(sparseMonths ? new Date(Number(label)).toISOString().slice(0, 10) : String(label))}
                   formatter={value => money(Number(value), currency)} />
                 <Legend />
                 <Bar dataKey="income" name="Поступления" fill="#0f766e" />
@@ -1212,6 +1214,7 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
           <details className="mt-2 text-sm">
             <summary className="cursor-pointer font-medium text-slate-700">{monthly ? 'Суммы по месяцам' : 'Суммы по дням'}</summary>
             <p className="mt-2 text-slate-600">С {toRuDate(period.from)} по {toRuDate(period.to)}</p>
+            {sparseMonths && <p className="mt-1 text-slate-600">Показаны месяцы с данными и границы периода.</p>}
             {canOpenTurnover && <p className="mt-1 text-slate-600">Нажмите дату для просмотра всех оборотов или сумму для просмотра поступлений либо расходов. Журнал откроется в выбранной валюте без внутренних переводов.</p>}
             <div className="overflow-x-auto">
               <table className="mt-2 w-full text-right tabular-nums">
@@ -1584,7 +1587,7 @@ export default function AccountingOverview({
               </select>
             </label>
           )}>
-            {rows => <Movements rows={rows} period={movementPeriod} monthly={annualMovements}
+            {rows => <Movements rows={rows} period={movementPeriod} annual={annualMovements}
               selectedCurrency={currentView.movementCurrency}
               onCurrencyChange={movementCurrency => setView({ movementCurrency })}
               onOpen={onOpenMoneyJournal && (range => onOpenMoneyJournal('moneyTotal', range))} />}

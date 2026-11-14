@@ -474,12 +474,25 @@ describe('AccountingOverview', () => {
       from: '2026-01-04', to: '2026-01-04', turnoverCurrency: 'RUB', direction: 'Expense',
     });
 
-    fireEvent.change(screen.getByLabelText('Начало периода'), { target: { value: '2025-01-01' } });
-    fireEvent.click(await panel.findByText('Суммы по дням'));
-    expect(panel.getAllByRole('rowheader').map(cell => cell.textContent)).toEqual([
-      '01.01.2025', '02.01.2026', '04.01.2026', '05.01.2026',
-    ]);
-    expect(amounts('05.01.2026')).toEqual([0, 0, 0, 130].map(value => formatCurrencySmart(value).full));
+    fireEvent.change(screen.getByLabelText('Начало периода'), { target: { value: '2024-12-15' } });
+    fireEvent.click(await panel.findByText('Суммы по месяцам'));
+    expect(panel.getAllByRole('rowheader')).toHaveLength(14);
+    expect(amounts('12.2024')).toEqual([0, 0, 0, 100].map(value => formatCurrencySmart(value).full));
+    expect(amounts('12.2025')).toEqual([0, 0, 0, 100].map(value => formatCurrencySmart(value).full));
+    expect(amounts('01.2026')).toEqual([50, 20, 30, 130].map(value => formatCurrencySmart(value).full));
+    fireEvent.click(panel.getByRole('button', { name: '12.2024' }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', {
+      from: '2024-12-15', to: '2024-12-31', turnoverCurrency: 'RUB',
+    });
+    fireEvent.click(panel.getByRole('button', { name: /^Расходы за 01.2026/ }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', {
+      from: '2026-01-01', to: '2026-01-05', turnoverCurrency: 'RUB', direction: 'Expense',
+    });
+
+    fireEvent.change(screen.getByLabelText('Начало периода'), { target: { value: '2010-01-01' } });
+    expect(await panel.findByText('Показаны месяцы с данными и границы периода.')).toBeTruthy();
+    expect(panel.getAllByRole('rowheader').map(cell => cell.textContent)).toEqual(['01.2010', '01.2026']);
+    expect(amounts('01.2026')).toEqual([50, 20, 30, 130].map(value => formatCurrencySmart(value).full));
   });
 
   it('shows recent facts from the same request as the totals with their own currencies', async () => {
