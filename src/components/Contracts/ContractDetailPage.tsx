@@ -44,6 +44,7 @@ export type ContractDocumentListPosition = {
   scope: string;
   page: number;
   relatedScope: RelatedDocumentsScope;
+  search?: string;
 } & ({ tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type'] } | { tab: 'acts'; signedWithDateOnly?: boolean });
 
 interface Props {
@@ -158,6 +159,24 @@ function createTabListState<T>(): TabListState<T> {
     loading: false,
     error: null,
   };
+}
+
+function ContractDocumentSearch({ label, search, onSearch }: {
+  label: string; search: string; onSearch: (value: string) => void;
+}) {
+  const [input, setInput] = useState({ search, draft: search });
+  if (input.search !== search) setInput({ search, draft: search });
+  return (
+    <form className="flex flex-wrap items-center gap-2 border-b px-4 py-2 text-sm" onSubmit={event => {
+      event.preventDefault();
+      onSearch(input.draft.trim());
+    }}>
+      <input type="search" aria-label={label} placeholder={label} value={input.draft} maxLength={255}
+        onChange={event => setInput({ search, draft: event.target.value })} className="min-w-0 rounded border px-2 py-1" />
+      <button type="submit" className="rounded border px-2 py-1">Найти</button>
+      {search && <button type="button" className="rounded border px-2 py-1" onClick={() => onSearch('')}>Сбросить поиск</button>}
+    </form>
+  );
 }
 
 const formatDate = (value?: string | null) => (value ? (toRuDate(value) || value) : '—');
@@ -489,39 +508,44 @@ export function ContractDetailPage({
     relatedScope: invoiceReturn?.relatedScope ?? 'contract' as RelatedDocumentsScope,
     outstandingType: invoiceReturn?.outstandingType ?? null,
     settlementType: invoiceReturn?.settlementType,
+    search: invoiceReturn?.search ?? '',
   }));
   const invoicePage = invoicePosition.scope === invoiceListScope ? invoicePosition.page : 1;
   const invoiceScope = invoicePosition.scope === invoiceListScope ? invoicePosition.relatedScope : 'contract';
   const outstandingInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.outstandingType : null;
   const settlementInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.settlementType : undefined;
+  const invoiceSearch = invoicePosition.scope === invoiceListScope ? invoicePosition.search : '';
   const setInvoicePage = (page: number) => setInvoicePosition({
     scope: invoiceListScope, page, relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
     settlementType: settlementInvoiceType,
+    search: invoiceSearch,
   });
   const [invoiceState, setInvoiceState] = useState<TabListState<Invoice>>(() => createTabListState());
 
   const showInvoices = (scope: RelatedDocumentsScope, outstandingType: Invoice['type'] | null = null, settlementType?: Invoice['type']) => {
     if (invoiceScope !== scope || invoicePage !== 1 || outstandingInvoiceType !== outstandingType
-      || settlementInvoiceType !== settlementType || activeTab !== 'invoices') {
+      || settlementInvoiceType !== settlementType || invoiceSearch || activeTab !== 'invoices') {
       setInvoiceState({ ...createTabListState<Invoice>(), loading: true });
     }
-    setInvoicePosition({ scope: invoiceListScope, page: 1, relatedScope: scope, outstandingType, settlementType });
+    setInvoicePosition({ scope: invoiceListScope, page: 1, relatedScope: scope, outstandingType, settlementType, search: '' });
     setActiveTab('invoices');
   };
 
   const [actPosition, setActPosition] = useState(() => ({
     scope: actListScope, page: actReturn?.page ?? 1, relatedScope: actReturn?.relatedScope ?? 'contract' as RelatedDocumentsScope,
     signedWithDateOnly: actReturn?.relatedScope === 'contract' && actReturn.signedWithDateOnly === true,
+    search: actReturn?.search ?? '',
   }));
   const actPage = actPosition.scope === actListScope ? actPosition.page : 1;
   const actScope = actPosition.scope === actListScope ? actPosition.relatedScope : 'contract';
   const signedActsOnly = actPosition.scope === actListScope && actPosition.signedWithDateOnly;
+  const actSearch = actPosition.scope === actListScope ? actPosition.search : '';
   const setActPage = (page: number) => setActPosition({
-    scope: actListScope, page, relatedScope: actScope, signedWithDateOnly: signedActsOnly,
+    scope: actListScope, page, relatedScope: actScope, signedWithDateOnly: signedActsOnly, search: actSearch,
   });
   const setActScope = (relatedScope: RelatedDocumentsScope) => {
     if (actScope === relatedScope && !signedActsOnly) return;
-    setActPosition({ scope: actListScope, page: 1, relatedScope, signedWithDateOnly: false });
+    setActPosition({ scope: actListScope, page: 1, relatedScope, signedWithDateOnly: false, search: '' });
   };
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
   const financialListHeading = useRef<HTMLHeadingElement>(null);
@@ -530,10 +554,10 @@ export function ContractDetailPage({
   const attachmentsHeading = useRef<HTMLHeadingElement>(null);
 
   const showContractActs = (signedWithDateOnly = false) => {
-    if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts' || signedActsOnly !== signedWithDateOnly) {
+    if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts' || signedActsOnly !== signedWithDateOnly || actSearch) {
       setActState({ ...createTabListState<Act>(), loading: true });
     }
-    setActPosition({ scope: actListScope, page: 1, relatedScope: 'contract', signedWithDateOnly });
+    setActPosition({ scope: actListScope, page: 1, relatedScope: 'contract', signedWithDateOnly, search: '' });
     setActiveTab('acts');
   };
 
@@ -704,6 +728,7 @@ export function ContractDetailPage({
             : { clientIds: contractClientIdsQuery }),
           ...(outstandingInvoiceType ? { type: outstandingInvoiceType, outstandingOnly: true } : {}),
           ...(settlementInvoiceType ? { type: settlementInvoiceType, activeOnly: true } : {}),
+          ...(invoiceSearch && { search: invoiceSearch }),
           page: invoicePage,
           pageSize: invoicePageSize,
           sortBy: 'date',
@@ -716,7 +741,7 @@ export function ContractDetailPage({
         if (invoicePage > lastPage) {
           setInvoicePosition({
             scope: invoiceListScope, page: lastPage, relatedScope: invoiceScope,
-            outstandingType: outstandingInvoiceType, settlementType: settlementInvoiceType,
+            outstandingType: outstandingInvoiceType, settlementType: settlementInvoiceType, search: invoiceSearch,
           });
           return;
         }
@@ -744,7 +769,7 @@ export function ContractDetailPage({
       cancel = true;
     };
   }, [activeTab, canViewInvoices, contract?.id, contractClientIdsQuery, invoiceListScope, invoicePage, invoicePageSize,
-    invoiceScope, outstandingInvoiceType, settlementInvoiceType]);
+    invoiceScope, outstandingInvoiceType, settlementInvoiceType, invoiceSearch]);
 
   useEffect(() => {
     if (activeTab !== 'acts' || !canViewActs) {
@@ -771,6 +796,7 @@ export function ContractDetailPage({
           pageSize: actPageSize,
           sortBy: signedActsOnly ? 'signedAt' : 'date',
           ...(signedActsOnly && { signedWithDateOnly: true }),
+          ...(actSearch && { search: actSearch }),
           sortDir: 'desc',
         });
 
@@ -778,7 +804,7 @@ export function ContractDetailPage({
 
         const lastPage = Math.max(1, Math.ceil(response.total / actPageSize));
         if (actPage > lastPage) {
-          setActPosition({ scope: actListScope, page: lastPage, relatedScope: actScope, signedWithDateOnly: signedActsOnly });
+          setActPosition({ scope: actListScope, page: lastPage, relatedScope: actScope, signedWithDateOnly: signedActsOnly, search: actSearch });
           return;
         }
 
@@ -804,7 +830,7 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, actListScope, actPage, actPageSize, actScope, signedActsOnly, canViewActs, contract?.id, contractClientIdsQuery]);
+  }, [activeTab, actListScope, actPage, actPageSize, actScope, signedActsOnly, actSearch, canViewActs, contract?.id, contractClientIdsQuery]);
 
   useEffect(() => {
     if (activeTab !== 'money' || !canViewPayments) {
@@ -2238,6 +2264,13 @@ export function ContractDetailPage({
               />
             </div>
           ) : null}
+          <ContractDocumentSearch key={JSON.stringify([invoiceListScope, invoiceScope, outstandingInvoiceType, settlementInvoiceType])}
+            label="Поиск счетов" search={invoiceSearch} onSearch={search => {
+              if (search === invoiceSearch) return;
+              setInvoiceState({ ...createTabListState<Invoice>(), loading: true });
+              setInvoicePosition({ scope: invoiceListScope, page: 1, relatedScope: invoiceScope,
+                outstandingType: outstandingInvoiceType, settlementType: settlementInvoiceType, search });
+            }} />
           <div className="overflow-x-auto">
             <table
               className="min-w-full table-fixed divide-y text-sm"
@@ -2325,6 +2358,7 @@ export function ContractDetailPage({
                                 tab: 'invoices', scope: invoiceListScope, page: invoicePage,
                                 relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
                                 ...(settlementInvoiceType && { settlementType: settlementInvoiceType }),
+                                ...(invoiceSearch && { search: invoiceSearch }),
                               })}
                             >
                               {item.number}
@@ -2453,6 +2487,12 @@ export function ContractDetailPage({
               />
             </div>
           ) : null}
+          <ContractDocumentSearch key={JSON.stringify([actListScope, actScope, signedActsOnly])}
+            label="Поиск актов" search={actSearch} onSearch={search => {
+              if (search === actSearch) return;
+              setActState({ ...createTabListState<Act>(), loading: true });
+              setActPosition({ scope: actListScope, page: 1, relatedScope: actScope, signedWithDateOnly: signedActsOnly, search });
+            }} />
           <div className="overflow-x-auto">
             <table
               className="min-w-full table-fixed divide-y text-sm"
@@ -2539,6 +2579,7 @@ export function ContractDetailPage({
                               onClick={() => canViewActs && onOpenActEditor?.(item.id, {
                                 tab: 'acts', scope: actListScope, page: actPage, relatedScope: actScope,
                                 ...(signedActsOnly && { signedWithDateOnly: true }),
+                                ...(actSearch && { search: actSearch }),
                               })}
                             >
                               {item.number}

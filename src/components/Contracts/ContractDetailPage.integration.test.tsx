@@ -403,9 +403,12 @@ describe('ContractDetailPage integration', () => {
       }], total: 1, page: 1, pageSize: 10,
     });
     const openInvoice = vi.fn();
-    render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Бух. документы' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Счета' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск счетов' }), { target: { value: ' Д-87 ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, search: 'Д-87', page: 1 }));
     const invoice = await screen.findByRole('button', { name: 'Д-87' });
     const row = within(invoice.closest('tr')!);
     expect(screen.getByRole('columnheader', { name: /^Оплачено/ })).toBeTruthy();
@@ -417,7 +420,15 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(invoice);
     expect(openInvoice).toHaveBeenCalledExactlyOnceWith(87, expect.objectContaining({
       tab: 'invoices', relatedScope: 'contract', page: 1, outstandingType: null,
+      search: 'Д-87',
     }));
+    view.unmount();
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={openInvoice.mock.calls[0][1]} />);
+    const searchField = await screen.findByRole('searchbox', { name: 'Поиск счетов' });
+    expect(searchField).toHaveProperty('value', 'Д-87');
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить поиск' }));
+    await waitFor(() => expect(vi.mocked(apiService.getInvoices).mock.lastCall?.[0]).not.toHaveProperty('search'));
+    expect(searchField).toHaveProperty('value', '');
   });
 
   it('restores the client acts page after opening an act', async () => {
@@ -428,16 +439,19 @@ describe('ContractDetailPage integration', () => {
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenActEditor={openAct} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть акты договора' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Все акты клиентов' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск актов' }), { target: { value: 'А-201' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
     fireEvent.click(await screen.findByRole('button', { name: 'А-201' }));
     const position = openAct.mock.calls[0][1];
-    expect(position).toMatchObject({ tab: 'acts', relatedScope: 'clients', page: 2 });
+    expect(position).toMatchObject({ tab: 'acts', relatedScope: 'clients', page: 2, search: 'А-201' });
     view.unmount();
 
     list.mockClear();
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
     expect(await screen.findByRole('heading', { name: 'Акты клиентов договора' })).toBeTruthy();
-    expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientIds: '10,20', page: 2 }));
+    expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientIds: '10,20', page: 2, search: 'А-201' }));
+    expect(screen.getByRole('searchbox', { name: 'Поиск актов' })).toHaveProperty('value', 'А-201');
   });
 
   it('switches the acts tab between contract documents and all client acts', async () => {
