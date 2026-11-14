@@ -4394,8 +4394,9 @@ export class ApiService {
     return this.request<StorageCapacityHealthDto>('/storage/health');
   }
 
-  async getCaseDocumentS3Coverage(afterId: number, signal?: AbortSignal) {
+  async getCaseDocumentS3Coverage(afterId: number, signal?: AbortSignal, caseId?: number) {
     const query = new URLSearchParams({ afterId: String(afterId) });
+    if (caseId !== undefined) query.set('caseId', String(caseId));
     return this.request<{
       inspected: number; verified: number; unconfirmed: number; nextAfterId: number | null;
       unconfirmedVersions?: { id: number; clientCaseId: number; version: number }[];

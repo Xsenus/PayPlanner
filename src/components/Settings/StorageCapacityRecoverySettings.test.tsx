@@ -197,10 +197,16 @@ describe('StorageCapacityRecoverySettings', () => {
       unconfirmedVersions: [{ id: 17, clientCaseId: 9, version: 2 }] })
       .mockRejectedValueOnce(new Error('Временно недоступно'))
       .mockResolvedValueOnce({ inspected: 5, verified: 2, unconfirmed: 3, nextAfterId: null,
-        unconfirmedVersions: [{ id: 251, clientCaseId: 12, version: 1 }] });
+        unconfirmedVersions: [{ id: 251, clientCaseId: 9, version: 1 }] });
     render(<StorageCapacityRecoverySettings />);
     const check = await screen.findByRole('button', { name: 'Проверить наличие копий' });
     expect(mocks.getCoverage).not.toHaveBeenCalled();
+    const caseNumber = screen.getByLabelText('Номер дела для проверки');
+    fireEvent.change(caseNumber, { target: { value: '2147483648' } });
+    fireEvent.click(check);
+    expect(screen.getByText('Укажите целый положительный номер дела.')).toBeTruthy();
+    expect(mocks.getCoverage).not.toHaveBeenCalled();
+    fireEvent.change(caseNumber, { target: { value: '9' } });
     fireEvent.click(check);
     expect(await screen.findByText(/Просмотрено 200.*без подтверждения 20/)).toBeTruthy();
     fireEvent.click(screen.getByText(/Версии без подтверждения в последней проверенной порции/));
@@ -208,6 +214,9 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(versionLink).toHaveProperty('pathname', '/cases/9');
     expect(versionLink).toHaveProperty('search', '?ppCaseTab=documents&ppCaseDocument=17');
     const next = screen.getByRole('button', { name: 'Проверить следующие версии' });
+    fireEvent.change(caseNumber, { target: { value: '12' } });
+    expect(next).toHaveProperty('disabled', true);
+    fireEvent.change(caseNumber, { target: { value: '9' } });
     fireEvent.click(next);
     expect(await screen.findByText('Временно недоступно')).toBeTruthy();
     expect(screen.getByText(/Просмотрено 200.*без подтверждения 20/)).toBeTruthy();
@@ -215,6 +224,7 @@ describe('StorageCapacityRecoverySettings', () => {
     fireEvent.click(next);
     expect(await screen.findByText(/Просмотрено 205.*с подтверждённой копией 182.*без подтверждения 23.*Просмотр завершён/)).toBeTruthy();
     expect(mocks.getCoverage.mock.calls.map(([cursor]) => cursor)).toEqual([0, 250, 250]);
+    expect(mocks.getCoverage.mock.calls.map(([, , caseId]) => caseId)).toEqual([9, 9, 9]);
     expect(screen.queryByRole('button', { name: 'Проверить следующие версии' })).toBeNull();
     expect(screen.queryByText('Документ №17 · версия 2')).toBeNull();
     expect(screen.getByText('Документ №251 · версия 1')).toBeTruthy();

@@ -27,6 +27,12 @@ public sealed class StorageAdminHealthTests
             Id = version, ClientCase = clientCase, DocumentKey = "same-file", Version = version,
             OriginalFileName = "document.pdf", ContentType = "application/pdf", SizeBytes = 50,
         }));
+        var anotherCase = new ClientCase { CaseNumber = "S3-other-test" };
+        db.ClientCaseDocuments.Add(new ClientCaseDocument
+        {
+            Id = 202, ClientCase = anotherCase, DocumentKey = "other-file",
+            OriginalFileName = "document.pdf", ContentType = "application/pdf", SizeBytes = 50,
+        });
         await db.SaveChangesAsync();
 
         var settings = new StorageOrchestrationOptions { Enabled = true, ProductReadEnabledClasses = ["case-document"] };
@@ -47,10 +53,15 @@ public sealed class StorageAdminHealthTests
         var last = Assert.IsType<OkObjectResult>((await controller.GetCaseDocumentS3Coverage(
             body.RootElement.GetProperty("nextAfterId").GetInt32())).Result);
         using var final = JsonDocument.Parse(JsonSerializer.Serialize(last.Value));
-        Assert.Equal(1, final.RootElement.GetProperty("inspected").GetInt32());
+        Assert.Equal(2, final.RootElement.GetProperty("inspected").GetInt32());
         Assert.Equal(0, final.RootElement.GetProperty("verified").GetInt32());
         Assert.Equal(201, final.RootElement.GetProperty("unconfirmedVersions")[0].GetProperty("Id").GetInt32());
         Assert.Equal(JsonValueKind.Null, final.RootElement.GetProperty("nextAfterId").ValueKind);
+        var scoped = Assert.IsType<OkObjectResult>((await controller.GetCaseDocumentS3Coverage(caseId: anotherCase.Id)).Result);
+        using var scopedBody = JsonDocument.Parse(JsonSerializer.Serialize(scoped.Value));
+        Assert.Equal(1, scopedBody.RootElement.GetProperty("inspected").GetInt32());
+        Assert.Equal(202, scopedBody.RootElement.GetProperty("unconfirmedVersions")[0].GetProperty("Id").GetInt32());
+        Assert.IsType<BadRequestResult>((await controller.GetCaseDocumentS3Coverage(caseId: 0)).Result);
         Assert.IsType<BadRequestResult>((await controller.GetCaseDocumentS3Coverage(-1)).Result);
         settings.ProductReadEnabledClasses.Clear();
         Assert.IsType<ConflictObjectResult>((await controller.GetCaseDocumentS3Coverage()).Result);

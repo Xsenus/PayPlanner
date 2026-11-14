@@ -301,17 +301,19 @@ public sealed class StorageAdminController(
 
     [HttpGet("case-documents/s3-coverage")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public async Task<ActionResult<object>> GetCaseDocumentS3Coverage([FromQuery] int afterId = 0,
+    public async Task<ActionResult<object>> GetCaseDocumentS3Coverage([FromQuery] int afterId = 0, [FromQuery] int? caseId = null,
         CancellationToken cancellationToken = default)
     {
-        if (afterId < 0) return BadRequest();
+        if (afterId < 0 || caseId is <= 0) return BadRequest();
         var settings = storageOptions?.CurrentValue;
         if (productReader is null || settings?.Enabled != true
             || !settings.ProductReadEnabledClasses.Contains("case-document", StringComparer.Ordinal))
             return Conflict(new { message = "Проверка копий документов дела в S3 отключена." });
 
         const int limit = 200;
-        var documents = await db.ClientCaseDocuments.AsNoTracking().Where(document => document.Id > afterId)
+        var query = db.ClientCaseDocuments.AsNoTracking().Where(document => document.Id > afterId);
+        if (caseId is int id) query = query.Where(document => document.ClientCaseId == id);
+        var documents = await query
             .OrderBy(document => document.Id).Take(limit + 1)
             .Select(document => new ClientCaseDocument
             {
