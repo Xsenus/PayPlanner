@@ -172,7 +172,8 @@ export function useTaskBulkBilling(params: Params) {
       ? 'У договорных задач меняется только дальнейший учёт, договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.'
       : 'Договорные задачи будут пропущены.';
     const preview = groupBillingPreview(fixed, fixedTarget, fixedCompleted, fixedAllowContracts ? policy!.mode : 'retainContractTasks');
-    const previewText = BILLING_PREVIEW_GROUPS.map(([key, label]) => `${label}: ${preview[key].length}.`).join(' ');
+    const previewText = BILLING_PREVIEW_GROUPS.filter(([key]) => key !== 'unchanged' || preview.unchanged.length > 0)
+      .map(([key, label]) => `${label}: ${preview[key].length}.`).join(' ');
     const description = [
       `Новый тип учёта: ${fixedTarget === 'billable' ? 'платная' : 'неоплачиваемая / внутренняя'}.`,
       previewText,

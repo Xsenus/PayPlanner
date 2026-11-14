@@ -6,6 +6,7 @@ export type BillingSnapshot = { scopeKey: string; scopeLabel: string; tasks: Tas
 
 export const BILLING_PREVIEW_GROUPS = [
   ['eligible', 'Предварительно подходят'],
+  ['unchanged', 'Уже установлен нужный учёт'],
   ['protected', 'На проверку счёта или выплаты'],
   ['other', 'Пропуск по условиям'],
 ] as const;
@@ -53,15 +54,20 @@ export function billingPayload(tasks: TaskJournalItem[], target: BillingTarget, 
 
 export function billingPreview(task: TaskJournalItem, target: BillingTarget, includeCompleted: boolean, contractMode: ContractTaskBillingMode = 'retainContractTasks'): string {
   const reason = getBillingPreviewReason(task, target, includeCompleted, contractMode);
-  return reason ? BILLING_REASONS[reason] : 'Предварительно подходит; окончательное решение принимает сервер.';
+  if (reason) return BILLING_REASONS[reason];
+  return task.clientBillingClassification === target
+    ? 'По загруженным данным уже установлен нужный учёт.'
+    : 'Предварительно подходит; окончательное решение принимает сервер.';
 }
 
 export function groupBillingPreview(tasks: TaskJournalItem[], target: BillingTarget, includeCompleted: boolean,
   contractMode: ContractTaskBillingMode): Record<BillingPreviewGroup, TaskJournalItem[]> {
-  const groups: Record<BillingPreviewGroup, TaskJournalItem[]> = { eligible: [], protected: [], other: [] };
+  const groups: Record<BillingPreviewGroup, TaskJournalItem[]> = { eligible: [], unchanged: [], protected: [], other: [] };
   for (const task of tasks) {
     const reason = getBillingPreviewReason(task, target, includeCompleted, contractMode);
-    const group = reason === null ? 'eligible' : reason === 'invoiced' || reason === 'contractorPaymentProtected' ? 'protected' : 'other';
+    const group = reason === null
+      ? task.clientBillingClassification === target ? 'unchanged' : 'eligible'
+      : reason === 'invoiced' || reason === 'contractorPaymentProtected' ? 'protected' : 'other';
     groups[group].push(task);
   }
   return groups;
@@ -73,13 +79,13 @@ export function getBillingPreviewReason(task: TaskJournalItem, target: BillingTa
   // Updating a completed result-triggered task also shifts delayed payout backfill, even before a payment exists.
   if (task.status === 'done' && task.contractorPaymentEnabled && task.contractorPaymentOnResult) return 'contractorPaymentProtected';
   if (task.billingContractId != null || task.billingMode) {
-    if (contractMode !== 'allowFutureClassification' || !Number.isSafeInteger(task.billingContractId)
-      || Number(task.billingContractId) <= 0 || !['Fixed', 'Actual'].includes(task.billingMode ?? '')) return 'contractual';
     // Inactive zero defaults are not an obligation; nonzero/malformed saved configuration stays protected.
     if (task.contractorPaymentEnabled || task.contractorPaymentOnResult
       || (task.contractorPaymentAmount != null && task.contractorPaymentAmount !== 0)
       || task.contractorPaymentDueDate != null
       || (task.contractorPaymentResultDelayDays != null && task.contractorPaymentResultDelayDays !== 0)) return 'contractorPaymentProtected';
+    if (contractMode !== 'allowFutureClassification' || !Number.isSafeInteger(task.billingContractId)
+      || Number(task.billingContractId) <= 0 || !['Fixed', 'Actual'].includes(task.billingMode ?? '')) return 'contractual';
   }
   if (task.status === 'cancelled') return 'cancelled';
   if (task.status === 'done' && !includeCompleted) return 'completedExcluded';

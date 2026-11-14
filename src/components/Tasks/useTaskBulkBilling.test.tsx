@@ -148,6 +148,29 @@ describe('shared safe bulk billing dialog', () => {
     }));
   });
 
+  it('separates tasks that already have the target classification from changes and financial protections', async () => {
+    render(<Harness tasks={[
+      { ...rows[0], clientBillingClassification: 'internal' },
+      { ...rows[1], clientBillingClassification: 'legacy' },
+      { ...rows[0], id: 3, billingInvoiceId: 87, clientBillingClassification: 'internal' },
+      { ...rows[0], id: 4, billingContractId: 12, billingMode: 'Actual', contractorPaymentEnabled: true },
+    ]} />);
+    await open();
+    const summary = within(screen.getByRole('region', { name: 'Предварительная оценка смены учёта' }));
+    expect(summary.getByRole('button', { name: 'Уже установлен нужный учёт: 1' })).toBeTruthy();
+    expect(summary.getByRole('button', { name: 'Предварительно подходят: 1' })).toBeTruthy();
+    expect(summary.getByRole('button', { name: 'На проверку счёта или выплаты: 2' })).toBeTruthy();
+    mocks.confirm.mockResolvedValueOnce(false);
+    submit();
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: expect.stringContaining('Предварительно подходят: 1. Уже установлен нужный учёт: 1. На проверку счёта или выплаты: 2.'),
+    })));
+    await waitFor(() => expect(screen.getByText('idle')).toBeTruthy());
+    fireEvent.click(summary.getByRole('button', { name: 'Оставить предварительно подходящие задачи (1)' }));
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ids: [2] })));
+  });
+
   it('explicitly narrows the operation to the visible contract rows before confirming', async () => {
     mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
     render(<Harness tasks={[

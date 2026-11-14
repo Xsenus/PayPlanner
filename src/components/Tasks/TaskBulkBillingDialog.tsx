@@ -53,14 +53,17 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const previewGroups = groupBillingPreview(showPreview ? tasks : [], target, includeCompleted, previewContractMode);
   const eligibleCount = previewGroups.eligible.length;
   const eligibleWithCompleted = showPreview && hasCompletedTasks && !includeCompleted
-    ? tasks.filter(task => task.status === 'done' && getBillingPreviewReason(task, target, true, previewContractMode) === null).length
+    ? tasks.filter(task => task.status === 'done' && task.clientBillingClassification !== target
+      && getBillingPreviewReason(task, target, true, previewContractMode) === null).length
     : 0;
   const eligibleWithContracts = showPreview && hasContractTasks && !allowContracts && policyReady && contractMode === 'allowFutureClassification'
     ? tasks.filter(task => (task.billingContractId != null || task.billingMode)
+      && task.clientBillingClassification !== target
       && getBillingPreviewReason(task, target, includeCompleted, contractMode) === null).length
     : 0;
   const eligibleWithBothOptions = showPreview && !includeCompleted && !allowContracts && policyReady && contractMode === 'allowFutureClassification'
     ? tasks.filter(task => task.status === 'done' && task.billingContractId != null
+      && task.clientBillingClassification !== target
       && getBillingPreviewReason(task, target, true, contractMode) === null).length
     : 0;
   const selectedPreviewGroup = showPreview && !candidateView && previewFilter?.snapshot === snapshot ? previewFilter.group : null;
@@ -150,8 +153,8 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         )}
         {showPreview ? (
           <section aria-label="Предварительная оценка смены учёта" className="rounded border border-slate-200 bg-slate-50 p-2 text-sm">
-            <dl className="grid gap-1 sm:grid-cols-3">
-              {BILLING_PREVIEW_GROUPS.map(([group, label]) => (
+            <dl className={previewGroups.unchanged.length > 0 ? 'grid gap-1 sm:grid-cols-4' : 'grid gap-1 sm:grid-cols-3'}>
+              {BILLING_PREVIEW_GROUPS.filter(([group]) => group !== 'unchanged' || previewGroups.unchanged.length > 0 || selectedPreviewGroup === group).map(([group, label]) => (
                 <div key={group}>
                   <dt>{label}</dt>
                   <dd>
