@@ -9,7 +9,7 @@ namespace PayPlanner.Api.Services.Notifications;
 
 internal static class TaskReminderDeliveryGuard
 {
-    internal static async Task<(string Title, string Reminder)?> ReadCurrentMaxReminderAsync(PaymentContext context,
+    internal static async Task<(string? Title, string? Reminder, string? CancellationCode)> ReadCurrentMaxReminderAsync(PaymentContext context,
         IQueryable<TaskJournalItem> visibleTasks, int taskId, int recipientUserId, string eventKey, DateTime nowUtc,
         CancellationToken ct)
     {
@@ -17,19 +17,36 @@ internal static class TaskReminderDeliveryGuard
         if (parts.Length != 5 || parts[0] != "task" || parts[2] != "reminder"
             || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var sourceTaskId)
             || sourceTaskId != taskId)
-            return null;
+            return (null, null, "task-reminder-schedule-unconfirmed");
 
-        var task = await visibleTasks.ForCurrentAssignee(recipientUserId)
-            .Where(item => item.Id == taskId)
-            .Select(item => new { item.Title, item.DueAt, item.RemindersJson, item.ChannelsJson })
+        var task = await visibleTasks.Where(item => item.Id == taskId)
+            .Select(item => new
+            {
+                item.Title,
+                item.DueAt,
+                item.RemindersJson,
+                item.ChannelsJson,
+                Status = item.Status.Trim().ToLower(),
+                IsAssigned = item.AssigneeUserId == recipientUserId
+                    || item.Participants.Any(participant => participant.UserId == recipientUserId
+                        && participant.Role.ToLower() == "assignee"),
+            })
             .SingleOrDefaultAsync(ct);
+        if (task is null)
+            return (null, null, "task-access-revoked");
+        if (task.Status is "done" or "cancelled")
+            return (null, null, "task-reminder-task-closed");
+        if (!task.IsAssigned)
+            return (null, null, "task-reminder-recipient-not-assigned");
+
         // MAX is queued from the CRM notification created by the task's in-app channel.
-        if (task is null || !ContainsSetting(task.ChannelsJson, NotificationChannels.InApp)
+        if (!ContainsSetting(task.ChannelsJson, NotificationChannels.InApp)
             || !ContainsSetting(task.RemindersJson, parts[3]))
-            return null;
+            return (null, null, "task-reminder-settings-changed");
 
         return await MatchesCurrentScheduleAsync(context, recipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct)
-            ? (task.Title, parts[3]) : null;
+            ? (task.Title, parts[3], null)
+            : (null, null, "task-reminder-outside-current-schedule");
     }
 
     internal static async Task<bool> MatchesCurrentScheduleAsync(PaymentContext context, int recipientUserId,

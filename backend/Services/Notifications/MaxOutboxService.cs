@@ -800,8 +800,13 @@ public sealed class MaxOutboxProcessor(
                                 {
                                     var current = await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db,
                                         tasks, taskId, message.RecipientUserId.Value, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct);
-                                    title = current?.Title;
-                                    reminder = current?.Reminder;
+                                    if (current.CancellationCode is { } cancellationCode)
+                                    {
+                                        await CancelAsync(message, cancellationCode, ct);
+                                        continue;
+                                    }
+                                    title = current.Title;
+                                    reminder = current.Reminder;
                                 }
                                 else title = notificationType switch
                                 {
@@ -819,7 +824,6 @@ public sealed class MaxOutboxProcessor(
                             {
                                 await CancelAsync(message, notificationType switch
                                 {
-                                    UserNotificationTypes.TaskReminder => "task-reminder-no-longer-current",
                                     UserNotificationTypes.TaskCompleted => "task-completion-no-longer-current",
                                     UserNotificationTypes.TaskAssigned => "task-assignment-no-longer-current",
                                     UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment => "task-discussion-no-longer-current",

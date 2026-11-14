@@ -2811,6 +2811,16 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'Назначение устарело, задача закрыта или получатель потерял доступ.';
     case 'task-reminder-no-longer-current':
       return 'Напоминание больше не актуально или задача недоступна получателю.';
+    case 'task-reminder-task-closed':
+      return 'Задача завершена или отменена.';
+    case 'task-reminder-recipient-not-assigned':
+      return 'Получатель больше не указан исполнителем задачи.';
+    case 'task-reminder-settings-changed':
+      return 'Этот вид напоминания или уведомления в CRM выключены в задаче.';
+    case 'task-reminder-outside-current-schedule':
+      return 'Напоминание не соответствует текущему сроку или времени отправки.';
+    case 'task-reminder-schedule-unconfirmed':
+      return 'Не удалось подтвердить время или задачу исходного напоминания.';
     case 'task-completion-no-longer-current':
       return 'Событие завершения устарело или задача недоступна получателю.';
     case 'task-access-revoked':

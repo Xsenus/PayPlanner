@@ -105,6 +105,11 @@ describe('журнал доставки', () => {
   it('показывает причину отмены MAX и исключает повтор при неизвестном исходе', async () => {
     const getMessages = vi.spyOn(apiService, 'getMaxOutboxMessages').mockResolvedValue([
       ['cancelled', 'task-assignment-no-longer-current'],
+      ['cancelled', 'task-reminder-task-closed'],
+      ['cancelled', 'task-reminder-recipient-not-assigned'],
+      ['cancelled', 'task-reminder-settings-changed'],
+      ['cancelled', 'task-reminder-outside-current-schedule'],
+      ['cancelled', 'task-reminder-schedule-unconfirmed'],
       ['failed', 'delivery-outcome-unknown'],
       ['failed', 'provider-timeout'],
       ['cancelled', 'future-reason'],
@@ -132,6 +137,11 @@ describe('журнал доставки', () => {
 
       const reason = await screen.findByText('Назначение устарело, задача закрыта или получатель потерял доступ.');
       expect(reason.getAttribute('title')).toBe('task-assignment-no-longer-current');
+      expect(screen.getByText('Задача завершена или отменена.').getAttribute('title')).toBe('task-reminder-task-closed');
+      expect(screen.getByText('Получатель больше не указан исполнителем задачи.')).toBeTruthy();
+      expect(screen.getByText('Этот вид напоминания или уведомления в CRM выключены в задаче.')).toBeTruthy();
+      expect(screen.getByText('Напоминание не соответствует текущему сроку или времени отправки.')).toBeTruthy();
+      expect(screen.getByText('Не удалось подтвердить время или задачу исходного напоминания.')).toBeTruthy();
       expect(screen.getByText('future-reason')).toBeTruthy();
       expect(screen.getAllByText('MAX не подтвердил доставку')).toHaveLength(2);
       expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();

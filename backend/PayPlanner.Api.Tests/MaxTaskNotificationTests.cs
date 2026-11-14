@@ -158,14 +158,18 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
-    [InlineData("due-date-changed")]
-    [InlineData("reminder-removed")]
-    [InlineData("channel-disabled")]
-    [InlineData("expired-before-due")]
-    [InlineData("old-overdue-day")]
-    [InlineData("different-task")]
-    [InlineData("missing-event")]
-    public async Task TaskReminder_CancelsAQueuedReminderWhenItsScheduleIsNoLongerCurrent(string change)
+    [InlineData("due-date-changed", "task-reminder-outside-current-schedule")]
+    [InlineData("reminder-removed", "task-reminder-settings-changed")]
+    [InlineData("channel-disabled", "task-reminder-settings-changed")]
+    [InlineData("expired-before-due", "task-reminder-outside-current-schedule")]
+    [InlineData("old-overdue-day", "task-reminder-outside-current-schedule")]
+    [InlineData("different-task", "task-reminder-schedule-unconfirmed")]
+    [InlineData("missing-event", "task-reminder-schedule-unconfirmed")]
+    [InlineData("closed", "task-reminder-task-closed")]
+    [InlineData("cancelled", "task-reminder-task-closed")]
+    [InlineData("author-only", "task-reminder-recipient-not-assigned")]
+    [InlineData("no-access", "task-access-revoked")]
+    public async Task TaskReminder_CancelsAQueuedReminderWithTheCurrentReason(string change, string expectedCode)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
@@ -188,13 +192,18 @@ public sealed partial class MaxOutboxServiceTests
         if (change == "reminder-removed") task.RemindersJson = "[]";
         if (change == "channel-disabled") task.ChannelsJson = """["email"]""";
         if (change == "expired-before-due") fixture.MoveTimeTo(fixture.Now.AddMinutes(6));
+        if (change == "closed") task.Status = " Done ";
+        if (change == "cancelled") task.Status = "cancelled";
+        if (change is "author-only" or "no-access") task.AssigneeUserId = null;
+        if (change == "author-only") task.AuthorUserId = fixture.UserId;
         await fixture.Db.SaveChangesAsync();
 
         var api = new RecordingApiClient();
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
         Assert.Empty(api.Messages);
         Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
-        Assert.Equal("task-reminder-no-longer-current", message.LastErrorCode);
+        Assert.Equal(expectedCode, message.LastErrorCode);
+        Assert.Null(message.SentAt);
     }
 
     [Fact]
