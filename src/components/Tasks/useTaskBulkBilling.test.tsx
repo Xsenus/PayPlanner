@@ -244,6 +244,40 @@ describe('shared safe bulk billing dialog', () => {
     await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
     expect(mocks.bulk.mock.calls[1][0].ids).toEqual([2, 3]);
   });
+  it('finds the exact task number or title in a mixed result without narrowing the operation', async () => {
+    const tasks = [
+      { ...rows[0], id: 12, title: 'Ознакомиться с делом' },
+      { ...rows[1], id: 127, title: 'Подготовить документы', clientId: 4, clientCaseId: 5 },
+    ];
+    const skipped = result([12], 'skipped');
+    mocks.bulk.mockResolvedValueOnce({
+      ...result([127]), requested: 2, skipped: 1,
+      items: [...result([127]).items, { ...skipped.items[0], reason: 'clientCaseRequired' }],
+    });
+    render(<Harness tasks={tasks} />);
+    await open();
+    const search = screen.getByRole('searchbox', { name: 'Найти задачу по номеру или названию' });
+    fireEvent.change(screen.getByLabelText('Новый тип учёта выбранных задач'), { target: { value: 'billable' } });
+    const list = within(screen.getByRole('list', { name: 'Построчный итог смены учёта' }));
+
+    fireEvent.change(search, { target: { value: ' #12 ' } });
+    expect(list.getAllByRole('listitem')).toHaveLength(1);
+    expect(list.getByText('#12 · Ознакомиться с делом')).toBeTruthy();
+    expect(screen.getByText('Текущими фильтрами скрыто задач к отправке: 1.')).toBeTruthy();
+    submit();
+    expect(await list.findByText('Для платной задачи нужны клиент и дело.')).toBeTruthy();
+    expect(list.getByRole('link', { name: 'Открыть задачу в новой вкладке' }).getAttribute('href')).toBe('/tasks/12');
+    expect(mocks.bulk.mock.calls[0][0].ids).toEqual([12, 127]);
+
+    fireEvent.change(search, { target: { value: ' ПОДГОТОВИТЬ ' } });
+    expect(list.getByText('#127 · Подготовить документы')).toBeTruthy();
+    expect(list.queryByRole('link')).toBeNull();
+    fireEvent.change(search, { target: { value: '12345' } });
+    expect(screen.getByText('По этому запросу задач нет.')).toBeTruthy();
+    expect(list.queryByRole('listitem')).toBeNull();
+    fireEvent.change(search, { target: { value: '' } });
+    expect(list.getAllByRole('listitem')).toHaveLength(2);
+  });
   it.each([
     ['2026-10-24T01:02:03.1234567Z', '/invoices/87', 'Открыть связанный счёт в новой вкладке'],
     ['2026-10-24T01:02:03.1234568Z', '/tasks/1', 'Проверить связанный счёт в задаче'],

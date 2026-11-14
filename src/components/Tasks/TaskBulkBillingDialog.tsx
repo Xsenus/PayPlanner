@@ -26,6 +26,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const [resultFilter, setResultFilter] = useState<TaskBillingBulkReason | ''>('');
   const [previewFilter, setPreviewFilter] = useState<{ snapshot: BillingSnapshot; group: BillingPreviewGroup } | null>(null);
   const [contractFilter, setContractFilter] = useState<{ snapshot: BillingSnapshot; key: string } | null>(null);
+  const [taskSearch, setTaskSearch] = useState('');
   const byId = new Map(outcomes.map((item) => [item.id, item]));
   const tasks = snapshot?.tasks ?? [];
   const readyCount = candidateIds.size;
@@ -84,8 +85,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const activeContract = scopeCurrent && contractFilter?.snapshot === snapshot && contractGroups.has(contractFilter.key)
     ? contractFilter.key : '';
   const filteredTasks = activeContract ? tasksForReview.filter(task => getContractGroup(task).key === activeContract) : tasksForReview;
-  const visibleTasks = candidateView ? tasks.filter(task => candidateIds.has(task.id)) : filteredTasks;
-  const hiddenCandidateCount = readyCount - filteredTasks.filter(task => candidateIds.has(task.id)).length;
+  const query = scopeCurrent ? taskSearch.trim().toLocaleLowerCase('ru-RU') : '';
+  const taskNumber = /^#?(\d+)$/.exec(query)?.[1];
+  const matchesSearch = (task: typeof tasks[number]) => !query || (taskNumber !== undefined
+    ? task.id === Number(taskNumber) : task.title.toLocaleLowerCase('ru-RU').includes(query));
+  const visibleTasks = (candidateView ? tasks.filter(task => candidateIds.has(task.id)) : filteredTasks).filter(matchesSearch);
+  const hiddenCandidateCount = readyCount - visibleTasks.filter(task => candidateIds.has(task.id)).length;
   const visibleRefreshedIds = activeContract && activeContract !== 'unconfirmed'
     ? visibleTasks.filter(task => isRefreshed(task.id)).map(task => task.id)
     : [];
@@ -147,7 +152,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             </dl>
             {selectedPreviewGroup && <button type="button" onClick={() => setPreviewFilter(null)}
               className="mt-1 text-blue-700 underline">Показать все выбранные задачи</button>}
-            {(!selectedPreviewGroup || selectedPreviewGroup === 'eligible') && !activeContract && !refreshRequired
+            {(!selectedPreviewGroup || selectedPreviewGroup === 'eligible') && !activeContract && !query && !refreshRequired
               && eligibleCount > 0 && eligibleCount < tasks.length && (
                 <button type="button" disabled={busy || !policyReady}
                   onClick={() => onNarrowSelection(previewGroups.eligible.map(task => task.id))}
@@ -222,10 +227,17 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               className="rounded border border-blue-200 px-2 py-1 font-medium text-blue-700 aria-pressed:bg-blue-100">
               Задачи к отправке ({readyCount})
             </button>
-            {!candidateView && hiddenCandidateCount > 0 && (
+            {hiddenCandidateCount > 0 && (
               <span className="text-amber-800">Текущими фильтрами скрыто задач к отправке: {hiddenCandidateCount}.</span>
             )}
           </div>
+        )}
+        {scopeCurrent && (tasks.length > 1 || taskSearch) && (
+          <label className="block text-sm">
+            Найти задачу по номеру или названию
+            <input type="search" value={taskSearch} onChange={event => setTaskSearch(event.target.value)}
+              className="block w-full rounded border border-slate-300 px-2 py-1" />
+          </label>
         )}
         <ul aria-label="Построчный итог смены учёта" className="max-h-64 space-y-2 overflow-y-auto text-sm">
           {visibleTasks.map((task) => {
@@ -254,8 +266,9 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
                   {canOpenLinkedInvoice ? 'Открыть связанный счёт в новой вкладке' : 'Проверить связанный счёт в задаче'}
                 </a>
               ) : null}
-              {(protectedPreviewIds.has(task.id) || (scopeCurrent && !readErrors[task.id]
-                && (item?.reason === 'paid' || item?.reason === 'contractorPaymentProtected'))) ? (
+              {(!showInvoiceLink && scopeCurrent && !readErrors[task.id] && (protectedPreviewIds.has(task.id)
+                || item?.reason === 'paid' || item?.reason === 'contractorPaymentProtected'
+                || item?.reason === 'clientCaseRequired' || item?.reason === 'unknownClassification')) ? (
                 <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer"
                   className="mt-1 inline-block text-sm font-medium text-blue-700 underline">Открыть задачу в новой вкладке</a>
               ) : null}
@@ -263,9 +276,10 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             </li>;
           })}
         </ul>
-        {candidateView && !visibleTasks.length ? <p className="text-sm text-slate-600">Для отправки задачи не выбраны.</p> : null}
-        {!candidateView && isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
-        {selectedPreviewGroup && !visibleTasks.length ? <p className="text-sm text-slate-600">В этой группе нет задач.</p> : null}
+        {query && !visibleTasks.length ? <p role="status" className="text-sm text-slate-600">По этому запросу задач нет.</p> : null}
+        {!query && candidateView && !visibleTasks.length ? <p className="text-sm text-slate-600">Для отправки задачи не выбраны.</p> : null}
+        {!query && !candidateView && isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
+        {!query && selectedPreviewGroup && !visibleTasks.length ? <p className="text-sm text-slate-600">В этой группе нет задач.</p> : null}
       </> : null}
       {error ? <p role="alert" className="text-sm text-rose-700">{error}</p> : null}
       <div className="flex flex-wrap justify-end gap-2">
