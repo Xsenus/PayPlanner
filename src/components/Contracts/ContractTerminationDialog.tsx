@@ -67,6 +67,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const offsetHintId = useId();
   const container = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
+  const openedReviewDocument = useRef(false);
   const [date, setDate] = useState(initialDate);
   const [terms, setTerms] = useState('');
   const [reason, setReason] = useState('');
@@ -97,6 +98,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const close = () => { if (!submitting.current) onClose(); };
   const trapFocus = useModalFocusTrap(container, true, close);
   const refreshCheck = () => {
+    openedReviewDocument.current = false;
     setCheck(null);
     setCheckError('');
     setAttempt(value => value + 1);
@@ -213,6 +215,14 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     rememberSettlement();
     refreshCheck();
   };
+  useEffect(() => {
+    const updateOnReturn = () => {
+      if (openedReviewDocument.current && check && !submitting.current) reviewCurrentCheck();
+    };
+    window.addEventListener('focus', updateOnReturn);
+    return () => window.removeEventListener('focus', updateOnReturn);
+  });
+  const markReviewDocumentOpened = () => { openedReviewDocument.current = true; };
   const canCalculate = Boolean(check?.settlementVersion) && invoices.length > 0 && invoices.length === check?.invoiceCount && check.hasStandalonePayments === false
     && !check.hasStandaloneOutstanding && !check.requiresSettlementReconciliation
     && invoices.every(invoice => invoice.direction === 'Income' && invoice.ownershipConfirmed && Number.isFinite(invoice.paid));
@@ -466,6 +476,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       <tr key={invoice.id} className="border-t border-slate-100">
                         <th scope="row" className="px-3 py-2 text-left font-normal">
                           <a href={invoiceHref(invoice)}
+                            onClick={markReviewDocumentOpened}
                             target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
                             {invoice.number || `№ ${invoice.id}`}
                           </a>
@@ -629,7 +640,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                     <p>Текущий остаток {money(invoiceToReview.outstanding)}. Всего отменено {money(invoiceToReview.cancelledOutstanding ?? 0)}.</p>
                     <p>До запроса оплачено {money(unconfirmedCancellation.paidBefore)}, отменено {money(unconfirmedCancellation.cancelledBefore)}. Сейчас оплачено {money(invoiceToReview.paid)}.</p>
                     <div className="flex flex-wrap items-center gap-3">
-                      <a href={invoiceHref(invoiceToReview)} target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
+                      <a href={invoiceHref(invoiceToReview)} onClick={markReviewDocumentOpened}
+                        target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
                         Открыть счёт для сверки
                       </a>
                       <button type="button" className="font-semibold underline" onClick={() => setUnconfirmedCancellation(null)}>
@@ -669,13 +681,14 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                     <tr key={payment.id} className="border-t border-slate-100">
                       <th scope="row" className="px-3 py-2 text-left font-normal">
                         <a href={`/payments/${payment.id}?ppTab=${payment.direction === 'Expense' ? 'paymentsExpense' : 'paymentsIncome'}`}
+                          onClick={markReviewDocumentOpened}
                           target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
                           {payment.reference || `№ ${payment.id}`}
                         </a>
                         <span className="block text-xs text-slate-600">{payment.direction === 'Expense' ? 'Расходный' : 'Доходный'}</span>
                         {payment.requiresInvoiceLinkReview && <span className="block text-xs text-amber-900">Проверьте связь со счётом</span>}
                         {payment.referencedInvoice && (
-                          <a href={invoiceHref(payment.referencedInvoice)} target="_blank" rel="noopener noreferrer"
+                          <a href={invoiceHref(payment.referencedInvoice)} onClick={markReviewDocumentOpened} target="_blank" rel="noopener noreferrer"
                             className={`block text-xs ${documentLinkClass}`}>Открыть указанный счёт для сверки</a>
                         )}
                       </th>

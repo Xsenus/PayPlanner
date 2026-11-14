@@ -2751,7 +2751,7 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
-  it.each(['refresh', 'conflict', 'failed refresh', 'invoice replaced'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
+  it.each(['refresh', 'conflict', 'failed refresh', 'invoice replaced', 'return from invoice'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, outstanding: 0, ownershipConfirmed: true };
     const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
@@ -2774,7 +2774,19 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });
     fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'offset' } });
     const submit = dialog.getByRole('button', { name: 'Оформить расторжение' });
-    fireEvent.click(mode === 'conflict' ? submit : dialog.getByRole('button', { name: 'Обновить счета и платежи' }));
+    if (mode === 'return from invoice') {
+      fireEvent.focus(window);
+      expect(loadCheck).toHaveBeenCalledTimes(1);
+      const invoiceLink = dialog.getByRole('link', { name: /Д-41/ });
+      invoiceLink.addEventListener('click', event => event.preventDefault(), { once: true });
+      fireEvent.click(invoiceLink);
+      fireEvent.focus(window);
+      fireEvent.focus(window);
+      expect(loadCheck).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveProperty('disabled', true);
+    } else {
+      fireEvent.click(mode === 'conflict' ? submit : dialog.getByRole('button', { name: 'Обновить счета и платежи' }));
+    }
     if (mode === 'failed refresh') {
       const retry = await dialog.findByRole('button', { name: 'Проверить счета ещё раз' });
       const draft = dialog.getByLabelText('Согласованная итоговая сумма по договору');
