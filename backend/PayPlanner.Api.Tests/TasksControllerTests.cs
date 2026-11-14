@@ -1965,6 +1965,18 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal(2, summary.InvoicesToPrepare);
         Assert.Equal(1, summary.UnbilledClientCount);
         Assert.Equal(1, summary.UnbilledWithoutClient);
+        Assert.Null(summary.UnbilledOwners);
+        var withOwners = await controller.GetTaskListSummary(
+            search: null, status: "active", type: null, assigneeUserId: null, from: null, to: null,
+            includeUnbilledOwners: true);
+        var ownerSummary = Assert.IsType<TaskJournalListSummaryDto>(Assert.IsType<OkObjectResult>(withOwners.Result).Value);
+        Assert.Equal(new TaskJournalUnbilledOwnerDto(client.Id, null, 1), Assert.Single(ownerSummary.UnbilledOwners!));
+
+        var withoutMatchingOwners = await controller.GetTaskListSummary(
+            search: null, status: "all", type: null, assigneeUserId: null, from: null, to: null,
+            clientId: client.Id + 1, includeUnbilledOwners: true);
+        var emptySummary = Assert.IsType<TaskJournalListSummaryDto>(Assert.IsType<OkObjectResult>(withoutMatchingOwners.Result).Value);
+        Assert.Empty(emptySummary.UnbilledOwners!);
         Assert.Equal(1, summary.Fixed);
         Assert.Equal(2, summary.Invoiced);
         Assert.Equal(2, summary.NonBillable);

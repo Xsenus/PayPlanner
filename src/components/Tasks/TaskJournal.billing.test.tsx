@@ -490,6 +490,31 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
+  it('opens the unbilled queue by counterparty without selecting tasks in the journal', async () => {
+    const first = createTask({ id: 340, title: 'Задача Иванова', billingStatus: 'unbilled' });
+    const organization = createTask({ ...first, id: 341, title: 'Задача организации', clientId: null,
+      legalEntityId: 20, legalEntityName: 'ООО Ромашка', status: 'done' });
+    const second = createTask({ ...organization, id: 342, title: 'Вторая задача организации' });
+    const withoutOwner = createTask({ ...first, id: 343, title: 'Задача без клиента', clientId: null, legalEntityId: null });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([first, organization, second, withoutOwner], { billingAnalysisMode: true });
+    const picker = await screen.findByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
+    fireEvent.change(picker, { target: { value: 'Ромашка' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'ООО Ромашка · 2' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await dialog.findByText(organization.title)).toBeTruthy();
+    expect(dialog.getByText(second.title)).toBeTruthy();
+    expect(dialog.queryByText(first.title)).toBeNull();
+    expect(dialog.queryByText(withoutOwner.title)).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 0')).toBeTruthy();
+    expect(apiMock.getTaskJournalSummary).toHaveBeenCalledWith(
+      expect.objectContaining({ includeUnbilledOwners: true }), expect.anything(),
+    );
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(
+      expect.objectContaining({ clientId: undefined, legalEntityId: 20, billingStatus: 'unbilled', page: 1 }), expect.anything(),
+    );
+  });
+
   it('keeps the previous reconciliation selection on cancel and clears it after confirming the counterparty change', async () => {
     const clientTask = createTask({ id: 340, title: 'Работа для Иванова', billingStatus: 'unbilled' });
     const legalTask = createTask({ id: 341, title: 'Работа для организации', clientId: null,

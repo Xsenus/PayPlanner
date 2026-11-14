@@ -804,7 +804,8 @@ public class TasksController : ControllerBase
         [FromQuery] bool approvalScope = false,
         [FromQuery] DateTime? todayFrom = null,
         [FromQuery] DateTime? todayTo = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] bool includeUnbilledOwners = false)
     {
         var access = await GetTaskAccessAsync(ct);
         if (access is null)
@@ -907,6 +908,8 @@ public class TasksController : ControllerBase
             .GroupBy(task => new { task.ClientId, task.LegalEntityId })
             .Select(group => new
             {
+                group.Key.ClientId,
+                group.Key.LegalEntityId,
                 HasOwner = group.Key.ClientId.HasValue || group.Key.LegalEntityId.HasValue,
                 Unbilled = group.Count(task => task.ClientBillingClassification == TaskClientBillingClassification.Billable && !task.BillingInvoiceId.HasValue),
                 Invoiced = group.Count(task => task.ClientBillingClassification == TaskClientBillingClassification.Billable && task.BillingInvoiceId.HasValue),
@@ -926,6 +929,12 @@ public class TasksController : ControllerBase
             InvoicesToPrepare = billingOwnerCounts.Count(group => group.Unbilled > 0),
             UnbilledClientCount = billingOwnerCounts.Count(group => group.HasOwner && group.Unbilled > 0),
             UnbilledWithoutClient = billingOwnerCounts.Where(group => !group.HasOwner).Sum(group => group.Unbilled),
+            UnbilledOwners = includeUnbilledOwners
+                ? billingOwnerCounts
+                    .Where(group => group.Unbilled > 0 && group.ClientId.HasValue != group.LegalEntityId.HasValue)
+                    .Select(group => new TaskJournalUnbilledOwnerDto(group.ClientId, group.LegalEntityId, group.Unbilled))
+                    .ToArray()
+                : null,
             Fixed = aggregate?.Fixed ?? 0,
             Invoiced = billingOwnerCounts.Sum(group => group.Invoiced),
             NonBillable = billingOwnerCounts.Sum(group => group.NonBillable),

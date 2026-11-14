@@ -423,6 +423,16 @@ async function renderJournal(
     const billingFiltered = filterTaskJournalMockItems(tasks, { ...params, billingStatus: undefined, status: 'all' });
     const active = filtered.filter((task) => task.status !== 'done' && task.status !== 'cancelled');
     const unbilled = billingFiltered.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'unbilled');
+    const unbilledOwners = new Map<string, { clientId?: number | null; legalEntityId?: number | null; count: number }>();
+    if (params.includeUnbilledOwners) {
+      for (const { clientId, legalEntityId } of unbilled) {
+        if (Boolean(clientId) === Boolean(legalEntityId)) continue;
+        const key = `${clientId ?? ''}:${legalEntityId ?? ''}`;
+        const owner = unbilledOwners.get(key);
+        if (owner) owner.count += 1;
+        else unbilledOwners.set(key, { clientId, legalEntityId, count: 1 });
+      }
+    }
     return {
       active: active.length,
       overdue: filtered.filter((task) => task.status !== 'done' && task.status !== 'cancelled' && new Date(task.dueAt).getTime() < Date.now()).length,
@@ -432,6 +442,7 @@ async function renderJournal(
       unbilledClientCount: new Set(unbilled
         .filter(task => task.clientId != null || task.legalEntityId != null)
         .map(task => `${task.clientId ?? ''}:${task.legalEntityId ?? ''}`)).size,
+      unbilledOwners: params.includeUnbilledOwners ? [...unbilledOwners.values()] : undefined,
       unbilledWithoutClient: unbilled.filter(task => task.clientId == null && task.legalEntityId == null).length,
       fixed: active.filter((task) => task.billingStatus === 'fixed').length,
       invoiced: billingFiltered.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'invoiced').length,

@@ -1,5 +1,6 @@
 import { WalletCards } from 'lucide-react';
 import type { TaskJournalListParams } from '../../services/api';
+import { LookupSelect, type LookupSelectOption } from '../ui/LookupSelect';
 
 type BillingFilter = TaskJournalListParams['billingStatus'];
 type BillingAnalysis = { unbilled: number; clientCount?: number; withoutClient?: number; fixed: number; nonBillable: number; invoiced: number; unclassified: number };
@@ -8,7 +9,7 @@ const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'зада
 const clientNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'клиент', few: 'клиента' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase, onReconcileContract }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, unbilledOwnerOptions, onReconcileUnbilledOwner, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase, onReconcileContract }: {
   billingAnalysis: BillingAnalysis;
   billingFilter: BillingFilter;
   canFilterWithoutClient: boolean;
@@ -18,6 +19,8 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
   canCreateInvoice: boolean;
   canReconcile: boolean;
   showReconciliation: boolean;
+  unbilledOwnerOptions: LookupSelectOption[];
+  onReconcileUnbilledOwner: (value: string) => void;
   onBillingFilterClick: (filter: NonNullable<BillingFilter>) => void;
   onCreateInvoice: () => void;
   onReconcile: () => void;
@@ -74,6 +77,13 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
                 </div>
               </div>
             </div>
+            {unbilledOwnerOptions.length > 0 && (
+              <div className="w-full max-w-md">
+                <LookupSelect presentation="inline-search" label="Контрагенты с задачами без счёта"
+                  placeholder="Выберите контрагента для сверки" value="" options={unbilledOwnerOptions}
+                  onChange={onReconcileUnbilledOwner} />
+              </div>
+            )}
             {unbilledClientTaskCount > 0 ? (
               <div className="flex flex-wrap gap-2">
               {showReconciliation ? (

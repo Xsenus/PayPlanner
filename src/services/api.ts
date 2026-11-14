@@ -2269,6 +2269,7 @@ export interface TaskJournalListSummary {
   invoicesToPrepare?: number;
   unbilledClientCount?: number;
   unbilledWithoutClient?: number;
+  unbilledOwners?: { clientId?: number | null; legalEntityId?: number | null; count: number }[] | null;
   fixed?: number;
   invoiced?: number;
   nonBillable?: number;
@@ -5366,7 +5367,8 @@ export class ApiService {
 
   /** Получает счётчики для карточек журнала без передачи полных задач. */
   async getTaskJournalSummary(
-    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeDeadlineChangeRequests' | 'billingContractId' | 'billingInvoiceId' | 'taskIds'>,
+    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeDeadlineChangeRequests' | 'billingContractId' | 'billingInvoiceId' | 'taskIds'>
+      & { includeUnbilledOwners?: boolean },
     options?: Pick<RequestInit, 'signal'>,
   ) {
     const q = buildQuery({
@@ -5386,6 +5388,7 @@ export class ApiService {
       to: params?.to,
       todayFrom: params?.todayFrom,
       todayTo: params?.todayTo,
+      includeUnbilledOwners: params?.includeUnbilledOwners,
     });
     return this.request<TaskJournalListSummary>(`/tasks/summary${q}`, options);
   }

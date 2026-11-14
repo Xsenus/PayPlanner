@@ -374,6 +374,8 @@ public class TaskJournalOverdueSummaryDto
 /// Компактные счётчики журнала задач. Они рассчитываются в базе и позволяют
 /// странице показывать метрики без выгрузки всех карточек задач в браузер.
 /// </summary>
+public sealed record TaskJournalUnbilledOwnerDto(int? ClientId, int? LegalEntityId, int Count);
+
 public class TaskJournalListSummaryDto
 {
     public int Total { get; set; }
@@ -386,6 +388,7 @@ public class TaskJournalListSummaryDto
     public int InvoicesToPrepare { get; set; }
     public int UnbilledClientCount { get; set; }
     public int UnbilledWithoutClient { get; set; }
+    public IReadOnlyList<TaskJournalUnbilledOwnerDto>? UnbilledOwners { get; set; }
     public int Fixed { get; set; }
     public int Invoiced { get; set; }
     public int NonBillable { get; set; }

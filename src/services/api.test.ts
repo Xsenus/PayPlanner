@@ -2702,6 +2702,7 @@ describe('apiService case calendar', () => {
       participantRole: 'approver',
       todayFrom: '2026-08-05T00:00:00.000Z',
       todayTo: '2026-08-06T00:00:00.000Z',
+      includeUnbilledOwners: true,
     }, { signal: controller.signal });
 
     const [summaryUrl, summaryOptions] = fetchMock.mock.calls[1];
@@ -2712,6 +2713,7 @@ describe('apiService case calendar', () => {
     expect(summaryQuery.get('todayFrom')).toBe('2026-08-05T00:00:00.000Z');
     expect(summaryQuery.get('todayTo')).toBe('2026-08-06T00:00:00.000Z');
     expect(summaryQuery.has('page')).toBe(false);
+    expect(summaryQuery.get('includeUnbilledOwners')).toBe('true');
     expect(summaryOptions?.signal).toBe(controller.signal);
   });
 

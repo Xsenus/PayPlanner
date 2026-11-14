@@ -3554,7 +3554,10 @@ export function TaskJournal({
     try {
       if (viewMode === 'list') {
         const pageParams = { ...listFilterParams, page: taskPage };
-        const summaryParams = { ...listFilterParams };
+        const summaryParams = {
+          ...listFilterParams,
+          ...(billingAnalysisMode ? { includeUnbilledOwners: true } : {}),
+        };
         delete summaryParams.metric;
         delete summaryParams.pageSize;
         delete summaryParams.sortBy;
@@ -3661,6 +3664,7 @@ export function TaskJournal({
       finishListProcessing?.();
     }
   }, [
+    billingAnalysisMode,
     calendarTaskScope,
     canViewTaskCalendar,
     contextFilter,
@@ -5170,6 +5174,26 @@ export function TaskJournal({
       name: selectedFilterCounterparty.label,
     };
   }
+  const unbilledOwnerOptions = useMemo(() => {
+    const counts = new Map((taskListSummary?.unbilledOwners ?? []).flatMap(({ clientId, legalEntityId, count }) => {
+      if (Boolean(clientId) === Boolean(legalEntityId) || !Number.isSafeInteger(count) || count < 1) return [];
+      if (clientId ? !canViewClients : !canViewLegalEntities) return [];
+      return [[clientId ? `client:${clientId}` : `legal:${legalEntityId}`, count] as const];
+    }));
+    return filterCounterpartyOptions.flatMap(option => {
+      const count = counts.get(option.value);
+      return count ? [{ ...option, count }] : [];
+    }).sort((left, right) => right.count - left.count).map(({ value, label, count }) => ({
+      value, label: `${label} · ${count}`,
+    }));
+  }, [canViewClients, canViewLegalEntities, filterCounterpartyOptions, taskListSummary?.unbilledOwners]);
+  const reconciliationOwnerFromOption = (value: string): BillingReconciliationOwner | null => {
+    const option = filterCounterpartyOptions.find(item => item.value === value);
+    if (!option) return null;
+    const [kind, rawId] = option.value.split(':');
+    const id = Number(rawId);
+    return kind === 'client' ? { clientId: id, name: option.label } : { legalEntityId: id, name: option.label };
+  };
   const canReconcile = canReadReconciliation && reconciliationOwner !== null;
   const selectedReconciliationCaseId = reconciliationAnchor?.clientCaseId;
   const canReconcileCase = canReconcile && hasMatchingTaskSelection && Boolean(selectedReconciliationCaseId)
@@ -7454,6 +7478,13 @@ export function TaskJournal({
             canCreateInvoice={Boolean(onCreateInvoiceDraft)}
             canReconcile={canReconcile}
             showReconciliation={canReadReconciliation}
+            unbilledOwnerOptions={canReadReconciliation && !contextFilter?.clientId && !contextFilter?.legalEntityId ? unbilledOwnerOptions : []}
+            onReconcileUnbilledOwner={value => {
+              if (!canReadReconciliation || contextFilter?.clientId || contextFilter?.legalEntityId
+                || !unbilledOwnerOptions.some(option => option.value === value)) return;
+              const owner = reconciliationOwnerFromOption(value);
+              if (owner) setBillingReconciliation({ owner, initialIds: [], scope: reconciliationScope });
+            }}
             onBillingFilterClick={handleBillingFilterClick}
             onCreateInvoice={() => createInvoiceFromTasks(selectedTasks)}
             onReconcile={() => openBillingReconciliation()}
@@ -7476,11 +7507,8 @@ export function TaskJournal({
             ownerOptions={contextFilter?.clientId || contextFilter?.legalEntityId ? [] : filterCounterpartyOptions}
             onOwnerChange={value => {
               if (contextFilter?.clientId || contextFilter?.legalEntityId) return;
-              const option = filterCounterpartyOptions.find(item => item.value === value);
-              if (!option) return;
-              const [kind, rawId] = option.value.split(':');
-              const id = Number(rawId);
-              const owner = kind === 'client' ? { clientId: id, name: option.label } : { legalEntityId: id, name: option.label };
+              const owner = reconciliationOwnerFromOption(value);
+              if (!owner) return;
               setBillingReconciliation(previous => previous?.scope !== reconciliationScope
                 || (previous.owner.clientId ?? null) === (owner.clientId ?? null)
                 && (previous.owner.legalEntityId ?? null) === (owner.legalEntityId ?? null)
