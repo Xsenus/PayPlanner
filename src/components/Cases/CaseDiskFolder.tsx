@@ -70,6 +70,9 @@ export function CaseDiskFolder({
   const documentId = copySelection?.version === binding?.version
     && matchingCopyOptions.some(option => String(option.id) === copySelection?.documentId)
     ? copySelection?.documentId ?? '' : '';
+  const [unconfirmedCopies, setUnconfirmedCopies] = useState<Set<string>>(() => new Set());
+  const copyKey = JSON.stringify([caseId, binding?.version, relativePath, documentId]);
+  const copyUnconfirmed = unconfirmedCopies.has(copyKey);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -322,6 +325,11 @@ export function CaseDiskFolder({
             {page?.nextOffset != null && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, page.nextOffset ?? 0)}>Далее</button>}
           </div>}
           {canEdit && binding.version && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
+            {copyUnconfirmed && (
+              <p role="alert" className="basis-full text-amber-900">
+                Яндекс.Диск не подтвердил сохранение. Файл мог уже появиться в этой папке. Проверьте обновлённый список перед повтором.
+              </p>
+            )}
             <label className="grid min-w-0 max-w-full gap-1">Поиск документа для копирования
               <input type="search" value={copySearch} maxLength={255} disabled={busy || !page}
                 className="max-w-full rounded-md border border-slate-300 px-2 py-1.5"
@@ -350,16 +358,30 @@ export function CaseDiskFolder({
               className="rounded-md border px-3 py-1.5 disabled:opacity-50" onClick={() => void run(async current => {
                 const version = binding.version;
                 if (!version || !documentId) return;
-                const result = relativePath
-                  ? await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version, undefined, relativePath)
-                  : await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version);
+                try {
+                  const result = relativePath
+                    ? await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version, undefined, relativePath)
+                    : await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version);
+                  if (!result.success) throw new Error('Яндекс.Диск не подтвердил сохранение.');
+                } catch (failure) {
+                  if (!current()) return;
+                  if (failure instanceof ApiHttpFailure && failure.status < 500 && failure.status !== 408) throw failure;
+                  setUnconfirmedCopies(previous => new Set(previous).add(copyKey));
+                  navigate(relativePath, offset);
+                  return;
+                }
                 if (!current()) return;
-                if (!result.success) throw new Error('Яндекс.Диск не подтвердил отправку документа.');
+                if (copyUnconfirmed) setUnconfirmedCopies(previous => {
+                  const next = new Set(previous);
+                  next.delete(copyKey);
+                  return next;
+                });
                 setCopySelection(null);
                 onCopied?.(Number(documentId));
                 navigate(relativePath, offset);
                 setMessage('Документ сохранён в папке дела.');
-              })}>{relativePath ? 'Сохранить в открытую подпапку' : 'Сохранить в папку дела'}</button>
+              })}>{copyUnconfirmed ? 'Повторить сохранение копии'
+                : relativePath ? 'Сохранить в открытую подпапку' : 'Сохранить в папку дела'}</button>
           </div>}
         </>}
       </div>}

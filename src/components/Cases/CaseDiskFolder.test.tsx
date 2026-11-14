@@ -287,6 +287,47 @@ it('distinguishes same-name versions and copies the selected document ID', async
   expect(copy).toHaveBeenCalledExactlyOnceWith(42, 18, '"bound"');
 });
 
+it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сервис недоступен'), null])(
+  'refreshes the same folder after an unconfirmed copy and waits for an explicit repeat (%s)', async failure => {
+    vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+    const list = vi.mocked(apiService.listCaseDiskFolder);
+    const empty = { items: [], nextOffset: null, pageSize: 100 };
+    const file = { name: 'Решение.pdf', isDirectory: false, size: 321, modified: null };
+    let completeList!: (value: Awaited<ReturnType<typeof apiService.listCaseDiskFolder>>) => void;
+    list.mockResolvedValueOnce({ ...empty, items: [{ ...file, name: 'Суд', isDirectory: true }] })
+      .mockResolvedValueOnce(empty)
+      .mockImplementationOnce(() => new Promise(resolve => { completeList = resolve; }))
+      .mockResolvedValue({ ...empty, items: [file] });
+    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+    if (failure) copy.mockRejectedValueOnce(failure);
+    else copy.mockResolvedValueOnce({ success: false, path: '' });
+    copy.mockResolvedValueOnce({ success: true, path: 'Суд/Решение.pdf' });
+    const document: ClientCaseDocument = {
+      id: 17, clientCaseId: 42, documentKey: 'decision', version: 1, documentType: 'decision', status: 'ready',
+      originalFileName: 'Решение.pdf', contentType: 'application/pdf', sizeBytes: 321,
+      uploadedByName: 'Сотрудник', uploadedAt: '2026-11-13T08:00:00Z', isLatestVersion: true,
+    };
+    render(<StaffDiskFolder documents={[document]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+    await screen.findByText('На этой странице нет файлов и папок.');
+    fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить в открытую подпапку' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Файл мог уже появиться в этой папке');
+    const retry = screen.getByRole('button', { name: 'Повторить сохранение копии' });
+    expect(retry).toHaveProperty('disabled', true);
+    expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+    expect(copy).toHaveBeenCalledTimes(1);
+    completeList({ ...empty, items: [file] });
+    expect(await screen.findByRole('button', { name: 'Скачать' })).toBeTruthy();
+    expect(copy).toHaveBeenCalledTimes(1);
+    fireEvent.click(retry);
+    expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(copy.mock.calls).toEqual([[42, 17, '"bound"', undefined, 'Суд'], [42, 17, '"bound"', undefined, 'Суд']]);
+  },
+);
+
 it('copies into the open subfolder and keeps that folder open', async () => {
   vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
