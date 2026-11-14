@@ -205,7 +205,7 @@ describe('AccountingOverview', () => {
   it('compares external cash turnover over equally long calendar periods on demand', async () => {
     vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
-    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ pageSize }) => ({
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ pageSize } = {}) => ({
       items: [], total: 2, page: 1, pageSize: pageSize ?? 5,
       summary: {
         startBalance: 0, endBalance: 200, income: 1_000, expense: 800,
@@ -231,7 +231,7 @@ describe('AccountingOverview', () => {
 
   it.each(['EUR', 'mixed', 'missingExternal'] as const)('does not compare incompatible turnover (%s)', async scenario => {
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
-    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ pageSize }) => ({
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ pageSize } = {}) => ({
       items: [], total: 2, page: 1, pageSize: pageSize ?? 5,
       summary: {
         startBalance: 0, endBalance: 100, income: 200, expense: 100,

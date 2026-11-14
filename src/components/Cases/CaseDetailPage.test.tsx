@@ -4797,7 +4797,7 @@ describe('CaseDetailPage', () => {
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
     const composer = () => screen.getByLabelText('Сообщение во внутреннюю переписку дела');
-    const sendButton = () => screen.getByRole('button', { name: 'Отправить', exact: true });
+    const sendButton = () => screen.getByRole('button', { name: /^Отправить$/ });
     fireEvent.change(composer(), { target: { value: message.text } });
     fireEvent.change(screen.getByLabelText('Файлы к сообщению'), { target: { files: [file] } });
     fireEvent.click(sendButton());
@@ -4984,7 +4984,7 @@ describe('CaseDetailPage', () => {
 
     expect(await screen.findByText('Файл вложения не должен превышать 25 МБ.')).toBeTruthy();
     expect(screen.getByText('large.pdf')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Отправить', exact: true })).toHaveProperty('disabled', false);
+    expect(screen.getByRole('button', { name: /^Отправить$/ })).toHaveProperty('disabled', false);
     expect(screen.queryByRole('button', { name: 'Проверить отправку' })).toBeNull();
   });
 

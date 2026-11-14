@@ -901,7 +901,7 @@ describe('TaskJournal', () => {
     } else {
       view.rerender(<TaskJournal routeTaskId={first.id} />);
       const card = await screen.findByTestId(`task-${mode}-card-window`);
-      fireEvent.click(within(card).getAllByRole('button', { name: 'Завершить', exact: true }).at(-1)!);
+      fireEvent.click(within(card).getAllByRole('button', { name: /^Завершить$/ }).at(-1)!);
     }
     const prompt = await screen.findByRole('dialog', { name: 'Добавить результат по задаче' });
     fireEvent.change(within(prompt).getByLabelText('Результат (обязательно)'), { target: { value: 'Готовый результат' } });

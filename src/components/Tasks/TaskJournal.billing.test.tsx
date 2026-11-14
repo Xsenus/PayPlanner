@@ -1529,7 +1529,7 @@ describe('TaskJournal', () => {
     const confirmedLink = await dialog.findByRole('link', { name: 'Открыть задачу №342 в новой вкладке' });
     expect(confirmedLink.getAttribute('href')).toBe('/tasks/342');
     expect(confirmedLink.getAttribute('target')).toBe('_blank');
-    const recoveredNotice = confirmedLink.closest('[role="status"]')!;
+    const recoveredNotice = confirmedLink.closest<HTMLElement>('[role="status"]')!;
     expect(within(recoveredNotice).getByRole('link', { name: 'Открыть счёт из итога в новой вкладке' }).getAttribute('href')).toBe('/invoices/987');
     if (allLinked) {
       expect(await dialog.findByText('У этого контрагента нет доступных платных задач без счёта.')).toBeTruthy();
