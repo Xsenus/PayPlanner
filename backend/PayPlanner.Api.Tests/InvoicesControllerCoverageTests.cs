@@ -229,8 +229,21 @@ public class InvoicesControllerCoverageTests
 
         var contractAction = await controller.GetSummary(null, null, null, null, contractId: contract.Id);
         var contractSummary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(contractAction.Result).Value);
-        Assert.Equal(new InvoiceSettlementSummaryDto(42_000m, 13_500m, 1, today.AddDays(5)), contractSummary.IncomeSettlement);
-        Assert.Equal(new InvoiceSettlementSummaryDto(250m, 750m, 1, today.AddDays(6)), contractSummary.ExpenseSettlement);
+        Assert.Equal(new InvoiceSettlementSummaryDto(42_000m, 13_500m, 1, today.AddDays(5), invoiceId, "SUM-PROC-001"), contractSummary.IncomeSettlement);
+        Assert.Equal(new InvoiceSettlementSummaryDto(250m, 750m, 1, today.AddDays(6), expenseId, "SUM-PROC-002"), contractSummary.ExpenseSettlement);
+
+        var sameDateId = await CreateInvoicePaymentAsync(db, "SUM-PROC-003", clientId, today.AddDays(5),
+            100m, PaymentStatus.Completed, PaymentType.Income);
+        var cancelledId = await CreateInvoicePaymentAsync(db, "SUM-PROC-CANCELLED", clientId, today.AddDays(10),
+            100m, PaymentStatus.Completed, PaymentType.Income);
+        var additionalInvoices = await db.Payments.Where(payment => payment.Id == sameDateId || payment.Id == cancelledId).ToListAsync();
+        foreach (var payment in additionalInvoices) payment.ContractId = contract.Id;
+        additionalInvoices.Single(payment => payment.Id == cancelledId).InvoiceWorkflowStatus = InvoiceWorkflowStatus.Cancelled;
+        await db.SaveChangesAsync();
+
+        var updatedAction = await controller.GetSummary(null, null, null, null, contractId: contract.Id);
+        var updated = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(updatedAction.Result).Value);
+        Assert.Equal(new InvoiceSettlementSummaryDto(42_100m, 13_500m, 2, today.AddDays(5), sameDateId, "SUM-PROC-003"), updated.IncomeSettlement);
     }
 
     [Fact]

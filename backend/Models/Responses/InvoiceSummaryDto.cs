@@ -13,7 +13,8 @@ public class InvoiceSummaryDto
 }
 
 public sealed record DocumentWorkflowStatusCountDto(string? Status, int Count);
-public sealed record InvoiceSettlementSummaryDto(decimal Paid, decimal Outstanding, int Count, DateTime? LastPaymentDate = null);
+public sealed record InvoiceSettlementSummaryDto(decimal Paid, decimal Outstanding, int Count, DateTime? LastPaymentDate = null,
+    int? LastPaymentInvoiceId = null, string? LastPaymentInvoiceNumber = null);
 
 public class InvoiceSummaryBucketDto
 {

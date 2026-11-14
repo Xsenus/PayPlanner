@@ -496,9 +496,14 @@ public class InvoicesController : ControllerBase
         var contractSettlements = contractId.HasValue
             ? totalItems.Where(IsActiveForContractSettlement)
                 .GroupBy(item => item.Type)
-                .ToDictionary(group => group.Key, group => new InvoiceSettlementSummaryDto(
-                    group.Sum(item => item.PaidAmount), group.Sum(item => item.OutstandingAmount), group.Count(),
-                    group.Where(item => item.PaidAmount > 0m).Max(item => item.SettlementLastPaymentDate)))
+                .ToDictionary(group => group.Key, group =>
+                {
+                    var latest = group.Where(item => item.PaidAmount > 0m && item.SettlementLastPaymentDate.HasValue)
+                        .MaxBy(item => (item.SettlementLastPaymentDate, item.Id));
+                    return new InvoiceSettlementSummaryDto(
+                        group.Sum(item => item.PaidAmount), group.Sum(item => item.OutstandingAmount), group.Count(),
+                        latest?.SettlementLastPaymentDate, latest?.Id, latest?.Number);
+                })
             : null;
         var summary = new InvoiceSummaryDto
         {

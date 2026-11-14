@@ -1742,15 +1742,26 @@ export function ContractDetailPage({
             </div>
             {datedLifecycle.length > 0 ? (
               <ol className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                {datedLifecycle.map(({ label, date, target, direction }) => (
-                  <li key={label} className="border-l-2 border-blue-200 pl-2 text-sm">
+                {datedLifecycle.map(({ label, date, target, direction }) => {
+                  const totals = target === 'invoices' && direction && settlementResult && !('error' in settlementResult)
+                    ? (direction === 'Income' ? settlementResult.income : settlementResult.expense) : null;
+                  const id = totals?.lastPaymentInvoiceId;
+                  const number = totals?.lastPaymentInvoiceNumber?.trim();
+                  return <li key={label} className="border-l-2 border-blue-200 pl-2 text-sm">
                     {target ? (
                       <button type="button" onClick={() => openFinancialList(target, direction, true)}
                         className="block text-left font-medium text-blue-700 hover:underline">{label}</button>
                     ) : <div className="font-medium text-slate-900">{label}</div>}
                     <time dateTime={date} className="text-slate-600">{formatDate(date)}</time>
-                  </li>
-                ))}
+                    {canViewInvoices && onOpenInvoiceEditor && typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && number && (
+                      <button type="button" className="mt-1 block break-words text-left text-blue-700 hover:underline"
+                        onClick={() => onOpenInvoiceEditor(id, {
+                          tab: 'invoices', scope: invoiceListScope, page: 1,
+                          relatedScope: 'contract', outstandingType: null, settlementType: direction,
+                        })}>Открыть счёт №{number}</button>
+                    )}
+                  </li>;
+                })}
               </ol>
             ) : <p className="mt-2 text-sm text-slate-600">Даты этапов пока не указаны.</p>}
           </section>

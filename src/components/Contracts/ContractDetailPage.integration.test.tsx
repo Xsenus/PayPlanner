@@ -886,7 +886,8 @@ describe('ContractDetailPage integration', () => {
     const baseline = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockClear();
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
-      ...baseline, incomeSettlement: { paid: 250, outstanding: 0, count: 1, lastPaymentDate: '2026-11-04' },
+      ...baseline, incomeSettlement: { paid: 250, outstanding: 0, count: 1, lastPaymentDate: '2026-11-04',
+        lastPaymentInvoiceId: 86, lastPaymentInvoiceNumber: 'Д-86' },
       expenseSettlement: { paid: 50, outstanding: 75, count: 1, lastPaymentDate: '2026-11-05' },
     });
     const acts = await apiService.getActsSummary();
@@ -918,12 +919,18 @@ describe('ContractDetailPage integration', () => {
 
     const stages = within(within(overview).getByRole('region', { name: 'Этапы договора' }));
     expect(stages.getAllByRole('listitem').map(item => item.textContent)).toEqual([
-      'Последнее поступление по счетам04.11.2026',
+      'Последнее поступление по счетам04.11.2026Открыть счёт №Д-86',
       'Последняя оплата расходного счёта05.11.2026',
       'Последний подписанный акт06.11.2026',
       'Поступление вне счетов07.11.2026',
       'Договор расторгнут12.11.2026',
     ]);
+    fireEvent.click(stages.getByRole('button', { name: 'Открыть счёт №Д-86' }));
+    expect(openInvoice).toHaveBeenCalledExactlyOnceWith(86, expect.objectContaining({
+      tab: 'invoices', relatedScope: 'contract', page: 1, outstandingType: null, settlementType: 'Income',
+    }));
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+    openInvoice.mockClear();
     fireEvent.click(stages.getByRole('button', { name: 'Последний подписанный акт' }));
     expect(await screen.findByRole('heading', { name: 'Акты в договоре' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: /^Дата подписания/ })).toBeTruthy();
