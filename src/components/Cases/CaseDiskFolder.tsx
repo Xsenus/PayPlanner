@@ -226,8 +226,19 @@ export function CaseDiskFolder({
     const version = binding?.version;
     if (!version) return;
     void run(async current => {
-      const result = await apiService.downloadCaseDiskFile(caseId, path, version);
-      if (current()) downloadBlob(result.blob, result.fileName);
+      try {
+        const result = await apiService.downloadCaseDiskFile(caseId, path, version);
+        if (current()) downloadBlob(result.blob, result.fileName);
+      } catch (failure) {
+        if (!(failure instanceof ApiHttpFailure) || failure.status !== 404) throw failure;
+        if (!current()) return;
+        if (path === savedCopyPath) {
+          setCopyReceipt(null);
+          setMessage('');
+        }
+        setError('Файл недоступен для скачивания. Проверьте обновлённый список папки.');
+        setListingRevision(value => value + 1);
+      }
     }, false);
   }
 
