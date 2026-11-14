@@ -285,7 +285,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const active = useRef(false);
   const saving = useRef(false);
   const pendingLinkConfirmation = useRef<AbortController | null>(null);
-  const pendingOwnerConfirmation = useRef<AbortController | null>(null);
+  const pendingNavigationConfirmation = useRef<AbortController | null>(null);
   const pendingLinkCheck = useRef<InvoiceLinkAttempt | null>(null);
   const [linkCheckRequested, setLinkCheckRequested] = useState(false);
   const notifyChanged = useRef(onChanged);
@@ -460,38 +460,63 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const ownerChangeBlocked = taskActionsDisabled || bulk.busy || pendingLinkCheck.current !== null;
   const currentOwnerValue = clientId ? `client:${clientId}` : `legal:${legalEntityId}`;
   const changeOwner = async (value: string) => {
-    if (value === currentOwnerValue || ownerChangeBlocked || saving.current || pendingOwnerConfirmation.current) return;
+    if (value === currentOwnerValue || ownerChangeBlocked || saving.current || pendingNavigationConfirmation.current) return;
     const receipt = linkCheckResult?.linkedIds.length
       ? { ownerName: owner.name, result: { invoiceId: linkCheckResult.invoiceId, invoiceNumber: linkCheckResult.invoiceNumber, linkedIds: linkCheckResult.linkedIds } }
       : previousReceipt;
-    if (selected.length === 0 && !bulk.hasDraft) {
+    if (selected.length === 0 && !bulk.hasDraft && !linkCheckResult?.attempt) {
       onOwnerChange(value, receipt);
       return;
     }
 
     const confirmation = new AbortController();
-    pendingOwnerConfirmation.current = confirmation;
+    pendingNavigationConfirmation.current = confirmation;
     try {
       const accepted = await confirm({
         signal: confirmation.signal,
         title: 'Перейти к другому контрагенту?',
-        description: 'При переходе отметки задач и незавершённая смена учёта в этой сверке сбросятся.',
+        description: linkCheckResult?.attempt
+          ? 'Часть привязки ещё не проверена. После перехода повторная проверка исходной попытки из этой сверки будет недоступна.'
+          : 'При переходе отметки задач и незавершённая смена учёта в этой сверке сбросятся.',
         confirmLabel: 'Перейти к контрагенту',
       });
       if (accepted && active.current && !confirmation.signal.aborted && !saving.current && !pendingLinkCheck.current) onOwnerChange(value, receipt);
     } finally {
-      pendingOwnerConfirmation.current = null;
+      pendingNavigationConfirmation.current = null;
     }
   };
-  const close = () => { if (!saving.current && !bulk.busy) onClose(); };
-  const keyDown = useModalFocusTrap(root, !bulk.dialog, close);
+  const close = async () => {
+    if (saving.current || bulk.busy || pendingNavigationConfirmation.current) return;
+    const uncheckedAttempt = pendingLinkCheck.current ?? linkCheckResult?.attempt;
+    if (!uncheckedAttempt) {
+      onClose();
+      return;
+    }
+    if (selectionToRefresh) return;
+
+    const confirmation = new AbortController();
+    pendingNavigationConfirmation.current = confirmation;
+    try {
+      const leave = await confirm({
+        signal: confirmation.signal,
+        title: 'Закрыть сверку до проверки привязки?',
+        description: `Результат привязки к счёту №${uncheckedAttempt.invoiceNumber} ещё не подтверждён полностью. Пока сверка открыта, можно проверить исходную попытку.`,
+        confirmLabel: 'Закрыть сверку',
+        cancelLabel: 'Остаться в сверке',
+      });
+      if (leave && active.current && !confirmation.signal.aborted && !saving.current) onClose();
+    } finally {
+      pendingNavigationConfirmation.current = null;
+    }
+  };
+  const keyDown = useModalFocusTrap(root, !bulk.dialog, () => { void close(); });
 
   useEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
       pendingLinkConfirmation.current?.abort();
-      pendingOwnerConfirmation.current?.abort();
+      pendingNavigationConfirmation.current?.abort();
       draftCheck.current?.abort();
     };
   }, []);
@@ -914,7 +939,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           <div><h2 className="text-lg font-bold">Сверка по клиенту</h2><p className="text-sm">{owner.name}</p></div>
           <div className="flex gap-2">
             <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={taskActionsDisabled} onClick={refresh}>Обновить</button>
-            <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={close}>Закрыть</button>
+            <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy || Boolean(selectionToRefresh && pendingLinkCheck.current)}
+              onClick={() => { void close(); }}>Закрыть</button>
           </div>
         </div>
         {ownerOptions.length > 0 && (

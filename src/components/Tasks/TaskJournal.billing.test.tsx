@@ -1361,6 +1361,15 @@ describe('TaskJournal', () => {
       });
     }
     if (outcome === 'retry check') {
+      dialogMock.confirm.mockResolvedValueOnce(false);
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole('dialog', { name: 'Сверка по клиенту' }), { key: 'Escape' });
+      });
+      expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+        title: 'Закрыть сверку до проверки привязки?', cancelLabel: 'Остаться в сверке',
+      }));
+      expect(dialog.getByRole('button', { name: 'Обновить задачи и счёт' })).toBe(reload);
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
       const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
       let failed = false;
       apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
