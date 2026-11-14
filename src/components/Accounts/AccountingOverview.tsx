@@ -1223,8 +1223,9 @@ export default function AccountingOverview({
                   <div className="mt-3">
                     <h3 className="text-sm font-semibold text-slate-900">Ближайшие платежи</h3>
                     <ul className="divide-y divide-slate-100 text-sm">
-                      {summary.upcomingPayments.map(payment => (
-                        <li key={payment.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+                      {summary.upcomingPayments.map(payment => {
+                        const invoiceId = payment.expenseInvoiceId;
+                        return <li key={payment.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                           <div className="min-w-0">
                             <p className="break-words font-medium text-slate-900">{payment.supplierName}</p>
                             <p className="break-words text-xs text-slate-600">
@@ -1234,6 +1235,12 @@ export default function AccountingOverview({
                           </div>
                           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                             <span className="whitespace-nowrap font-medium tabular-nums">{money(payment.outstandingAmount, 'RUB')}</span>
+                            {typeof invoiceId === 'number' && Number.isSafeInteger(invoiceId) && invoiceId > 0 && (
+                              <button type="button"
+                                aria-label={`Открыть расходный счёт платежа №${payment.id} · ${payment.supplierName}`}
+                                className="text-sm font-medium text-blue-700 hover:underline"
+                                onClick={() => onOpenInvoice(invoiceId, 'Expense')}>Открыть счёт</button>
+                            )}
                             {onOpenPayment && payment.canOpenPayment === true && Number.isSafeInteger(payment.id) && payment.id > 0 && (
                               <button type="button"
                                 aria-label={`Открыть платёж №${payment.id} · ${payment.supplierName}`}
@@ -1243,8 +1250,8 @@ export default function AccountingOverview({
                               </button>
                             )}
                           </div>
-                        </li>
-                      ))}
+                        </li>;
+                      })}
                     </ul>
                     {(summary.upcomingPaymentCount ?? 0) > summary.upcomingPayments.length && (
                       <p className="text-xs text-slate-600">Показано {summary.upcomingPayments.length} из {summary.upcomingPaymentCount} платежей.</p>

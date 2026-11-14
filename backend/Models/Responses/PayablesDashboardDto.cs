@@ -27,6 +27,7 @@ public class PayablesDashboardDto
 public sealed record UpcomingPayableDto(int Id, string SupplierName, string? AccountNumber, DateOnly DueDate, decimal OutstandingAmount)
 {
     public bool CanOpenPayment { get; init; }
+    public int? ExpenseInvoiceId { get; init; }
 }
 
 public class PayablesDueBucketDto

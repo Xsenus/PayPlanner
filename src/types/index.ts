@@ -4500,6 +4500,7 @@ export interface PayablesSupplierGroup {
 export interface UpcomingPayable {
   id: number;
   canOpenPayment?: boolean;
+  expenseInvoiceId?: number | null;
   supplierName: string;
   accountNumber?: string | null;
   dueDate: string;

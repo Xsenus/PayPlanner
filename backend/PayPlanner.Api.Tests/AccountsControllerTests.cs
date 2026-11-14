@@ -958,7 +958,17 @@ public class AccountsControllerTests
         visible.Client = ownSupplier;
         var hidden = CreatePayment(due, 200m, "Upcoming payment outside payment visibility");
         hidden.Type = PaymentType.Expense;
-        db.Payments.AddRange(visible, hidden);
+        var invoice = new Invoice { Number = "EXP-52", Date = due.AddDays(-1) };
+        var invoiceDocument = CreatePayment(due, 200m, "Expense invoice with installments");
+        invoiceDocument.Type = PaymentType.Expense;
+        invoiceDocument.DocumentKind = DocumentKind.Invoice;
+        invoiceDocument.Invoice = invoice;
+        hidden.Invoice = invoice;
+        hidden.DocumentKind = DocumentKind.Payment;
+        hidden.SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker;
+        visible.Account = invoice.Number; // A matching display number alone does not identify a linked invoice.
+        visible.DocumentKind = DocumentKind.Payment;
+        db.Payments.AddRange(visible, hidden, invoiceDocument);
         await db.SaveChangesAsync();
 
         var controller = new AccountsController(db);
@@ -968,7 +978,10 @@ public class AccountsControllerTests
         Assert.Equal(300m, dashboard.UpcomingOutstanding);
         Assert.Equal(2, dashboard.UpcomingPaymentCount);
         Assert.True(Assert.Single(dashboard.UpcomingPayments, row => row.Id == visible.Id).CanOpenPayment);
-        Assert.False(Assert.Single(dashboard.UpcomingPayments, row => row.Id == hidden.Id).CanOpenPayment);
+        var installment = Assert.Single(dashboard.UpcomingPayments, row => row.Id == hidden.Id);
+        Assert.False(installment.CanOpenPayment);
+        Assert.Equal(invoiceDocument.Id, installment.ExpenseInvoiceId);
+        Assert.Null(Assert.Single(dashboard.UpcomingPayments, row => row.Id == visible.Id).ExpenseInvoiceId);
         Assert.All(dashboard.Suppliers, group => Assert.Empty(group.OutstandingPayments));
     }
 

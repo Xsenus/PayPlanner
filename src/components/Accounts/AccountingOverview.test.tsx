@@ -525,7 +525,8 @@ describe('AccountingOverview', () => {
       totalOutstanding: 10_000, overdueOutstanding: 3000, upcomingOutstanding: 7000,
       supplierCount: 2, paymentCount: 8, dueBuckets: [], suppliers: [], upcomingPaymentCount: 6,
       upcomingPayments: [
-        { id: 77, supplierName: 'Поставщик услуг', accountNumber: 'А-52', dueDate: '2026-11-18', outstandingAmount: 1250, canOpenPayment },
+        { id: 77, supplierName: 'Поставщик услуг', accountNumber: 'А-52', dueDate: '2026-11-18', outstandingAmount: 1250,
+          canOpenPayment, expenseInvoiceId: 52 },
       ],
     });
     const onOpenPayment = vi.fn();
@@ -544,6 +545,8 @@ describe('AccountingOverview', () => {
     } else {
       expect(action).toBeNull();
     }
+    fireEvent.click(row.getByRole('button', { name: 'Открыть расходный счёт платежа №77 · Поставщик услуг' }));
+    expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(52, 'Expense');
   });
 
   it('restores the page of upcoming payments after returning from a payment', async () => {
@@ -577,6 +580,7 @@ describe('AccountingOverview', () => {
     expect(screen.getByText('Страница 2')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку ближайших платежей' }));
     expect(await screen.findByText('Последний поставщик')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Открыть расходный счёт платежа №75/ })).toBeNull();
     expect(vi.mocked(apiService.getPayablesDashboard).mock.calls.map(([params]) => params?.upcomingPage ?? 1))
       .toEqual([1, 2, 2]);
     expect(screen.getByRole('button', { name: 'Следующие платежи' })).toHaveProperty('disabled', true);
