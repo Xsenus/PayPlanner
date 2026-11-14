@@ -383,6 +383,44 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(screen.getByText('Текущих операций нет', { selector: 'span' })).toBeTruthy();
   });
 
+  it('registers and queues selected versions with one confirmation per stage and reports partial results', async () => {
+    const preview = 'a'.repeat(64);
+    const registrationPreview = 'b'.repeat(64);
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 1, deadLetter: 0, workerEnabled: true } });
+    mocks.getCoverage.mockResolvedValueOnce({ inspected: 4, verified: 0, unconfirmed: 4, nextAfterId: null, throughId: 20,
+      canPlanLegacyS3Copy: true, unconfirmedVersions: [17, 18, 19, 20].map(id => ({
+        id, clientCaseId: 9, version: 1, queueState: id === 20 ? 'pending' : 'notQueued',
+      })),
+    });
+    mocks.queueLegacyCopy.mockImplementation(async (documentId: number, runId: string, fingerprint: string | null) => ({
+      documentId, runId, preview,
+      status: fingerprint ? documentId === 18 ? 'capacityUnavailable' : 'pending'
+        : documentId === 17 && mocks.registerLegacyDocument.mock.calls.length === 0 ? 'registrationRequired' : 'planned',
+    }));
+    mocks.registerLegacyDocument.mockResolvedValueOnce({ documentId: 17, status: 'ready', preview: registrationPreview })
+      .mockResolvedValueOnce({ documentId: 17, status: 'registered' });
+    mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    render(<StorageCapacityRecoverySettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить наличие копий' }));
+    fireEvent.click(await screen.findByText(/Версии без подтверждения в этой порции/));
+    expect(screen.queryByRole('checkbox', { name: 'Выбрать документ №20 для копирования' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать все доступные' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать документ №19 для копирования' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Подготовить выбранные копии (2)' }));
+    expect(await screen.findByText('Зарегистрировано: 1 · в очереди: 1 · требуют внимания: 1')).toBeTruthy();
+    expect(mocks.confirm.mock.calls.map(call => call[0].title)).toEqual([
+      'Зарегистрировать исходные файлы?', 'Поставить выбранные копии в очередь?',
+    ]);
+    expect(mocks.registerLegacyDocument).toHaveBeenNthCalledWith(2, 17, registrationPreview, expect.any(AbortSignal));
+    expect(mocks.queueLegacyCopy.mock.calls.filter(call => call[2]).map(call => call[0])).toEqual([18, 17]);
+    expect(mocks.queueLegacyCopy.mock.calls.every(call => call[0] === 17 || call[0] === 18)).toBe(true);
+    expect(screen.getByText(/Хранилище не подтвердило доступное место/)).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Выбрать документ №18 для копирования' })).toHaveProperty('checked', true);
+    expect(screen.queryByRole('checkbox', { name: 'Выбрать документ №17 для копирования' })).toBeNull();
+    expect(screen.getByText(/с подтверждённой копией 0.*без подтверждения 4/)).toBeTruthy();
+    mocks.queueLegacyCopy.mockReset();
+  });
+
   it('keeps a document out of the queue when the confirmed plan is refused', async () => {
     mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
     mocks.getCoverage.mockResolvedValueOnce({ inspected: 1, verified: 0, unconfirmed: 1, nextAfterId: null, throughId: 18,

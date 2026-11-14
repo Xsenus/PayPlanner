@@ -54,9 +54,24 @@ const S3_PLAN_MESSAGES: Readonly<Record<string, string>> = {
   conflict: 'Найдена копия или операция, которую нужно проверить в журнале хранилища.',
   verified: 'Копия уже подтверждена. Перепроверьте порцию, чтобы обновить отчёт.',
 };
+const S3_COPY_BATCH_SIZE = 20;
 type S3QueueFilter = 'all' | keyof typeof S3_QUEUE_STATE_LABELS;
 type S3StopFilter = 'all' | keyof typeof S3_STOP_REASON_LABELS;
 type CoverageRow = NonNullable<S3CoveragePage['unconfirmedVersions']>[number];
+
+const isS3Preview = (value: string | null): value is string => !!value && /^[a-f0-9]{64}$/.test(value);
+
+async function readS3CopyPlan(id: number, runId: string, preview: string | null, signal: AbortSignal) {
+  const plan = await apiService.queueLegacyCaseDocumentS3Copy(id, runId, preview, signal);
+  if (plan.documentId !== id || plan.runId !== runId) throw new Error();
+  return plan;
+}
+
+async function readS3Registration(id: number, preview: string | null, signal: AbortSignal) {
+  const receipt = await apiService.registerLegacyCaseDocument(id, preview, signal);
+  if (receipt.documentId !== id) throw new Error();
+  return receipt;
+}
 
 const matchesCoverageFilter = (row: CoverageRow, state: S3QueueFilter, reason: S3StopFilter) =>
   (state === 'all' || row.queueState === state)
@@ -74,6 +89,9 @@ function CaseDocumentS3Coverage() {
   const [visiblePage, setVisiblePage] = useState(0);
   const [queueFilter, setQueueFilter] = useState<S3QueueFilter>('all');
   const [stopFilter, setStopFilter] = useState<S3StopFilter>('all');
+  const [selectedCopyIds, setSelectedCopyIds] = useState<number[]>([]);
+  const [copyIssues, setCopyIssues] = useState<Record<number, string>>({});
+  const [batchResult, setBatchResult] = useState<{ page: number; text: string }>();
   const started = pages.length > 0;
   const lastPage = pages.at(-1);
   const result = pages.reduce((total, page) => ({
@@ -88,6 +106,9 @@ function CaseDocumentS3Coverage() {
   const position = filteredPages.indexOf(pageIndex);
   const currentPage = pages[pageIndex];
   const visibleRows = (currentPage?.unconfirmedVersions ?? []).filter(row => matchesCoverageFilter(row, queueFilter, stopFilter));
+  const selectableRows = currentPage?.canPlanLegacyS3Copy ? visibleRows.filter(row => row.queueState === 'notQueued') : [];
+  const selectedRows = selectableRows.filter(row => selectedCopyIds.includes(row.id));
+  const batchSize = Math.min(S3_COPY_BATCH_SIZE, selectableRows.length);
   useEffect(() => () => request.current?.abort(), []);
 
   const scan = async (mode: 'restart' | 'next' | 'refresh') => {
@@ -122,14 +143,21 @@ function CaseDocumentS3Coverage() {
           return;
         }
         setPages(previous => previous.map((item, index) => index === pageIndex ? page : item));
+        setSelectedCopyIds([]);
+        setCopyIssues({});
+        setBatchResult(undefined);
         return;
       }
       setPages(previous => restart ? [page] : [...previous, page]);
       if (restart) {
+        setSelectedCopyIds([]);
+        setCopyIssues({});
+        setBatchResult(undefined);
         setQueueFilter('all');
         setStopFilter('all');
         setVisiblePage(0);
       } else if (queueFilter === 'all' || (position < 0 && matchesPage(page, queueFilter, stopFilter))) {
+        setSelectedCopyIds([]);
         setVisiblePage(pages.length);
       }
       if (restart) setScannedCaseId(caseId);
@@ -139,6 +167,14 @@ function CaseDocumentS3Coverage() {
       request.current = null;
       if (!controller.signal.aborted) setLoading(false);
     }
+  };
+
+  const markQueued = (ids: ReadonlySet<number>) => {
+    setPages(previous => previous.map((page, index) => index === pageIndex ? {
+      ...page, unconfirmedVersions: page.unconfirmedVersions?.map(item => ids.has(item.id)
+        ? { ...item, queueState: 'pending', stopReason: null, retryOperationId: null } : item),
+    } : page));
+    setSelectedCopyIds(previous => previous.filter(id => !ids.has(id)));
   };
 
   const queueCopy = async (row: CoverageRow) => {
@@ -153,23 +189,20 @@ function CaseDocumentS3Coverage() {
       const runId = retry ? null : crypto.randomUUID();
       let preview: string | null = null;
       if (runId) {
-        let plan = await apiService.queueLegacyCaseDocumentS3Copy(id, runId, null, controller.signal);
+        let plan = await readS3CopyPlan(id, runId, null, controller.signal);
         if (controller.signal.aborted) return;
-        if (plan.documentId !== id || plan.runId !== runId) throw new Error();
         if (plan.status === 'registrationRequired') {
-          const registration = await apiService.registerLegacyCaseDocument(id, null, controller.signal);
+          const registration = await readS3Registration(id, null, controller.signal);
           if (controller.signal.aborted) return;
-          if (registration.documentId !== id) throw new Error();
-          if (registration.status === 'ready' && registration.preview && /^[a-f0-9]{64}$/.test(registration.preview)) {
+          if (registration.status === 'ready' && isS3Preview(registration.preview)) {
             const approved = await confirm({
               title: 'Зарегистрировать исходный файл?',
               description: `Версия ${version} документа №${id} будет добавлена в каталог хранилища. Затем можно подтвердить копирование в S3.`,
               confirmLabel: 'Зарегистрировать', cancelLabel: 'Отмена', signal: controller.signal,
             });
             if (!approved || controller.signal.aborted) return;
-            const receipt = await apiService.registerLegacyCaseDocument(id, registration.preview, controller.signal);
+            const receipt = await readS3Registration(id, registration.preview, controller.signal);
             if (controller.signal.aborted) return;
-            if (receipt.documentId !== id) throw new Error();
             if (receipt.status !== 'registered') {
               setError('Исходный файл изменился. Подготовьте копирование заново.');
               return;
@@ -179,11 +212,10 @@ function CaseDocumentS3Coverage() {
             setError('Не удалось зарегистрировать исходный файл. Проверьте документ.');
             return;
           }
-          plan = await apiService.queueLegacyCaseDocumentS3Copy(id, runId, null, controller.signal);
+          plan = await readS3CopyPlan(id, runId, null, controller.signal);
           if (controller.signal.aborted) return;
-          if (plan.documentId !== id || plan.runId !== runId) throw new Error();
         }
-        if (plan.status === 'planned' && plan.preview && /^[a-f0-9]{64}$/.test(plan.preview)) {
+        if (plan.status === 'planned' && isS3Preview(plan.preview)) {
           preview = plan.preview;
         } else if (plan.status !== 'pending') {
           setError(S3_PLAN_MESSAGES[plan.status] ?? 'Не удалось подготовить копирование.');
@@ -202,24 +234,129 @@ function CaseDocumentS3Coverage() {
         if (controller.signal.aborted) return;
         if (receipt.documentId !== id || receipt.operationId !== retryOperationId || receipt.status !== 'pending') throw new Error();
       } else if (runId && preview) {
-        const receipt = await apiService.queueLegacyCaseDocumentS3Copy(id, runId, preview, controller.signal);
+        const receipt = await readS3CopyPlan(id, runId, preview, controller.signal);
         if (controller.signal.aborted) return;
-        if (receipt.documentId !== id || receipt.runId !== runId) throw new Error();
         if (receipt.status !== 'pending') {
           setError(S3_PLAN_MESSAGES[receipt.status] ?? 'Не удалось подтвердить постановку в очередь.');
           return;
         }
       }
-      setPages(previous => previous.map((page, index) => index === pageIndex ? {
-        ...page, unconfirmedVersions: page.unconfirmedVersions?.map(item => item.id === id
-          ? { ...item, queueState: 'pending', stopReason: null, retryOperationId: null } : item),
-      } : page));
+      markQueued(new Set([id]));
+      setCopyIssues(previous => ({ ...previous, [id]: '' }));
       toast.success(alreadyPending ? 'Копирование уже в очереди.' : 'Копирование поставлено в очередь.', 'Хранилище');
     } catch (cause) {
       if (!controller.signal.aborted) setError(extractDisplayErrorMessage(cause, 'Не удалось подтвердить копирование. Перепроверьте порцию.'));
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setLoading(false);
+    }
+  };
+
+  const queueSelectedCopies = async () => {
+    if (request.current || selectedRows.length === 0) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const runId = crypto.randomUUID();
+    const registrations = new Map<number, string>();
+    const copies = new Map<number, string>();
+    const queued = new Set<number>();
+    const issues: Record<number, string> = {};
+    let registered = 0;
+    request.current = controller;
+    setLoading(true);
+    setError(null);
+    const showBatchStatus = (text: string) => setBatchResult({ page: pageIndex, text });
+    const planCopy = async (id: number) => {
+      const plan = await readS3CopyPlan(id, runId, null, signal);
+      if (plan.status === 'planned' && isS3Preview(plan.preview)) copies.set(id, plan.preview);
+      else if (plan.status === 'pending') queued.add(id);
+      else if (plan.status !== 'registrationRequired') {
+        issues[id] = S3_PLAN_MESSAGES[plan.status] ?? 'Не удалось подготовить копирование.';
+      }
+      return plan.status;
+    };
+    try {
+      for (const [index, { id }] of selectedRows.entries()) {
+        if (signal.aborted) return;
+        showBatchStatus(`Проверяем версию ${index + 1} из ${selectedRows.length}.`);
+        try {
+          if (await planCopy(id) !== 'registrationRequired' || signal.aborted) continue;
+          const registration = await readS3Registration(id, null, signal);
+          if (registration.status === 'ready' && isS3Preview(registration.preview)) {
+            registrations.set(id, registration.preview);
+          } else if (registration.status === 'registered') {
+            if (await planCopy(id) === 'registrationRequired') issues[id] = S3_PLAN_MESSAGES.registrationRequired;
+          } else {
+            issues[id] = S3_PLAN_MESSAGES.sourceConflict;
+          }
+        } catch {
+          issues[id] = 'Не удалось проверить файл. Перепроверьте порцию.';
+        }
+      }
+      if (signal.aborted) return;
+      if (registrations.size > 0) {
+        const approved = await confirm({
+          title: 'Зарегистрировать исходные файлы?',
+          description: `Версий для добавления в каталог: ${registrations.size}. Копирование в S3 подтверждается отдельно.`,
+          confirmLabel: 'Зарегистрировать', cancelLabel: 'Пропустить', signal,
+        });
+        if (signal.aborted) return;
+        for (const [id, preview] of registrations) {
+          if (signal.aborted) return;
+          if (!approved) {
+            issues[id] = 'Исходный файл ожидает регистрации.';
+            continue;
+          }
+          showBatchStatus(`Регистрируем документ №${id}.`);
+          try {
+            const receipt = await readS3Registration(id, preview, signal);
+            if (receipt.status === 'registered') {
+              registered++;
+              if (!signal.aborted && await planCopy(id) === 'registrationRequired') {
+                issues[id] = S3_PLAN_MESSAGES.registrationRequired;
+              }
+            } else issues[id] = S3_PLAN_MESSAGES.sourceConflict;
+          } catch {
+            issues[id] = 'Не удалось подтвердить регистрацию или подготовить копирование. Перепроверьте порцию.';
+          }
+        }
+      }
+      if (signal.aborted) return;
+      if (copies.size > 0) {
+        const approved = await confirm({
+          title: 'Поставить выбранные копии в очередь?',
+          description: `Версий для копирования в S3: ${copies.size}. Наличие копий можно проверить после обработки.`,
+          confirmLabel: 'Поставить в очередь', cancelLabel: 'Отмена', signal,
+        });
+        if (signal.aborted) return;
+        for (const [id, preview] of copies) {
+          if (signal.aborted) return;
+          if (!approved) {
+            issues[id] = 'Копирование ожидает подтверждения.';
+            continue;
+          }
+          showBatchStatus(`Ставим в очередь документ №${id}.`);
+          try {
+            const receipt = await readS3CopyPlan(id, runId, preview, signal);
+            if (receipt.status === 'pending') queued.add(id);
+            else issues[id] = S3_PLAN_MESSAGES[receipt.status] ?? 'Не удалось подтвердить постановку в очередь.';
+          } catch {
+            issues[id] = 'Не удалось подтвердить постановку в очередь. Перепроверьте порцию.';
+          }
+        }
+      }
+    } catch {
+      if (!signal.aborted) setError('Не удалось завершить подготовку выбранных копий. Перепроверьте порцию.');
+    } finally {
+      request.current = null;
+      if (!signal.aborted) {
+        markQueued(queued);
+        setCopyIssues(previous => ({
+          ...previous, ...Object.fromEntries(selectedRows.map(({ id }) => [id, issues[id] ?? ''])),
+        }));
+        showBatchStatus(`Зарегистрировано: ${registered} · в очереди: ${queued.size} · требуют внимания: ${Object.keys(issues).length}`);
+        setLoading(false);
+      }
     }
   };
 
@@ -236,11 +373,13 @@ function CaseDocumentS3Coverage() {
       {started && <p role="status">{scannedCaseId !== undefined && `Дело №${scannedCaseId}. `}Просмотрено {result.inspected} · с подтверждённой копией {result.verified} · без подтверждения {result.unconfirmed}
         {lastPage?.nextAfterId === null ? '. Просмотр завершён.' : '. Остались следующие версии.'}</p>}
       {error && <p role="alert" className="text-amber-900">{error}</p>}
+      {batchResult && (batchResult.page === pageIndex || pageIndex === undefined) && <p role="status">{batchResult.text}</p>}
       {pages.some(page => page.unconfirmedVersions?.length) && (
         <label className="flex flex-wrap items-center gap-2">
           Состояние очереди в проверенных порциях
           <select value={queueFilter} disabled={loading} className="rounded border px-2 py-1" onChange={event => {
             const filter = event.target.value as S3QueueFilter;
+            setSelectedCopyIds([]);
             setQueueFilter(filter);
             setStopFilter('all');
             setVisiblePage(pages.findIndex(page => matchesPage(page, filter, 'all')));
@@ -269,11 +408,31 @@ function CaseDocumentS3Coverage() {
       {visibleRows.length > 0 && (
         <details>
           <summary className="cursor-pointer font-medium">Версии без подтверждения в этой порции ({visibleRows.length})</summary>
+          {batchSize > 0 &&
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button type="button" disabled={loading || selectedRows.length === batchSize}
+                onClick={() => setSelectedCopyIds(selectableRows.slice(0, batchSize).map(row => row.id))}
+                className="rounded border px-2 py-1 disabled:opacity-50">
+                {batchSize < selectableRows.length ? `Выбрать первые ${batchSize}` : 'Выбрать все доступные'}
+              </button>
+              {selectedRows.length > 0 && <button type="button" disabled={loading} onClick={() => setSelectedCopyIds([])}
+                className="rounded border px-2 py-1 disabled:opacity-50">Снять выбор</button>}
+              <button type="button" disabled={loading || selectedRows.length === 0} onClick={() => void queueSelectedCopies()}
+                className="rounded border px-2 py-1 disabled:opacity-50">Подготовить выбранные копии ({selectedRows.length})</button>
+            </div>}
           <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto">
             {visibleRows.map(row => {
               const { id, clientCaseId, version, queueState, stopReason, retryOperationId } = row;
               return (
                 <li key={id} className="flex flex-wrap items-baseline gap-x-2">
+                  {queueState === 'notQueued' && currentPage?.canPlanLegacyS3Copy &&
+                    <input type="checkbox" aria-label={`Выбрать документ №${id} для копирования`}
+                      checked={selectedCopyIds.includes(id)}
+                      disabled={loading || (selectedRows.length >= S3_COPY_BATCH_SIZE && !selectedCopyIds.includes(id))}
+                      onChange={event => {
+                        const checked = event.target.checked;
+                        setSelectedCopyIds(previous => checked ? [...previous, id] : previous.filter(selected => selected !== id));
+                      }} />}
                   <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents&${CASE_DOCUMENT_QUERY_PARAM}=${id}`}
                     target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">Документ №{id} · версия {version}</a>
                   <span>Дело №{clientCaseId}</span>
@@ -289,6 +448,7 @@ function CaseDocumentS3Coverage() {
                       className="font-medium text-blue-700 underline disabled:opacity-50">
                       Подготовить копирование
                     </button>}
+                  {copyIssues[id] && <span className="basis-full text-amber-900">{copyIssues[id]}</span>}
                 </li>
               );
             })}
@@ -298,10 +458,12 @@ function CaseDocumentS3Coverage() {
       {position >= 0 && filteredPages.length > 1 && (
         <nav aria-label="Проверенные порции документов" className="flex flex-wrap items-center gap-2">
           <button type="button" disabled={loading || position === 0}
-            onClick={() => setVisiblePage(filteredPages[position - 1])} className="rounded border px-2 py-1 disabled:opacity-50">Предыдущая порция</button>
+            onClick={() => { setSelectedCopyIds([]); setVisiblePage(filteredPages[position - 1]); }}
+            className="rounded border px-2 py-1 disabled:opacity-50">Предыдущая порция</button>
           <span>Порция {pageIndex + 1} из {pages.length}{currentPage?.unconfirmed === 0 && ' · все копии подтверждены'}</span>
           <button type="button" disabled={loading || position === filteredPages.length - 1}
-            onClick={() => setVisiblePage(filteredPages[position + 1])} className="rounded border px-2 py-1 disabled:opacity-50">Следующая проверенная порция</button>
+            onClick={() => { setSelectedCopyIds([]); setVisiblePage(filteredPages[position + 1]); }}
+            className="rounded border px-2 py-1 disabled:opacity-50">Следующая проверенная порция</button>
         </nav>
       )}
       <div className="flex flex-wrap gap-2">
