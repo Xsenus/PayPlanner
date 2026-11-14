@@ -62,6 +62,33 @@ public class ActsControllerTests
         Assert.Equal("3", generated);
     }
 
+    [Fact]
+    public async Task Update_RejectsOccupiedNumberWhenMovingActToAnotherYear()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var request = new UpsertActRequest
+        {
+            Date = new DateTime(2027, 12, 31), Number = "1", ClientId = client.Id,
+            LineItems = [new ActLineItemRequest { SourceKey = "manual:year", Name = "Услуги", Quantity = 1m, Price = 100m }],
+        };
+        var december = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        request.Date = new DateTime(2028, 1, 1);
+        Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+
+        Assert.IsType<ConflictObjectResult>((await controller.Update(december.Id, request, default)).Result);
+        db.ChangeTracker.Clear();
+        var original = await db.Acts.AsNoTracking().SingleAsync(act => act.Id == december.Id);
+        Assert.Equal(new DateTime(2027, 12, 31), original.Date);
+        Assert.Equal("1", original.Number);
+
+        request.Number = "2";
+        var updated = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>((await controller.Update(december.Id, request, default)).Result).Value);
+        Assert.Equal("2", updated.Number);
+        Assert.Equal(request.Date, updated.Date);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

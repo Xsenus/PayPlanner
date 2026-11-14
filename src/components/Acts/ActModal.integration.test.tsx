@@ -930,6 +930,28 @@ describe('ActModal integration', () => {
       expect(unavailable).not.toHaveBeenCalled();
     });
 
+    it('keeps the act draft after an annual number conflict and saves a corrected number', async () => {
+      const original = sourceAct({ date: '2026-12-31', number: '1' });
+      getActMock.mockResolvedValue(original);
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>()
+        .mockRejectedValueOnce(new Error('Этот номер акта уже используется в выбранном году.'))
+        .mockResolvedValueOnce(undefined);
+      render(element(original, submit));
+      await ready();
+      fireEvent.change(screen.getByLabelText(/^Дата/), { target: { value: '2027-01-01' } });
+      expect(screen.getByText(/проверит, свободен ли этот номер в 2027 году/)).toBeTruthy();
+      fireEvent.click(saveButton());
+      expect(await screen.findByText('Этот номер акта уже используется в выбранном году.')).toBeTruthy();
+      expect(screen.getByLabelText(/^Дата/)).toHaveProperty('value', '2027-01-01');
+      const number = screen.getByLabelText(/^Номер акта/);
+      expect(number).toHaveProperty('value', '1');
+      fireEvent.change(number, { target: { value: '2' } });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({
+        number: '2', date: expect.stringMatching(/^2027-01-01/), amount: original.amount,
+      })));
+    });
+
     it('keeps a freshly available act editable when only its optional client catalog is forbidden', async () => {
       getActMock.mockResolvedValue(sourceAct());
       const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);

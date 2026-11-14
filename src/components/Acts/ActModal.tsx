@@ -558,6 +558,9 @@ export function ActModal({
   const isPageMode = presentation === 'page';
   const actUnavailable = actReadState.scope === editorScope && actReadState.kind === 'unavailable';
   const actReadBlocked = isEdit && (actReadState.scope !== editorScope || actReadState.kind !== 'ready');
+  const savedActYear = actDetailsScope === editorScope ? actDetails?.date.slice(0, 4) : undefined;
+  const movesToAnotherAnnualSeries = isEdit && !actReadBlocked && form.date >= '2027-01-01'
+    && savedActYear !== undefined && form.date.slice(0, 4) !== savedActYear;
   const linkedInvoiceId = form.invoiceId ? Number(form.invoiceId) : null;
 
   useEffect(() => {
@@ -1657,6 +1660,11 @@ export function ActModal({
                     required={!automaticallyNumbered}
                     placeholder={automaticallyNumbered ? 'Будет присвоен при сохранении' : undefined}
                   />
+                  {movesToAnotherAnnualSeries && (
+                    <span className="text-xs text-slate-600">
+                      При сохранении CRM проверит, свободен ли этот номер в {form.date.slice(0, 4)} году.
+                    </span>
+                  )}
                 </label>
 
                 <label className="flex flex-col gap-1 text-sm">
