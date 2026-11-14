@@ -31,6 +31,7 @@ const documentLinkClass = 'font-medium text-indigo-700 underline';
 
 export function ContractTerminationDialog({ contractId, number, initialDate, requiresReason, canCancelInstallments, owner, onClose, onSubmit }: Props) {
   const headingId = useId();
+  const outstandingNoticeId = useId();
   const container = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
   const [date, setDate] = useState(initialDate);
@@ -186,6 +187,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const debtToCancel = Math.max(0, outstandingCents - remainingDebt);
   const debtKeptOnInvoices = Math.min(outstandingCents, remainingDebt);
   const additionalDebt = Math.max(0, remainingDebt - outstandingCents);
+  const hasPendingDebtClosure = difference !== null && debtToCancel > 0;
   const cancellationCents = cancellation ? Math.round(cancellation.amount * 100) : 0;
   const cancellationLimit = difference === null ? cancellationCents : Math.min(cancellationCents, debtToCancel);
   const cancellationValue = cancellationAmount.trim().replace(',', '.');
@@ -260,13 +262,12 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       {offsetCents > 0 && <p>К зачёту {money(offsetCents / 100)}</p>}
                     </>}
                     {cancelledCents > 0 && <p>По счетам уже закрыто {money(cancelledCents / 100)} неоплаченного долга.</p>}
-                    {debtToCancel > 0 && <>
+                    {hasPendingDebtClosure && <>
                       <p>По соглашению подлежит отмене {money(debtToCancel / 100)} текущего долга.</p>
                       <p>После закрытия этой суммы к оплате по счетам останется {money(debtKeptOnInvoices / 100)}.</p>
                     </>}
-                    {additionalDebt > 0 && <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}.</p>}
-                    {(debtToCancel > 0 || additionalDebt > 0) && (
-                      <p className="text-slate-600">Этот расчёт попадёт в соглашение. Остатки в счетах меняются отдельной операцией.</p>
+                    {additionalDebt > 0 && (
+                      <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}. Эта сумма попадёт в соглашение, а счёт на неё можно выставить отдельно.</p>
                     )}
                   </div>
                 )}
@@ -326,7 +327,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       {canCancelInstallments && <td className="px-3 py-2">
                         {(invoice.closableDirectOutstanding || invoice.closableInstallmentOutstanding || invoice.cancellableInstallmentAmount || 0) > 0
                           && invoice.installmentCancellationVersion && (
-                          <button type="button" disabled={cancellationInvoiceId !== null || invalidAgreedAmount || settlementNeedsReview || !!unconfirmedCancellation} className="text-indigo-700 underline disabled:opacity-50"
+                          <button type="button" disabled={cancellationInvoiceId !== null || invalidAgreedAmount || settlementNeedsReview || !!unconfirmedCancellation || (difference !== null && debtToCancel === 0)} className="text-indigo-700 underline disabled:opacity-50"
                             onClick={() => {
                               const version = invoice.installmentCancellationVersion;
                               if (!version) return;
@@ -505,9 +506,16 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
           </fieldset>
           {submitError && <p role="alert" className="text-sm text-red-700">{submitError}</p>}
           {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}
+          {hasPendingDebtClosure && (
+            <p id={outstandingNoticeId} className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+              При оформлении расторжения {money(debtToCancel / 100)} будут указаны в соглашении как долг к отмене.
+              Пока остаток не закрыт отдельной операцией, по счетам числится {money(outstandingCents / 100)}.
+            </p>
+          )}
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" disabled={busy} onClick={close} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Отмена</button>
-            <button type="submit" disabled={busy || !check || settlementNeedsReview || invalidAgreedAmount || invalidOffset || cancellationInvoiceId !== null || !!unconfirmedCancellation} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="submit" aria-describedby={hasPendingDebtClosure ? outstandingNoticeId : undefined}
+              disabled={busy || !check || settlementNeedsReview || invalidAgreedAmount || invalidOffset || cancellationInvoiceId !== null || !!unconfirmedCancellation} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy ? 'Оформляем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>

@@ -1814,8 +1814,13 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(amount, { target: { value: '11000' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К доплате/);
     expect(dialog.getByText(/подлежит отмене 22 000 ₽ текущего долга/)).toBeTruthy();
+    const terminate = dialog.getByRole('button', { name: 'Оформить расторжение' });
+    expect(terminate).toBe(dialog.getByRole('button', {
+      name: 'Оформить расторжение', description: /22\s000\s₽ будут указаны в соглашении.*по счетам числится 23\s000\s₽/,
+    }));
     fireEvent.change(amount, { target: { value: '34000' } });
     expect(dialog.getByText(/Доплата сверх текущего долга по счетам 1 000 ₽/)).toBeTruthy();
+    expect(terminate.getAttribute('aria-describedby')).toBeNull();
     fireEvent.change(amount, { target: { value: '' } });
     const date = dialog.getByLabelText('Дата расторжения') as HTMLInputElement;
     expect(date.value).toBe('2026-06-04');
@@ -1841,6 +1846,7 @@ describe('ContractDetailPage integration', () => {
     });
     expect(dialogPromptMock).not.toHaveBeenCalled();
     expect(dialogConfirmMock).not.toHaveBeenCalled();
+    expect(apiService.cancelInvoice).not.toHaveBeenCalled();
 
     vi.useRealTimers();
   });
@@ -2009,6 +2015,8 @@ describe('ContractDetailPage integration', () => {
     const closeInvoice = dialog.getByRole('button', { name: 'Закрыть остаток счёта' });
     fireEvent.change(amount, { target: { value: '1100,001' } });
     expect(closeInvoice).toHaveProperty('disabled', true);
+    fireEvent.change(amount, { target: { value: '1200' } });
+    expect(closeInvoice).toHaveProperty('disabled', true);
     fireEvent.change(amount, { target: { value: '1100' } });
     fireEvent.click(closeInvoice);
     expect(dialog.getByText(/будет закрыто 100 ₽ из 400 ₽ задолженности/)).toBeTruthy();
@@ -2029,6 +2037,9 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'DirectInvoiceRemainder',
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct', installmentAmountToClose: 60 });
     const terminate = dialog.getByRole('button', { name: 'Оформить расторжение' });
+    expect(terminate).toBe(dialog.getByRole('button', {
+      name: 'Оформить расторжение', description: /40\s₽ будут указаны в соглашении.*по счетам числится 440\s₽/,
+    }));
     expect(terminate).toHaveProperty('disabled', true);
     expect(dialog.getByRole('button', { name: 'Закрыть остаток счёта' })).toHaveProperty('disabled', true);
     fireEvent.submit(terminate.closest('form')!);
