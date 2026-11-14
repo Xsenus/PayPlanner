@@ -91,6 +91,44 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData(MaxOutboxStatuses.Sent, null, true)]
+    [InlineData(MaxOutboxStatuses.Failed, MaxOutboxService.UnknownDeliveryError, true)]
+    [InlineData(MaxOutboxStatuses.Processing, null, true)]
+    [InlineData(MaxOutboxStatuses.Processing, MaxOutboxService.TaskDeliveryNotStarted, false)]
+    [InlineData(MaxOutboxStatuses.Queued, null, false)]
+    [InlineData(MaxOutboxStatuses.Cancelled, "recipient-unlinked", false)]
+    public async Task TaskReminder_QueueChecksPreviousLinkForTheSameEmployee(string status, string? lastError, bool reuseOriginal)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with { TaskId = task.Id };
+        var queue = fixture.QueueForFrontend(TaskFrontend);
+        var previous = await queue.QueueAsync(request, CancellationToken.None);
+        var previousLink = await fixture.Db.MaxRecipientLinks.SingleAsync();
+        previous.Status = status;
+        previous.LastErrorCode = lastError;
+        previous.SentAt = status == MaxOutboxStatuses.Sent ? fixture.Now : null;
+        previousLink.Status = MaxRecipientLinkStatuses.Blocked;
+        var currentLink = new MaxRecipientLink
+        {
+            UserId = fixture.UserId,
+            MaxUserId = previousLink.MaxUserId,
+            MaxChatId = previousLink.MaxChatId,
+            Status = MaxRecipientLinkStatuses.Verified,
+            LinkTokenHash = Guid.NewGuid().ToString("N"),
+            VerifiedAt = fixture.Now,
+        };
+        fixture.Db.MaxRecipientLinks.Add(currentLink);
+        await fixture.Db.SaveChangesAsync();
+
+        var queued = await queue.QueueAsync(request, CancellationToken.None);
+
+        Assert.Equal(reuseOriginal, queued.Id == previous.Id);
+        Assert.Equal(reuseOriginal ? previousLink.Id : currentLink.Id, queued.RecipientLinkId);
+        Assert.Equal(reuseOriginal ? 1 : 2, await fixture.Db.MaxOutboxMessages.CountAsync());
+    }
+
+    [Theory]
     [InlineData(" done ", "assignee", true, false)]
     [InlineData("CANCELLED", "assignee", true, false)]
     [InlineData("new", "observer", false, false)]

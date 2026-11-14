@@ -230,11 +230,13 @@ public sealed class MaxOutboxService(
             existing = await db.MaxOutboxMessages.FirstOrDefaultAsync(item => item.IdempotencyKey == legacyIdempotencyKey, ct);
             if (existing is not null) return existing;
 
-            // A previous frontend address may have produced a different key for a delivery that reached MAX.
+            // A change of CRM address or MAX link must not repeat a reminder that may have reached this employee.
             var previousDeliveries = await db.MaxOutboxMessages
-                .Where(item => item.RecipientLinkId == link.Id && item.Scenario == scenario
+                .Where(item => item.RecipientUserId == request.RecipientUserId && item.Scenario == scenario
                     && item.EventKey == normalizedEventKey
-                    && (item.Status == MaxOutboxStatuses.Sent || item.Status == MaxOutboxStatuses.Processing
+                    && (item.Status == MaxOutboxStatuses.Sent
+                        || (item.Status == MaxOutboxStatuses.Processing
+                            && (item.RecipientLinkId == link.Id || item.LastErrorCode != TaskDeliveryNotStarted))
                         || (item.LastErrorCode != null && AmbiguousProviderErrors.Contains(item.LastErrorCode))))
                 .OrderByDescending(item => item.Status == MaxOutboxStatuses.Sent)
                 .ThenBy(item => item.Id)
