@@ -6967,9 +6967,11 @@ export function TaskJournal({
               className="h-10 min-w-48 rounded-lg border border-slate-200 bg-white px-3 text-sm"
               aria-label="Календарь сотрудника или отдела"
               searchable
-              searchPlaceholder="Имя, отдел или номер сотрудника"
+              searchPlaceholder="Имя, отдел, № сотрудника или «отдел №…»"
               matchesSearch={(option, query) => {
                 const label = normalizeDepartmentName(option.searchLabel).replace(/ё/g, 'е');
+                const departmentNumber = /^отдел\s+№?\s*(\d+)$/.exec(query)?.[1];
+                if (departmentNumber) return option.group === 'Отделы' && option.value === `department:${departmentNumber}`;
                 if (option.group !== 'Сотрудники') return label.includes(query);
                 const number = /^№?\s*(\d+)$/.exec(query)?.[1];
                 if (number) return option.value === number;
@@ -7018,8 +7020,16 @@ export function TaskJournal({
             <button type="button" className="font-semibold underline" onClick={() => void assigneeSnapshot.refresh()}>Повторить загрузку календарей</button>
           </div>
         ) : calendarSelectionUnresolved ? (
-          <p role="status" className="mb-3 text-sm text-slate-700">{assigneeSnapshot.loading
-            ? 'Проверяем доступ к выбранному календарю…' : 'Выбранный календарь недоступен. Выберите другой календарь.'}</p>
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+            <p role="status">{assigneeSnapshot.loading
+              ? 'Проверяем доступ к выбранному календарю…' : 'Выбранный календарь недоступен. Выберите другой календарь.'}</p>
+            {calendarRosterReady && (
+              <button type="button" className="font-semibold text-blue-700 underline" onClick={() => {
+                setCalendarDepartment(null);
+                setCalendarEmployee('all');
+              }}>Показать все доступные календари</button>
+            )}
+          </div>
         ) : departmentCalendarRosterPending ? (
           <p role="status" className="mb-3 text-sm text-slate-700">Проверяем список сотрудников отдела…</p>
         ) : null}

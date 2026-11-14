@@ -589,7 +589,7 @@ describe('TaskJournal', () => {
       expect.objectContaining({ responsibleUserIds: [7, 8] }), { signal: expect.any(AbortSignal) });
 
     fireEvent.click(screen.getByRole('combobox', { name: /^Календарь сотрудника или отдела/ }));
-    const search = await screen.findByPlaceholderText('Имя, отдел или номер сотрудника');
+    const search = await screen.findByPlaceholderText('Имя, отдел, № сотрудника или «отдел №…»');
     fireEvent.change(search, { target: { value: 'Офис Администратор' } });
     expect(screen.getByRole('option', { name: 'Администратор' })).toBeTruthy();
     fireEvent.change(search, { target: { value: '№9' } });
@@ -616,7 +616,14 @@ describe('TaskJournal', () => {
     await within(filter).findByText('Офис · №1 (отдел)');
     expect(within(filter).getByText('Офис · №2 (отдел)')).toBeTruthy();
     expect(within(filter).getByText('Офис · без номера отдела (отдел)')).toBeTruthy();
-    fireEvent.change(filter, { target: { value: 'department:2' } });
+    fireEvent.click(screen.getByRole('combobox', { name: /^Календарь сотрудника или отдела/ }));
+    fireEvent.change(await screen.findByPlaceholderText('Имя, отдел, № сотрудника или «отдел №…»'), {
+      target: { value: 'отдел №2' },
+    });
+    const matches = within(screen.getByRole('listbox', { name: 'Календарь сотрудника или отдела' })).getAllByRole('option');
+    expect(matches).toHaveLength(1);
+    expect(matches[0].textContent).toContain('Офис · №2 (отдел)');
+    fireEvent.click(matches[0]);
     expect(await screen.findByTestId('task-calendar-task-109')).toBeTruthy();
     expect(screen.queryByTestId('task-calendar-task-107')).toBeNull();
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
@@ -833,10 +840,11 @@ describe('TaskJournal', () => {
     expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
     expect(apiMock.getCaseCalendarSummary).not.toHaveBeenCalled();
 
-    fireEvent.change(filter, { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Показать все доступные календари' }));
+    expect(filter).toHaveProperty('value', 'all');
     expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
     expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ responsibleUserId: 7 }), requestOptions);
+      expect.objectContaining({ responsibleUserId: undefined }), requestOptions);
   });
 
   it('exports the selected task calendar and discards the file after switching employees', async () => {
