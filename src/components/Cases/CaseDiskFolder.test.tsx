@@ -315,7 +315,9 @@ it('requires the employee to reselect a document before copying it to a changed 
 it('returns directly to any parent folder and clears the selected copy when navigating', async () => {
   vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
-  list.mockImplementation(async (_caseId, path) => {
+  list.mockImplementation(async (_caseId, path, offset) => {
+    if (path === '' && offset === 0) return { items: [], nextOffset: 100, pageSize: 100 };
+    if (path === 'Суд' && offset === 0) return { items: [], nextOffset: 100, pageSize: 100 };
     const folder = { '': 'Суд', 'Суд': 'Первая инстанция', 'Суд/Первая инстанция': '2026' }[path as '' | 'Суд' | 'Суд/Первая инстанция'];
     return { items: folder ? [{ name: folder, isDirectory: true, size: null, modified: null }] : [], nextOffset: null, pageSize: 100 };
   });
@@ -327,6 +329,7 @@ it('returns directly to any parent folder and clears the selected copy when navi
   render(<StaffDiskFolder documents={[document]} />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   for (const folder of ['Суд', 'Первая инстанция', '2026']) {
+    if (folder !== '2026') fireEvent.click(await screen.findByRole('button', { name: 'Далее' }));
     const row = (await screen.findByText(folder, { selector: 'li > span' })).closest('li')!;
     fireEvent.click(within(row).getByRole('button', { name: 'Открыть' }));
   }
@@ -339,13 +342,16 @@ it('returns directly to any parent folder and clears the selected copy when navi
   expect(selection).toHaveProperty('value', '17');
 
   fireEvent.click(path.getByRole('button', { name: 'Суд' }));
-  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 100, '"bound"', expect.any(AbortSignal));
   expect(selection).toHaveProperty('value', '');
   expect(path.getByText('Суд').getAttribute('aria-current')).toBe('location');
 
   fireEvent.click(path.getByRole('button', { name: 'Папка дела' }));
-  expect(list).toHaveBeenLastCalledWith(42, '', 0, '"bound"', expect.any(AbortSignal));
+  expect(list).toHaveBeenLastCalledWith(42, '', 100, '"bound"', expect.any(AbortSignal));
   expect(path.getByText('Папка дела').getAttribute('aria-current')).toBe('location');
+  await screen.findByText('Суд', { selector: 'li > span' });
+  fireEvent.click(screen.getByRole('button', { name: /^Назад$/ }));
+  expect(list).toHaveBeenLastCalledWith(42, '', 0, '"bound"', expect.any(AbortSignal));
   expect(apiService.uploadCaseDocumentToBoundDiskFolder).not.toHaveBeenCalled();
 });
 

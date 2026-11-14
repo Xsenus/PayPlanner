@@ -44,6 +44,7 @@ export function CaseDiskFolder({
   const pathSegments = relativePath ? relativePath.split('/') : [];
   const [offset, setOffset] = useState(0);
   const [previousOffsets, setPreviousOffsets] = useState<number[]>([]);
+  const parentPages = useRef(new Map<string, { offset: number; previousOffsets: number[] }>());
   const [listingRevision, setListingRevision] = useState(0);
   const copyOptions = useMemo(() => {
     const labels = documents.map(document => {
@@ -112,6 +113,7 @@ export function CaseDiskFolder({
         setRelativePath('');
         setOffset(0);
         setPreviousOffsets([]);
+        parentPages.current.clear();
       }
       verifiedBinding.current = { caseId, scope: ownerScope, version: value.version ?? null };
       onBindingStatus({ kind: 'ready', folder: value });
@@ -201,6 +203,20 @@ export function CaseDiskFolder({
   function goToNextPage(nextOffset: number) {
     setPreviousOffsets(history => [...history, offset]);
     navigate(relativePath, nextOffset);
+  }
+
+  function openSubfolder(path: string) {
+    parentPages.current.set(relativePath, { offset, previousOffsets });
+    navigate(path);
+  }
+
+  function returnToParent(path: string) {
+    const position = parentPages.current.get(path);
+    for (const folder of parentPages.current.keys()) {
+      if (folder === path || !path || folder.startsWith(`${path}/`)) parentPages.current.delete(folder);
+    }
+    navigate(path, position?.offset ?? 0);
+    setPreviousOffsets(position?.previousOffsets ?? []);
   }
 
   function refreshBinding() {
@@ -295,6 +311,7 @@ export function CaseDiskFolder({
             onBindingStatus({ kind: 'ready', folder: value });
             setConnectionId(value.connectionId ?? '');
             setFolderPath(value.path ?? '');
+            parentPages.current.clear();
             navigate('');
             setMessage('Папка привязана к делу.');
           });
@@ -330,6 +347,7 @@ export function CaseDiskFolder({
                   verifiedBinding.current = null;
                   onBindingStatus({ kind: 'ready', folder: value });
                   setFolderPath('');
+                  parentPages.current.clear();
                   navigate('');
                   setMessage('Привязка снята. Файлы остались на Диске.');
                 });
@@ -352,7 +370,7 @@ export function CaseDiskFolder({
                 <li>
                   {pathSegments.length > 0
                     ? <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
-                        onClick={() => navigate('')}>Папка дела</button>
+                        onClick={() => returnToParent('')}>Папка дела</button>
                     : <span aria-current="location">Папка дела</span>}
                 </li>
                 {pathSegments.map((segment, index) => {
@@ -363,13 +381,13 @@ export function CaseDiskFolder({
                       {path === relativePath
                         ? <span aria-current="location">{segment}</span>
                         : <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
-                            onClick={() => navigate(path)}>{segment}</button>}
+                            onClick={() => returnToParent(path)}>{segment}</button>}
                     </li>
                   );
                 })}
               </ol>
             </nav>
-            {relativePath && <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => navigate(pathSegments.slice(0, -1).join('/'))}>На уровень выше</button>}
+            {relativePath && <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => returnToParent(pathSegments.slice(0, -1).join('/'))}>На уровень выше</button>}
             <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => navigate(relativePath, offset)}>
               {listing?.kind === 'unavailable' ? 'Повторить загрузку списка' : 'Обновить список'}
             </button>
@@ -382,7 +400,7 @@ export function CaseDiskFolder({
                 : listing.message}</p>
               {listing.notFound && (
                 <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
-                  onClick={relativePath ? () => navigate('') : refreshBinding}>
+                  onClick={relativePath ? () => returnToParent('') : refreshBinding}>
                   {relativePath ? 'Вернуться в папку дела' : 'Перепроверить привязку папки'}
                 </button>
               )}
@@ -399,7 +417,7 @@ export function CaseDiskFolder({
                     <span className="ml-2 text-xs font-medium text-emerald-800">Сохранённая копия</span>
                   )}
                 </span>
-                {item.isDirectory ? <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(path)}>Открыть</button>
+                {item.isDirectory ? <button type="button" disabled={busy} className="text-indigo-700" onClick={() => openSubfolder(path)}>Открыть</button>
                   : <button type="button" disabled={busy} className="text-indigo-700 disabled:opacity-50"
                       onClick={() => downloadFile(path)}>Скачать</button>}
               </li>;
