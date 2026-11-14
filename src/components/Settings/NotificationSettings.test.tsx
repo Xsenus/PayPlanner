@@ -306,6 +306,18 @@ describe('журнал доставки', () => {
       expect(await screen.findByText('Напоминание в срок')).toBeTruthy();
       expect(screen.getByText('Ежедневное напоминание о просрочке')).toBeTruthy();
       expect(getMessages).toHaveBeenLastCalledWith(21, { recipientUserId: 4, taskId: 71, signal: expect.any(AbortSignal) });
+      const anotherRecipient = { ...laterReminder, publicId: 'other-recipient', recipientUserId: 5 };
+      getMessages.mockResolvedValueOnce([older, anotherRecipient]);
+      fireEvent.click(screen.getByRole('button', { name: 'Все получатели по задаче' }));
+      expect(await screen.findByText('Сотрудник №5')).toBeTruthy();
+      expect(screen.getByText('Сотрудник №4')).toBeTruthy();
+      expect(screen.getByText(/задача №71 · все получатели/)).toBeTruthy();
+      const allRecipientsFilters = { taskId: 71, signal: expect.any(AbortSignal) };
+      expect(getMessages).toHaveBeenLastCalledWith(21, allRecipientsFilters);
+      getMessages.mockResolvedValueOnce([{ ...anotherRecipient, eventKey: 'task:72:reminder:atDue:20261114090000', taskId: 72 }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
+      expect(screen.queryByText('Сотрудник №5')).toBeNull();
       getMessages.mockResolvedValueOnce([{ ...older, publicId: 'page-20', reminderCounts: { total: 21, sent: 0 } }]);
       fireEvent.click(screen.getByRole('button', { name: 'Вернуться к результатам поиска' }));
       expect(await screen.findByText('Страница 2')).toBeTruthy();

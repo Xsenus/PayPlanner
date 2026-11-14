@@ -2377,7 +2377,7 @@ export function MaxDiagnosticsPanel({
   const searchByCancellation = cancellationCodeSearch !== '' || (deliveryDateKind === 'cancelled' && deliveryDateSearch !== '');
   const [deliveryFilter, setDeliveryFilter] = useState<Omit<NonNullable<Parameters<typeof apiService.getMaxOutboxMessages>[1]>, 'signal'>>({});
   const [deliveryHistory, setDeliveryHistory] = useState<{
-    reminderEventKey?: string; taskId: number; recipientUserId: number; label: string; returnPage: number;
+    reminderEventKey?: string; taskId: number; recipientUserId?: number; label: string; returnPage: number;
   } | null>(null);
   const [deliverySearchError, setDeliverySearchError] = useState('');
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
@@ -2399,7 +2399,8 @@ export function MaxDiagnosticsPanel({
     setHasMoreDeliveries(false);
     void apiService.getMaxOutboxMessages(deliveryLimit + 1, {
       ...(deliveryHistory ? {
-        taskId: deliveryHistory.taskId, recipientUserId: deliveryHistory.recipientUserId,
+        taskId: deliveryHistory.taskId,
+        ...(deliveryHistory.recipientUserId !== undefined && { recipientUserId: deliveryHistory.recipientUserId }),
         ...(deliveryHistory.reminderEventKey && { reminderEventKey: deliveryHistory.reminderEventKey }),
       } : deliveryFilter),
       ...(deliveryPage > 0 && { skip: deliveryPage * deliveryLimit }), signal: request.signal,
@@ -2409,7 +2410,7 @@ export function MaxDiagnosticsPanel({
         if (items.some(item => deliveryHistory
           ? (deliveryHistory.reminderEventKey !== undefined && item.eventKey !== deliveryHistory.reminderEventKey)
             || maxDeliveryTaskId(item) !== deliveryHistory.taskId
-            || item.recipientUserId !== deliveryHistory.recipientUserId
+            || (deliveryHistory.recipientUserId !== undefined && item.recipientUserId !== deliveryHistory.recipientUserId)
           : (deliveryFilter.recipientUserId !== undefined && item.recipientUserId !== deliveryFilter.recipientUserId)
           || (deliveryFilter.providerMessageId && (item.providerMessageId !== deliveryFilter.providerMessageId
             || item.status !== 'sent' || !item.sentAt))
@@ -2761,7 +2762,15 @@ export function MaxDiagnosticsPanel({
         {deliverySearchError && <p role="alert" className="mt-2 text-xs text-rose-600">{deliverySearchError}</p>}
         {deliveryHistory && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-700">
-            <span role="status">{deliveryHistory.label} · задача №{deliveryHistory.taskId} · сотрудник №{deliveryHistory.recipientUserId}. Все даты и статусы.</span>
+            <span role="status">{deliveryHistory.label} · задача №{deliveryHistory.taskId} · {deliveryHistory.recipientUserId === undefined
+              ? 'все получатели' : `сотрудник №${deliveryHistory.recipientUserId}`}. Все даты и статусы.</span>
+            {deliveryHistory.recipientUserId !== undefined && (
+              <button type="button" className="font-semibold underline" onClick={() => {
+                setDeliveries([]);
+                setDeliveryPage(0);
+                setDeliveryHistory({ taskId: deliveryHistory.taskId, label: 'История уведомлений MAX', returnPage: deliveryHistory.returnPage });
+              }}>Все получатели по задаче</button>
+            )}
             <button type="button" className="font-semibold underline" onClick={() => {
               setDeliveries([]);
               setDeliveryPage(deliveryHistory.returnPage);
@@ -2832,13 +2841,15 @@ export function MaxDiagnosticsPanel({
                       setDeliveryHistory({ reminderEventKey: item.eventKey, taskId, recipientUserId, label: reminderLabel, returnPage: deliveryPage });
                     }}>Все записи напоминания</button>
                 )}
-                {!deliveryHistory && taskId != null && recipientUserId != null && (
+                {!deliveryHistory && taskId != null && (
                   <button type="button" className="font-semibold text-violet-700 underline"
-                    aria-label={`История MAX по задаче №${taskId} для сотрудника №${recipientUserId}`}
+                    aria-label={recipientUserId == null
+                      ? `История MAX по задаче №${taskId} для всех получателей`
+                      : `История MAX по задаче №${taskId} для сотрудника №${recipientUserId}`}
                     onClick={() => {
                       setDeliveries([]);
                       setDeliveryPage(0);
-                      setDeliveryHistory({ taskId, recipientUserId, label: 'История уведомлений MAX', returnPage: deliveryPage });
+                      setDeliveryHistory({ taskId, recipientUserId: recipientUserId ?? undefined, label: 'История уведомлений MAX', returnPage: deliveryPage });
                     }}>История по задаче</button>
                 )}
                 {unconfirmed ? (
