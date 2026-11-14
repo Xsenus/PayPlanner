@@ -23,6 +23,7 @@ export type AccountingMoneyPeriod = Period & {
   expenseSlice?: MoneyExpenseSlice;
   turnoverCurrency?: string;
   direction?: Extract<MoneyOperationDirection, 'Income' | 'Expense'>;
+  moneyAccountId?: number;
 };
 type QuickPeriod = 'today' | 'current_week' | 'current_month';
 type TaxRegisterView = { companyId?: number; year?: string; expanded?: boolean; page?: number };
@@ -474,12 +475,16 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
   );
 }
 
-function BalancesBySource({ rows, endDate, onNavigate }: {
+function BalancesBySource({ rows, endDate, onNavigate, onOpenAccount }: {
   rows: MoneyOperationAccountSummary[];
   endDate: string;
   onNavigate: (tab: AccountingMoneyTab) => void;
+  onOpenAccount?: (tab: AccountingMoneyTab, accountId: number) => void;
 }) {
-  const grouped = new Map<MoneyOperationSource, Map<string, number>>();
+  const grouped = new Map<MoneyOperationSource, {
+    amounts: Map<string, number>;
+    accounts: Array<{ id: number; companyId: number; name: string; currency: string; balance: number }>;
+  }>();
   const totals = new Map<string, number>();
   let excluded = false;
   for (const row of rows) {
@@ -490,9 +495,10 @@ function BalancesBySource({ rows, endDate, onNavigate }: {
       excluded = true;
       continue;
     }
-    const amounts = grouped.get(row.source) ?? new Map<string, number>();
-    amounts.set(row.currency, (amounts.get(row.currency) ?? 0) + row.endBalance);
-    grouped.set(row.source, amounts);
+    const group = grouped.get(row.source) ?? { amounts: new Map<string, number>(), accounts: [] };
+    group.amounts.set(row.currency, (group.amounts.get(row.currency) ?? 0) + row.endBalance);
+    group.accounts.push({ id: row.moneyAccountId, companyId: row.companyId, name: row.accountName, currency: row.currency, balance: row.endBalance });
+    grouped.set(row.source, group);
     totals.set(row.currency, (totals.get(row.currency) ?? 0) + row.endBalance);
   }
 
@@ -503,18 +509,38 @@ function BalancesBySource({ rows, endDate, onNavigate }: {
       {grouped.size === 0 ? <p className="text-sm text-slate-600">Нет остатков с подтверждённой валютой.</p> : (
         <ul className="divide-y divide-slate-100 text-sm">
           {(Object.keys(sources) as MoneyOperationSource[]).map(source => {
-            const amounts = grouped.get(source);
-            if (!amounts) return null;
+            const group = grouped.get(source);
+            if (!group) return null;
+            const { amounts, accounts } = group;
+            const nameCounts = new Map<string, number>();
+            for (const account of accounts) nameCounts.set(account.name, (nameCounts.get(account.name) ?? 0) + 1);
             return (
               <li key={source} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                 <button type="button" className="font-medium text-indigo-700 hover:underline" onClick={() => onNavigate(sources[source].tab)}>
                   {sources[source].label}
                 </button>
-                <ul className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                <ul aria-label={`Остатки по валютам · ${sources[source].label}`} className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
                   {Array.from(amounts).sort(([left], [right]) => left.localeCompare(right)).map(([currency, amount]) => (
                     <li key={currency}>{money(amount, currency)}</li>
                   ))}
                 </ul>
+                <details className="w-full text-sm">
+                  <summary className="cursor-pointer text-slate-700">{`Счета · ${sources[source].label}`} ({accounts.length})</summary>
+                  <ul className="mt-1 divide-y rounded border bg-slate-50 px-2">
+                    {accounts.map(account => {
+                      const label = (nameCounts.get(account.name) ?? 0) > 1
+                        ? `${account.name} · №${account.id}` : account.name || `Счёт №${account.id}`;
+                      return <li key={`${account.companyId}:${account.id}:${account.currency}`}
+                        className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2">
+                        {onOpenAccount
+                          ? <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
+                              onClick={() => onOpenAccount(sources[source].tab, account.id)}>{label}</button>
+                          : <span className="break-words">{label}</span>}
+                        <span className="tabular-nums">{money(account.balance, account.currency)}</span>
+                      </li>;
+                    })}
+                  </ul>
+                </details>
               </li>
             );
           })}
@@ -1314,7 +1340,8 @@ export default function AccountingOverview({
                 : <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
             )}</Panel>
             <Panel title="Остатки по источникам" result={accountBalances}>
-              {rows => <BalancesBySource rows={rows} endDate={to} onNavigate={openMoney} />}
+              {rows => <BalancesBySource rows={rows} endDate={to} onNavigate={openMoney}
+                onOpenAccount={onOpenMoneyJournal && ((tab, moneyAccountId) => onOpenMoneyJournal(tab, { from, to, moneyAccountId }))} />}
             </Panel>
           </>
         )}

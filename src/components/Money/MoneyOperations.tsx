@@ -2996,7 +2996,8 @@ export function MoneyOperations({
   );
   const [accountingTypeFilter, setAccountingTypeFilter] = useState<'all' | MoneyOperationAccountingType>(overviewPeriod ? 'Fact' : 'all');
   const [totalSourceFilter, setTotalSourceFilter] = useState<'all' | MoneyOperationSource>('all');
-  const [moneyAccountId, setMoneyAccountId] = useState<number | ''>('');
+  const overviewMoneyAccountId = overviewPeriod?.moneyAccountId;
+  const [moneyAccountId, setMoneyAccountId] = useState<number | ''>(overviewMoneyAccountId ?? '');
   const [moneyAccounts, setMoneyAccounts] = useState<MoneyAccount[]>([]);
   const [responsibles, setResponsibles] = useState<ActResponsible[]>([]);
   const [accountName, setAccountName] = useState('');
@@ -3531,11 +3532,11 @@ export function MoneyOperations({
   const activeMoneyFilters = useMemo(() => {
     const filters: Array<{ key: string; label: string; value: string; onClear: () => void }> = [];
 
-    if (accountName) {
+    if (accountName || moneyAccountId !== '') {
       filters.push({
         key: 'accountName',
         label: 'Счет',
-        value: accountName,
+        value: accountName || selectedMoneyAccount?.name || `№${moneyAccountId}`,
         onClear: () => {
           if (bankImportInFlightRef.current) return;
           setMoneyAccountId('');
@@ -3593,7 +3594,7 @@ export function MoneyOperations({
     }
 
     return filters;
-  }, [accountName, accountingTypeFilter, categoryName, directionFilter, expenseSlice, source, totalSourceFilter, turnoverFilterLabel]);
+  }, [accountName, accountingTypeFilter, categoryName, directionFilter, expenseSlice, moneyAccountId, selectedMoneyAccount?.name, source, totalSourceFilter, turnoverFilterLabel]);
 
   useEffect(() => {
     if (!modalOpen || responsibles.length > 0) {
@@ -3631,8 +3632,10 @@ export function MoneyOperations({
     }
 
     let cancelled = false;
-    setMoneyAccountId('');
-    setAccountName('');
+    if (overviewMoneyAccountId === undefined) {
+      setMoneyAccountId('');
+      setAccountName('');
+    }
 
     setBalanceDataStatus('loading');
     setDailyBalances([]);
@@ -3661,7 +3664,7 @@ export function MoneyOperations({
     return () => {
       cancelled = true;
     };
-  }, [canViewFullMoneyBalance, from, source, to]);
+  }, [canViewFullMoneyBalance, from, overviewMoneyAccountId, source, to]);
 
   useEffect(() => {
     let cancelled = false;

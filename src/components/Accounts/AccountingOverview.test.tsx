@@ -123,9 +123,10 @@ describe('AccountingOverview', () => {
       { ...account, companyId: null, endBalance: 888 },
       { ...account, moneyAccountId: 17, currency: null, currencyStatus: 'unknown', endBalance: 777 },
     ]);
-    render(<AccountingOverview {...props} canViewMoney />);
+    const onOpenMoneyJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewMoney onOpenMoneyJournal={onOpenMoneyJournal} />);
     const bank = await screen.findByRole('button', { name: 'Банк' });
-    const row = within(bank.closest('li')!);
+    const row = within(screen.getByRole('list', { name: 'Остатки по валютам · Банк' }));
     expect(row.getAllByRole('listitem').map(item => item.textContent)).toEqual([
       formatCurrencySmart(300, { currency: 'RUB' }).full,
       formatCurrencySmart(45, { currency: 'USD' }).full,
@@ -143,7 +144,14 @@ describe('AccountingOverview', () => {
     expect(apiService.getMoneyOperationAccountSummaries).toHaveBeenCalledWith(
       { from: '2026-11-01', to: '2026-11-13' }, { signal: expect.any(AbortSignal) });
     fireEvent.click(bank);
-    expect(props.onNavigate).toHaveBeenCalledWith('moneyBank');
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyBank', { from: '2026-11-01', to: '2026-11-13' });
+    const accounts = balances.getByText('Счета · Банк (3)').closest('details')!;
+    expect(accounts.open).toBe(false);
+    fireEvent.click(within(accounts).getByText('Счета · Банк (3)'));
+    fireEvent.click(within(accounts).getByRole('button', { name: 'Расчётный счёт · №11' }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyBank', {
+      from: '2026-11-01', to: '2026-11-13', moneyAccountId: 11,
+    });
 
     vi.mocked(apiService.getMoneyOperationAccountSummaries).mockResolvedValueOnce([
       { ...account, currencyStatus: 'unknown', currency: null, endBalance: null },

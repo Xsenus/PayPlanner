@@ -1706,6 +1706,22 @@ describe('MoneyOperations integration', () => {
     expect(getMoneyOperationsPagedMock.mock.lastCall?.[0]).toEqual(expect.objectContaining({ direction: 'Expense', accountingType: 'Fact' }));
   });
 
+  it('opens a balance breakdown by stable account ID and lets the user clear it', async () => {
+    const user = userEvent.setup();
+    const range = { from: '2026-06-01', to: '2026-06-30' };
+    render(<MoneyOperations source="Bank" overviewPeriod={{ ...range, moneyAccountId: 101 }} />);
+
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...range, moneyAccountId: 101, accountName: undefined, accountingType: 'Fact' }), expectAbortOptions(),
+    ));
+    const clear = await screen.findByRole('button', { name: 'Сбросить фильтр Основной счёт' });
+    expect(getMoneyOperationsPagedMock.mock.calls.every(([params]) => params?.moneyAccountId === 101)).toBe(true);
+    await user.click(clear);
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...range, moneyAccountId: undefined, accountName: undefined, accountingType: 'Fact' }), expectAbortOptions(),
+    ));
+  });
+
   it.each([undefined, 'Income', 'Expense'] as const)('opens actual turnover with direction %s and can clear the turnover filter', async (direction) => {
     const user = userEvent.setup();
     const range = { from: '2026-06-01', to: '2026-06-30' };
