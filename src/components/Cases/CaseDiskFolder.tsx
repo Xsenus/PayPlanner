@@ -43,6 +43,7 @@ export function CaseDiskFolder({
   const verifiedBinding = useRef<{ caseId: number; scope: string; version: string | null } | null>(null);
   const pathSegments = relativePath ? relativePath.split('/') : [];
   const [offset, setOffset] = useState(0);
+  const [previousOffsets, setPreviousOffsets] = useState<number[]>([]);
   const [listingRevision, setListingRevision] = useState(0);
   const copyOptions = useMemo(() => {
     const labels = documents.map(document => {
@@ -90,6 +91,7 @@ export function CaseDiskFolder({
   const [listingResult, setListingResult] = useState<{ request: NonNullable<typeof listingRequest>; listing: FolderListing } | null>(null);
   const listing = listingResult?.request === listingRequest ? listingResult.listing : null;
   const page = listing?.kind === 'ready' ? listing.page : null;
+  const nextPageOffset = page?.nextOffset;
   const connectionAvailable = connections?.some(item => item.id === connectionId) === true;
 
   useEffect(() => {
@@ -109,6 +111,7 @@ export function CaseDiskFolder({
         || previous.scope !== ownerScope || previous.version !== value.version) {
         setRelativePath('');
         setOffset(0);
+        setPreviousOffsets([]);
       }
       verifiedBinding.current = { caseId, scope: ownerScope, version: value.version ?? null };
       onBindingStatus({ kind: 'ready', folder: value });
@@ -151,6 +154,7 @@ export function CaseDiskFolder({
       if (!current()) return;
       if (offset > 0 && value.items.length === 0 && value.nextOffset == null) {
         setOffset(0);
+        setPreviousOffsets([]);
         return;
       }
       setListingResult({ request: listingRequest, listing: { kind: 'ready', page: value } });
@@ -175,6 +179,7 @@ export function CaseDiskFolder({
 
   function navigate(path: string, nextOffset = 0) {
     setError('');
+    if (nextOffset === 0) setPreviousOffsets([]);
     if (path !== relativePath) {
       setCopySelection(null);
       setCopySearch('');
@@ -184,6 +189,18 @@ export function CaseDiskFolder({
     setRelativePath(path);
     setOffset(nextOffset);
     setListingRevision(value => value + 1);
+  }
+
+  function goToPreviousPage() {
+    const previousOffset = previousOffsets.at(-1);
+    if (previousOffset === undefined) return;
+    setPreviousOffsets(history => history.slice(0, -1));
+    navigate(relativePath, previousOffset);
+  }
+
+  function goToNextPage(nextOffset: number) {
+    setPreviousOffsets(history => [...history, offset]);
+    navigate(relativePath, nextOffset);
   }
 
   function refreshBinding() {
@@ -390,8 +407,9 @@ export function CaseDiskFolder({
           </ul>}
           {(offset > 0 || page?.nextOffset != null) && <div className="flex flex-wrap gap-3">
             {offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath)}>Первая страница</button>}
-            {page && offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, Math.max(0, offset - Math.max(1, page.pageSize)))}>Назад</button>}
-            {page?.nextOffset != null && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, page.nextOffset ?? 0)}>Далее</button>}
+            {previousOffsets.length > 0 && offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={goToPreviousPage}>Назад</button>}
+            {nextPageOffset != null && nextPageOffset > offset &&
+              <button type="button" disabled={busy} className="text-indigo-700" onClick={() => goToNextPage(nextPageOffset)}>Далее</button>}
           </div>}
           {canEdit && binding.version && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
             {copyUnconfirmed && (

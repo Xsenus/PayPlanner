@@ -149,6 +149,35 @@ it('hides stale files during refresh and retries the same folder and page after 
   expect(screen.queryByRole('button', { name: 'Первая страница' })).toBeNull();
 });
 
+it('returns to the actual previous page when a listing fails or the provider changes its page size', async () => {
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  const file = (name: string) => ({ name, isDirectory: false, size: 321, modified: null });
+  const first = { items: [file('Первый.pdf')], nextOffset: 100, pageSize: 100 };
+  const second = { items: [file('Второй.pdf')], nextOffset: 140, pageSize: 40 };
+  list.mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    .mockRejectedValueOnce(new Error('Не удалось прочитать список'))
+    .mockResolvedValueOnce(second)
+    .mockResolvedValueOnce({ items: [file('Третий.pdf')], nextOffset: null, pageSize: 30 })
+    .mockResolvedValueOnce(second).mockResolvedValueOnce(first);
+  render(<StaffDiskFolder />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Далее' }));
+  await screen.findByText('Второй.pdf');
+  fireEvent.click(screen.getByRole('button', { name: 'Далее' }));
+  await screen.findByText('Не удалось прочитать список');
+  fireEvent.click(screen.getByRole('button', { name: /^Назад$/ }));
+  await screen.findByText('Второй.pdf');
+  fireEvent.click(screen.getByRole('button', { name: 'Далее' }));
+  await screen.findByText('Третий.pdf');
+  fireEvent.click(screen.getByRole('button', { name: /^Назад$/ }));
+  await screen.findByText('Второй.pdf');
+  fireEvent.click(screen.getByRole('button', { name: /^Назад$/ }));
+  await screen.findByText('Первый.pdf');
+  expect(list.mock.calls.map(([, , offset]) => offset)).toEqual([0, 100, 140, 100, 140, 100, 0]);
+  expect(screen.queryByRole('button', { name: /^Назад$/ })).toBeNull();
+});
+
 it('returns from an unavailable subfolder to the verified root without reusing the failed path', async () => {
   vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
