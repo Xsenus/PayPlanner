@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using System.IO.Compression;
 using System.Security.Claims;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -316,6 +318,70 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
             Assert.Equal(paymentBefore, await PaymentSnapshotAsync(db, payment.Id));
             Assert.Empty(await db.MoneyOperations.ToListAsync());
         });
+
+    [Fact]
+    public async Task CreateFromPayment_PostgreSqlConcurrentRequestsReturnTheSameOrder()
+    {
+        await using var lease = await databases.CreateDatabaseAsync();
+        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString).Options;
+        await using var seed = new PostgreSqlPaymentContext(options);
+        var (payment, userId) = await SeedAsync(seed, "UTC");
+        seed.CashOrders.Add(new CashOrder
+        {
+            PaymentId = payment.Id,
+            MoneyOperation = new MoneyOperation
+            {
+                Source = MoneyOperationSource.Cash,
+                Direction = MoneyOperationDirection.Expense,
+                AccountingType = MoneyOperationAccountingType.Fact,
+                Date = new DateTime(2099, 1, 1),
+                Amount = 10m,
+                Currency = "RUB",
+            },
+            Number = "РКО-2099-0001",
+            Date = new DateTime(2099, 1, 1),
+            Type = CashOrderType.Outgoing,
+            Status = CashOrderStatus.Posted,
+            Amount = 10m,
+            Currency = "RUB",
+        });
+        await seed.SaveChangesAsync();
+        var preview = Assert.IsType<ContentResult>(await CreateController(seed, userId).PrintForPayment(payment.Id, default));
+        Assert.DoesNotContain("РКО-2099-0001", preview.Content);
+
+        var concurrentOptions = new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(lease.ConnectionString).AddInterceptors(new PaymentOrderLockGate()).Options;
+        await using var first = new PostgreSqlPaymentContext(concurrentOptions);
+        await using var second = new PostgreSqlPaymentContext(concurrentOptions);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var results = await Task.WhenAll(
+            CreateController(first, userId).CreateFromPayment(payment.Id, timeout.Token),
+            CreateController(second, userId).CreateFromPayment(payment.Id, timeout.Token));
+
+        var created = CreatedOrder(Assert.Single(results.OfType<CreatedResult>()));
+        Assert.Equal(created.Id, Order(Assert.Single(results.OfType<OkObjectResult>())).Id);
+        Assert.Equal("ПКО-2099-0001", created.Number);
+        Assert.Equal(2, await seed.CashOrders.CountAsync());
+        Assert.Equal(created.Id, await seed.CashOrders.Where(order => order.MoneyOperationId == null).Select(order => order.Id).SingleAsync());
+    }
+
+    private sealed class PaymentOrderLockGate : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int arrivals;
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM \"Payments\"", StringComparison.Ordinal)
+                && command.CommandText.EndsWith("FOR UPDATE", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref arrivals) == 2) ready.TrySetResult();
+                await ready.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
 
     private async Task WithDatabaseAsync(bool postgres, Func<PaymentContext, Task> action)
     {

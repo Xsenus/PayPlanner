@@ -721,10 +721,25 @@ public class CashOrdersController : ControllerBase
             return Forbid();
         }
 
-        var payment = await CompanyPayments
+        var visiblePayments = CompanyPayments.ApplyPaymentVisibility(visibility);
+        if (!await visiblePayments.AnyAsync(item => item.Id == paymentId, ct))
+            return NotFound();
+
+        // The payment save path also locks this row before looking up or issuing its order.
+        await using var transaction = _db.Database.CurrentTransaction is null
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null;
+        if (_db.Database.IsNpgsql())
+            await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"Payments\" WHERE \"Id\" = {paymentId} FOR UPDATE", ct);
+        if (await RequirePaymentsPermissionAsync(static permission => permission.CanCreate, ct) is { } changedPermission)
+            return changedPermission;
+        var freshVisibility = await ResolvePaymentsVisibilityAsync(ct);
+        if (freshVisibility is null) return Forbid();
+
+        var payment = await CompanyPayments.AsNoTracking()
             .Include(item => item.Client)
             .Include(item => item.PaymentSource)
-            .ApplyPaymentVisibility(visibility)
+            .ApplyPaymentVisibility(freshVisibility)
             .FirstOrDefaultAsync(item => item.Id == paymentId, ct);
 
         if (payment is null)
@@ -742,12 +757,14 @@ public class CashOrdersController : ControllerBase
             return BadRequest("ПКО создается только для платежей с источником оплаты наличными.");
         }
 
-        var existing = await CompanyCashOrders
-            .Where(order => order.PaymentId == payment.Id && order.Status != CashOrderStatus.Cancelled)
+        var existing = await _db.CashOrders.AsNoTracking()
+            .Where(order => order.PaymentId == payment.Id && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled)
             .OrderByDescending(order => order.Id)
             .FirstOrDefaultAsync(ct);
         if (existing is not null)
         {
+            if (!await CompanyCashOrders.AsNoTracking().ApplyCashOrderVisibility(freshVisibility)
+                .AnyAsync(order => order.Id == existing.Id, ct)) return NotFound();
             return Ok(Map(existing, await ResolvePrintedBasisAsync(existing, ct)));
         }
 
@@ -778,7 +795,9 @@ public class CashOrdersController : ControllerBase
         _db.CashOrders.Add(order);
         await _db.SaveChangesAsync(ct);
 
-        return Created($"/api/cash-orders/{order.Id}", Map(order, await ResolvePrintedBasisAsync(order, ct)));
+        var response = Map(order, await ResolvePrintedBasisAsync(order, ct));
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return Created($"/api/cash-orders/{order.Id}", response);
     }
 
     [HttpPost("from-money-operation/{operationId:int}")]
@@ -1378,7 +1397,7 @@ public class CashOrdersController : ControllerBase
             .Include(item => item.MoneyOperation)
             .AsNoTracking()
             .ApplyCashOrderVisibility(visibility)
-            .Where(item => item.PaymentId == paymentId && item.Status != CashOrderStatus.Cancelled)
+            .Where(item => item.PaymentId == paymentId && item.MoneyOperationId == null && item.Status != CashOrderStatus.Cancelled)
             .OrderByDescending(item => item.Id)
             .FirstOrDefaultAsync(ct);
         if (order is null)
