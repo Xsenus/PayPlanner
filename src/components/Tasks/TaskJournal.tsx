@@ -2661,6 +2661,7 @@ export function TaskJournal({
   }
   const [taskListTotal, setTaskListTotal] = useState(0);
   const [taskListSummary, setTaskListSummary] = useState<TaskJournalListSummary | null>(null);
+  const [billingQueueFilterKey, setBillingQueueFilterKey] = useState<string | null>(null);
   const [billingQueueRefreshPending, setBillingQueueRefreshPending] = useState(false);
   const [caseCalendarExporting, setCaseCalendarExporting] = useState(false);
   const caseCalendarExportRequest = useRef<AbortController | null>(null);
@@ -2836,7 +2837,7 @@ export function TaskJournal({
   const [calendarResizingTaskId, setCalendarResizingTaskId] = useState<number | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(() => new Set());
   const [billingReconciliation, setBillingReconciliation] = useState<{
-    owner: BillingReconciliationOwner; initialIds: number[]; initialCase?: ReconciliationCase; initialContract?: ReconciliationContract; queueFilters?: ReconciliationQueueFilters; scope: string;
+    owner: BillingReconciliationOwner; initialIds: number[]; initialCase?: ReconciliationCase; initialContract?: ReconciliationContract; queueFilters?: ReconciliationQueueFilters; queueFilterKey?: string; scope: string;
   } | null>(null);
   const [bulkAssigneeUserId, setBulkAssigneeUserId] = useState('');
   const [bulkPriority, setBulkPriority] = useState<TaskJournalPriority | ''>('');
@@ -3591,6 +3592,7 @@ export function TaskJournal({
         taskListLoadedRef.current = true;
         setTaskListTotal(response.total);
         setTaskListSummary(summary);
+        setBillingQueueFilterKey(billingAnalysisMode ? listFilterKey : null);
         setBillingQueueRefreshPending(false);
         setOfflineCalendarSnapshot(null);
       } else {
@@ -5196,8 +5198,11 @@ export function TaskJournal({
     ? `client:${billingReconciliation.owner.clientId}`
     : `legal:${billingReconciliation?.owner.legalEntityId}`;
   const canChooseUnbilledOwner = canReadReconciliation && !contextFilter?.clientId && !contextFilter?.legalEntityId;
-  const unbilledQueueReady = canChooseUnbilledOwner && !loading && !taskListLoadError && !billingQueueRefreshPending;
+  const unbilledQueueReady = canChooseUnbilledOwner && billingQueueFilterKey === listFilterKey
+    && !loading && !taskListLoadError && !billingQueueRefreshPending;
+  const openedFromCurrentQueue = billingReconciliation?.queueFilterKey === listFilterKey;
   const nextUnbilledOwner = billingReconciliation?.scope === reconciliationScope && unbilledQueueReady
+    && (!billingReconciliation.queueFilterKey || openedFromCurrentQueue)
     ? unbilledOwnerOptions.find(option => option.value !== reconciliationOwnerKey)
     : undefined;
   const reconciliationOwnerFromOption = (value: string): BillingReconciliationOwner | null => {
@@ -7501,7 +7506,7 @@ export function TaskJournal({
                 approvalScope, from, to, clientCaseId } = listFilterParams;
               const queueFilters = { search, type, priority, underControl, assigneeUserId, authorUserId, participantRole,
                 approvalScope, from, to, clientCaseId };
-              setBillingReconciliation({ owner, initialIds: [], scope: reconciliationScope, queueFilters });
+              setBillingReconciliation({ owner, initialIds: [], scope: reconciliationScope, queueFilters, queueFilterKey: listFilterKey });
             }}
             onBillingFilterClick={handleBillingFilterClick}
             onCreateInvoice={() => createInvoiceFromTasks(selectedTasks)}
@@ -7525,6 +7530,10 @@ export function TaskJournal({
             initialQueueFilters={billingReconciliation.queueFilters}
             ownerOptions={contextFilter?.clientId || contextFilter?.legalEntityId ? [] : filterCounterpartyOptions}
             nextUnbilledOwner={nextUnbilledOwner}
+            queueOwnerCompleted={openedFromCurrentQueue && unbilledQueueReady
+              && taskListSummary?.unbilledOwners?.every(row => billingReconciliation.owner.clientId
+                ? row.clientId !== billingReconciliation.owner.clientId
+                : row.legalEntityId !== billingReconciliation.owner.legalEntityId) === true}
             onOwnerChange={value => {
               if (contextFilter?.clientId || contextFilter?.legalEntityId) return;
               const owner = reconciliationOwnerFromOption(value);
@@ -7532,7 +7541,10 @@ export function TaskJournal({
               setBillingReconciliation(previous => previous?.scope !== reconciliationScope
                 || (previous.owner.clientId ?? null) === (owner.clientId ?? null)
                 && (previous.owner.legalEntityId ?? null) === (owner.legalEntityId ?? null)
-                ? previous : { owner, initialIds: [], scope: reconciliationScope, queueFilters: previous.queueFilters });
+                ? previous : {
+                  owner, initialIds: [], scope: reconciliationScope,
+                  queueFilters: previous.queueFilters, queueFilterKey: previous.queueFilterKey,
+                });
             }}
             initialIds={billingReconciliation.initialIds}
             identityKey={reconciliationScope}

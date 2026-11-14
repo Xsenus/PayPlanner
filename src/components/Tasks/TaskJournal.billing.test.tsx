@@ -547,11 +547,17 @@ describe('TaskJournal', () => {
     expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
   });
 
-  it('moves to the next counterparty after the last task is linked and refreshes the main queue', async () => {
+  it.each([false, true])('moves to the next counterparty after the last task is linked and refreshes the queue (filtered: %s)', async filtered => {
     const first = createTask({ id: 340, title: 'Последняя работа Иванова', billingStatus: 'unbilled' });
     const next = createTask({ ...first, id: 341, title: 'Следующая работа организации',
       clientId: null, legalEntityId: 20, legalEntityName: 'ООО Ромашка' });
-    const tasks = [first, next];
+    const outsideFilter = createTask({ ...first, id: 342, title: 'Работа другого исполнителя', assigneeUserId: 8 });
+    const tasks = filtered ? [first, next, outsideFilter] : [first, next];
+    if (filtered) {
+      window.localStorage.setItem(`pp.task_journal.filters.v1.billing.user:${authState.user.id}`, JSON.stringify({
+        viewMode: 'list', periodMode: 'all', statusFilter: 'active', assigneeFilter: '7',
+      }));
+    }
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, clientCaseId: first.clientCaseId, description: 'Проверенный состав' };
     apiMock.getInvoices.mockImplementation(async params => ({
@@ -584,18 +590,25 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Привязать к счёту' }));
 
     expect(await dialog.findByRole('region', { name: 'Итог последней привязки' })).toBeTruthy();
-    expect(await dialog.findByText('У этого контрагента нет доступных платных задач без счёта.')).toBeTruthy();
+    const emptyMessage = filtered ? 'По текущему отбору задач без счёта нет.'
+      : 'У этого контрагента нет доступных платных задач без счёта.';
+    expect(await dialog.findByText(emptyMessage)).toBeTruthy();
     expect(screen.getByText('Обновляем очередь контрагентов…')).toBeTruthy();
     expect(dialog.queryByRole('button', { name: /Следующий контрагент/ })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Контрагенты с задачами без счёта' })).toBeNull();
     await act(async () => releaseSummary());
     const nextButton = await dialog.findByRole('button', { name: 'Следующий контрагент: ООО Ромашка · 1' });
+    expect(Boolean(dialog.queryByRole('button', { name: 'Показать все задачи без счёта' }))).toBe(filtered);
     await screen.findByRole('button', { name: '1 задача без счёта у 1 клиента' });
     await waitFor(() => expect(nextButton).toHaveProperty('disabled', false));
     fireEvent.click(nextButton);
     const nextDialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     expect(await nextDialog.findByText(next.title)).toBeTruthy();
     expect(nextDialog.queryByText(first.title)).toBeNull();
+    const nextRequest = apiMock.getTaskJournalItems.mock.calls.find(([params]) =>
+      params?.legalEntityId === next.legalEntityId && params?.billingStatus === 'unbilled');
+    expect(nextRequest).toBeDefined();
+    expect(nextRequest?.[0].assigneeUserId).toBe(filtered ? 7 : undefined);
     expect(nextDialog.getByText('Выбрано задач: 0')).toBeTruthy();
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
     expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
