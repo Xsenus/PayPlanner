@@ -1645,12 +1645,35 @@ describe('TaskJournal', () => {
       expect(within(summary).getByRole('button', { name: 'Показать подробности' }).getAttribute('aria-expanded')).toBe('false');
       expect(within(summary).queryByRole('link', { name: 'Открыть задачу №342 в новой вкладке' })).toBeNull();
       expect(within(summary).getByText(/По счёту №СВ-987 ещё нужно проверить 1/)).toBeTruthy();
+      const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+      let failedAgain = false;
+      apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
+        if (!failedAgain && args[0]?.billingInvoiceId === original.id && args[0].taskIds?.includes(third.id)) {
+          failedAgain = true;
+          throw new Error('Список связей снова недоступен.');
+        }
+        return readTasks(...args);
+      });
+      const readsBeforeRefresh = apiMock.getTaskJournalItems.mock.calls.length;
+      fireEvent.click(dialog.getByRole('button', { name: 'Обновить' }));
+      expect(await dialog.findByText(/Не удалось проверить связи со счётом №СВ-987/)).toBeTruthy();
+      const refreshReads = apiMock.getTaskJournalItems.mock.calls.slice(readsBeforeRefresh).map(([params]) => params);
+      expect(refreshReads.flatMap(params => params?.taskIds ?? [])).not.toContain(second.id);
+      expect(within(summary).getByRole('link', { name: 'Открыть задачу №342 в новой вкладке' })).toBeTruthy();
+      expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+      expect(link.disabled).toBe(true);
+      expect(draft.disabled).toBe(true);
+      expect(markInternal.disabled).toBe(true);
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
       const readsBeforeRetry = apiMock.getTaskJournalItems.mock.calls.length;
-      fireEvent.click(dialog.getByRole('button', { name: 'Повторить проверку привязки' }));
+      const retry = dialog.getByRole<HTMLButtonElement>('button', { name: 'Повторить проверку привязки' });
+      expect(retry.disabled).toBe(false);
+      fireEvent.click(retry);
       expect(dialog.getByRole('link', { name: 'Открыть задачу №342 в новой вкладке' })).toBeTruthy();
       const verified = await dialog.findByRole('link', { name: 'Открыть задачу №343 в новой вкладке' });
       expect(verified.getAttribute('href')).toBe('/tasks/343');
       expect(dialog.queryByRole('button', { name: 'Повторить проверку привязки' })).toBeNull();
+      expect(dialog.queryByText(/Не удалось проверить связи со счётом №СВ-987/)).toBeNull();
       const retryReads = apiMock.getTaskJournalItems.mock.calls.slice(readsBeforeRetry).map(([params]) => params);
       expect(retryReads.filter(params => params?.billingInvoiceId === original.id && params.taskIds)).toEqual([
         expect.objectContaining({ taskIds: [third.id], page: 1, pageSize: 1 }),

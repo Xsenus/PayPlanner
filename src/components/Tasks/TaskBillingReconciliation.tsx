@@ -982,6 +982,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   };
   const refresh = () => {
     if (selectionToRefresh || saving.current || bulk.busy) return;
+    if (linkCheckResult?.attempt) {
+      if (!pendingLinkCheck.current) {
+        pendingLinkCheck.current = linkCheckResult.attempt;
+        partialLinkCheck.current = linkCheckResult;
+      }
+      setLinkCheckDetailsCollapsed(false);
+    }
     const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
     const needsLinkCheck = pendingLinkCheck.current !== null;
     setSelectionToRefresh(ids.length || needsLinkCheck ? ids : null);
@@ -989,13 +996,6 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setRefreshNotice('');
     setWriteError(''); setResult(null); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
-  };
-  const retryLinkCheck = (attempt: InvoiceLinkAttempt) => {
-    if (taskActionsDisabled || saving.current || bulk.busy || pendingLinkCheck.current) return;
-    pendingLinkCheck.current = attempt;
-    partialLinkCheck.current = linkCheckResult;
-    setLinkCheckDetailsCollapsed(false);
-    refresh();
   };
   const refreshTaskList = () => {
     if (taskActionsDisabled || saving.current || bulk.busy) return;
@@ -1197,7 +1197,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             <LookupSelect presentation="inline-search" label="Перейти к другому контрагенту" value=""
               placeholder="Введите имя или название" options={ownerOptions} disabled={ownerChangeBlocked}
               onChange={value => { void changeOwner(value); }} />
-            {pendingLinkCheck.current && !busy && (
+            {pendingLinkCheck.current && !linkCheckResult?.attempt && !busy && (
               <p className="mt-1 text-xs text-slate-600">Перед переходом к другому контрагенту проверьте результат привязки. Нажмите «Обновить задачи и счёт».</p>
             )}
           </div>
@@ -1582,9 +1582,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         {writeError ? (
           <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-rose-700">
             <p>{writeError}</p>
-            <button type="button" disabled={taskActionsDisabled || bulk.busy} onClick={refresh} className="rounded border px-2 py-1">
+            {!linkCheckResult?.attempt && <button type="button" disabled={taskActionsDisabled || bulk.busy} onClick={refresh} className="rounded border px-2 py-1">
               Обновить задачи и счёт
-            </button>
+            </button>}
           </div>
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
         {refreshNotice && <div role="status" className="text-sm text-slate-700">{refreshNotice}</div>}
@@ -1652,10 +1652,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               <>
                 <p>Завершите проверку предыдущей привязки, чтобы привязать задачи к счёту, подготовить новый счёт или изменить учёт.</p>
                 <button type="button" className="font-medium underline disabled:opacity-50"
-                  disabled={taskActionsDisabled || bulk.busy || Boolean(pendingLinkCheck.current)}
-                  onClick={() => {
-                    if (linkCheckResult.attempt) retryLinkCheck(linkCheckResult.attempt);
-                  }}>Повторить проверку привязки</button>
+                  disabled={taskActionsDisabled || bulk.busy}
+                  onClick={refresh}>Повторить проверку привязки</button>
               </>
             )}
           </section>
