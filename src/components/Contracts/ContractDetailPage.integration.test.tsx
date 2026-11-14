@@ -843,6 +843,44 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getObjectAuditHistory).toHaveBeenCalledOnce();
   });
 
+  it('opens contract chronology with saved dates and retries financial events without opening audit', async () => {
+    rolePermissionsResult.payments.canView = false;
+    rolePermissionsResult.accounts.canView = false;
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture, startDate: '2026-04-13', sentForSigningAt: '2026-04-11T08:00:00Z',
+      concludedAt: '2026-04-12T08:00:00Z',
+    });
+    const summary = await apiService.getActsSummary();
+    vi.mocked(apiService.getActsSummary).mockClear().mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValue({ ...summary, lastSignedAt: '2026-04-17T10:00:00Z', lastSignedActId: 201, lastSignedActNumber: 'А-201' });
+    const openAct = vi.fn();
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenActEditor={openAct} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть хронологию' }));
+    const chronology = within(screen.getByRole('region', { name: 'Хронология договора' }));
+    expect(document.activeElement).toBe(chronology.getByRole('heading'));
+    expect(screen.getByRole('button', { name: 'Хронология' }).getAttribute('aria-current')).toBe('true');
+    expect(chronology.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'Дата договора10.04.2026', 'Передан на подписание11.04.2026', 'Договор заключён12.04.2026', 'Начало действия13.04.2026',
+    ]);
+    expect((await chronology.findByRole('alert')).textContent).toContain('Не удалось загрузить дату подписания акта.');
+    expect(apiService.getActsSummary).toHaveBeenCalledOnce();
+    fireEvent.click(chronology.getByRole('button', { name: 'Повторить загрузку' }));
+    fireEvent.click(await chronology.findByRole('button', { name: 'Открыть акт №А-201' }));
+    expect(openAct).toHaveBeenCalledExactlyOnceWith(201, expect.objectContaining({
+      tab: 'acts', relatedScope: 'contract', signedWithDateOnly: true,
+    }));
+    expect(chronology.queryByRole('alert')).toBeNull();
+    expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
+    expect(apiService.getStandaloneContractSettlement).not.toHaveBeenCalled();
+    expect(apiService.getObjectAuditHistory).not.toHaveBeenCalled();
+
+    rolePermissionsResult.acts.canView = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenActEditor={openAct} />);
+    expect(chronology.queryByRole('button', { name: 'Открыть акт №А-201' })).toBeNull();
+    expect(chronology.queryByText('Последний подписанный акт')).toBeNull();
+    expect(chronology.getByText('Договор заключён')).toBeTruthy();
+  });
+
   it('shows full invoicing without implying payment or contractual completion', async () => {
     vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, invoiceAmountTotal: 80_000 });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
