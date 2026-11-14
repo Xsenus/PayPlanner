@@ -362,12 +362,13 @@ vi.mock('./components/Money/MoneyOperations', () => ({
 }));
 
 vi.mock('./components/Accounts/AccountingOverview', () => ({
-  default: ({ onOpenContracts, onOpenInvoiceJournal, onOpenActJournal, onOpenMoneyJournal, onOpenInvoice, view, onViewChange }: {
+  default: ({ onOpenContracts, onOpenInvoiceJournal, onOpenActJournal, onOpenMoneyJournal, onOpenInvoice, onOpenPayment, view, onViewChange }: {
     onOpenContracts: (filters: { from: string; to: string; status: 'Concluded' }) => void;
     onOpenInvoiceJournal: (type: 'Income' | 'Expense', period: { from: string; to: string; workflowStatus?: 'OnApproval' }) => void;
     onOpenActJournal: (period: { from: string; to: string; workflowStatus: 'Signed' }) => void;
     onOpenMoneyJournal: (tab: 'moneyCash', period: { from: string; to: string }) => void;
     onOpenInvoice: (id: number, type: 'Income' | 'Expense') => void;
+    onOpenPayment?: (id: number, type: 'Income' | 'Expense') => void;
     view?: import('./components/Accounts/AccountingOverview').AccountingOverviewView;
     onViewChange: (view: import('./components/Accounts/AccountingOverview').AccountingOverviewView) => void;
   }) => (
@@ -390,6 +391,14 @@ vi.mock('./components/Accounts/AccountingOverview', () => ({
     })}>set accounting debt view</button>
     {view && <output data-testid="accounting-overview-state">{JSON.stringify(view)}</output>}
     <button type="button" onClick={() => onOpenInvoice(802, 'Income')}>open receivable invoice</button>
+    {onOpenPayment && <button type="button" onClick={() => {
+      onViewChange({
+        selection: { from: '2026-11-01', to: '2026-11-14' }, annualMovements: false, expandedInvoices: {},
+        supplierPage: 2, supplierDocuments: { 'entity:12': 3 }, expandedDebtDocuments: { Expense: ['entity:12'] },
+        returnToSupplierGroup: 'entity:12',
+      });
+      onOpenPayment(208, 'Expense');
+    }}>open supplier payment</button>}
     </>
   ),
 }));
@@ -1021,6 +1030,23 @@ describe('App calendar client navigation', () => {
     expect(screen.queryByTestId('accounting-overview-state')).toBeNull();
     fireEvent.click(back);
     expect((await screen.findByTestId('accounting-overview-state')).textContent).toBe(accountingState);
+    expect(new URL(window.location.href).searchParams.get('ppTab')).toBe('accountingOverview');
+  });
+
+  it('returns from an outgoing payment to the same supplier selection in the accounting overview', async () => {
+    window.history.replaceState({}, '', '/?ppTab=accountingOverview');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open supplier payment' }));
+    expect((await screen.findByTestId('payments-view')).textContent).toContain('payment 208');
+    expect(screen.getByTestId('navigation').textContent).toBe('paymentsExpense');
+    expect(screen.queryByTestId('accounting-overview-state')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'finish employee payment' }));
+    expect(JSON.parse((await screen.findByTestId('accounting-overview-state')).textContent ?? '')).toMatchObject({
+      selection: { from: '2026-11-01', to: '2026-11-14' },
+      supplierPage: 2, supplierDocuments: { 'entity:12': 3 }, expandedDebtDocuments: { Expense: ['entity:12'] },
+      returnToSupplierGroup: 'entity:12',
+    });
     expect(new URL(window.location.href).searchParams.get('ppTab')).toBe('accountingOverview');
   });
 
