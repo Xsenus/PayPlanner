@@ -18,7 +18,10 @@ const taskRefreshBatchSize = 75;
 const dateFormatter = new Intl.DateTimeFormat('ru-RU');
 const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 const quantityFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
+type InvoiceLinkAttempt = { invoiceId: number; invoiceNumber: string; taskIds: number[] };
+
 type LinkCheckResult = {
+  attempt?: InvoiceLinkAttempt;
   invoiceId: number;
   invoiceNumber: string;
   linkedIds: number[];
@@ -282,7 +285,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const saving = useRef(false);
   const pendingLinkConfirmation = useRef<AbortController | null>(null);
   const pendingOwnerConfirmation = useRef<AbortController | null>(null);
-  const pendingLinkCheck = useRef<{ invoiceId: number; invoiceNumber: string; taskIds: number[] } | null>(null);
+  const pendingLinkCheck = useRef<InvoiceLinkAttempt | null>(null);
   const [linkCheckRequested, setLinkCheckRequested] = useState(false);
   const notifyChanged = useRef(onChanged);
   const [selection, setSelection] = useState(() => new Map<number, TaskJournalItem>());
@@ -593,7 +596,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             // Keep the confirmed results if the optional check of other tasks fails.
           }
         }
-        setLinkCheckResult({ invoiceId: attempt.invoiceId, invoiceNumber: attempt.invoiceNumber, linkedIds, remaining, elsewhereIds, unconfirmedIds: [...unconfirmed] });
+        setLinkCheckResult({
+          attempt: unconfirmed.size ? attempt : undefined,
+          invoiceId: attempt.invoiceId, invoiceNumber: attempt.invoiceNumber,
+          linkedIds, remaining, elsewhereIds, unconfirmedIds: [...unconfirmed],
+        });
         if (linkedIds.length > 0) notifyChanged.current(linkedIds);
         pendingLinkCheck.current = null;
         setLinkCheckRequested(false);
@@ -763,6 +770,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setRefreshNotice('');
     setWriteError(''); setResult(null); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
+  };
+  const retryLinkCheck = (attempt: InvoiceLinkAttempt) => {
+    if (taskActionsDisabled || saving.current || bulk.busy || pendingLinkCheck.current) return;
+    pendingLinkCheck.current = attempt;
+    refresh();
   };
   const refreshTaskList = () => {
     if (taskActionsDisabled || saving.current || bulk.busy) return;
@@ -1309,6 +1321,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                 <p>Нужно проверить отдельно задачи: {linkCheckResult.unconfirmedIds.map(id => `№${id}`).join(', ')}.</p>
               )}
             </div>
+            {linkCheckResult.attempt && (
+              <button type="button" className="font-medium underline disabled:opacity-50"
+                disabled={taskActionsDisabled || bulk.busy || Boolean(pendingLinkCheck.current)}
+                onClick={() => {
+                  if (linkCheckResult.attempt) retryLinkCheck(linkCheckResult.attempt);
+                }}>Повторить проверку привязки</button>
+            )}
           </section>
         )}
         {selectionToRefresh && <p role="status" className="text-sm text-slate-700">Обновляем выбранные задачи…</p>}

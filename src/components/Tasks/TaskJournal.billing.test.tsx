@@ -1341,9 +1341,11 @@ describe('TaskJournal', () => {
     expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' }).disabled).toBe(true);
     if (outcome === 'other invoice check failed') {
       const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+      let failed = false;
       apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
         const params = args[0];
-        if (params?.status === 'all' && params.taskIds?.length === 1 && params.taskIds[0] === third.id && !params.billingInvoiceId) {
+        if (!failed && params?.status === 'all' && params.taskIds?.length === 1 && params.taskIds[0] === third.id && !params.billingInvoiceId) {
+          failed = true;
           throw new Error('Дополнительная проверка временно недоступна.');
         }
         return readTasks(...args);
@@ -1402,6 +1404,15 @@ describe('TaskJournal', () => {
       expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
       fireEvent.click(within(summary).getByRole('button', { name: 'Скрыть итог' }));
       expect(dialog.queryByRole('region', { name: 'Итог последней проверки привязки' })).toBeNull();
+    }
+    if (outcome === 'other invoice check failed') {
+      fireEvent.click(dialog.getByRole('button', { name: 'Повторить проверку привязки' }));
+      expect(dialog.getByRole('link', { name: 'Открыть задачу №342 в новой вкладке' })).toBeTruthy();
+      const verified = await dialog.findByRole('link', { name: 'Открыть задачу №343 в новой вкладке' });
+      expect(verified.getAttribute('href')).toBe('/tasks/343');
+      expect(dialog.queryByRole('button', { name: 'Повторить проверку привязки' })).toBeNull();
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(link.disabled).toBe(false));
     }
     if (allLinked) {
       expect(link.disabled).toBe(true);
