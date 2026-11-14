@@ -32,6 +32,7 @@ const invoiceHref = (invoice: { id: number; direction: string }) =>
   `/invoices/${invoice.id}?ppTab=${invoice.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}`;
 
 type TerminationInvoice = NonNullable<ContractTerminationCheck['invoices']>[number];
+type SettlementInvoice = Pick<TerminationInvoice, 'number' | 'paid' | 'outstanding'>;
 
 const closableInvoiceAmount = (invoice: TerminationInvoice | undefined) =>
   invoice?.closableDirectOutstanding || invoice?.closableInstallmentOutstanding || invoice?.cancellableInstallmentAmount || 0;
@@ -77,7 +78,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [settlementBeforeRefresh, setSettlementBeforeRefresh] = useState<{
     version: string; paidCents: number; outstandingCents: number;
     outcome: { additionalPayment: number; refund: number; offset: number } | null;
-    invoices: Map<number, Pick<TerminationInvoice, 'paid' | 'outstanding'>>;
+    invoices: Map<number, SettlementInvoice>;
   } | null>(null);
   const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
   const [checkError, setCheckError] = useState('');
@@ -260,21 +261,24 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
       ['Зачёт', previousOutcome.offset, settlementOutcome.offset],
     ] as const).filter(([, previous, current]) => previous !== current)
     : [];
-  const changedInvoices = settlementNeedsReview && settlementBeforeRefresh
-    ? invoices.flatMap(invoice => {
-      const previous = settlementBeforeRefresh.invoices.get(invoice.id);
-      return !previous || previous.paid !== invoice.paid || previous.outstanding !== invoice.outstanding
-        ? [{ invoice, previous }] : [];
-    }) : [];
-  const removedInvoiceCount = settlementNeedsReview && settlementBeforeRefresh
-    ? settlementBeforeRefresh.invoices.size - invoices.filter(invoice => settlementBeforeRefresh.invoices.has(invoice.id)).length
-    : 0;
+  const changedInvoices: { id: number; previous?: SettlementInvoice; current?: SettlementInvoice }[] = [];
+  if (settlementNeedsReview && settlementBeforeRefresh) {
+    const removed = new Map(settlementBeforeRefresh.invoices);
+    for (const invoice of invoices) {
+      const previous = removed.get(invoice.id);
+      removed.delete(invoice.id);
+      if (!previous || previous.paid !== invoice.paid || previous.outstanding !== invoice.outstanding) {
+        changedInvoices.push({ id: invoice.id, previous, current: invoice });
+      }
+    }
+    for (const [id, previous] of removed) changedInvoices.push({ id, previous });
+  }
   function rememberSettlement() {
     const version = check?.settlementVersion;
     if (!version || !agreedAmount.trim() || !Number.isSafeInteger(paidCents) || !Number.isSafeInteger(outstandingCents)) return;
     setSettlementBeforeRefresh(previous => previous ?? {
       version, paidCents, outstandingCents, outcome: settlementOutcome,
-      invoices: new Map(invoices.map(({ id, paid, outstanding }) => [id, { paid, outstanding }])),
+      invoices: new Map(invoices.map(({ id, number, paid, outstanding }) => [id, { number, paid, outstanding }])),
     });
   }
   const requiresFinancialTerms = Boolean(previousAgreedAmount || check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
@@ -416,19 +420,21 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                             <th scope="col" className="p-1">Остаток до обновления</th>
                             <th scope="col" className="p-1">Остаток сейчас</th>
                           </tr></thead>
-                          <tbody>{changedInvoices.map(({ invoice, previous }) => (
-                            <tr key={invoice.id} className="border-t border-amber-200">
-                              <th scope="row" className="p-1 font-medium">{invoice.number || `№ ${invoice.id}`}</th>
+                          <tbody>{changedInvoices.map(({ id, current, previous }) => (
+                            <tr key={id} className="border-t border-amber-200">
+                              <th scope="row" className="p-1 font-medium">
+                                {(current ?? previous)?.number || `№ ${id}`}
+                                {!current && <span className="block text-xs font-normal">Больше не входит в расчёт</span>}
+                              </th>
                               <td className="p-1">{previous ? money(previous.paid) : '—'}</td>
-                              <td className="p-1">{money(invoice.paid)}</td>
+                              <td className="p-1">{current ? money(current.paid) : '—'}</td>
                               <td className="p-1">{previous ? money(previous.outstanding) : '—'}</td>
-                              <td className="p-1">{money(invoice.outstanding)}</td>
+                              <td className="p-1">{current ? money(current.outstanding) : '—'}</td>
                             </tr>
                           ))}</tbody>
                         </table>
                       </div>
                     )}
-                    {removedInvoiceCount > 0 && <p>Счетов, которых больше нет в расчёте: {removedInvoiceCount}.</p>}
                     <button type="button" className="font-semibold underline disabled:opacity-50" disabled={invalidOffset} onClick={() => {
                       setSettlementBeforeRefresh(null);
                       setSubmitError('');

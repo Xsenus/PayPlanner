@@ -2726,7 +2726,9 @@ describe('ContractDetailPage integration', () => {
     expect(changedRow.getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, '')))
       .toEqual(replaced ? ['—', '1000₽', '—', '0₽'] : ['1000₽', '1200₽', '0₽', '0₽']);
     if (replaced) {
-      expect(dialog.getByText('Счетов, которых больше нет в расчёте: 1.')).toBeTruthy();
+      const removedRow = within(changes.getByRole('row', { name: /Д-41.*Больше не входит в расчёт/ }));
+      expect(removedRow.getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, '')))
+        .toEqual(['1000₽', '—', '0₽', '—']);
       expect(dialog.queryByText('Оплачено до обновления')).toBeNull();
       expect(dialog.queryByRole('table', { name: 'Изменения по соглашению' })).toBeNull();
     } else {
