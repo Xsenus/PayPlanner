@@ -916,6 +916,7 @@ describe('AccountingOverview', () => {
     expect(screen.getByText('Страница 2')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку ближайших платежей' }));
     expect(await screen.findByText('Последний поставщик')).toBeTruthy();
+    expect(screen.getByText('Платежи 6–6 из 6.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Открыть расходный счёт платежа №75/ })).toBeNull();
     expect(vi.mocked(apiService.getPayablesDashboard).mock.calls.map(([params]) => params?.upcomingPage ?? 1))
       .toEqual([1, 2, 2]);
@@ -927,6 +928,44 @@ describe('AccountingOverview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Предыдущие платежи' }));
     expect(await screen.findByText('Первый поставщик')).toBeTruthy();
     expect(apiService.getPayablesDashboard).toHaveBeenCalledWith({ upcomingPage: 2, includeUpcomingPaymentAccess: true }, expect.anything());
+  });
+
+  it('remembers the last available page when paying the final upcoming payment removes its page', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    let count = 6;
+    vi.mocked(apiService.getPayablesDashboard).mockImplementation(async params => {
+      const page = Math.min(params?.upcomingPage ?? 1, Math.ceil(count / 5));
+      const offset = (page - 1) * 5;
+      return {
+        totalOutstanding: count * 100, overdueOutstanding: 0, upcomingOutstanding: count * 100,
+        supplierCount: 1, paymentCount: count, dueBuckets: [], suppliers: [],
+        upcomingPaymentPage: page, upcomingPaymentCount: count,
+        upcomingPayments: Array.from({ length: Math.min(5, count - offset) }, (_, index) => ({
+          id: offset + index + 1, supplierName: `Поставщик ${offset + index + 1}`, accountNumber: null,
+          dueDate: '2026-11-18', outstandingAmount: 100, canOpenPayment: true,
+        })),
+      };
+    });
+    const onViewChange = vi.fn();
+    function Harness() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [showPayment, setShowPayment] = useState(false);
+      return showPayment ? <button onClick={() => { count = 5; setShowPayment(false); }}>Вернуться после оплаты</button>
+        : <AccountingOverview {...props} canViewAccounts view={view}
+            onViewChange={next => { onViewChange(next); setView(next); }} onOpenPayment={() => setShowPayment(true)} />;
+    }
+    render(<Harness />);
+    const upcoming = () => within(screen.getByRole('heading', { name: 'Предстоящие расходные платежи' }).closest('section')!);
+    fireEvent.click(await upcoming().findByRole('button', { name: 'Следующие платежи' }));
+    fireEvent.click(await upcoming().findByRole('button', { name: 'Открыть платёж №6 · Поставщик 6' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться после оплаты' }));
+
+    await waitFor(() => expect(onViewChange).toHaveBeenLastCalledWith(expect.objectContaining({ upcomingPaymentPage: 1 })));
+    expect(await upcoming().findByText('Поставщик 5')).toBeTruthy();
+    expect(upcoming().queryByText('Поставщик 6')).toBeNull();
+    expect(upcoming().queryByRole('navigation', { name: 'Страницы ближайших платежей' })).toBeNull();
+    expect(upcoming().getByText('500 ₽')).toBeTruthy();
   });
 
   it('changes the upcoming horizon without altering the supplier debt and resets the page', async () => {

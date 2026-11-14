@@ -1357,6 +1357,15 @@ export default function AccountingOverview({
   const upcomingResult = useDefaultUpcoming ? payables : upcomingPayments;
   const displayedUpcomingPage = upcomingResult && 'data' in upcomingResult
     ? upcomingResult.data.upcomingPaymentPage ?? 1 : upcomingPaymentPage;
+  useEffect(() => {
+    if (!upcomingResult || !('data' in upcomingResult)) return;
+    const { upcomingPaymentPage: confirmedPage, upcomingPaymentCount: count } = upcomingResult.data;
+    if (confirmedPage == null || count == null || !Number.isSafeInteger(count) || count < 0) return;
+    const lastPage = Math.max(1, Math.ceil(count / upcomingPaymentPageSize));
+    if (confirmedPage === lastPage && upcomingPaymentPage > confirmedPage) {
+      setView({ upcomingPaymentPage: confirmedPage });
+    }
+  }, [setView, upcomingPaymentPage, upcomingResult]);
   const hasMoreUpcomingPayments = upcomingResult && 'data' in upcomingResult
     && upcomingResult.data.upcomingPaymentPage != null
     && displayedUpcomingPage * upcomingPaymentPageSize < (upcomingResult.data.upcomingPaymentCount ?? 0);
@@ -1629,9 +1638,9 @@ export default function AccountingOverview({
                   else setUpcomingPaymentsRetry(value => value + 1);
                 }}>Повторить загрузку ближайших платежей</button>
             )}
-            {(upcomingPaymentPage > 1 || hasMoreUpcomingPayments) && (
+            {(displayedUpcomingPage > 1 || hasMoreUpcomingPayments) && (
               <nav aria-label="Страницы ближайших платежей" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-                <button type="button" disabled={upcomingPaymentPage <= 1} className="rounded border px-2 py-1 disabled:opacity-50"
+                <button type="button" disabled={displayedUpcomingPage <= 1} className="rounded border px-2 py-1 disabled:opacity-50"
                   onClick={() => setView({ upcomingPaymentPage: Math.max(1, displayedUpcomingPage - 1) })}>
                   Предыдущие платежи
                 </button>
@@ -1682,7 +1691,11 @@ export default function AccountingOverview({
                       })}
                     </ul>
                     {(summary.upcomingPaymentCount ?? 0) > summary.upcomingPayments.length && (
-                      <p className="text-xs text-slate-600">Показано {summary.upcomingPayments.length} из {summary.upcomingPaymentCount} платежей.</p>
+                      <p className="text-xs text-slate-600">
+                        {displayedUpcomingPage > 1
+                          ? `Платежи ${(displayedUpcomingPage - 1) * upcomingPaymentPageSize + 1}–${(displayedUpcomingPage - 1) * upcomingPaymentPageSize + summary.upcomingPayments.length} из ${summary.upcomingPaymentCount}.`
+                          : `Показано ${summary.upcomingPayments.length} из ${summary.upcomingPaymentCount} платежей.`}
+                      </p>
                     )}
                   </div>
                 ) : <p className="mt-3 text-sm text-slate-600">Нет платежей со сроком в выбранном периоде.</p>
