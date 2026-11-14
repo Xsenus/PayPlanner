@@ -146,11 +146,16 @@ const permissionsState = vi.hoisted(() => ({
   paymentsViewScope: 'all',
 }));
 const testColumnState = vi.hoisted(() => ({ extra: false }));
+const profileClock = vi.hoisted(() => ({ timeZone: 'Europe/Moscow', now: new Date('2026-04-21T12:00:00Z') }));
 
 const expectAbortOptions = () => expect.objectContaining({ signal: expect.any(AbortSignal) });
 
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: 7 } }),
+}));
+
+vi.mock('../../hooks/useUserTimeZone', () => ({
+  useUserTimeZone: () => profileClock.timeZone,
 }));
 
 vi.mock('../../hooks/useRolePermissions', () => ({
@@ -285,19 +290,18 @@ vi.mock('../../services/api', () => ({
   },
 }));
 
-vi.mock('../../utils/dateUtils', () => ({
-  todayYMD: () => '2026-04-21',
-  toDateInputValue: (value: string | Date | null | undefined) => {
-    if (!value) return '';
-    if (value instanceof Date) {
-      return value.toISOString().slice(0, 10);
-    }
-
-    const normalized = String(value);
-    return normalized.slice(0, 10);
-  },
-  fromInputToApiDate: (value: string | null | undefined) => value ?? undefined,
-}));
+vi.mock('../../utils/dateUtils', async (importOriginal) => {
+  const dates = await importOriginal<typeof import('../../utils/dateUtils')>();
+  return {
+    todayYMD: () => '2026-04-21',
+    todayYMDInTimeZone: (timeZoneId?: string | null) => dates.todayYMDInTimeZone(timeZoneId, profileClock.now),
+    toDateInputValue: (value?: string | Date | null) => {
+      if (!value) return '';
+      return (value instanceof Date ? value.toISOString() : String(value)).slice(0, 10);
+    },
+    fromInputToApiDate: (value?: string | null) => value ?? undefined,
+  };
+});
 
 function createSummary(items: MoneyOperation[]): MoneyOperationsSummary {
   const incomeItems = items.filter((item) => item.accountingType === 'Fact' && item.direction === 'Income');
@@ -428,6 +432,8 @@ describe('MoneyOperations integration', () => {
 
   beforeEach(() => {
     testColumnState.extra = false;
+    profileClock.timeZone = 'Europe/Moscow';
+    profileClock.now = new Date('2026-04-21T12:00:00Z');
     operations = [createOperation()];
     nextId = 10;
 
@@ -4610,6 +4616,44 @@ describe('MoneyOperations integration', () => {
     expect(await fields.findByPlaceholderText('РКО-2027-0001')).toHaveProperty('value', '');
     expect(createCashOrderMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['Europe/Moscow', '2026-12-31'],
+    ['Asia/Novosibirsk', '2027-01-01'],
+  ])('uses the profile day in %s for a new operation and cash order', async (timeZone, expectedDate) => {
+    const user = userEvent.setup();
+    const seriesNumber = `ПКО-${expectedDate.slice(0, 4)}-0001`;
+    operations = [];
+    profileClock.timeZone = timeZone;
+    profileClock.now = new Date('2026-12-31T19:30:00Z');
+    getNextCashOrderNumberMock.mockResolvedValue({ type: 'Incoming', date: expectedDate, number: seriesNumber });
+    createCashOrderMock.mockImplementationOnce(async (payload: CashOrder) => ({ ...payload, id: 77, number: seriesNumber }));
+    render(<MoneyOperations source="Cash" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Добавить' }));
+    expect(screen.getByLabelText('Дата движения денег')).toHaveProperty('value', expectedDate);
+    await user.click(screen.getByRole('button', { name: 'Закрыть форму денежной операции' }));
+
+    await user.click(screen.getByRole('button', { name: 'Создать ордер' }));
+    const fields = within(await screen.findByRole('group', { name: 'Реквизиты кассового ордера' }));
+    const date = fields.getByLabelText('Дата');
+    expect(date).toHaveProperty('value', expectedDate);
+    expect(await fields.findByPlaceholderText(seriesNumber)).toHaveProperty('value', '');
+    expect(getNextCashOrderNumberMock).toHaveBeenCalledWith('Incoming', expectedDate, expect.any(AbortSignal));
+
+    fireEvent.change(date, { target: { value: '' } });
+    await user.click(getLastButton('Сохранить'));
+    expect(await screen.findByText('Укажите дату кассового ордера.')).toBeTruthy();
+    expect(createCashOrderMock).not.toHaveBeenCalled();
+
+    fireEvent.change(date, { target: { value: expectedDate } });
+    fireEvent.change(fields.getByLabelText('Сумма'), { target: { value: '1000' } });
+    await user.selectOptions(fields.getByLabelText('Счёт / касса'), '103');
+    await user.click(getLastButton('Сохранить'));
+    await screen.findByRole('heading', { name: `Приходный кассовый ордер ${seriesNumber}` });
+    expect(createCashOrderMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ date: expectedDate, number: '' }));
+    expect(date).toHaveProperty('value', expectedDate);
+  }, 15000);
 
   it('keeps the cash order draft after a duplicate number and retries with automatic numbering', async () => {
     const user = userEvent.setup();

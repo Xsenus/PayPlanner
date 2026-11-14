@@ -43,7 +43,7 @@ import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useToast } from '../../hooks/useToast';
 import { apiService } from '../../services/api';
 import { useTabNavigation } from '../../contexts/TabContext';
-import { fromInputToApiDate, toDateInputValue, todayYMD } from '../../utils/dateUtils';
+import { fromInputToApiDate, toDateInputValue, todayYMDInTimeZone } from '../../utils/dateUtils';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { MoneyTransferPairDialog } from './MoneyTransferPairDialog';
@@ -282,26 +282,23 @@ const DEFAULT_FORM: MoneyOperation = {
   transferTargetMoneyAccountId: null,
 };
 
-function createDefaultForm(source: MoneyOperationSource): MoneyOperation {
-  return {
+function mapMoneyOperationToForm(source: MoneyOperationSource, initialData?: MoneyOperation | null, timeZoneId?: string | null): MoneyOperation {
+  const defaultForm = {
     ...DEFAULT_FORM,
     source,
-    date: todayYMD(),
+    date: todayYMDInTimeZone(timeZoneId),
     createdAt: new Date().toISOString(),
   };
-}
-
-function mapMoneyOperationToForm(source: MoneyOperationSource, initialData?: MoneyOperation | null): MoneyOperation {
   if (!initialData) {
-    return createDefaultForm(source);
+    return defaultForm;
   }
 
   return {
-    ...createDefaultForm(source),
+    ...defaultForm,
     ...initialData,
     source: initialData.source ?? source,
     currency: initialData.currency ?? null,
-    date: toDateInputValue(initialData.date) || todayYMD(),
+    date: toDateInputValue(initialData.date) || defaultForm.date,
     recognitionDate: toDateInputValue(initialData.recognitionDate) || '',
     createdAt: initialData.createdAt ?? new Date().toISOString(),
   };
@@ -788,7 +785,7 @@ function getBankImportStatusClassName(status: string) {
 function mapCashOrderToForm(order: CashOrder): CashOrder {
   return {
     ...order,
-    date: toDateInputValue(order.date) || todayYMD(),
+    date: toDateInputValue(order.date),
     currency: order.currency ?? '',
     account: order.account || '',
     payerName: order.payerName || '',
@@ -930,12 +927,17 @@ function CashOrderModal({
       return;
     }
 
+    if (!form.date) {
+      setError('Укажите дату кассового ордера.');
+      return;
+    }
+
     if (changesSeries) {
       setError('У сохранённого кассового ордера нельзя менять год или вид, если это затрагивает годовую серию с 2027 года.');
       return;
     }
 
-    if (!isPersisted && form.date) {
+    if (!isPersisted) {
       const series = /^(ПКО|РКО)-(\d{4})-(\d+)$/.exec(form.number.trim());
       const sequence = series?.[3].replace(/^0+/, '');
       if (series && sequence && sequence.padStart(4, '0') === series[3]
@@ -1967,7 +1969,7 @@ function MoneyOperationModal({
   reconcileImportedInvoices?: boolean;
 }) {
   const timeZoneId = useUserTimeZone();
-  const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData));
+  const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData, timeZoneId));
   const dateHelpId = useId();
   const [showRecognitionDate, setShowRecognitionDate] = useState(Boolean(initialData?.recognitionDate));
   const [error, setError] = useState<string | null>(null);
@@ -2081,7 +2083,7 @@ function MoneyOperationModal({
     if (open) {
       if (editorSession.current?.source === source && editorSession.current.initialData === initialData) return;
       editorSession.current = { source, initialData };
-      const nextForm = mapMoneyOperationToForm(source, initialData);
+      const nextForm = mapMoneyOperationToForm(source, initialData, timeZoneId);
       openedForm.current = nextForm;
       setShowRecognitionDate(Boolean(nextForm.recognitionDate));
       const defaultAccount = initialMoneyAccount(sourceMoneyAccounts, preferredMoneyAccountId);
@@ -2110,7 +2112,7 @@ function MoneyOperationModal({
         ? previous : { operation: initialData ?? null, cursor: null, previousCursors: [] });
       setInvoiceCandidatePageShown(null);
     }
-  }, [initialData, open, preferredMoneyAccountId, source, sourceMoneyAccounts]);
+  }, [initialData, open, preferredMoneyAccountId, source, sourceMoneyAccounts, timeZoneId]);
 
   useEffect(() => {
     if (!open || !initialData?.id || initialData.id < 0 || invoiceCandidatePageRequest.operation !== initialData || !['Income', 'Expense'].includes(initialData.direction)
@@ -4565,7 +4567,7 @@ export function MoneyOperations({
       number: '',
       type: 'Incoming',
       status: 'Draft',
-      date: todayYMD(),
+      date: todayYMDInTimeZone(profileTimeZoneId),
       amount: 0,
       currency: selectedMoneyAccount && (!accountName || selectedMoneyAccount.name === accountName)
         ? selectedMoneyAccount.currency?.trim() || '' : '',
