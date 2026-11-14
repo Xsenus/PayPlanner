@@ -3039,6 +3039,12 @@ export function ContractDetailPage({
                   ))}
                 </dl>
               </details>
+              {canViewInvoices && contract.terminationFinancialTerms?.trim() && (
+                <button type="button" onClick={() => openFinancialList('invoices', 'Income', true)}
+                  className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
+                  Открыть доходные счета для сверки оплат
+                </button>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
