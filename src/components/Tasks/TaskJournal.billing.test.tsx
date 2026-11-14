@@ -1619,6 +1619,11 @@ describe('TaskJournal', () => {
     }
     if (outcome === 'other invoice check failed') {
       const summary = dialog.getByRole('region', { name: 'Итог последней проверки привязки' });
+      expect(within(summary).getByText('Завершите проверку предыдущей привязки, чтобы снова привязывать задачи к счёту.')).toBeTruthy();
+      expect(link.disabled).toBe(true);
+      fireEvent.click(link);
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+      expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
       fireEvent.click(within(summary).getByRole('button', { name: 'Свернуть подробности' }));
       expect(within(summary).getByRole('button', { name: 'Показать подробности' }).getAttribute('aria-expanded')).toBe('false');
       expect(within(summary).queryByRole('link', { name: 'Открыть задачу №342 в новой вкладке' })).toBeNull();

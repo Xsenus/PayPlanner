@@ -473,8 +473,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const invoiceListed = invoices?.items.some(item => item.id === invoiceId);
   const invoiceMissing = invoiceId !== null && invoiceListed === false;
   const invoiceReady = invoice !== null && invoice.id === invoiceId && hasOwner(invoice) && invoiceListed === true;
+  const linkCheckIncomplete = Boolean(linkCheckResult?.attempt);
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
-    && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
+    && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit && !linkCheckIncomplete;
   const pageTasks = tasks?.items ?? [];
   const invoiceWorkPositions = new Map<string, { item: InvoiceLineItem; position: number }[]>();
   if (invoiceReady) {
@@ -1637,11 +1638,14 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               )}
             </div>
             {linkCheckResult.attempt && (
-              <button type="button" className="font-medium underline disabled:opacity-50"
-                disabled={taskActionsDisabled || bulk.busy || Boolean(pendingLinkCheck.current)}
-                onClick={() => {
-                  if (linkCheckResult.attempt) retryLinkCheck(linkCheckResult.attempt);
-                }}>Повторить проверку привязки</button>
+              <>
+                <p>Завершите проверку предыдущей привязки, чтобы снова привязывать задачи к счёту.</p>
+                <button type="button" className="font-medium underline disabled:opacity-50"
+                  disabled={taskActionsDisabled || bulk.busy || Boolean(pendingLinkCheck.current)}
+                  onClick={() => {
+                    if (linkCheckResult.attempt) retryLinkCheck(linkCheckResult.attempt);
+                  }}>Повторить проверку привязки</button>
+              </>
             )}
           </section>
         )}
