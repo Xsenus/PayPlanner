@@ -1,6 +1,8 @@
+using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
@@ -204,6 +206,62 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
         Assert.Equal(expectedCode, message.LastErrorCode);
         Assert.Null(message.SentAt);
+    }
+
+    [Theory]
+    [InlineData(true, "task-reminder-task-closed")]
+    [InlineData(false, "task-reminder-recipient-not-assigned")]
+    public async Task TaskReminder_RechecksTaskAfterDeliveryLeaseWrite(bool closeTask, string expectedCode)
+    {
+        var change = new ChangeTaskAfterDeliveryLease(closeTask);
+        await using var fixture = await Fixture.CreateAsync(interceptor: change);
+        var task = await AddMaxTaskAsync(fixture);
+        task.DueAt = fixture.Now.AddMinutes(-1);
+        task.ChannelsJson = """["inApp"]""";
+        task.RemindersJson = """["atDue"]""";
+        task.AuthorUserId = fixture.UserId;
+        await fixture.Db.SaveChangesAsync();
+        var message = await fixture.Outbox.QueueAsync(
+            TaskRequest(fixture, task, UserNotificationTypes.TaskReminder), CancellationToken.None);
+        change.TaskId = task.Id;
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        Assert.True(change.Triggered);
+        Assert.Empty(api.Messages);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
+        Assert.Equal(expectedCode, message.LastErrorCode);
+        Assert.Null(message.SentAt);
+    }
+
+    private sealed class ChangeTaskAfterDeliveryLease(bool closeTask) : DbCommandInterceptor
+    {
+        public int TaskId { get; set; }
+        public bool Triggered { get; private set; }
+
+        public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
+            int result, CancellationToken cancellationToken = default)
+        {
+            if (!Triggered && TaskId > 0 && result == 1
+                && command.CommandText.StartsWith("UPDATE \"MaxOutboxMessages\"", StringComparison.Ordinal)
+                && (command.CommandText.Contains($"'{MaxOutboxService.UnknownDeliveryError}'", StringComparison.Ordinal)
+                    || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, MaxOutboxService.UnknownDeliveryError))))
+            {
+                Triggered = true;
+                using var update = command.Connection!.CreateCommand();
+                update.Transaction = command.Transaction;
+                update.CommandText = closeTask
+                    ? """UPDATE "TaskJournalItems" SET "Status" = 'done' WHERE "Id" = @taskId"""
+                    : """UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @taskId""";
+                var parameter = update.CreateParameter();
+                parameter.ParameterName = "@taskId";
+                parameter.Value = TaskId;
+                update.Parameters.Add(parameter);
+                Assert.Equal(1, await update.ExecuteNonQueryAsync(cancellationToken));
+            }
+            return result;
+        }
     }
 
     [Fact]

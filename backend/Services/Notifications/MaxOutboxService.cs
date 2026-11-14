@@ -739,6 +739,8 @@ public sealed class MaxOutboxProcessor(
             var taskDeliveryStarted = false;
             try
             {
+                IQueryable<TaskJournalItem>? reminderTasks = null;
+                int reminderTaskId = 0;
                 if (lastSendByRecipient.TryGetValue(recipientId, out var lastSend))
                 {
                     var remaining = TimeSpan.FromMilliseconds(500) - (timeProvider.GetUtcNow().UtcDateTime - lastSend);
@@ -842,6 +844,8 @@ public sealed class MaxOutboxProcessor(
                                     }
                                     title = current.Title;
                                     reminder = current.Reminder;
+                                    reminderTasks = tasks;
+                                    reminderTaskId = taskId;
                                 }
                                 else title = notificationType switch
                                 {
@@ -920,6 +924,26 @@ public sealed class MaxOutboxProcessor(
                     var errorCode = entry.Property(item => item.LastErrorCode);
                     errorCode.OriginalValue = errorCode.CurrentValue = MaxOutboxService.UnknownDeliveryError;
                     errorCode.IsModified = false;
+                    if (reminderTasks is not null)
+                    {
+                        // The lease write can wait behind another transaction. Recheck the task
+                        // and rebuild its text after the write, immediately before calling MAX.
+                        var current = await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db,
+                            reminderTasks, reminderTaskId, message.RecipientUserId!.Value, sourceEventKey,
+                            timeProvider.GetUtcNow().UtcDateTime, ct);
+                        if (current.CancellationCode is { } cancellationCode)
+                        {
+                            await CancelAsync(message, cancellationCode, ct);
+                            continue;
+                        }
+                        text = MaxTaskNotificationPresentation.Render(current.Title!, notificationType!, actionUrl!,
+                            source?.TaskId == reminderTaskId ? source?.ChangeMetadata : null, current.Reminder);
+                        if (text.Length > MaxApiClient.MaxTextLength)
+                        {
+                            await CancelAsync(message, "message-too-long", ct);
+                            continue;
+                        }
+                    }
                     taskDeliveryStarted = true;
                 }
                 var result = await apiClient.SendTextAsync(

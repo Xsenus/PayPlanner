@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Controllers;
@@ -819,11 +820,13 @@ public sealed partial class MaxOutboxServiceTests
             DailyLimitPerRecipient = dailyLimit,
         });
 
-        public static async Task<Fixture> CreateAsync(bool linked = true)
+        public static async Task<Fixture> CreateAsync(bool linked = true, DbCommandInterceptor? interceptor = null)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
-            var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options, useObjectAuditModel: false);
+            var options = new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection);
+            if (interceptor is not null) options.AddInterceptors(interceptor);
+            var db = new PaymentContext(options.Options, useObjectAuditModel: false);
             await db.Database.EnsureCreatedAsync();
             var role = new Role { Name = "employee", Description = "Сотрудник" };
             var user = new User { Email = "max@example.test", FullName = "MAX", PasswordHash = "hash", Role = role, IsActive = true, IsApproved = true };
