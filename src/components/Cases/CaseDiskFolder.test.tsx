@@ -142,10 +142,8 @@ it('hides stale files during refresh and retries the same folder and page after 
   expect((await screen.findByRole('alert')).textContent).toBe('Не удалось прочитать список');
   expect(screen.getByRole('button', { name: 'Первая страница' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку списка' }));
-  expect(await screen.findByText('На этой странице нет файлов и папок.')).toBeTruthy();
-  expect(list.mock.calls.slice(-2).map(call => call.slice(0, 3))).toEqual([[42, 'Суд', 100], [42, 'Суд', 100]]);
-  fireEvent.click(screen.getByRole('button', { name: 'Первая страница' }));
   expect(await screen.findByText('Новый.pdf')).toBeTruthy();
+  expect(list.mock.calls.slice(-3).map(call => call.slice(0, 3))).toEqual([[42, 'Суд', 100], [42, 'Суд', 100], [42, 'Суд', 0]]);
   expect(screen.queryByRole('alert')).toBeNull();
   expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
   expect(screen.queryByRole('button', { name: 'Первая страница' })).toBeNull();

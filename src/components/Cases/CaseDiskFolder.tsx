@@ -141,7 +141,12 @@ export function CaseDiskFolder({
     const { caseId, relativePath, offset, binding } = listingRequest;
     if (!binding.version) return;
     void apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal).then(value => {
-      if (current()) setListingResult({ request: listingRequest, listing: { kind: 'ready', page: value } });
+      if (!current()) return;
+      if (offset > 0 && value.items.length === 0 && value.nextOffset == null) {
+        setOffset(0);
+        return;
+      }
+      setListingResult({ request: listingRequest, listing: { kind: 'ready', page: value } });
     }).catch(failure => {
       if (!current()) return;
       const message = extractDisplayErrorMessage(failure, 'Не удалось открыть папку дела.');
