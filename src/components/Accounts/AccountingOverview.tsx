@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
@@ -129,6 +129,7 @@ const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
 const recentInvoiceLimit = 5;
 const upcomingPaymentPageSize = 5;
 const debtPageSize = 5;
+const lastDebtPage = (count: number) => Math.max(1, Math.ceil(count / debtPageSize));
 const loadRecentInvoices = ({ from, to, type, page }: Period & { type: Invoice['type']; page: number }, signal: AbortSignal) =>
   apiService.getInvoices({ from, to, type, page, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc' }, { signal });
 const loadPayables = ({ includeOutstandingPayments }: { includeOutstandingPayments: boolean }, signal: AbortSignal) =>
@@ -1102,11 +1103,11 @@ export default function AccountingOverview({
   const currentDebtTitleId = useId();
   const currentView = view ?? localView;
   const { selection, annualMovements, expandedInvoices, expandedDebtDocuments } = currentView;
-  const setView = (patch: Partial<AccountingOverviewView>) => {
+  const setView = useCallback((patch: Partial<AccountingOverviewView>) => {
     const next = { ...currentView, ...patch };
     if (onViewChange) onViewChange(next);
     else setLocalView(next);
-  };
+  }, [currentView, onViewChange]);
   const setDebtDocumentPage = (key: 'supplierDocuments' | 'debtorDocuments', groupKey: string, page: number) => {
     const pages = { ...currentView[key] };
     if (page <= 1) delete pages[groupKey];
@@ -1188,13 +1189,33 @@ export default function AccountingOverview({
   const suppliers = useOverviewData(canViewAccounts && supplierPage > 1, supplierSnapshot, loadSupplierPage);
   const supplierResult = supplierPage === 1 ? payables : suppliers;
   const supplierSummary = supplierResult && 'data' in supplierResult ? supplierResult.data : null;
-  const debtorPage = currentView.debtorPage ?? 1;
+  const requestedDebtorPage = currentView.debtorPage ?? 1;
   const receivablesSnapshot = useMemo(() => ({ ...currentSnapshot, page: 1 }), [currentSnapshot]);
-  const debtorSnapshot = useMemo(() => ({ ...currentSnapshot, page: debtorPage }), [currentSnapshot, debtorPage]);
   const receivablesOverview = useOverviewData(canViewAccounts, receivablesSnapshot, loadReceivables);
-  const debtorPageResult = useOverviewData(canViewAccounts && debtorPage > 1, debtorSnapshot, loadReceivables);
+  const firstDebtorPage = receivablesOverview && 'data' in receivablesOverview ? receivablesOverview.data : null;
+  const debtorPage = firstDebtorPage?.debtorPage === 1
+    ? Math.min(requestedDebtorPage, lastDebtPage(firstDebtorPage.counterpartyCount)) : requestedDebtorPage;
+  const debtorSnapshot = useMemo(() => ({ ...currentSnapshot, page: debtorPage }), [currentSnapshot, debtorPage]);
+  const debtorPageResult = useOverviewData(canViewAccounts && firstDebtorPage !== null && debtorPage > 1, debtorSnapshot, loadReceivables);
   const receivables = debtorPage === 1 ? receivablesOverview : debtorPageResult;
   const debtorSummary = receivables && 'data' in receivables ? receivables.data : null;
+  const debtorDocumentPages = currentView.debtorDocuments;
+  useEffect(() => {
+    const effectivePage = Math.min(debtorPage, debtorSummary?.debtorPage ?? debtorPage);
+    const pages = { ...debtorDocumentPages };
+    let documentsChanged = false;
+    for (const debtor of debtorSummary?.debtors ?? []) {
+      if (!debtor.groupKey || debtor.documentPage == null) continue;
+      const lastPage = lastDebtPage(debtor.invoiceCount);
+      if ((pages[debtor.groupKey] ?? 1) <= lastPage) continue;
+      if (lastPage === 1) delete pages[debtor.groupKey];
+      else pages[debtor.groupKey] = lastPage;
+      documentsChanged = true;
+    }
+    if (effectivePage !== requestedDebtorPage || documentsChanged) {
+      setView({ debtorPage: effectivePage, ...(documentsChanged && { debtorDocuments: pages }) });
+    }
+  }, [debtorSummary, debtorPage, debtorDocumentPages, requestedDebtorPage, setView]);
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
   const statusSettings = useDocumentStatusSettings({ enabled: (canViewContracts || canViewAccounts || canViewActs) && validPeriod });
@@ -1559,7 +1580,8 @@ export default function AccountingOverview({
                             )}
                           </div>
                           <DebtDocuments label="Счета с остатком" total={debtor.invoiceCount}
-                            page={debtor.documentPage == null ? undefined : currentView.debtorDocuments?.[groupKey] ?? 1}
+                            page={debtor.documentPage == null ? undefined
+                              : Math.min(debtorDocumentPages?.[groupKey] ?? 1, lastDebtPage(debtor.invoiceCount))}
                             onPageChange={debtor.groupKey ? page => setDebtDocumentPage('debtorDocuments', groupKey, page) : undefined}
                             groupKey={debtor.groupKey ?? undefined} groupPage={summary.debtorPage ?? debtorPage} snapshot={currentSnapshot}
                             expanded={expandedDebtDocuments?.Income?.includes(groupKey) ?? false}

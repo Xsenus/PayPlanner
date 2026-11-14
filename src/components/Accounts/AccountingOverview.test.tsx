@@ -983,6 +983,34 @@ describe('AccountingOverview', () => {
       .getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
   });
 
+  it('restores valid debtor and invoice pages when paid invoices remove the saved pages', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0,
+      supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    const receivables = vi.mocked(apiService.getInvoiceReceivables);
+    receivables.mockResolvedValue({
+      totalOutstanding: 300, overdueOutstanding: 200, invoiceCount: 1, counterpartyCount: 1, debtorPage: 1,
+      debtors: [{ groupKey: 'client:8', name: 'Клиент', outstanding: 300, overdueOutstanding: 200, invoiceCount: 1,
+        documentPage: 1, invoices: [{ id: 802, number: 'Д-802', date: '2026-11-01', outstandingAmount: 300, overdueOutstanding: 200 }] }],
+    });
+    const view: AccountingOverviewView = {
+      selection: { from: '2026-11-01', to: '2026-11-14' }, annualMovements: false, expandedInvoices: {},
+      debtorPage: 2, debtorDocuments: { 'client:8': 3, 'client:9': 2 }, expandedDebtDocuments: { Income: ['client:8'] },
+    };
+    const changed = vi.fn();
+    const { rerender } = render(<AccountingOverview {...props} canViewAccounts view={view} onViewChange={changed} />);
+    expect(await screen.findByRole('button', { name: 'Счёт № Д-802' })).toBeTruthy();
+    expect(screen.queryByRole('navigation', { name: 'Страницы должников' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Страницы документов: Счета с остатком' })).toBeNull();
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ ...view, debtorPage: 1, debtorDocuments: { 'client:9': 2 } });
+    rerender(<AccountingOverview {...props} canViewAccounts view={changed.mock.lastCall?.[0]} onViewChange={changed} />);
+    expect(receivables).toHaveBeenCalledExactlyOnceWith({ signal: expect.any(AbortSignal) });
+    expect(screen.getByRole('button', { name: 'Счёт № Д-802' })).toBeTruthy();
+  });
+
   it('reopens the same debtor after return when its invoices and ranking have changed', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
