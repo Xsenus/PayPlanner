@@ -4730,7 +4730,7 @@ describe('MoneyOperations integration', () => {
     expect(createCashOrderMock).not.toHaveBeenCalled();
   }, 15000);
 
-  it('posts a draft cash order from the modal', async () => {
+  it('posts a draft cash order only after saving the edited date and details', async () => {
     const user = userEvent.setup();
     operations = [];
     getCashOrderRegisterMock.mockResolvedValueOnce({
@@ -4791,9 +4791,29 @@ describe('MoneyOperations integration', () => {
     await screen.findByText('ПКО-2026-0005');
     await user.click(screen.getByRole('button', { name: 'ПКО-2026-0005' }));
     await screen.findByText('Черновик');
-    await user.click(getLastButton('Провести'));
+    const fields = within(screen.getByRole('group', { name: 'Реквизиты кассового ордера' }));
+    const post = getLastButton('Провести');
+    expect(post).toHaveProperty('disabled', false);
+    fireEvent.change(fields.getByLabelText('Дата'), { target: { value: '2026-04-30' } });
+    fireEvent.change(fields.getByLabelText('Основание'), { target: { value: 'Приём наличных по договору' } });
+    expect(post).toHaveProperty('disabled', true);
+    expect(getLastButton('Печать')).toHaveProperty('disabled', true);
+    expect(getLastButton('PDF')).toHaveProperty('disabled', true);
+    await user.click(post);
+    expect(postCashOrderMock).not.toHaveBeenCalled();
+    expect(screen.getByText('Сохраните изменения перед проведением, печатью или скачиванием.')).toBeTruthy();
 
-    await waitFor(() => expect(postCashOrderMock).toHaveBeenCalledWith(12));
+    const savedAt = '2026-04-30T13:30:00.1234567Z';
+    updateCashOrderMock.mockImplementationOnce(async (_id: number, payload: CashOrder) => ({ ...payload, updatedAt: savedAt }));
+    await user.click(getLastButton('Сохранить'));
+    expect(updateCashOrderMock).toHaveBeenCalledExactlyOnceWith(12, expect.objectContaining({
+      date: '2026-04-30', basis: 'Приём наличных по договору',
+    }));
+    await waitFor(() => expect(post).toHaveProperty('disabled', false));
+    expect(getLastButton('Печать')).toHaveProperty('disabled', false);
+    await user.click(post);
+
+    await waitFor(() => expect(postCashOrderMock).toHaveBeenCalledExactlyOnceWith(12, savedAt));
     expect(toastSuccessMock).toHaveBeenCalledWith('Кассовый ордер проведён.', 'Касса');
   }, 15000);
 

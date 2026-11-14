@@ -3185,6 +3185,59 @@ public class CashOrdersControllerTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Post_RequiresTheReviewedVersionOfTheOrder(bool boundToCashAccount)
+    {
+        await using var db = await CreateContextAsync();
+        var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canEdit: true);
+        MoneyAccount? account = null;
+        if (boundToCashAccount)
+        {
+            await AddConfirmedCashAccountAsync(db, userId, "Касса");
+            account = await db.MoneyAccounts.SingleAsync();
+        }
+        var createdAt = new DateTime(2026, 11, 15, 6, 0, 0, DateTimeKind.Utc);
+        var order = new CashOrder
+        {
+            Number = "SYN-POST-VERSION",
+            Status = CashOrderStatus.Draft,
+            Type = CashOrderType.Incoming,
+            Date = createdAt.Date,
+            Amount = 100m,
+            Currency = "RUB",
+            Account = account?.Name,
+            MoneyAccountId = account?.Id,
+            CompanyId = account?.CompanyId,
+            CreatedAt = createdAt,
+            CreatedByUserId = userId,
+        };
+        db.CashOrders.Add(order);
+        await db.SaveChangesAsync();
+
+        var updatedAt = createdAt.AddMinutes(3);
+        await db.CashOrders.Where(item => item.Id == order.Id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(item => item.UpdatedAt, updatedAt)
+            .SetProperty(item => item.Amount, 200m)
+            .SetProperty(item => item.Date, order.Date.AddDays(1)));
+        db.ChangeTracker.Clear();
+
+        var controller = CreateController(db, userId, isAdminClaim: false);
+        var stale = Assert.IsType<ConflictObjectResult>(await controller.Post(order.Id, default, expectedSavedAt: createdAt));
+        Assert.Contains("Откройте его заново", Assert.IsType<string>(stale.Value));
+        var unchanged = await db.CashOrders.AsNoTracking().SingleAsync();
+        Assert.Equal(CashOrderStatus.Draft, unchanged.Status);
+        Assert.Equal(updatedAt, unchanged.UpdatedAt);
+        Assert.Equal(200m, unchanged.Amount);
+
+        var result = Assert.IsType<OkObjectResult>(await controller.Post(order.Id, default, expectedSavedAt: updatedAt));
+        var posted = Assert.IsType<CashOrderDto>(result.Value);
+        Assert.Equal(CashOrderStatus.Posted, posted.Status);
+        Assert.Equal(unchanged.Date, posted.Date);
+        Assert.Equal(200m, posted.Amount);
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
     [InlineData(false, true)]

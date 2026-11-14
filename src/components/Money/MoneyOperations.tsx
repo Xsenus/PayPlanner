@@ -797,6 +797,10 @@ function mapCashOrderToForm(order: CashOrder): CashOrder {
   };
 }
 
+const cashOrderEditableFields = [
+  'type', 'number', 'date', 'amount', 'currency', 'account', 'payerName', 'receiverName', 'basis', 'appendix', 'comment',
+] as const satisfies ReadonlyArray<keyof CashOrder>;
+
 function formatCashOrderOrigin(order: CashOrder) {
   if (order.originType === 'payment' || order.paymentId) {
     return order.paymentId ? `Платеж #${order.paymentId}` : 'Платеж';
@@ -914,6 +918,8 @@ function CashOrderModal({
   const createdByLabel = form.createdByUserName || (form.createdByUserId ? `#${form.createdByUserId}` : '—');
   const updatedByLabel = form.updatedByUserName || (form.updatedByUserId ? `#${form.updatedByUserId}` : '—');
   const canSaveCurrentOrder = isPersisted ? canEdit : canCreate;
+  const savedForm = mapCashOrderToForm(order);
+  const hasUnsavedChanges = isPersisted && cashOrderEditableFields.some(field => savedForm[field] !== form[field]);
 
   const setField = <K extends keyof CashOrder>(key: K, value: CashOrder[K]) => {
     setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
@@ -968,6 +974,19 @@ function CashOrderModal({
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось сохранить кассовый ордер.');
+    } finally {
+      savingRef.current = false;
+    }
+  };
+
+  const handlePost = async () => {
+    if (isSaving || savingRef.current || !canEdit || hasUnsavedChanges) return;
+    setError(null);
+    savingRef.current = true;
+    try {
+      await onPostOrder(order);
+    } catch (err) {
+      setError(extractDisplayErrorMessage(err, 'Не удалось провести кассовый ордер.'));
     } finally {
       savingRef.current = false;
     }
@@ -1210,7 +1229,7 @@ function CashOrderModal({
             <button
               type="button"
               onClick={() => onPrint(form.id)}
-              disabled={!isPersisted || isSaving}
+              disabled={!isPersisted || isSaving || hasUnsavedChanges}
               className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">
               <Printer className="h-4 w-4" />
               Печать
@@ -1235,7 +1254,7 @@ function CashOrderModal({
             <button
               type="button"
               onClick={() => void onDownloadPdf(form.id)}
-              disabled={!isPersisted || isSaving}
+              disabled={!isPersisted || isSaving || hasUnsavedChanges}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
               <Download className="h-4 w-4" />
               PDF
@@ -1243,7 +1262,7 @@ function CashOrderModal({
             <button
               type="button"
               onClick={() => void onDownloadWord(form.id)}
-              disabled={!isPersisted || isSaving}
+              disabled={!isPersisted || isSaving || hasUnsavedChanges}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
               <Download className="h-4 w-4" />
               Word
@@ -1259,8 +1278,8 @@ function CashOrderModal({
             {isDraft && isPersisted && (
               <button
                 type="button"
-                onClick={() => void onPostOrder(form)}
-                disabled={isSaving || !canEdit}
+                onClick={() => void handlePost()}
+                disabled={isSaving || !canEdit || hasUnsavedChanges}
                 className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">
                 <CheckCircle2 className="h-4 w-4" />
                 Провести
@@ -1315,7 +1334,12 @@ function CashOrderModal({
               </button>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hasUnsavedChanges && (
+              <p role="status" className="text-xs text-slate-600">
+                Сохраните изменения перед {isDraft ? 'проведением, ' : ''}печатью или скачиванием.
+              </p>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -4650,7 +4674,7 @@ export function MoneyOperations({
 
     setCashOrderSaving(true);
     try {
-      const posted = await apiService.postCashOrder(order.id);
+      const posted = await apiService.postCashOrder(order.id, order.updatedAt ?? order.createdAt);
       setSelectedCashOrder(posted);
       setCashOrdersRefreshKey((value) => value + 1);
       await reload();

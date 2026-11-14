@@ -1122,7 +1122,21 @@ public class CashOrdersController : ControllerBase
     }
 
     [HttpPost("{id:int}/post")]
-    public async Task<IActionResult> Post(int id, CancellationToken ct)
+    public async Task<IActionResult> Post(int id, CancellationToken ct, [FromQuery] DateTime? expectedSavedAt = null)
+    {
+        var ownsWrite = _db.Database.CurrentTransaction is null;
+        try
+        {
+            return await PostCoreAsync(id, expectedSavedAt, ct);
+        }
+        catch (Exception error) when (ownsWrite && !ct.IsCancellationRequested && IsCashOrderConcurrencyConflict(error))
+        {
+            _db.ChangeTracker.Clear();
+            return Conflict("Ордер или касса изменились. Откройте ордер заново и повторите действие.");
+        }
+    }
+
+    private async Task<IActionResult> PostCoreAsync(int id, DateTime? expectedSavedAt, CancellationToken ct)
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanEdit, ct) is { } forbidden)
         {
@@ -1144,6 +1158,16 @@ public class CashOrdersController : ControllerBase
             return NotFound();
         }
 
+        if (expectedSavedAt is { } savedAt)
+        {
+            var currentTicks = CalendarTimeZoneHelper.NormalizeUtcInstant(order.UpdatedAt ?? order.CreatedAt).Ticks;
+            var expectedTicks = CalendarTimeZoneHelper.NormalizeUtcInstant(savedAt).Ticks;
+            // PostgreSQL stores microseconds, while a just-saved DTO can still have a seventh fractional digit.
+            var tickPrecision = _db.Database.IsNpgsql() ? 10 : 1;
+            if (expectedTicks / tickPrecision != currentTicks / tickPrecision)
+                return Conflict("Ордер изменился. Откройте его заново и проверьте реквизиты перед проведением.");
+        }
+
         if (order.Status == CashOrderStatus.Cancelled)
         {
             return BadRequest("Отменённый кассовый ордер нельзя провести.");
@@ -1161,16 +1185,16 @@ public class CashOrdersController : ControllerBase
 
         if (order.Status != CashOrderStatus.Posted)
         {
-            await using var transaction = order.MoneyAccountId.HasValue && _db.Database.CurrentTransaction is null
+            await using var transaction = _db.Database.CurrentTransaction is null
                 ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
                 : null;
-            if (order.MoneyAccountId.HasValue)
+            if (order.MoneyAccountId is { } accountId)
             {
                 if (_companyAccess is null || !order.CompanyId.HasValue) return BadRequest("Принадлежность кассы ордера не подтверждена.");
                 var account = await BankStatementImportAccess.CoherentAccounts(_db,
                         BankStatementImportAccess.ScopeAccounts(_db.MoneyAccounts.AsNoTracking(), _companyAccess, ignoreQueryFilters: false),
                         forNewOperations: true)
-                    .SingleOrDefaultAsync(item => item.Id == order.MoneyAccountId && item.CompanyId == order.CompanyId
+                    .SingleOrDefaultAsync(item => item.Id == accountId && item.CompanyId == order.CompanyId
                         && item.Source == MoneyOperationSource.Cash, ct);
                 if (account is null || string.IsNullOrWhiteSpace(account.Currency)
                     || !string.Equals(account.Currency.Trim(), order.Currency?.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -1181,20 +1205,25 @@ public class CashOrdersController : ControllerBase
                         && item.Source == MoneyOperationSource.Cash && item.Currency == account.Currency)
                         .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Name, item => item.Name), ct) != 1)
                     return Conflict("Касса изменилась. Обновите данные и повторите действие.");
-                if (await _db.CashOrders.Where(item => item.Id == order.Id && item.MoneyAccountId == order.MoneyAccountId
-                        && item.CompanyId == order.CompanyId && item.UpdatedAt == order.UpdatedAt && item.Status == order.Status
-                        && item.Amount == order.Amount && item.Currency == order.Currency)
-                        .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Number, item => item.Number), ct) != 1)
-                    return Conflict("Ордер изменился. Обновите данные и повторите действие.");
-                if (await RequirePaymentsPermissionAsync(static permission => permission.CanEdit, ct) is { } changedPermission) return changedPermission;
-                var freshVisibility = await ResolvePaymentsVisibilityAsync(ct);
-                if (freshVisibility is null || _companyAccess is null
-                    || !await CompanyCashOrders.AsNoTracking().ApplyCashOrderVisibility(freshVisibility).AnyAsync(item => item.Id == order.Id, ct)
-                    || !await BankStatementImportAccess.CoherentAccounts(_db,
-                        BankStatementImportAccess.ScopeAccounts(_db.MoneyAccounts.AsNoTracking(), _companyAccess, ignoreQueryFilters: false),
-                        forNewOperations: true).AnyAsync(item => item.Id == account.Id && item.CompanyId == account.CompanyId, ct))
-                    return Forbid();
             }
+            if (await _db.CashOrders.Where(item => item.Id == order.Id && item.MoneyAccountId == order.MoneyAccountId
+                    && item.CompanyId == order.CompanyId && item.UpdatedAt == order.UpdatedAt && item.Status == order.Status
+                    && item.Amount == order.Amount && item.Currency == order.Currency)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Number, item => item.Number), ct) != 1)
+                return Conflict("Ордер изменился. Откройте его заново и проверьте реквизиты перед проведением.");
+
+            if (await RequirePaymentsPermissionAsync(static permission => permission.CanEdit, ct) is { } changedPermission)
+                return changedPermission;
+            var freshVisibility = await ResolvePaymentsVisibilityAsync(ct);
+            if (freshVisibility is null || !await CompanyCashOrders.AsNoTracking()
+                    .ApplyCashOrderVisibility(freshVisibility).AnyAsync(item => item.Id == order.Id, ct))
+                return Forbid();
+            if (order.MoneyAccountId is { } currentAccountId && (_companyAccess is null
+                || !await BankStatementImportAccess.CoherentAccounts(_db,
+                    BankStatementImportAccess.ScopeAccounts(_db.MoneyAccounts.AsNoTracking(), _companyAccess, ignoreQueryFilters: false),
+                    forNewOperations: true).AnyAsync(item => item.Id == currentAccountId && item.CompanyId == order.CompanyId, ct)))
+                return Forbid();
+
             order.Status = CashOrderStatus.Posted;
             order.UpdatedAt = DateTime.UtcNow;
             order.UpdatedByUserId = User.GetUserId();

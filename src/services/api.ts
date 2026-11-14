@@ -10309,7 +10309,7 @@ export class ApiService {
   }
 
   async getCashOrder(id: number) {
-    return this.request<CashOrder>(`/cash-orders/${id}`);
+    return this.request<CashOrder>(`/cash-orders/${id}`, { cache: 'no-store' });
   }
 
   async updateCashOrder(id: number, payload: CashOrder) {
@@ -10326,8 +10326,9 @@ export class ApiService {
     });
   }
 
-  async postCashOrder(id: number) {
-    return this.request<CashOrder>(`/cash-orders/${id}/post`, { method: 'POST' });
+  async postCashOrder(id: number, expectedSavedAt?: string) {
+    const q = buildQuery({ expectedSavedAt });
+    return this.request<CashOrder>(`/cash-orders/${id}/post${q}`, { method: 'POST' });
   }
 
   async deleteCashOrder(id: number) {
