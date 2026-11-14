@@ -103,6 +103,7 @@ type BankImportOperationEditor = {
   page: number;
   search: string;
   pendingReconciliationOnly: boolean;
+  needingAttentionOnly: boolean;
   reconcileInvoices: boolean;
 };
 
@@ -3174,6 +3175,7 @@ export function MoneyOperations({
   const [bankImportRowSearch, setBankImportRowSearch] = useState('');
   const bankImportVisibleRowsTotal = selectedBankImport?.rowsMatched ?? selectedBankImport?.rowsTotal;
   const [bankImportDetailsLoading, setBankImportDetailsLoading] = useState(false);
+  const [bankImportNeedsRefresh, setBankImportNeedsRefresh] = useState(false);
   const [bankImportOpeningOperationId, setBankImportOpeningOperationId] = useState<number | null>(null);
   const [bankImportRollbackLoading, setBankImportRollbackLoading] = useState(false);
   const [bankImportReprocessLoading, setBankImportReprocessLoading] = useState(false);
@@ -3598,6 +3600,7 @@ export function MoneyOperations({
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
     setSelectedBankImport(null);
+    setBankImportNeedsRefresh(false);
     setBankImportRowSearch('');
     setBankImportDetailsLoading(false);
     setBankImportOpeningOperationId(null);
@@ -3609,6 +3612,7 @@ export function MoneyOperations({
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
     setSelectedBankImport(null);
+    setBankImportNeedsRefresh(false);
     setImportReconciliationResult(null);
     setBankImportRowSearch('');
     setBankImportDetailsLoading(false);
@@ -4796,7 +4800,8 @@ export function MoneyOperations({
       }
       bankImportOperationEditorRef.current = { scope, operationId, batchId: batch?.id ?? null,
         page: batch?.rowsPage ?? 1, search: batch?.rowsSearch ?? '',
-        pendingReconciliationOnly: batch?.rowsPendingReconciliationOnly ?? false, reconcileInvoices: action === 'invoice' };
+        pendingReconciliationOnly: batch?.rowsPendingReconciliationOnly ?? false,
+        needingAttentionOnly: batch?.rowsNeedingAttentionOnly ?? false, reconcileInvoices: action === 'invoice' };
       setEditingOperation(operation);
       setModalOpen(true);
     } catch (error) {
@@ -4848,6 +4853,7 @@ export function MoneyOperations({
       }
       if (selectedBankImport?.id !== batchId) setBankImportRowSearch(term);
       setSelectedBankImport(detail);
+      setBankImportNeedsRefresh(false);
     } catch (openError) {
       const message = extractDisplayErrorMessage(openError, 'Не удалось открыть импорт выписки.');
       if (!abort.signal.aborted && request === bankImportDetailRequestRef.current && isCurrentBankImportScope(scope)) toast.error(message, 'Выписка банка');
@@ -5209,7 +5215,9 @@ export function MoneyOperations({
         }
       }
       if (importEditor?.batchId != null && isCurrentImportEditor()) {
-        await handleOpenBankImport(importEditor.batchId, importEditor.scope, importEditor.page, importEditor.search, importEditor.pendingReconciliationOnly);
+        setBankImportNeedsRefresh(true);
+        await handleOpenBankImport(importEditor.batchId, importEditor.scope, importEditor.page, importEditor.search,
+          importEditor.pendingReconciliationOnly, importEditor.needingAttentionOnly);
       }
       if (!isCurrentImportEditor()) return;
       bankImportOperationEditorRef.current = null;
@@ -7341,6 +7349,16 @@ export function MoneyOperations({
                   <p className="text-xs text-slate-500">Требуют внимания: {selectedBankImport.rowsMatched} из {selectedBankImport.rowsTotal} строк.</p>
                 )}
                 {bankImportDetailsLoading ? <p role="status" className="text-xs text-slate-500">Загружаем строки выписки…</p> : null}
+                {bankImportNeedsRefresh && !bankImportDetailsLoading && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-amber-800">
+                    <p role="status">Изменения сохранены. Обновите выписку, чтобы увидеть результат.</p>
+                    <button type="button"
+                      onClick={() => void handleOpenBankImport(selectedBankImport.id, bankImportScopeRef.current,
+                        selectedBankImport.rowsPage ?? 1, selectedBankImport.rowsSearch ?? '',
+                        selectedBankImport.rowsPendingReconciliationOnly, selectedBankImport.rowsNeedingAttentionOnly)}
+                      className="rounded-lg border border-amber-300 bg-white px-3 py-2">Обновить строки выписки</button>
+                  </div>
+                )}
                 {bankImportOpeningOperationId !== null ? <p role="status" className="text-xs text-slate-500">Открываем денежную операцию…</p> : null}
               </form>
 
@@ -7400,7 +7418,8 @@ export function MoneyOperations({
                         </td>
                         <td className="px-3 py-2 text-slate-500">{row.message || '—'}</td>
                         <td className="px-3 py-2 text-right">
-                          {row.moneyOperationId != null && row.moneyOperationId > 0 ? (
+                          {bankImportNeedsRefresh ? <span className="text-xs text-slate-500">Требуется обновление</span>
+                            : row.moneyOperationId != null && row.moneyOperationId > 0 ? (
                             <div className="flex flex-wrap justify-end gap-1">
                               <button type="button" aria-label={`Открыть денежную операцию строки ${row.rowNumber}`}
                                 disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
@@ -7469,7 +7488,11 @@ export function MoneyOperations({
             toast.success(activeTransferPair.operation.isInternalTransfer ? 'Подтверждение снято.' : 'Внутренний перевод подтверждён.', 'Деньги');
             void reload();
             const batch = activeTransferPair.batch;
-            if (batch) void handleOpenBankImport(batch.id, activeTransferPair.scope, batch.rowsPage ?? 1, batch.rowsSearch ?? '', batch.rowsPendingReconciliationOnly);
+            if (batch) {
+              setBankImportNeedsRefresh(true);
+              void handleOpenBankImport(batch.id, activeTransferPair.scope, batch.rowsPage ?? 1, batch.rowsSearch ?? '',
+                batch.rowsPendingReconciliationOnly, batch.rowsNeedingAttentionOnly);
+            }
           }}
         />
       )}

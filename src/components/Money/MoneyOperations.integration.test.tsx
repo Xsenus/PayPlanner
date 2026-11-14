@@ -5177,10 +5177,19 @@ describe('MoneyOperations integration', () => {
       expect(getMoneyOperationInvoiceAllocationsMock).not.toHaveBeenCalled();
     });
 
-    it('keeps the pending reconciliation filter and returns to the last available page after saving', async () => {
+    it.each([false, true])('keeps the pending reconciliation filter after saving (refresh fails: %s)', async failRefresh => {
       const user = userEvent.setup();
       const operation = prepare();
       getMoneyOperationInvoiceCandidatePageMock.mockResolvedValue(candidatePage());
+      let shouldFail = failRefresh;
+      const getBatch = getBankStatementImportMock.getMockImplementation()!;
+      getBankStatementImportMock.mockImplementation(async (...args: unknown[]) => {
+        if (shouldFail && rowReconciliation.operationMatchStatus === 'Matched') {
+          shouldFail = false;
+          throw new Error('Связь прервалась.');
+        }
+        return getBatch(...args);
+      });
       updateMoneyOperationMock.mockImplementation(async () => {
         rowReconciliation = { operationMatchStatus: 'Matched' };
         return { ...operation, linkedInvoiceId: 201, matchStatus: 'Matched' };
@@ -5199,9 +5208,16 @@ describe('MoneyOperations integration', () => {
       await user.click(await within(editor).findByRole('button', { name: /Счёт 201/ }));
       await user.click(within(editor).getByRole('button', { name: 'Подтвердить сверку' }));
       const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+      if (failRefresh) {
+        expect(within(statement).getByText('Изменения сохранены. Обновите выписку, чтобы увидеть результат.')).toBeTruthy();
+        expect(within(statement).queryByRole('button', { name: 'Сверить со счётом строку 51' })).toBeNull();
+        await user.click(within(statement).getByRole('button', { name: 'Обновить строки выписки' }));
+      }
       await within(statement).findByText('Поиск: «ёжик». Найдено: 50 из 130.');
       expect(within(statement).getByRole('checkbox', { name: 'Только операции к сверке' })).toHaveProperty('checked', true);
       expect(within(statement).getByRole('button', { name: 'Сверить со счётом строку 1' })).toBeTruthy();
+      expect(within(statement).queryByRole('button', { name: 'Обновить строки выписки' })).toBeNull();
+      expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1);
       expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 1, 'ёжик', expect.any(AbortSignal), true);
     });
 
