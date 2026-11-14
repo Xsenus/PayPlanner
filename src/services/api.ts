@@ -4858,13 +4858,13 @@ export class ApiService {
     sortDir?: SortDir;
     page?: number;
     pageSize?: number;
-  }, options?: { signal?: AbortSignal }) {
+  }, options?: Pick<RequestInit, 'signal' | 'cache'>) {
     const q = buildQuery({
       ...(params ?? {}),
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 20,
     });
-    return this.request<PagedResult<Invoice>>(`/invoices${q}`, { signal: options?.signal });
+    return this.request<PagedResult<Invoice>>(`/invoices${q}`, options);
   }
 
   async getInvoice(id: number, options?: { signal?: AbortSignal }) {
@@ -4887,9 +4887,9 @@ export class ApiService {
     search?: string;
     type?: 'Income' | 'Expense';
     installmentsOnly?: boolean;
-  }, options?: { signal?: AbortSignal }) {
+  }, options?: Pick<RequestInit, 'signal' | 'cache'>) {
     const q = buildQuery(params ?? {});
-    return this.request<InvoiceSummary>(`/invoices/summary${q}`, { signal: options?.signal });
+    return this.request<InvoiceSummary>(`/invoices/summary${q}`, options);
   }
 
   async getInvoiceReceivables(options?: Pick<RequestInit, 'signal'> & {
@@ -5137,7 +5137,7 @@ export class ApiService {
     includeOutstandingPayments?: boolean;
   }, options?: { signal?: AbortSignal }) {
     const q = buildQuery(params ?? {});
-    return this.request<PayablesDashboard>(`/accounts/payables-dashboard${q}`, { signal: options?.signal });
+    return this.request<PayablesDashboard>(`/accounts/payables-dashboard${q}`, { signal: options?.signal, cache: 'no-store' });
   }
 
   async getInvoicePreview(id: number) {

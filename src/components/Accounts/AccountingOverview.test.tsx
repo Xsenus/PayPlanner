@@ -936,11 +936,84 @@ describe('AccountingOverview', () => {
     fireEvent.change(screen.getByLabelText('Начало периода'), { target: { value: '2026-10-25' } });
     expect(today.getAttribute('aria-pressed')).toBe('false');
     expect(apiService.getInvoicesSummary).toHaveBeenLastCalledWith(
-      expect.objectContaining({ from: '2026-10-25', to: '2026-11-02' }), { signal: expect.any(AbortSignal) },
+      expect.objectContaining({ from: '2026-10-25', to: '2026-11-02' }),
+      { signal: expect.any(AbortSignal), cache: 'no-store' },
     );
     expect(apiService.getPayablesDashboard).toHaveBeenCalledOnce();
     expect(apiService.getInvoiceReceivables).toHaveBeenCalledOnce();
     await screen.findByText('Открытых долгов по счетам нет.');
+  });
+
+  it('changes the default period after midnight in the profile time zone without user action', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-30T20:58:30Z'));
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      vi.mocked(apiService.getContractStatusSummary).mockResolvedValue({ total: 0, byStatus: [] });
+      await act(async () => { render(<AccountingOverview {...props} canViewContracts />); });
+      const previous = vi.mocked(apiService.getContractStatusSummary).mock.calls[0]?.[1]?.signal;
+      expect(screen.getByLabelText('Конец периода')).toHaveProperty('value', '2026-11-30');
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(apiService.getContractStatusSummary).toHaveBeenCalledOnce();
+
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(screen.getByLabelText('Начало периода')).toHaveProperty('value', '2026-12-01');
+      expect(screen.getByLabelText('Конец периода')).toHaveProperty('value', '2026-12-01');
+      expect(apiService.getContractStatusSummary).toHaveBeenCalledTimes(2);
+      expect(apiService.getContractStatusSummary).toHaveBeenLastCalledWith(
+        { from: '2026-12-01', to: '2026-12-01' }, { signal: expect.any(AbortSignal) },
+      );
+      expect(previous?.aborted).toBe(true);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it('refreshes current debt and open invoice balances on return to the tab while retaining a manual period', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-30T20:59:30Z'));
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      const empty = { amount: 0, count: 0 };
+      vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
+        total: empty, pending: empty, paid: empty, overdue: empty, outstandingInvoiceCount: 0,
+      });
+      vi.mocked(apiService.getInvoices).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 5 });
+      vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+        totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0,
+        supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+      });
+      vi.mocked(apiService.getContractStatusSummary).mockResolvedValue({ total: 0, byStatus: [] });
+      const selection = { from: '2026-11-01', to: '2026-11-15' };
+      await act(async () => {
+        render(<AccountingOverview {...props} canViewAccounts canViewContracts view={{
+          selection, annualMovements: false, expandedInvoices: {}, expandedOutstandingInvoices: { Income: true },
+        }} />);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(apiService.getInvoiceReceivables).toHaveBeenCalledOnce();
+      expect(apiService.getInvoices).toHaveBeenCalledOnce();
+      expect(apiService.getInvoicesSummary).toHaveBeenCalledTimes(2);
+
+      visibility.mockReturnValue('visible');
+      await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+      expect(screen.getByLabelText('Начало периода')).toHaveProperty('value', selection.from);
+      expect(screen.getByLabelText('Конец периода')).toHaveProperty('value', selection.to);
+      expect(apiService.getContractStatusSummary).toHaveBeenCalledOnce();
+      expect(apiService.getInvoiceReceivables).toHaveBeenCalledTimes(2);
+      expect(apiService.getPayablesDashboard).toHaveBeenCalledTimes(2);
+      expect(apiService.getInvoicesSummary).toHaveBeenCalledTimes(4);
+      expect(apiService.getInvoicesSummary).toHaveBeenLastCalledWith(
+        { ...selection, type: 'Expense' }, { signal: expect.any(AbortSignal), cache: 'no-store' },
+      );
+      expect(apiService.getInvoices).toHaveBeenCalledTimes(2);
+      expect(apiService.getInvoices).toHaveBeenLastCalledWith(
+        { ...selection, type: 'Income', outstandingOnly: true, page: 1, pageSize: 5, sortBy: 'date', sortDir: 'desc' },
+        { signal: expect.any(AbortSignal), cache: 'no-store' },
+      );
+    } finally {
+      visibility.mockRestore();
+    }
   });
 
   it('shows document totals separately from outstanding balances for each invoice direction and period', async () => {
@@ -1007,7 +1080,7 @@ describe('AccountingOverview', () => {
     expect(apiService.getInvoices).toHaveBeenCalledExactlyOnceWith(
       { from: '2026-11-01', to: '2026-11-13', type: 'Expense', outstandingOnly: true, page: 1,
         pageSize: 5, sortBy: 'date', sortDir: 'desc' },
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), cache: 'no-store' },
     );
     fireEvent.click(outstandingToggle);
     await waitFor(() => expect(expense.queryByRole('button', { name: 'Счёт № Р-48' })).toBeNull());

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
@@ -94,6 +94,24 @@ const money = (value: number | null, currency: string | null | undefined) => {
 };
 
 const millisecondsPerDay = 86_400_000;
+const millisecondsPerMinute = 60_000;
+
+function subscribeToProfileDay(onChange: () => void) {
+  const checkDate = () => {
+    if (document.visibilityState === 'visible') onChange();
+  };
+  const timer = window.setInterval(checkDate, millisecondsPerMinute);
+  document.addEventListener('visibilitychange', checkDate);
+  window.addEventListener('focus', checkDate);
+  window.addEventListener('pageshow', checkDate);
+  return () => {
+    window.clearInterval(timer);
+    document.removeEventListener('visibilitychange', checkDate);
+    window.removeEventListener('focus', checkDate);
+    window.removeEventListener('pageshow', checkDate);
+  };
+}
+
 const maxContinuousMovementDays = 62;
 const maxContinuousMovementMonths = 120;
 const movementSeries = {
@@ -252,10 +270,10 @@ const loadExpenseCategories = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getMoneyExpenseCategories({ from, to }, { signal });
 const loadAccountBalances = (period: Period, signal: AbortSignal) =>
   apiService.getMoneyOperationAccountSummaries({ from: period.from, to: period.to }, { signal });
-const loadIncomeInvoices = (period: Period, signal: AbortSignal) =>
-  apiService.getInvoicesSummary({ ...period, type: 'Income' }, { signal });
-const loadExpenseInvoices = (period: Period, signal: AbortSignal) =>
-  apiService.getInvoicesSummary({ ...period, type: 'Expense' }, { signal });
+const loadIncomeInvoices = ({ from, to }: Period, signal: AbortSignal) =>
+  apiService.getInvoicesSummary({ from, to, type: 'Income' }, { signal, cache: 'no-store' });
+const loadExpenseInvoices = ({ from, to }: Period, signal: AbortSignal) =>
+  apiService.getInvoicesSummary({ from, to, type: 'Expense' }, { signal, cache: 'no-store' });
 const recentInvoiceLimit = 5;
 const upcomingPaymentPageSize = 5;
 const debtPageSize = 5;
@@ -264,7 +282,7 @@ const loadRecentInvoices = ({ from, to, type, page, outstandingOnly }: Period & 
   type: Invoice['type']; page: number; outstandingOnly: boolean;
 }, signal: AbortSignal) =>
   apiService.getInvoices({ from, to, type, page, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc',
-    ...(outstandingOnly && { outstandingOnly }) }, { signal });
+    ...(outstandingOnly && { outstandingOnly }) }, outstandingOnly ? { signal, cache: 'no-store' } : { signal });
 const loadPayables = ({ includeOutstandingPayments, locateSupplierGroup }: {
   includeOutstandingPayments: boolean; locateSupplierGroup?: string;
 }, signal: AbortSignal) => apiService.getPayablesDashboard(
@@ -522,7 +540,7 @@ function InvoiceWorkflowCounts({ type, period, labels, onOpen, expanded, onToggl
 
 function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, onExpandedChange, page, onPageChange, outstandingOnly = false }: {
   type: Invoice['type'];
-  period: Period;
+  period: Period & { debtAsOf?: string };
   refreshCount: number;
   onOpenInvoice: OverviewProps['onOpenInvoice'];
   expanded: boolean;
@@ -531,10 +549,10 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
   onPageChange: (page: number) => void;
   outstandingOnly?: boolean;
 }) {
-  const { from, to } = period;
+  const { from, to, debtAsOf } = period;
   const [retry, setRetry] = useState(0);
-  const key = useMemo(() => ({ from, to, type, page, refreshCount, retry, outstandingOnly }),
-    [from, to, type, page, refreshCount, retry, outstandingOnly]);
+  const key = useMemo(() => ({ from, to, type, page, refreshCount, retry, outstandingOnly, debtAsOf }),
+    [from, to, type, page, refreshCount, retry, outstandingOnly, debtAsOf]);
   const result = useOverviewData(expanded, key, loadRecentInvoices);
   const data = result && 'data' in result ? result.data : null;
   const displayedPage = data?.page ?? page;
@@ -1399,7 +1417,8 @@ export default function AccountingOverview({
   view, onViewChange,
 }: OverviewProps) {
   const timeZone = useUserTimeZone();
-  const today = todayYMDInTimeZone(timeZone);
+  const readToday = useCallback(() => todayYMDInTimeZone(timeZone), [timeZone]);
+  const today = useSyncExternalStore(subscribeToProfileDay, readToday);
   const monthStart = `${today.slice(0, 7)}-01`;
   const [localView, setLocalView] = useState(defaultView);
   const [selectedOperationId, setSelectedOperationId] = useState<number | null>(null);
@@ -1518,8 +1537,9 @@ export default function AccountingOverview({
   const movements = useOverviewData(canViewMoney && validPeriod, movementsSnapshot, loadMovements);
   const expenseCategories = useOverviewData(canViewMoney && validPeriod, expenseCategoriesSnapshot, loadExpenseCategories);
   const accountBalances = useOverviewData(canViewMoney && validPeriod, accountBalancesSnapshot, loadAccountBalances);
-  const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
-  const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
+  const invoiceDebtPeriod = useMemo(() => ({ ...period, debtAsOf: today }), [period, today]);
+  const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, invoiceDebtPeriod, loadIncomeInvoices);
+  const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, invoiceDebtPeriod, loadExpenseInvoices);
   const payables = useOverviewData(canViewAccounts, payablesOverviewSnapshot, loadPayables);
   const upcomingPaymentPage = currentView.upcomingPaymentPage ?? 1;
   const upcomingDays = currentView.upcomingDays ?? 7;
@@ -1654,7 +1674,7 @@ export default function AccountingOverview({
       aria-label={`${label} · ${amount}`} onClick={() => heading.current?.focus()}>{amount}</button>;
   };
   const renderOutstandingInvoices = (type: Invoice['type']) => (
-    <RecentInvoices type={type} period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} outstandingOnly
+    <RecentInvoices type={type} period={invoiceDebtPeriod} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} outstandingOnly
       expanded={currentView.expandedOutstandingInvoices?.[type] === true}
       onExpandedChange={expanded => setView(previous => ({
         expandedOutstandingInvoices: { ...previous.expandedOutstandingInvoices, [type]: expanded },
