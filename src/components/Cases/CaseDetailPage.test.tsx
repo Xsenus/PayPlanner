@@ -2202,6 +2202,25 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Копия S3 временно недоступна.')).toBeTruthy();
     expect(apiService.downloadCaseDocument).toHaveBeenCalledExactlyOnceWith(15, 71,
       { signal: expect.any(AbortSignal), fromS3: true });
+    const copy = new Blob(['S3 version 1'], { type: 'application/pdf' });
+    const createUrl = vi.fn(() => 'blob:s3-copy');
+    const savedUrlMethod = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      download.mockRestore();
+      if (savedUrlMethod) Object.defineProperty(URL, 'createObjectURL', savedUrlMethod);
+      else Reflect.deleteProperty(URL, 'createObjectURL');
+    });
+    vi.mocked(apiService.downloadCaseDocument).mockResolvedValueOnce({ blob: copy, fileName: 'Проверенный.pdf' });
+    fireEvent.click(screen.getByRole('button', { name: 'Скачать копию из S3 для документа Проверенный.pdf' }));
+    expect(await screen.findByText('Проверенная копия «Проверенный.pdf» скачивается из S3.')).toBeTruthy();
+    expect(createUrl).toHaveBeenCalledExactlyOnceWith(copy);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(download.mock.contexts[0]).toHaveProperty('download', 'Проверенный.pdf');
+    expect(apiService.downloadCaseDocument).toHaveBeenCalledTimes(2);
+    expect(apiService.downloadCaseDocument).toHaveBeenLastCalledWith(15, 71,
+      { signal: expect.any(AbortSignal), fromS3: true });
     await openDocumentDetails('Обычный.pdf');
     expect(screen.queryByRole('button', { name: 'Скачать копию из S3 для документа Обычный.pdf' })).toBeNull();
     const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;
