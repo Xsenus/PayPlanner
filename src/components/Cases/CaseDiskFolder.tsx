@@ -437,6 +437,12 @@ export function CaseDiskFolder({
                   savedPath = result.path;
                 } catch (failure) {
                   if (!current()) return;
+                  if (failure instanceof ApiHttpFailure && failure.status === 404) {
+                    setCopySelection(null);
+                    setError('Не удалось сохранить копию. Проверьте исходный документ и открытую папку.');
+                    setListingRevision(value => value + 1);
+                    return;
+                  }
                   if (failure instanceof ApiHttpFailure && failure.status < 500 && failure.status !== 408) throw failure;
                   setUnconfirmedCopies(previous => new Set(previous).add(copyKey));
                   navigate(relativePath, offset);
