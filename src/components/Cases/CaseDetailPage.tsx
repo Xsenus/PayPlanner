@@ -145,6 +145,7 @@ type CaseConversationSource = 'case' | 'tasks' | 'all';
 
 export interface CaseDetailNavigation {
   tab: CaseDetailTab;
+  documentId?: number;
   courtOverview?: boolean;
   conversationPosition?: CaseConversationPosition;
 }
@@ -2068,6 +2069,10 @@ function CaseDetailScreen({
         ? 'overview' : navigation.tab,
     );
     if (navigation.courtOverview !== undefined) setCourtOverview(navigation.courtOverview);
+    if (navigation.tab === 'documents' && navigation.documentId !== undefined) {
+      setDocumentListFilters({ searchTerm: `№ ${navigation.documentId}`, typeFilter: 'all', statusFilter: 'all',
+        backupFilter: 'all', latestOnly: false, dateSortDirection: 'desc' });
+    }
     onNavigationApplied?.(navigation);
   }, [canViewFinance, canViewTasks, captureScreen, navigation, onNavigationApplied]);
 

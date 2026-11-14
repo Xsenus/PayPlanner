@@ -204,8 +204,9 @@ describe('StorageCapacityRecoverySettings', () => {
     fireEvent.click(check);
     expect(await screen.findByText(/Просмотрено 200.*без подтверждения 20/)).toBeTruthy();
     fireEvent.click(screen.getByText(/Версии без подтверждения в последней проверенной порции/));
-    expect(screen.getByRole('link', { name: 'Документы дела №9' })).toHaveProperty('pathname', '/cases/9');
-    expect(screen.getByRole('link', { name: 'Документы дела №9' })).toHaveProperty('search', '?ppCaseTab=documents');
+    const versionLink = screen.getByRole('link', { name: 'Документ №17 · версия 2' });
+    expect(versionLink).toHaveProperty('pathname', '/cases/9');
+    expect(versionLink).toHaveProperty('search', '?ppCaseTab=documents&ppCaseDocument=17');
     const next = screen.getByRole('button', { name: 'Проверить следующие версии' });
     fireEvent.click(next);
     expect(await screen.findByText('Временно недоступно')).toBeTruthy();

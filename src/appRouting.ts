@@ -23,6 +23,7 @@ export function getStoredLastTab(userId: number | null | undefined): Tab {
   return 'calendar';
 }
 export const CASE_DETAIL_TAB_QUERY_PARAM = 'ppCaseTab';
+export const CASE_DOCUMENT_QUERY_PARAM = 'ppCaseDocument';
 
 const CASE_DETAIL_TABS = [
   'overview',
@@ -380,6 +381,14 @@ export function getInitialCaseDetailTab(): CaseDetailRouteTab | null {
   const params = new URLSearchParams(window.location.search);
   const tab = params.get(CASE_DETAIL_TAB_QUERY_PARAM);
   return isCaseDetailRouteTab(tab) ? tab : null;
+}
+
+export function getInitialCaseDocumentId(): number | undefined {
+  if (getInitialCaseDetailTab() !== 'documents') return undefined;
+  const value = new URLSearchParams(window.location.search).get(CASE_DOCUMENT_QUERY_PARAM);
+  if (!value || !/^[1-9]\d*$/.test(value)) return undefined;
+  const id = Number(value);
+  return id <= 2147483647 ? id : undefined;
 }
 
 export function getInitialTab(userId?: number | null): Tab {

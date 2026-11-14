@@ -2262,6 +2262,20 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads + 2);
   });
 
+  it('opens the exact document version from a case navigation target', async () => {
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([
+      createCaseDocument({ id: 72, documentKey: 'one', originalFileName: 'Договор v1.pdf', isLatestVersion: false }),
+      createCaseDocument({ id: 73, documentKey: 'one', originalFileName: 'Договор v2.pdf', version: 2 }),
+    ]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'documents', documentId: 72 }} />);
+    expect(await screen.findByRole('button', { name: 'Открыть предпросмотр документа Договор v1.pdf' })).toBeTruthy();
+    expect(screen.getByRole('searchbox', { name: 'Поиск документов дела' })).toHaveProperty('value', '№ 72');
+    expect(screen.queryByRole('button', { name: 'Открыть предпросмотр документа Договор v2.pdf' })).toBeNull();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск документов дела' }), { target: { value: '' } });
+    expect(screen.getByRole('button', { name: 'Открыть предпросмотр документа Договор v2.pdf' })).toBeTruthy();
+    expect(apiService.downloadCaseDocument).not.toHaveBeenCalled();
+  });
+
   it('finds canonically equivalent document names without changing their stored names', async () => {
     vi.mocked(apiService.getCaseDocuments).mockResolvedValue([
       createCaseDocument({ id: 71, documentKey: 'one', originalFileName: 'Ёлка.pdf' }),

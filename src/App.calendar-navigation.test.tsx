@@ -223,6 +223,7 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
       <span data-testid="case-refresh-key">{caseRefreshKey}</span>
       <span data-testid="case-disk-admission">{canSendToYandexDisk ? 'allowed' : 'denied'}</span>
       <span data-testid="case-navigation">{navigation ? JSON.stringify({ activeTab: navigation.tab,
+        ...(navigation.documentId ? { documentId: navigation.documentId } : {}),
         ...(navigation.courtOverview ? { courtOverview: true } : {}) }) : ''}</span>
       <button type="button" onClick={onBack}>{backLabel ?? 'back from case'}</button>
       <button type="button" onClick={() => onOpenFinance?.({ id: caseId, clientId: null, legalEntityId: 37 })}>
@@ -730,7 +731,7 @@ describe('App calendar client navigation', () => {
   });
 
   it.each([false, true])('case navigation: carries the document deep-link through authentication loading=%s', async loading => {
-    window.history.replaceState({}, '', '/cases/15?ppCaseTab=documents');
+    window.history.replaceState({}, '', '/cases/15?ppCaseTab=documents&ppCaseDocument=72');
     window.sessionStorage.setItem('pp.case-detail.15.view.v1', JSON.stringify({ activeTab: 'conversation' }));
     authState.loading = loading;
     const view = render(<App />);
@@ -740,7 +741,7 @@ describe('App calendar client navigation', () => {
       view.rerender(<App />);
     }
     expect((await screen.findByTestId('case-detail')).textContent).toContain('case 15');
-    expect(screen.getByTestId('case-navigation').textContent).toBe(JSON.stringify({ activeTab: 'documents' }));
+    expect(screen.getByTestId('case-navigation').textContent).toBe(JSON.stringify({ activeTab: 'documents', documentId: 72 }));
     expect(window.sessionStorage.getItem('pp.case-detail.15.view.v1')).toBe(JSON.stringify({ activeTab: 'conversation' }));
   });
 

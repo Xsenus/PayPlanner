@@ -50,10 +50,12 @@ import type { InvoiceEditorDraftState } from './utils/invoiceEditorBridge';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
 import type { CaseConversationPosition } from './components/Cases/CaseTaskConversation';
 import {
+  CASE_DOCUMENT_QUERY_PARAM,
   canAccessTab,
   getInitialActId,
   getInitialActReturnTab,
   getInitialCaseDetailTab,
+  getInitialCaseDocumentId,
   getPathCaseId,
   getInitialClientId,
   getInitialLegalEntityId,
@@ -380,7 +382,8 @@ function AppContent() {
   const [caseNavigation, setCaseNavigation] = useState<{ caseId: number; view: CaseDetailNavigation } | null>(() => {
     const caseId = getPathCaseId();
     const caseTab = getInitialCaseDetailTab();
-    return caseId && caseTab ? { caseId, view: { tab: caseTab } } : null;
+    const documentId = getInitialCaseDocumentId();
+    return caseId && caseTab ? { caseId, view: { tab: caseTab, ...(documentId && { documentId }) } } : null;
   });
   const [selectedCaseId, setSelectedCaseId] = useState<number | null>(getPathCaseId);
   const consumeCaseNavigation = useCallback((view: CaseDetailNavigation) => {
@@ -1141,6 +1144,7 @@ function AppContent() {
       url.searchParams.delete('userId');
     }
     url.searchParams.delete('ppCaseTab');
+    url.searchParams.delete(CASE_DOCUMENT_QUERY_PARAM);
     if (activeTab !== 'settings') {
       url.searchParams.delete('settingsSection');
       url.searchParams.delete('integrationTab');

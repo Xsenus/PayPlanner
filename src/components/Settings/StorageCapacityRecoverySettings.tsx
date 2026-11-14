@@ -5,7 +5,7 @@ import { useToast } from '../../hooks/useToast';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
-import { CASE_DETAIL_TAB_QUERY_PARAM } from '../../appRouting';
+import { CASE_DETAIL_TAB_QUERY_PARAM, CASE_DOCUMENT_QUERY_PARAM } from '../../appRouting';
 
 const STATUS_LABELS: Record<string, string> = {
   eligible: 'Полный файл — можно подтвердить',
@@ -79,13 +79,12 @@ function CaseDocumentS3Coverage() {
       {currentPage?.unconfirmedVersions && currentPage.unconfirmedVersions.length > 0 && (
         <details>
           <summary className="cursor-pointer font-medium">Версии без подтверждения в последней проверенной порции ({currentPage.unconfirmedVersions.length})</summary>
-          <p className="mt-1">В документах дела введите номер с символом № и при необходимости снимите фильтр «Только актуальные версии».</p>
           <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto">
             {currentPage.unconfirmedVersions.map(({ id, clientCaseId, version }) => (
               <li key={id} className="flex flex-wrap items-baseline gap-x-2">
-                <span>Документ №{id} · версия {version}</span>
-                <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents`} target="_blank" rel="noopener noreferrer"
-                  className="font-medium text-blue-700 underline">Документы дела №{clientCaseId}</a>
+                <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents&${CASE_DOCUMENT_QUERY_PARAM}=${id}`}
+                  target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">Документ №{id} · версия {version}</a>
+                <span>Дело №{clientCaseId}</span>
               </li>
             ))}
           </ul>
