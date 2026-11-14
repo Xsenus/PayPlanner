@@ -359,13 +359,14 @@ const loadTaxBook = async ({ companyId, year, page, pageSize }: {
   return book;
 };
 
-function Panel<T>({ title, headingRef, result, controls, children, footer }: {
+function Panel<T>({ title, headingRef, result, controls, children, footer, retry }: {
   title: string;
   headingRef?: Ref<HTMLHeadingElement>;
   result: Result<T> | null;
   controls?: ReactNode;
   children: (data: T) => ReactNode;
   footer?: ReactNode;
+  retry?: { label: string; onClick: () => void };
 }) {
   return (
     <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -374,7 +375,14 @@ function Panel<T>({ title, headingRef, result, controls, children, footer }: {
         {controls}
       </div>
       {result === null ? <p role="status" className="text-sm text-slate-500">Загрузка…</p>
-        : 'error' in result ? <p role="alert" className="text-sm text-red-700">{result.error}</p>
+        : 'error' in result ? (
+          <>
+            <p role="alert" className="text-sm text-red-700">{result.error}</p>
+            {retry && <button type="button" className="mt-2 text-sm font-medium text-indigo-700 underline" onClick={retry.onClick}>
+              {retry.label}
+            </button>}
+          </>
+        )
           : children(result.data)}
       {footer}
     </section>
@@ -1389,6 +1397,9 @@ export default function AccountingOverview({
   const [refreshCount, setRefreshCount] = useState(0);
   const [moneyRetry, setMoneyRetry] = useState(0);
   const [operationsRetry, setOperationsRetry] = useState(0);
+  const [movementsRetry, setMovementsRetry] = useState(0);
+  const [expenseCategoriesRetry, setExpenseCategoriesRetry] = useState(0);
+  const [accountBalancesRetry, setAccountBalancesRetry] = useState(0);
   const [payablesRetry, setPayablesRetry] = useState(0);
   const [upcomingPaymentsRetry, setUpcomingPaymentsRetry] = useState(0);
   const [actsRetry, setActsRetry] = useState(0);
@@ -1452,9 +1463,12 @@ export default function AccountingOverview({
   }, [recoverOperationPage, lastOperationPage, from, to, setView]);
   const operationResult = recoverOperationPage ? null : selectedOperations;
   const operationData = recoverOperationPage ? null : selectedOperationData;
-  const movements = useOverviewData(canViewMoney && validPeriod, movementPeriod, loadMovements);
-  const expenseCategories = useOverviewData(canViewMoney && validPeriod, period, loadExpenseCategories);
-  const accountBalances = useOverviewData(canViewMoney && validPeriod, period, loadAccountBalances);
+  const movementsSnapshot = useMemo(() => ({ ...movementPeriod, movementsRetry }), [movementPeriod, movementsRetry]);
+  const expenseCategoriesSnapshot = useMemo(() => ({ ...period, expenseCategoriesRetry }), [period, expenseCategoriesRetry]);
+  const accountBalancesSnapshot = useMemo(() => ({ ...period, accountBalancesRetry }), [period, accountBalancesRetry]);
+  const movements = useOverviewData(canViewMoney && validPeriod, movementsSnapshot, loadMovements);
+  const expenseCategories = useOverviewData(canViewMoney && validPeriod, expenseCategoriesSnapshot, loadExpenseCategories);
+  const accountBalances = useOverviewData(canViewMoney && validPeriod, accountBalancesSnapshot, loadAccountBalances);
   const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
   const payables = useOverviewData(canViewAccounts, payablesOverviewSnapshot, loadPayables);
@@ -1744,7 +1758,9 @@ export default function AccountingOverview({
       )}
       <div className="grid gap-4 lg:grid-cols-2">
         {canViewMoney && validPeriod && (
-          <Panel title="Динамика операций" result={movements} controls={(
+          <Panel title="Динамика операций" result={movements}
+            retry={{ label: 'Повторить загрузку графика', onClick: () => setMovementsRetry(value => value + 1) }}
+            controls={(
             <label className="flex items-center gap-2 text-sm">
               Период графика
               <select className="rounded border border-slate-300 px-2 py-1" value={annualMovements ? 'annual' : 'selected'}
@@ -1857,7 +1873,9 @@ export default function AccountingOverview({
         )}
         {canViewMoney && validPeriod && (
           <>
-            <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows}
+            <Panel title="Структура расходов" result={expenseCategories}
+              retry={{ label: 'Повторить загрузку расходов', onClick: () => setExpenseCategoriesRetry(value => value + 1) }}>
+              {rows => <ExpenseCategories rows={rows}
               selectedCurrency={currentView.expenseCurrency} expanded={currentView.expandedExpenseCategories ?? false}
               onCurrencyChange={expenseCurrency => setView({ expenseCurrency, expandedExpenseCategories: false })}
               onExpandedChange={expandedExpenseCategories => setView({ expandedExpenseCategories })}
@@ -1882,7 +1900,8 @@ export default function AccountingOverview({
                 ? <p className="text-sm text-slate-600">На этой странице операций нет.</p>
                 : <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
             )}</Panel>
-            <Panel title="Остатки по источникам" result={accountBalances}>
+            <Panel title="Остатки по источникам" result={accountBalances}
+              retry={{ label: 'Повторить загрузку остатков', onClick: () => setAccountBalancesRetry(value => value + 1) }}>
               {rows => <BalancesBySource rows={rows} endDate={to} onNavigate={openMoney}
                 onOpenAccount={onOpenMoneyJournal && ((tab, moneyAccountId) => onOpenMoneyJournal(tab, { from, to, moneyAccountId }))} />}
             </Panel>

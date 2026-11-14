@@ -105,6 +105,54 @@ describe('AccountingOverview', () => {
     expect(apiService.getContractStatusSummary).toHaveBeenCalledTimes(1);
   });
 
+  it('retries each financial panel separately with its original reporting period', async () => {
+    vi.setSystemTime(new Date('2026-11-15T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currency: 'RUB',
+        currencyStatus: 'single', incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    const chart = vi.mocked(apiService.getMoneyOperationDailyBalances);
+    const expense = vi.mocked(apiService.getMoneyExpenseCategories);
+    const balances = vi.mocked(apiService.getMoneyOperationAccountSummaries);
+    chart.mockRejectedValueOnce(new Error('График временно недоступен')).mockResolvedValue([]);
+    expense.mockRejectedValueOnce(new Error('Расходы временно недоступны'));
+    balances.mockRejectedValueOnce(new Error('Остатки временно недоступны'));
+    render(<AccountingOverview {...props} canViewMoney view={{
+      selection: { from: '2026-11-02', to: '2026-11-06' }, annualMovements: true, expandedInvoices: {},
+    }} />);
+
+    const chartPanel = within(screen.getByRole('heading', { name: 'Динамика операций' }).closest('section')!);
+    const expensePanel = within(screen.getByRole('heading', { name: 'Структура расходов' }).closest('section')!);
+    const balancesPanel = within(screen.getByRole('heading', { name: 'Остатки по источникам' }).closest('section')!);
+    expect(await chartPanel.findByRole('alert')).toHaveTextContent('График временно недоступен');
+    expect(await expensePanel.findByRole('alert')).toHaveTextContent('Расходы временно недоступны');
+    expect(await balancesPanel.findByRole('alert')).toHaveTextContent('Остатки временно недоступны');
+
+    fireEvent.click(chartPanel.getByRole('button', { name: 'Повторить загрузку графика' }));
+    await chartPanel.findByText('Нет операций для графика за выбранный период.');
+    expect(chart).toHaveBeenCalledTimes(2);
+    expect(chart).toHaveBeenLastCalledWith({ from: '2025-12-01', to: '2026-11-15', includeOpeningAccounts: true },
+      { signal: expect.any(AbortSignal) });
+    expect(chartPanel.getByLabelText('Период графика')).toHaveValue('annual');
+    expect(expense).toHaveBeenCalledOnce();
+    expect(balances).toHaveBeenCalledOnce();
+
+    fireEvent.click(expensePanel.getByRole('button', { name: 'Повторить загрузку расходов' }));
+    expect(await expensePanel.findByText('Нет расходов с указанной валютой за выбранный период.')).toBeTruthy();
+    expect(expense).toHaveBeenCalledTimes(2);
+    expect(expense).toHaveBeenLastCalledWith({ from: '2026-11-02', to: '2026-11-06' }, { signal: expect.any(AbortSignal) });
+    expect(balances).toHaveBeenCalledOnce();
+
+    fireEvent.click(balancesPanel.getByRole('button', { name: 'Повторить загрузку остатков' }));
+    expect(await balancesPanel.findByText('Нет остатков с подтверждённой валютой.')).toBeTruthy();
+    expect(balances).toHaveBeenCalledTimes(2);
+    expect(balances).toHaveBeenLastCalledWith({ from: '2026-11-02', to: '2026-11-06' }, { signal: expect.any(AbortSignal) });
+    expect(chart).toHaveBeenCalledTimes(2);
+    expect(expense).toHaveBeenCalledTimes(2);
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
+  });
+
   it('shows confirmed balances by source and currency even when the journal totals are mixed', async () => {
     vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
