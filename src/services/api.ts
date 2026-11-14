@@ -4394,6 +4394,13 @@ export class ApiService {
     return this.request<StorageCapacityHealthDto>('/storage/health');
   }
 
+  async getCaseDocumentS3Coverage(afterId: number, signal?: AbortSignal) {
+    const query = new URLSearchParams({ afterId: String(afterId) });
+    return this.request<{ inspected: number; verified: number; unconfirmed: number; nextAfterId: number | null }>(
+      `/storage/case-documents/s3-coverage?${query}`, { signal, cache: 'no-store' },
+    );
+  }
+
   async getStorageCasePublicationQueue(params: { status?: StorageOperationStatus | null; after?: string | null; signal?: AbortSignal } = {}) {
     const query = new URLSearchParams({ limit: '50' });
     if (params.status) query.set('status', params.status);

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(),
   success: vi.fn(),
   getHealth: vi.fn(),
+  getCoverage: vi.fn(),
   reconcile: vi.fn(),
   reconcileMarkers: vi.fn(),
 }));
@@ -16,6 +17,7 @@ vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'Asia/Nov
 vi.mock('../../services/api', () => ({
   apiService: {
     getStorageCapacityHealth: mocks.getHealth,
+    getCaseDocumentS3Coverage: mocks.getCoverage,
     reconcileStorageStages: mocks.reconcile,
     reconcileStorageStageMarkers: mocks.reconcileMarkers,
   },
@@ -186,6 +188,27 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(screen.getByText(/Остановлены и требуют проверки/).textContent).toMatch(/: 0$/);
     expect(screen.getByText(/Ожидающих резервов всех загрузок/).textContent).toMatch(/: 7$/);
     expect(screen.queryByText(/Фоновая обработка очереди отключена/)).toBeNull();
+  });
+
+  it('checks S3 coverage on demand and resumes the same page after a failure', async () => {
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', pendingCapacityReservations: 0, pendingStageCapacityReservations: 0,
+      caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
+    mocks.getCoverage.mockResolvedValueOnce({ inspected: 200, verified: 180, unconfirmed: 20, nextAfterId: 250 })
+      .mockRejectedValueOnce(new Error('Временно недоступно'))
+      .mockResolvedValueOnce({ inspected: 5, verified: 2, unconfirmed: 3, nextAfterId: null });
+    render(<StorageCapacityRecoverySettings />);
+    const check = await screen.findByRole('button', { name: 'Проверить наличие копий' });
+    expect(mocks.getCoverage).not.toHaveBeenCalled();
+    fireEvent.click(check);
+    expect(await screen.findByText(/Просмотрено 200.*без подтверждения 20/)).toBeTruthy();
+    const next = screen.getByRole('button', { name: 'Проверить следующие версии' });
+    fireEvent.click(next);
+    expect(await screen.findByText('Временно недоступно')).toBeTruthy();
+    expect(screen.getByText(/Просмотрено 200.*без подтверждения 20/)).toBeTruthy();
+    fireEvent.click(next);
+    expect(await screen.findByText(/Просмотрено 205.*с подтверждённой копией 182.*без подтверждения 23.*Просмотр завершён/)).toBeTruthy();
+    expect(mocks.getCoverage.mock.calls.map(([cursor]) => cursor)).toEqual([0, 250, 250]);
+    expect(screen.queryByRole('button', { name: 'Проверить следующие версии' })).toBeNull();
   });
 
   it('uses the server cursor to reach later reservations', async () => {

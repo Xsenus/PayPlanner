@@ -14,6 +14,56 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class StorageAdminHealthTests
 {
+    [Fact]
+    public async Task CaseDocumentS3Coverage_CountsVersionsInBoundedPages()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var clientCase = new ClientCase { CaseNumber = "S3-test" };
+        db.ClientCaseDocuments.AddRange(Enumerable.Range(1, 201).Select(version => new ClientCaseDocument
+        {
+            Id = version, ClientCase = clientCase, DocumentKey = "same-file", Version = version,
+            OriginalFileName = "document.pdf", ContentType = "application/pdf", SizeBytes = 50,
+        }));
+        await db.SaveChangesAsync();
+
+        var settings = new StorageOrchestrationOptions { Enabled = true, ProductReadEnabledClasses = ["case-document"] };
+        var options = new SyntheticFixedOptions<StorageOrchestrationOptions>(settings);
+        var controller = new StorageAdminController(null!, null!, null!, null!, null!, null!, null!, db, null!, options, new CoverageReader());
+        var first = Assert.IsType<OkObjectResult>((await controller.GetCaseDocumentS3Coverage()).Result);
+        using var body = JsonDocument.Parse(JsonSerializer.Serialize(first.Value));
+        Assert.Equal(200, body.RootElement.GetProperty("inspected").GetInt32());
+        Assert.Equal(1, body.RootElement.GetProperty("verified").GetInt32());
+        Assert.Equal(199, body.RootElement.GetProperty("unconfirmed").GetInt32());
+
+        var last = Assert.IsType<OkObjectResult>((await controller.GetCaseDocumentS3Coverage(
+            body.RootElement.GetProperty("nextAfterId").GetInt32())).Result);
+        using var final = JsonDocument.Parse(JsonSerializer.Serialize(last.Value));
+        Assert.Equal(1, final.RootElement.GetProperty("inspected").GetInt32());
+        Assert.Equal(0, final.RootElement.GetProperty("verified").GetInt32());
+        Assert.Equal(JsonValueKind.Null, final.RootElement.GetProperty("nextAfterId").ValueKind);
+        Assert.IsType<BadRequestResult>((await controller.GetCaseDocumentS3Coverage(-1)).Result);
+        settings.ProductReadEnabledClasses.Clear();
+        Assert.IsType<ConflictObjectResult>((await controller.GetCaseDocumentS3Coverage()).Result);
+    }
+
+    private sealed class CoverageReader : IProductStorageReader
+    {
+        public Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
+            string contentType, CancellationToken cancellationToken) => throw new InvalidOperationException();
+
+        public Task<IReadOnlyDictionary<int, DateTime>> GetVerifiedS3CopiesAsync(
+            IReadOnlyCollection<ClientCaseDocument> documents, CancellationToken ct)
+        {
+            Assert.InRange(documents.Count, 1, 200);
+            Assert.All(documents, document => Assert.Equal("document.pdf", document.OriginalFileName));
+            return Task.FromResult<IReadOnlyDictionary<int, DateTime>>(documents.Where(document => document.Id == 1)
+                .ToDictionary(document => document.Id, _ => DateTime.UnixEpoch));
+        }
+    }
+
     [Theory]
     [InlineData(true, true, true, 2, false, "s3Selected", "connectionMissing")]
     [InlineData(true, true, true, 2, true, "s3Selected", "capacityUnsupported")]

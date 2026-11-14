@@ -23,7 +23,8 @@ public sealed class StorageAdminController(
     IStorageStageCapacityService stageCapacity,
     PaymentContext db,
     IStorageStageWriterMarkerRecoveryService markerRecovery,
-    IOptionsMonitor<StorageOrchestrationOptions>? storageOptions = null) : ControllerBase
+    IOptionsMonitor<StorageOrchestrationOptions>? storageOptions = null,
+    IProductStorageReader? productReader = null) : ControllerBase
 {
     [HttpGet("objects")]
     public async Task<ActionResult<object>> GetObjects(
@@ -295,6 +296,42 @@ public sealed class StorageAdminController(
             caseDocumentS3Policy,
             caseDocumentS3AdmissionIssue,
             caseDocumentS3Queue,
+        });
+    }
+
+    [HttpGet("case-documents/s3-coverage")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<object>> GetCaseDocumentS3Coverage([FromQuery] int afterId = 0,
+        CancellationToken cancellationToken = default)
+    {
+        if (afterId < 0) return BadRequest();
+        var settings = storageOptions?.CurrentValue;
+        if (productReader is null || settings?.Enabled != true
+            || !settings.ProductReadEnabledClasses.Contains("case-document", StringComparer.Ordinal))
+            return Conflict(new { message = "Проверка копий документов дела в S3 отключена." });
+
+        const int limit = 200;
+        var documents = await db.ClientCaseDocuments.AsNoTracking().Where(document => document.Id > afterId)
+            .OrderBy(document => document.Id).Take(limit + 1)
+            .Select(document => new ClientCaseDocument
+            {
+                Id = document.Id,
+                OriginalFileName = document.OriginalFileName,
+                ContentType = document.ContentType,
+                SizeBytes = document.SizeBytes,
+            }).ToListAsync(cancellationToken);
+        var hasMore = documents.Count > limit;
+        if (hasMore) documents.RemoveAt(limit);
+        var verified = await productReader.GetVerifiedS3CopiesAsync(documents, cancellationToken);
+        if (!ReferenceEquals(settings, storageOptions!.CurrentValue))
+            return Conflict(new { message = "Настройки хранилища изменились. Повторите проверку." });
+
+        return Ok(new
+        {
+            inspected = documents.Count,
+            verified = verified.Count,
+            unconfirmed = documents.Count - verified.Count,
+            nextAfterId = hasMore ? (int?)documents[^1].Id : null,
         });
     }
 

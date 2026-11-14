@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiService, type StorageCapacityHealthDto, type StorageStageRecoveryReportDto } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
@@ -32,6 +32,57 @@ const CASE_S3_POLICY_LABELS = {
   capacityChecksDisabled: 'В политике выбран S3, но проверка свободного места для загрузки документов дела выключена.',
   s3Selected: 'В политике хранения документов дела выбран S3 для записи новых копий.',
 } satisfies Record<NonNullable<StorageCapacityHealthDto['caseDocumentS3Policy']>, string>;
+
+function CaseDocumentS3Coverage() {
+  const request = useRef<AbortController | null>(null);
+  const [result, setResult] = useState({ inspected: 0, verified: 0, unconfirmed: 0, nextAfterId: 0 as number | null });
+  const [started, setStarted] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  const scan = async (restart = false) => {
+    const afterId = restart ? 0 : result.nextAfterId;
+    if (afterId === null || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setError(null);
+    try {
+      const page = await apiService.getCaseDocumentS3Coverage(afterId, controller.signal);
+      if (controller.signal.aborted) return;
+      setResult(previous => ({
+        inspected: (restart ? 0 : previous.inspected) + page.inspected,
+        verified: (restart ? 0 : previous.verified) + page.verified,
+        unconfirmed: (restart ? 0 : previous.unconfirmed) + page.unconfirmed,
+        nextAfterId: page.nextAfterId,
+      }));
+      setStarted(true);
+    } catch (err) {
+      if (!controller.signal.aborted) setError(extractDisplayErrorMessage(err, 'Не удалось проверить наличие копий в S3.'));
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  };
+
+  return (
+    <section className="mt-3 space-y-2 border-t border-slate-200 pt-3 text-sm text-slate-700">
+      <h5 className="font-semibold text-slate-900">Копии версий документов дела</h5>
+      <p>Проверка по журналу хранилища включает прежние версии. Файлы из S3 не скачиваются.</p>
+      {started && <p role="status">Просмотрено {result.inspected} · с подтверждённой копией {result.verified} · без подтверждения {result.unconfirmed}
+        {result.nextAfterId === null ? '. Просмотр завершён.' : '. Остались следующие версии.'}</p>}
+      {error && <p role="alert" className="text-amber-900">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={loading} onClick={() => void scan(started)} className="rounded border px-2 py-1 font-medium disabled:opacity-50">
+          {started ? 'Проверить заново' : 'Проверить наличие копий'}
+        </button>
+        {started && result.nextAfterId !== null && <button type="button" disabled={loading} onClick={() => void scan()}
+          className="rounded border px-2 py-1 font-medium disabled:opacity-50">Проверить следующие версии</button>}
+      </div>
+    </section>
+  );
+}
 
 async function reconcileReport(releasedMarkers: boolean, params: { apply?: boolean; afterKey?: string | null; limit: number }): Promise<StorageStageRecoveryReportDto> {
   if (!releasedMarkers) return apiService.reconcileStorageStages(params);
@@ -161,6 +212,7 @@ export function StorageCapacityRecoverySettings({ releasedMarkers = false }: { r
             <p className="text-slate-600">Показаны операции записи и восстановления копий из очереди. Полнота резервного копирования проверяется отдельно.</p>
           </div>
         )}
+        {health?.caseDocumentS3Queue && <CaseDocumentS3Coverage />}
         {health && (
           <p className="mt-3 text-sm text-slate-700">
             Ожидающих резервов всех загрузок: <strong>{health.pendingCapacityReservations}</strong>

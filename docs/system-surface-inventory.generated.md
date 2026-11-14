@@ -7,8 +7,8 @@
 
 - Разделов frontend: 56.
 - Backend-контроллеров: 114.
-- HTTP endpoints: 1006; с прямой тестовой связью: 724.
-- HTTP endpoints с точной ссылкой из документации: 285; критичных без такой ссылки: 542.
+- HTTP endpoints: 1007; с прямой тестовой связью: 725.
+- HTTP endpoints с точной ссылкой из документации: 285; критичных без такой ссылки: 543.
 - Критичных endpoints без прямой тестовой связи: 239.
 - Реальных HTML-форм: 42; с найденной тестовой связью: 32.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -273,7 +273,7 @@
 | SalesRequestsController | backend/Controllers/SalesRequestsController.cs | 18 | [Authorize] | да |
 | StatsController | backend/Controllers/StatsController.cs | 1 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Payments)] | да |
 | StickyNotesController | backend/Controllers/StickyNotesController.cs | 14 | [Authorize] | да |
-| StorageAdminController | backend/Controllers/StorageAdminController.cs | 13 | [Authorize(Policy = "Admin")] | да |
+| StorageAdminController | backend/Controllers/StorageAdminController.cs | 14 | [Authorize(Policy = "Admin")] | да |
 | SystemJobsController | backend/Controllers/SystemJobsController.cs | 2 | [Authorize(Policy = "Admin")] | да |
 | TasksController | backend/Controllers/TasksController.cs | 48 | [Authorize] | да |
 | TaskTimeController | backend/Controllers/TaskTimeController.cs | 6 | [Authorize] | да |
@@ -542,11 +542,11 @@
 | DELETE | api/s3-storages/{id}/objects | S3StorageController.DeleteObject | изменение данных | backend/Controllers/S3StorageController.cs:195 |
 | PUT | api/s3-storages/{id}/text | S3StorageController.SaveTextFile | изменение данных | backend/Controllers/S3StorageController.cs:259 |
 | POST | api/sticky-notes/boards | StickyNotesController.CreateBoard | изменение данных | backend/Controllers/StickyNotesController.cs:100 |
-| POST | api/storage/capacity/stages/markers/reconcile | StorageAdminController.ReconcileStageMarkers | изменение данных | backend/Controllers/StorageAdminController.cs:205 |
-| POST | api/storage/legacy-backfill | StorageAdminController.BackfillLegacyStorage | изменение данных | backend/Controllers/StorageAdminController.cs:227 |
+| POST | api/storage/capacity/stages/markers/reconcile | StorageAdminController.ReconcileStageMarkers | изменение данных | backend/Controllers/StorageAdminController.cs:206 |
+| POST | api/storage/legacy-backfill | StorageAdminController.BackfillLegacyStorage | изменение данных | backend/Controllers/StorageAdminController.cs:228 |
 | POST | api/storage/legacy-replicas | LegacyStorageMigrationController.Run | изменение данных | backend/Controllers/LegacyStorageMigrationController.cs:12 |
-| DELETE | api/storage/objects/{id:guid} | StorageAdminController.DeleteObject | изменение данных | backend/Controllers/StorageAdminController.cs:78 |
-| POST | api/storage/reconcile | StorageAdminController.Reconcile | изменение данных | backend/Controllers/StorageAdminController.cs:178 |
+| DELETE | api/storage/objects/{id:guid} | StorageAdminController.DeleteObject | изменение данных | backend/Controllers/StorageAdminController.cs:79 |
+| POST | api/storage/reconcile | StorageAdminController.Reconcile | изменение данных | backend/Controllers/StorageAdminController.cs:179 |
 | GET | api/tax-register/book/export.csv | TaxRegisterController.ExportCsv | чувствительные данные или операция | backend/Controllers/TaxRegisterController.cs:187 |
 | GET | api/tax-register/book/export.xlsx | TaxRegisterController.ExportXlsx | чувствительные данные или операция | backend/Controllers/TaxRegisterController.cs:202 |
 | POST | api/tax-register/close-year | TaxRegisterController.CloseYear | изменение данных | backend/Controllers/TaxRegisterController.cs:216 |
@@ -1256,19 +1256,20 @@
 | PATCH | api/sticky-notes/notes/{noteId:int}/layout | StickyNotesController | UpdateNoteLayout | backend/Controllers/StickyNotesController.cs:586 | [Authorize] | да | нет |
 | DELETE | api/sticky-notes/notes/{noteId:int} | StickyNotesController | DeleteNote | backend/Controllers/StickyNotesController.cs:635 | [Authorize] | да | нет |
 | POST | api/sticky-notes/notes/{noteId:int}/restore | StickyNotesController | RestoreNote | backend/Controllers/StickyNotesController.cs:681 | [Authorize] | да | нет |
-| GET | api/storage/objects | StorageAdminController | GetObjects | backend/Controllers/StorageAdminController.cs:28 | [Authorize(Policy = "Admin")] | нет | docs/payplanner-storage-roadmap-2026-10-14.md |
-| GET | api/storage/objects/{id:guid}/content | StorageAdminController | DownloadObject | backend/Controllers/StorageAdminController.cs:66 | [Authorize(Policy = "Admin")] | нет | нет |
-| DELETE | api/storage/objects/{id:guid} | StorageAdminController | DeleteObject | backend/Controllers/StorageAdminController.cs:78 | [Authorize(Policy = "Admin")] | нет | docs/payplanner-storage-roadmap-2026-10-14.md |
-| GET | api/storage/policy/explain | StorageAdminController | ExplainPolicy | backend/Controllers/StorageAdminController.cs:84 | [Authorize(Policy = "Admin")] | нет | нет |
-| GET | api/storage/providers | StorageAdminController | GetProviders | backend/Controllers/StorageAdminController.cs:88 | [Authorize(Policy = "Admin")] | нет | нет |
-| GET | api/storage/operations | StorageAdminController | GetOperations | backend/Controllers/StorageAdminController.cs:94 | [Authorize(Policy = "Admin")] | нет | docs/payplanner-storage-roadmap-2026-10-14.md |
-| POST | api/storage/operations/{id:guid}/retry | StorageAdminController | RetryOperation | backend/Controllers/StorageAdminController.cs:132 | [Authorize(Policy = "Admin")] | да | нет |
-| GET | api/storage/operations/case-documents | StorageAdminController | GetCasePublicationOperations | backend/Controllers/StorageAdminController.cs:162 | [Authorize(Policy = "Admin")] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
-| POST | api/storage/reconcile | StorageAdminController | Reconcile | backend/Controllers/StorageAdminController.cs:178 | [Authorize(Policy = "Admin")] | нет | docs/storage-resilience-runbook.md |
-| POST | api/storage/capacity/stages/reconcile | StorageAdminController | ReconcileStages | backend/Controllers/StorageAdminController.cs:184 | [Authorize(Policy = "Admin")] | да | docs/storage-resilience-runbook.md |
-| POST | api/storage/capacity/stages/markers/reconcile | StorageAdminController | ReconcileStageMarkers | backend/Controllers/StorageAdminController.cs:205 | [Authorize(Policy = "Admin")] | нет | нет |
-| POST | api/storage/legacy-backfill | StorageAdminController | BackfillLegacyStorage | backend/Controllers/StorageAdminController.cs:227 | [Authorize(Policy = "Admin")] | нет | docs/storage-resilience-runbook.md |
-| GET | api/storage/health | StorageAdminController | GetHealth | backend/Controllers/StorageAdminController.cs:242 | [Authorize(Policy = "Admin")] | да | docs/storage-resilience-runbook.md |
+| GET | api/storage/objects | StorageAdminController | GetObjects | backend/Controllers/StorageAdminController.cs:29 | [Authorize(Policy = "Admin")] | нет | docs/payplanner-storage-roadmap-2026-10-14.md |
+| GET | api/storage/objects/{id:guid}/content | StorageAdminController | DownloadObject | backend/Controllers/StorageAdminController.cs:67 | [Authorize(Policy = "Admin")] | нет | нет |
+| DELETE | api/storage/objects/{id:guid} | StorageAdminController | DeleteObject | backend/Controllers/StorageAdminController.cs:79 | [Authorize(Policy = "Admin")] | нет | docs/payplanner-storage-roadmap-2026-10-14.md |
+| GET | api/storage/policy/explain | StorageAdminController | ExplainPolicy | backend/Controllers/StorageAdminController.cs:85 | [Authorize(Policy = "Admin")] | нет | нет |
+| GET | api/storage/providers | StorageAdminController | GetProviders | backend/Controllers/StorageAdminController.cs:89 | [Authorize(Policy = "Admin")] | нет | нет |
+| GET | api/storage/operations | StorageAdminController | GetOperations | backend/Controllers/StorageAdminController.cs:95 | [Authorize(Policy = "Admin")] | нет | docs/payplanner-storage-roadmap-2026-10-14.md |
+| POST | api/storage/operations/{id:guid}/retry | StorageAdminController | RetryOperation | backend/Controllers/StorageAdminController.cs:133 | [Authorize(Policy = "Admin")] | да | нет |
+| GET | api/storage/operations/case-documents | StorageAdminController | GetCasePublicationOperations | backend/Controllers/StorageAdminController.cs:163 | [Authorize(Policy = "Admin")] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
+| POST | api/storage/reconcile | StorageAdminController | Reconcile | backend/Controllers/StorageAdminController.cs:179 | [Authorize(Policy = "Admin")] | нет | docs/storage-resilience-runbook.md |
+| POST | api/storage/capacity/stages/reconcile | StorageAdminController | ReconcileStages | backend/Controllers/StorageAdminController.cs:185 | [Authorize(Policy = "Admin")] | да | docs/storage-resilience-runbook.md |
+| POST | api/storage/capacity/stages/markers/reconcile | StorageAdminController | ReconcileStageMarkers | backend/Controllers/StorageAdminController.cs:206 | [Authorize(Policy = "Admin")] | нет | нет |
+| POST | api/storage/legacy-backfill | StorageAdminController | BackfillLegacyStorage | backend/Controllers/StorageAdminController.cs:228 | [Authorize(Policy = "Admin")] | нет | docs/storage-resilience-runbook.md |
+| GET | api/storage/health | StorageAdminController | GetHealth | backend/Controllers/StorageAdminController.cs:243 | [Authorize(Policy = "Admin")] | да | docs/storage-resilience-runbook.md |
+| GET | api/storage/case-documents/s3-coverage | StorageAdminController | GetCaseDocumentS3Coverage | backend/Controllers/StorageAdminController.cs:302 | [Authorize(Policy = "Admin")] | да | нет |
 | GET | api/system/jobs/diagnostics | SystemJobsController | GetDiagnostics | backend/Controllers/SystemJobsController.cs:108 | [Authorize(Policy = "Admin")] | да | нет |
 | POST | api/system/jobs/{jobKey}/run | SystemJobsController | RunJob | backend/Controllers/SystemJobsController.cs:190 | [Authorize(Policy = "Admin")] | да | docs/development-bank-import-verification-2026-10-16.md |
 | GET | api/tasks | TasksController | GetTasks | backend/Controllers/TasksController.cs:193 | [Authorize] | да | docs/development-release-preparation-2026-10-06.md, docs/full-project-audit-2026-06-10.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md, docs/payplanner-task-workflow-roadmap-2026-10-14.md, docs/release-verification-history-2026-10-06.md, docs/storage-resilience-runbook.md, docs/task-deadline-change-current-state-2026-07-09.md, docs/task-deadline-change-model-design-2026-07-09.md, docs/task-journal-query-optimization.md, docs/task-result-approval-current-state-2026-07-09.md, docs/task-template-current-state-2026-07-09.md |
