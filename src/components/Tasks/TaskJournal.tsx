@@ -598,6 +598,7 @@ function isTaskStatus(value: unknown): value is TaskJournalStatus {
 function normalizeStatusFilter(value: unknown, fallback: TaskStatusFilter): TaskStatusFilter {
   if (Array.isArray(value)) {
     const statuses = STATUS_OPTIONS.map(option => option.value).filter(status => value.includes(status));
+    if (statuses.length === STATUS_OPTIONS.length) return 'all';
     return statuses.length > 1 ? statuses : statuses[0] ?? fallback;
   }
   return value === 'active' || value === 'all' || value === 'overdue' || isTaskStatus(value) ? value : fallback;
@@ -1907,6 +1908,16 @@ function TaskStatusFilterDialog({ initialStatuses, onClose, onApply }: {
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Выбор статусов задач"
         onKeyDown={handleKeyDown} className="flex max-h-full w-full max-w-sm flex-col rounded-xl bg-white p-3 shadow-xl">
         <h2 className="mb-2 font-semibold text-slate-900">Выбор статусов задач</h2>
+        <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-sm">
+          <button type="button" onClick={() => setStatuses(STATUS_OPTIONS.map(({ value }) => value))}
+            disabled={statuses.length === STATUS_OPTIONS.length} className="text-blue-700 underline disabled:text-slate-500">
+            Отметить все статусы
+          </button>
+          <button type="button" onClick={() => setStatuses([])} disabled={statuses.length === 0}
+            className="text-blue-700 underline disabled:text-slate-500">
+            Снять все отметки
+          </button>
+        </div>
         <div className="min-h-0 space-y-1 overflow-y-auto">
           {STATUS_OPTIONS.map(({ value, label }, index) => (
             <label key={value} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-slate-50">
@@ -7405,6 +7416,7 @@ export function TaskJournal({
             <SystemSelect
               id={statusSelectId}
               value={Array.isArray(statusFilter) ? 'multiple' : statusFilter}
+              title={statusFilterLabel}
               onChange={(event) => {
                 if (event.target.value === 'multiple') setStatusPickerOwner(caseReferenceScope);
                 else setStatusFilter(normalizeStatusFilter(event.target.value, statusFilter));
@@ -7424,7 +7436,9 @@ export function TaskJournal({
             </SystemSelect>
             {statusPickerOwner === caseReferenceScope && (
               <TaskStatusFilterDialog
-                initialStatuses={Array.isArray(statusFilter) ? statusFilter : isTaskStatus(statusFilter) ? [statusFilter] : []}
+                initialStatuses={Array.isArray(statusFilter) ? statusFilter
+                  : statusFilter === 'all' ? STATUS_OPTIONS.map(({ value }) => value)
+                  : isTaskStatus(statusFilter) ? [statusFilter] : []}
                 onClose={closeStatusPicker}
                 onApply={(statuses) => {
                   setStatusFilter(normalizeStatusFilter(statuses, statusFilter));

@@ -84,6 +84,40 @@ describe('TaskJournal', () => {
       .toEqual(['new', 'inProgress']);
   });
 
+  it('selects all statuses in one action and lets the user exclude a status from that set', async () => {
+    const tasks = [
+      createTask({ id: 101, title: 'Новая по фильтру', status: 'new' }),
+      createTask({ id: 102, title: 'Завершённая по фильтру', status: 'done' }),
+    ];
+    await renderJournal(tasks, { waitForTitle: tasks[0].title });
+    const openPicker = () => {
+      fireEvent.click(screen.getByRole('combobox', { name: /^Статус\./u }));
+      fireEvent.click(screen.getByRole('option', { name: 'Выбрать несколько статусов' }));
+      return within(screen.getByRole('dialog', { name: 'Выбор статусов задач' }));
+    };
+    const first = openPicker();
+    fireEvent.click(first.getByRole('button', { name: 'Отметить все статусы' }));
+    expect(first.getAllByRole('checkbox').every(checkbox => (checkbox as HTMLInputElement).checked)).toBe(true);
+    fireEvent.click(first.getByRole('button', { name: 'Снять все отметки' }));
+    expect(first.getByRole('button', { name: 'Применить' })).toHaveProperty('disabled', true);
+    expect(apiMock.getTaskJournalItems).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'all' }), expect.anything());
+    fireEvent.click(first.getByRole('button', { name: 'Отметить все статусы' }));
+    fireEvent.click(first.getByRole('button', { name: 'Применить' }));
+    await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'all' }), expect.anything()));
+    expect(await screen.findByText(tasks[1].title)).toBeTruthy();
+
+    const second = openPicker();
+    expect(second.getByRole('checkbox', { name: 'Готово' })).toHaveProperty('checked', true);
+    fireEvent.click(second.getByRole('checkbox', { name: 'Готово' }));
+    fireEvent.click(second.getByRole('button', { name: 'Применить' }));
+    await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'new,inProgress,waiting,onApproval,approved,revision,overdueApproval,cancelled' }),
+      expect.anything(),
+    ));
+    expect(screen.queryByText(tasks[1].title)).toBeNull();
+    expect(screen.getByRole('combobox', { name: /^Статус\./u }).getAttribute('title')).toContain('Отменена');
+  });
+
   it.each([
     ['authoredByMe', { authorUserId: 7 }],
     ['observer', { participantRole: 'observer' }],
