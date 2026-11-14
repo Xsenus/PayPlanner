@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import type { CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
 import { ApiHttpFailure, apiService, type CaseDiskFolderPage, type CaseDiskFolderState, type YandexDiskConnectionDto } from '../../services/api';
@@ -40,6 +40,7 @@ export function CaseDiskFolder({
   const [folderPath, setFolderPath] = useState('');
   const [choosingFolder, setChoosingFolder] = useState(false);
   const [relativePath, setRelativePath] = useState('');
+  const verifiedBinding = useRef<{ caseId: number; scope: string; version: string | null } | null>(null);
   const pathSegments = relativePath ? relativePath.split('/') : [];
   const [offset, setOffset] = useState(0);
   const [listingRevision, setListingRevision] = useState(0);
@@ -81,6 +82,7 @@ export function CaseDiskFolder({
     ? copyReceipt.name : null;
   const savedCopyPath = savedCopyName ? [relativePath, savedCopyName].filter(Boolean).join('/') : null;
   const { capture, begin } = owner;
+  const ownerScope = owner.scope;
   const listingRequest = useMemo(
     () => open && binding?.linked ? { caseId, relativePath, offset, capture, binding, revision, listingRevision } : null,
     [open, binding, caseId, relativePath, offset, capture, revision, listingRevision],
@@ -102,8 +104,13 @@ export function CaseDiskFolder({
     setCopyReceipt(null);
     void apiService.getCaseDiskFolder(caseId, controller.signal).then(value => {
       if (!current()) return;
-      setRelativePath('');
-      setOffset(0);
+      const previous = verifiedBinding.current;
+      if (!value.linked || !value.version || previous?.caseId !== caseId
+        || previous.scope !== ownerScope || previous.version !== value.version) {
+        setRelativePath('');
+        setOffset(0);
+      }
+      verifiedBinding.current = { caseId, scope: ownerScope, version: value.version };
       onBindingStatus({ kind: 'ready', folder: value });
       setConnectionId(value.connectionId ?? '');
       setFolderPath(value.path ?? '');
@@ -115,7 +122,7 @@ export function CaseDiskFolder({
       });
     });
     return () => controller.abort();
-  }, [bindingRetry, bindingRevision, caseId, capture, onBindingStatus]);
+  }, [bindingRetry, bindingRevision, caseId, capture, onBindingStatus, ownerScope]);
 
   useEffect(() => {
     if (open && canConfigure) {
@@ -175,7 +182,7 @@ export function CaseDiskFolder({
 
   function refreshBinding() {
     setChoosingFolder(false);
-    navigate('');
+    setError('');
     setMessage('');
     setCopyReceipt(null);
     onBindingStatus({ kind: 'loading' });
@@ -250,6 +257,7 @@ export function CaseDiskFolder({
           void run(async current => {
             const value = await apiService.setCaseDiskFolder(caseId, connectionId, folderPath, version);
             if (!current()) return;
+            verifiedBinding.current = { caseId, scope: ownerScope, version: value.version };
             onBindingStatus({ kind: 'ready', folder: value });
             setConnectionId(value.connectionId ?? '');
             setFolderPath(value.path ?? '');
@@ -285,6 +293,7 @@ export function CaseDiskFolder({
                 void run(async current => {
                   const value = await apiService.unbindCaseDiskFolder(caseId, version);
                   if (!current()) return;
+                  verifiedBinding.current = null;
                   onBindingStatus({ kind: 'ready', folder: value });
                   setFolderPath('');
                   navigate('');

@@ -170,6 +170,33 @@ it('hides old files after a rejected download and lists the new folder only afte
   expect(download.mock.calls).toEqual([[42, 'Старый.pdf', '"old"']]);
 });
 
+it.each([true, false])('restores the open subfolder and page only for the same verified binding (%s)', async sameBinding => {
+  const original = { linked: true, connectionId: 'work', path: 'Дело', version: '"bound"' };
+  const read = vi.mocked(apiService.getCaseDiskFolder);
+  read.mockResolvedValueOnce(original)
+    .mockRejectedValueOnce(new Error('Связь временно потеряна.'))
+    .mockResolvedValueOnce(sameBinding ? original : { ...original, path: 'Новое дело', version: '"new"' });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  list.mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
+    .mockResolvedValueOnce({ items: [], nextOffset: 100, pageSize: 100 })
+    .mockResolvedValueOnce({ items: [{ name: 'Старый.pdf', isDirectory: false, size: 100, modified: null }], nextOffset: null, pageSize: 100 })
+    .mockResolvedValueOnce({ items: [{ name: 'Проверенный.pdf', isDirectory: false, size: 100, modified: null }], nextOffset: null, pageSize: 100 });
+  const { rerender } = render(<StaffDiskFolder />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Далее' }));
+  await screen.findByText('Старый.pdf');
+
+  rerender(<StaffDiskFolder bindingRevision={1} />);
+  const retry = await screen.findByRole('button', { name: 'Повторить проверку привязки' });
+  expect(screen.queryByText('Старый.pdf')).toBeNull();
+  expect(list).toHaveBeenCalledTimes(3);
+  fireEvent.click(retry);
+  await screen.findByText('Проверенный.pdf');
+  expect(list).toHaveBeenLastCalledWith(42, sameBinding ? 'Суд' : '', sameBinding ? 100 : 0,
+    sameBinding ? '"bound"' : '"new"', expect.any(AbortSignal));
+});
+
 it('requires the employee to reselect a document before copying it to a changed folder', async () => {
   vi.mocked(apiService.getCaseDiskFolder)
     .mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"old"' })
@@ -396,8 +423,10 @@ it.each([
   else await screen.findByText('На этой странице нет файлов и папок.');
   fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
   rerender(<StaffDiskFolder documents={[document]} bindingRevision={1} />);
-  await screen.findByRole('button', { name: 'Открыть' });
-  expect(screen.getByRole('button', { name: 'Сохранить в папку дела' })).toHaveProperty('disabled', true);
+  if (visible) await screen.findByRole('button', { name: 'Скачать' });
+  else await screen.findByText('На этой странице нет файлов и папок.');
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  expect(screen.getByRole('button', { name: 'Сохранить в открытую подпапку' })).toHaveProperty('disabled', true);
   expect(screen.getByLabelText('Документ из карточки дела')).toHaveProperty('value', '');
   expect(copy).toHaveBeenCalledTimes(1);
 });
