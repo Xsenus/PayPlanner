@@ -4560,6 +4560,38 @@ describe('CaseDetailPage', () => {
     })));
   });
 
+  it('restores applied conversation filters after connection refresh within the same access scope', async () => {
+    const props = { caseId: 15, onBack: vi.fn(), canViewTasks: true, taskAccessKey: 'own' };
+    const feed = vi.mocked(apiService.getCaseConversationFeed).mockResolvedValue({ items: [] });
+    const first = { id: 17, taskId: 42, taskTitle: 'Сверка документов', text: 'Сообщение до обновления',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const byTask = vi.mocked(apiService.getCaseTaskConversation).mockResolvedValueOnce({ items: [first], nextBeforeId: 17 });
+    const view = render(<CaseDetailPage {...props} caseRefreshKey={0} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText('Пока нет доступных сообщений.');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Номер задачи' }), { target: { value: '42' } });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Сверка' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    await screen.findByText(first.text);
+    const previousSignal = byTask.mock.lastCall?.[1]?.signal;
+    byTask.mockResolvedValueOnce({ items: [{ ...first, id: 18, text: 'Сообщение после обновления' }] });
+
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} />);
+    expect(await screen.findByText('Сообщение после обновления')).toBeTruthy();
+    expect(previousSignal?.aborted).toBe(true);
+    expect(screen.queryByText(first.text)).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '42');
+    expect(byTask).toHaveBeenLastCalledWith(15, expect.objectContaining({ taskId: 42, search: 'Сверка', beforeId: undefined }));
+
+    view.rerender(<CaseDetailPage {...props} taskAccessKey="department" caseRefreshKey={2} />);
+    await screen.findByText('Пока нет доступных сообщений.');
+    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '');
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', '');
+    expect(feed).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: undefined, before: undefined }));
+  });
+
   it('sends a case message from the combined feed and refreshes from the first page', async () => {
     const entry = { id: 19, clientCaseId: 15, text: 'Общий ответ по делу', occurredAt: '2026-05-18T11:00:00Z', kind: 'message' };
     vi.mocked(apiService.getCaseConversationFeed)

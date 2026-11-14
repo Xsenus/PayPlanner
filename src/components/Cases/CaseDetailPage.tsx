@@ -1532,16 +1532,20 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
     props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false,
     props.canConfigureCaseDiskFolder ?? false, session, explicitAccessRevision]);
-  // Keep at most one in-memory draft across a connection refresh. A different
-  // case, session, actor or permission scope discards it before the next render.
-  const retainedEditor = useRef({ scope: accessScope, draft: { current: null as CaseEditDraft | null } });
-  if (retainedEditor.current.scope !== accessScope)
-    retainedEditor.current = { scope: accessScope, draft: { current: null } };
+  // Keep the draft and applied search across a connection refresh for this access scope.
+  const retained = useRef({
+    scope: accessScope,
+    draft: { current: null as CaseEditDraft | null },
+    conversationFilters: { current: undefined as CaseConversationFilters | undefined },
+  });
+  if (retained.current.scope !== accessScope)
+    retained.current = { scope: accessScope, draft: { current: null }, conversationFilters: { current: undefined } };
   const owner = useDocumentDeliveryOwner(JSON.stringify([accessScope, props.caseRefreshKey]));
   const guard = <Args extends unknown[],>(callback: ((...args: Args) => void) | undefined) => callback
     ? (...args: Args) => { if (owner.capture()) callback(...args); } : undefined;
   if (!captureAuthSessionIdentity().authenticated) return <p className="p-3 text-sm text-slate-600">Войдите в систему, чтобы открыть дело.</p>;
-  return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retainedEditor.current.draft} markedViewedCaseIdRef={markedViewedCaseIdRef}
+  return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retained.current.draft}
+    conversationFilters={retained.current.conversationFilters} markedViewedCaseIdRef={markedViewedCaseIdRef}
     onBack={() => { if (owner.capture()) props.onBack(); }}
     onOpenClient={guard(props.onOpenClient)} onOpenLegalEntity={guard(props.onOpenLegalEntity)}
     onOpenFinance={guard(props.onOpenFinance)} onCreateInvoice={guard(props.onCreateInvoice)}
@@ -1552,6 +1556,7 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
 function CaseDetailScreen({
   screenOwner,
   retainedEditorDraft,
+  conversationFilters,
   markedViewedCaseIdRef,
   caseId,
   navigation,
@@ -1578,7 +1583,12 @@ function CaseDetailScreen({
   canSendMessenger = false,
   canSendToYandexDisk = false,
   canConfigureCaseDiskFolder = false,
-}: CaseDetailPageProps & { screenOwner: CaseOperationParent; retainedEditorDraft: { current: CaseEditDraft | null }; markedViewedCaseIdRef: { current: number | null } }) {
+}: CaseDetailPageProps & {
+  screenOwner: CaseOperationParent;
+  retainedEditorDraft: { current: CaseEditDraft | null };
+  conversationFilters: { current: CaseConversationFilters | undefined };
+  markedViewedCaseIdRef: { current: number | null };
+}) {
   const { confirm, prompt } = useDialog();
   const { capture: captureScreen, begin: beginScreenOperation, busy: pageBusy } = screenOwner;
   const viewStateActor = useMemo(() => captureAuthSessionIdentity().actor, []);
@@ -1659,7 +1669,6 @@ function CaseDetailScreen({
     canViewTasks ? navigation?.conversationPosition?.source ?? initialViewState.conversationSource ?? 'case' : 'case',
   );
   const conversationPosition = useRef(navigation?.conversationPosition);
-  const conversationFilters = useRef<CaseConversationFilters | undefined>(undefined);
   const [financeDetail, setFinanceDetail] = useState<ClientCaseFinanceDetail | null>(null);
   const [workOrder, setWorkOrder] = useState<ClientCaseWorkOrder | null>(null);
   const workOrderReadSequence = useRef(0);
@@ -5638,9 +5647,11 @@ function CaseDetailScreen({
                 <CaseTaskConversation key={conversationSource} caseId={caseId} includeCaseMessages={conversationSource === 'all'}
                   initialPosition={conversationPosition.current?.source === conversationSource ? conversationPosition.current : undefined}
                   initialFilters={conversationFilters.current}
-                  onFiltersApplied={filters => { conversationFilters.current = filters; }}
+                  onFiltersApplied={filters => {
+                    if (captureScreen()) conversationFilters.current = filters;
+                  }}
                   onPositionApplied={filters => {
-                    if (!conversationPosition.current) return;
+                    if (!conversationPosition.current || !captureScreen()) return;
                     conversationFilters.current = filters;
                     conversationPosition.current = undefined;
                   }}
