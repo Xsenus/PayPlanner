@@ -39,6 +39,7 @@ type LinkCheckResult = {
   otherInvoiceTasks: Map<number, number[]>;
   outsideSelectionIds: number[];
   changedBilling: { id: number; status: ChangedBillingStatus }[];
+  unavailableIds: number[];
   unconfirmedIds: number[];
 };
 
@@ -719,6 +720,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         const otherInvoiceTasks: LinkCheckResult['otherInvoiceTasks'] = new Map();
         const outsideSelectionIds: number[] = [];
         const changedBilling: LinkCheckResult['changedBilling'] = [];
+        const unavailableIds: number[] = [];
         if (unconfirmed.size > 0) {
           const idsToVerify = [...unconfirmed];
           try {
@@ -749,6 +751,10 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                 }
                 unconfirmed.delete(task.id);
               }
+              for (const id of requested) {
+                unavailableIds.push(id);
+                unconfirmed.delete(id);
+              }
             }
           } catch {
             if (controller.signal.aborted) return;
@@ -768,6 +774,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           otherInvoiceTasks: otherInvoices,
           outsideSelectionIds: [...(previousCheck?.outsideSelectionIds ?? []), ...outsideSelectionIds],
           changedBilling: [...(previousCheck?.changedBilling ?? []), ...changedBilling],
+          unavailableIds: [...(previousCheck?.unavailableIds ?? []), ...unavailableIds],
           unconfirmedIds,
         });
         if (linkedIds.length > 0) notifyChanged.current(linkedIds);
@@ -1159,7 +1166,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       pendingLinkCheck.current = null;
       setLinkCheckResult({
         invoiceId: invoice.id, invoiceNumber: invoice.number, linkedIds: selected.map(task => task.id), confirmedAtSave: true,
-        remainingIds: [], otherInvoiceTasks: new Map(), outsideSelectionIds: [], changedBilling: [], unconfirmedIds: [],
+        remainingIds: [], otherInvoiceTasks: new Map(), outsideSelectionIds: [], changedBilling: [], unavailableIds: [], unconfirmedIds: [],
       });
       reloadRows(linked.map(task => task.id));
     } catch (error) {
@@ -1635,6 +1642,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               )}
               {linkCheckResult.unconfirmedIds.length > 0 && (
                 <p>Нужно проверить отдельно задачи: {linkCheckResult.unconfirmedIds.map(id => `№${id}`).join(', ')}.</p>
+              )}
+              {linkCheckResult.unavailableIds.length > 0 && (
+                <p>Недоступны в сверке этого контрагента: {linkCheckResult.unavailableIds.map(id => `№${id}`).join(', ')}. Их связь со счётом не подтверждена.</p>
               )}
             </div>
             {linkCheckResult.attempt && (

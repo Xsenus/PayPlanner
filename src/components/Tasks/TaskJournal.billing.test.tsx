@@ -1455,7 +1455,7 @@ describe('TaskJournal', () => {
     });
   });
 
-  it.each(['partial', 'all', 'mixed', 'retry check', 'other invoice check failed', 'case changed', 'billing changed', 'cancelled'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
+  it.each(['partial', 'all', 'mixed', 'retry check', 'other invoice check failed', 'case changed', 'billing changed', 'cancelled', 'unavailable'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
     const allLinked = outcome === 'all';
     const mixed = outcome === 'mixed' || outcome === 'other invoice check failed';
     const first = createTask({ id: 341, title: 'Работа для сверки', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled' });
@@ -1464,7 +1464,8 @@ describe('TaskJournal', () => {
     const caseChanged = outcome === 'case changed';
     const billingChanged = outcome === 'billing changed';
     const cancelled = outcome === 'cancelled';
-    const verifyThird = mixed || caseChanged || billingChanged || cancelled;
+    const unavailable = outcome === 'unavailable';
+    const verifyThird = mixed || caseChanged || billingChanged || cancelled || unavailable;
     const tasks = verifyThird ? [first, second, third] : [first, second];
     const original = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
@@ -1482,6 +1483,7 @@ describe('TaskJournal', () => {
       if (caseChanged) tasks[2] = { ...third, clientCaseId: 104, clientCaseTitle: 'Другое дело' };
       if (billingChanged) tasks[2] = { ...third, billingStatus: 'internal' };
       if (cancelled) tasks[2] = { ...third, status: 'cancelled' };
+      if (unavailable) tasks[2] = { ...third, clientId: 9999 };
       throw new Error('Ответ сервера не получен.');
     });
     if (!allLinked) apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...first, billingInvoiceId: original.id }]);
@@ -1568,7 +1570,12 @@ describe('TaskJournal', () => {
     expect(recoveredNotice.textContent?.includes('Уже включены в другой счёт задачи: №343.')).toBe(outcome === 'mixed');
     expect(recoveredNotice.textContent?.includes('Нужно проверить отдельно задачи: №343.')).toBe(outcome === 'other invoice check failed');
     const otherInvoiceLink = within(recoveredNotice as HTMLElement).queryByRole('link', { name: 'Открыть задачу №343 в новой вкладке' });
-    expect(otherInvoiceLink?.getAttribute('href') ?? null).toBe(verifyThird && outcome !== 'other invoice check failed' ? '/tasks/343' : null);
+    expect(otherInvoiceLink?.getAttribute('href') ?? null).toBe(verifyThird && !unavailable && outcome !== 'other invoice check failed' ? '/tasks/343' : null);
+    if (unavailable) {
+      expect(recoveredNotice.textContent).toContain('Недоступны в сверке этого контрагента: №343. Их связь со счётом не подтверждена.');
+      expect(dialog.queryByRole('button', { name: 'Повторить проверку привязки' })).toBeNull();
+      expect(link.disabled).toBe(false);
+    }
     if (cancelled) {
       expect(otherInvoiceLink?.closest('li')?.textContent).toContain('Задача отменена');
       expect(recoveredNotice.textContent).not.toContain('Задачи без счёта вне проверенного отбора');
