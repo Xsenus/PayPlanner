@@ -10,8 +10,25 @@ import { formatMoneyOperationDate as formatDate } from './moneyOperationFormatte
 const formatMoney = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format;
 const formatWholeAmount = new Intl.NumberFormat('ru-RU').format;
 
+function getInvoiceLabels(items: MoneyOperationInvoiceAllocationHistory['items']) {
+  const numbersById = new Map<number, string>();
+  for (const { invoiceId, invoiceNumber } of items) {
+    if (typeof invoiceId === 'number' && Number.isSafeInteger(invoiceId) && invoiceId > 0 && !numbersById.get(invoiceId)) {
+      numbersById.set(invoiceId, invoiceNumber?.trim() || '');
+    }
+  }
+  const numberCounts = new Map<string, number>();
+  for (const number of numbersById.values()) {
+    const normalized = number.toLowerCase();
+    numberCounts.set(normalized, (numberCounts.get(normalized) ?? 0) + 1);
+  }
+  return new Map([...numbersById].map(([id, number]) => [
+    id, !number ? `№${id}` : (numberCounts.get(number.toLowerCase()) ?? 0) > 1 ? `${number} · ID ${id}` : number,
+  ]));
+}
+
 function summarizeAllocations(items: MoneyOperationInvoiceAllocationHistory['items']) {
-  const totals = new Map<string, { invoiceId: number; invoiceNumber: string; currency: string; cents: bigint }>();
+  const totals = new Map<string, { invoiceId: number; currency: string; cents: bigint }>();
   for (const item of items) {
     const { invoiceId } = item;
     const currency = item.currency?.trim().toUpperCase();
@@ -20,13 +37,11 @@ function summarizeAllocations(items: MoneyOperationInvoiceAllocationHistory['ite
       || !currency || !/^[A-Z]{3}$/.test(currency) || cents === null || cents <= 0n) return [];
 
     const key = `${invoiceId}:${currency}`;
-    const invoiceNumber = item.invoiceNumber?.trim() || '';
     const total = totals.get(key);
     if (total) {
       total.cents += cents;
-      total.invoiceNumber ||= invoiceNumber;
     } else {
-      totals.set(key, { invoiceId, invoiceNumber, currency, cents });
+      totals.set(key, { invoiceId, currency, cents });
     }
   }
   return [...totals.values()];
@@ -51,6 +66,7 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
   } | null>(null);
   const currentResult = result?.key === requestKey ? result : null;
   const history = currentResult?.history ?? null;
+  const invoiceLabels = useMemo(() => getInvoiceLabels(history?.items ?? []), [history]);
   const invoiceTotals = history && history.items.length > 1 ? summarizeAllocations(history.items) : [];
   const failed = currentResult !== null && history === null;
   const [reason, setReason] = useState<string | null>(null);
@@ -107,9 +123,9 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
         <>
           {invoiceTotals.length > 0 && (
             <dl aria-label="Зачтено по счетам" className="mt-2 space-y-1 rounded-md bg-slate-50 p-2">
-              {invoiceTotals.map(({ invoiceId, invoiceNumber, currency, cents }) => (
+              {invoiceTotals.map(({ invoiceId, currency, cents }) => (
                 <div key={`${invoiceId}:${currency}`} className="flex flex-wrap justify-between gap-x-4">
-                  <dt>Счёт {invoiceNumber || `№${invoiceId}`}</dt>
+                  <dt>Счёт {invoiceLabels.get(invoiceId)}</dt>
                   <dd className="font-medium tabular-nums">{`${formatWholeAmount(cents / 100n)},${String(cents % 100n).padStart(2, '0')} ${moneyBalanceCurrencyLabel(currency)}`}</dd>
                 </div>
               ))}
@@ -123,20 +139,20 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
               const invoiceHref = actionId !== undefined ? getInvoiceHref?.(actionId) : undefined;
               const openInvoice = actionId !== undefined && onOpenInvoice ? () => onOpenInvoice(actionId) : undefined;
               if (actionId !== undefined && (invoiceHref || openInvoice)) invoicesWithAction.add(actionId);
-              const invoiceLabel = `Открыть счёт ${item.invoiceNumber?.trim() || `№${id}`}`;
+              const invoiceLabel = (id !== undefined ? invoiceLabels.get(id) : undefined) ?? item.invoiceNumber?.trim();
               return (
                 <li key={item.paymentId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
-                  <span>{item.invoiceNumber && <>Счёт {item.invoiceNumber} · </>}Платёж №{item.paymentId} · по плану {formatDate(item.plannedDate)}</span>
+                  <span>{invoiceLabel && <>Счёт {invoiceLabel} · </>}Платёж №{item.paymentId} · по плану {formatDate(item.plannedDate)}</span>
                   <span>Зачтено {formatDate(item.createdAtUtc, timeZoneId)}</span>
                   <span className="font-medium">{formatMoney(item.amount)} {moneyBalanceCurrencyLabel(item.currency)}</span>
                   {invoiceHref ? (
                     <a href={invoiceHref} target="_blank" rel="noopener noreferrer"
                       className="font-medium text-indigo-700 hover:underline">
-                      {invoiceLabel} <span className="sr-only">в новой вкладке</span>
+                      Открыть счёт {invoiceLabel} <span className="sr-only">в новой вкладке</span>
                     </a>
                   ) : openInvoice && (
                     <button type="button" onClick={openInvoice} className="font-medium text-indigo-700 hover:underline">
-                      {invoiceLabel}
+                      Открыть счёт {invoiceLabel}
                     </button>
                   )}
                 </li>

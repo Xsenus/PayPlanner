@@ -5155,10 +5155,11 @@ describe('MoneyOperations integration', () => {
 
     it.each([
       { isProtected: false, canViewInvoices: true },
+      { isProtected: false, canViewInvoices: true, sharedNumber: true },
       { isProtected: false, canViewInvoices: false },
       { isProtected: true, canViewInvoices: true },
-    ])('opens the saved reconciliation result (protected: $isProtected, invoices: $canViewInvoices)', async ({
-      isProtected, canViewInvoices,
+    ])('opens the saved reconciliation result (protected: $isProtected, invoices: $canViewInvoices, shared number: $sharedNumber)', async ({
+      isProtected, canViewInvoices, sharedNumber,
     }) => {
       const user = userEvent.setup();
       const operation = prepare();
@@ -5173,31 +5174,33 @@ describe('MoneyOperations integration', () => {
         invoiceId: 201, canReverse: true, items: [
           { invoiceId: 201, invoiceNumber: 'А-201', paymentId: 10, amount: 4000.01, currency: 'RUB', plannedDate: date, createdAtUtc: date },
           { invoiceId: 201, invoiceNumber: 'А-201', paymentId: 12, amount: 5999.99, currency: 'RUB', plannedDate: date, createdAtUtc: date },
-          { invoiceId: 202, invoiceNumber: 'А-202', paymentId: 11, amount: 15000, currency: 'RUB', plannedDate: date, createdAtUtc: date },
+          { invoiceId: 202, invoiceNumber: sharedNumber ? ' а-201 ' : 'А-202', paymentId: 11, amount: 15000, currency: 'RUB', plannedDate: date, createdAtUtc: date },
         ],
       });
       const { dialog } = await openBatch(user);
       await filteredSecondPage(user, dialog);
       await user.click(within(dialog).getByRole('button', { name: 'Результат сверки строки 51' }));
       const result = await screen.findByRole('dialog', { name: 'Результат сверки' });
+      const firstLabel = sharedNumber ? 'А-201 · ID 201' : 'А-201';
+      const secondLabel = sharedNumber ? 'а-201 · ID 202' : 'А-202';
       expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
       if (isProtected) {
         expect(within(result).getByText('Распределение по счетам недоступно.')).toBeTruthy();
         expect(getMoneyOperationInvoiceAllocationsMock).not.toHaveBeenCalled();
       } else {
         const totals = within(await within(result).findByLabelText('Зачтено по счетам'));
-        expect(totals.getByText('Счёт А-201').nextElementSibling?.textContent).toMatch(/10\s000,00 ₽/);
-        expect(totals.getByText('Счёт А-202').nextElementSibling?.textContent).toMatch(/15\s000,00 ₽/);
+        expect(totals.getByText(`Счёт ${firstLabel}`).nextElementSibling?.textContent).toMatch(/10\s000,00 ₽/);
+        expect(totals.getByText(`Счёт ${secondLabel}`).nextElementSibling?.textContent).toMatch(/15\s000,00 ₽/);
         const breakdown = within(within(result).getByRole('list'));
-        expect(breakdown.getByText(/Счёт А-201 · Платёж №10/)).toBeTruthy();
-        expect(breakdown.getByText(/Счёт А-201 · Платёж №12/)).toBeTruthy();
+        expect(breakdown.getByText(`Счёт ${firstLabel} · Платёж №10 · по плану 29.04.2026`)).toBeTruthy();
+        expect(breakdown.getByText(`Счёт ${firstLabel} · Платёж №12 · по плану 29.04.2026`)).toBeTruthy();
         expect(within(result).queryByRole('button', { name: 'Отменить распределение' })).toBeNull();
       }
       if (!isProtected && canViewInvoices) {
-        const firstInvoice = within(result).getByRole('link', { name: 'Открыть счёт А-201 в новой вкладке' });
+        const firstInvoice = within(result).getByRole('link', { name: `Открыть счёт ${firstLabel} в новой вкладке` });
         expect(firstInvoice.getAttribute('href')).toBe('/invoices/201?ppTab=accountsExpense');
         expect(firstInvoice.getAttribute('target')).toBe('_blank');
-        expect(within(result).getByRole('link', { name: 'Открыть счёт А-202 в новой вкладке' }).getAttribute('href'))
+        expect(within(result).getByRole('link', { name: `Открыть счёт ${secondLabel} в новой вкладке` }).getAttribute('href'))
           .toBe('/invoices/202?ppTab=accountsExpense');
       } else {
         expect(within(result).queryByRole('link', { name: /Открыть счёт/ })).toBeNull();
