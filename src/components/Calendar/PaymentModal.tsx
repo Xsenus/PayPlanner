@@ -370,6 +370,7 @@ export function PaymentModal({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const canSavePayment = remainderPending ? canCreatePayment : payment ? canEditPayment : canCreatePayment;
   const autoCashOrderDraftRef = useRef<{ number: string; date: string; type: CashOrderType } | null>(null);
+  const manualCashOrderEdit = useRef<string | null>(null);
 
   const { t } = useTranslation();
   const { user, isAdmin } = useAuth();
@@ -705,6 +706,10 @@ export function PaymentModal({
   const isIncomingCashPayment = formData.type === 'Income' && isCashPaymentSource;
   const isOutgoingCashPayment = formData.type === 'Expense' && isCashPaymentSource;
   const cashOrderType: CashOrderType = formData.type === 'Expense' ? 'Outgoing' : 'Incoming';
+  const cashOrderDate = formData.paymentDocumentDate || formData.lastPaymentDate || formData.paidDate || formData.date || defaultDate;
+  const autoCashOrder = autoCashOrderDraftRef.current;
+  const obsoleteCashOrderNumber = autoCashOrder?.number === formData.paymentOrderNumber.trim()
+    && (!isCashPaymentSource || autoCashOrder.date !== cashOrderDate || autoCashOrder.type !== cashOrderType);
   const showPaymentDocumentFields = Boolean(
     formData.paymentOrderNumber
     || formData.paymentDocumentDate
@@ -921,18 +926,14 @@ export function PaymentModal({
 
   useEffect(() => {
     if (!isOpen || !isCashPaymentSource) {
-      autoCashOrderDraftRef.current = null;
+      if (!isOpen) autoCashOrderDraftRef.current = null;
       return;
     }
 
-    const documentDate =
-      formData.paymentDocumentDate ||
-      formData.lastPaymentDate ||
-      formData.paidDate ||
-      formData.date ||
-      defaultDate;
+    const documentDate = cashOrderDate;
     const currentNumber = formData.paymentOrderNumber.trim();
     const currentDraft = autoCashOrderDraftRef.current;
+    if (currentNumber && manualCashOrderEdit.current === currentNumber) return;
 
     if (
       currentNumber &&
@@ -951,7 +952,11 @@ export function PaymentModal({
       }
     }
 
-    let cancelled = false;
+    const owner = captureConfirmationOwner();
+    if (!owner) return;
+    const controller = new AbortController();
+    const scope = scopeRef.current;
+    const current = () => !controller.signal.aborted && scopeRef.current === scope && owner.isCurrent();
     const previousDraftNumber = currentDraft?.number ?? '';
     const numberBeforeRequest = currentNumber;
     const shouldReplaceNonCashNumber = Boolean(
@@ -960,13 +965,14 @@ export function PaymentModal({
       !isCashOrderNumberForType(currentNumber, cashOrderType),
     );
     void apiService
-      .getNextCashOrderNumber(cashOrderType, documentDate)
+      .getNextCashOrderNumber(cashOrderType, documentDate, controller.signal)
       .then((result) => {
-        if (cancelled || !result?.number) return;
+        if (!current() || !result?.number || result.type !== cashOrderType || toDateInputValue(result.date) !== documentDate) return;
 
-        const resultDate = toDateInputValue(result.date) || documentDate;
         setFormData((prev) => {
+          if (!current()) return prev;
           const prevNumber = prev.paymentOrderNumber.trim();
+          if (prevNumber && manualCashOrderEdit.current === prevNumber) return prev;
           if (
             prevNumber &&
             prevNumber !== previousDraftNumber &&
@@ -977,18 +983,18 @@ export function PaymentModal({
 
           autoCashOrderDraftRef.current = {
             number: result.number,
-            date: resultDate,
-            type: result.type ?? cashOrderType,
+            date: documentDate,
+            type: cashOrderType,
           };
 
-          if (prev.paymentOrderNumber === result.number && prev.paymentDocumentDate === resultDate) {
+          if (prev.paymentOrderNumber === result.number && prev.paymentDocumentDate === documentDate) {
             return prev;
           }
 
           return {
             ...prev,
             paymentOrderNumber: result.number,
-            paymentDocumentDate: prev.paymentDocumentDate || resultDate,
+            paymentDocumentDate: prev.paymentDocumentDate || documentDate,
           };
         });
       })
@@ -996,17 +1002,12 @@ export function PaymentModal({
         // Если номер заранее получить не удалось, сервер присвоит его при сохранении платежа.
       });
 
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [
+    captureConfirmationOwner,
     cashOrderType,
-    formData.date,
-    formData.lastPaymentDate,
-    formData.paidDate,
-    formData.paymentDocumentDate,
+    cashOrderDate,
     formData.paymentOrderNumber,
-    defaultDate,
     isCashPaymentSource,
     isOpen,
   ]);
@@ -1210,6 +1211,8 @@ export function PaymentModal({
     }
 
     if (!prevOpenRef.current) {
+      manualCashOrderEdit.current = null;
+      autoCashOrderDraftRef.current = null;
       setLocalClientBalance(null);
       setBalanceApplyAmount('');
       setOverpaymentHandling('');
@@ -1869,7 +1872,7 @@ export function PaymentModal({
     if (!value) return undefined;
 
     const draft = autoCashOrderDraftRef.current;
-    if (isCashPaymentSource && draft?.number === value) {
+    if (draft?.number === value) {
       return undefined;
     }
 
@@ -2410,6 +2413,11 @@ export function PaymentModal({
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>,
   ) => {
     const { name, value, type: inputType } = e.target;
+
+    if (name === 'paymentOrderNumber') {
+      manualCashOrderEdit.current = value.trim();
+      autoCashOrderDraftRef.current = null;
+    }
 
     if (name === 'isPaid') {
       const checked = (e.target as HTMLInputElement).checked;
@@ -4100,7 +4108,7 @@ export function PaymentModal({
                         <input
                           type="text"
                           name="paymentOrderNumber"
-                          value={formData.paymentOrderNumber}
+                          value={obsoleteCashOrderNumber ? '' : formData.paymentOrderNumber}
                           onChange={handleChange}
                           maxLength={100}
                           placeholder={paymentDocumentNumberPlaceholder}

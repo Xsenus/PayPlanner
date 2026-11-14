@@ -173,6 +173,7 @@ public class CashOrdersController : ControllerBase
         var today = await ResolveCashOrderTodayAsync(ct);
         var effectiveDate = (date ?? today).Date;
         var number = await GenerateNumberAsync(type, effectiveDate, ct);
+        if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
         return Ok(new
         {
             number,

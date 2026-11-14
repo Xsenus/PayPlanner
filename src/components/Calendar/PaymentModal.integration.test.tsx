@@ -2048,7 +2048,7 @@ describe('PaymentModal integration', () => {
     expect(sourceSelect).not.toBeNull();
 
     await waitFor(() => {
-      expect(getNextCashOrderNumberMock).toHaveBeenCalledWith('Incoming', '2026-04-20');
+      expect(getNextCashOrderNumberMock).toHaveBeenCalledWith('Incoming', '2026-04-20', expect.any(AbortSignal));
       expect(orderInput!.value).toBe('ПКО-2026-0007');
       expect(dateInput!.value).toBe('2026-04-20');
     });
@@ -2076,6 +2076,31 @@ describe('PaymentModal integration', () => {
         type: 'Income',
       }),
     );
+  });
+
+  it('hides the old cash order number at New Year and preserves a manual number entered while waiting', async () => {
+    let finish!: (value: { number: string; type: string; date: string }) => void;
+    getNextCashOrderNumberMock.mockImplementation((type: string, date: string) => date === '2027-01-01'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ number: 'ПКО-2026-0007', type, date }));
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const payment = doc04Payment({ paymentSourceId: 6, paymentOrderNumber: '', paymentDocumentDate: '2026-12-31' });
+    render(<PaymentModal isOpen onClose={vi.fn()} onSubmit={onSubmit} payment={payment} />);
+    const number = document.querySelector<HTMLInputElement>('input[name="paymentOrderNumber"]')!;
+    const date = document.querySelector<HTMLInputElement>('input[name="paymentDocumentDate"]')!;
+    await waitFor(() => expect(number.value).toBe('ПКО-2026-0007'));
+    fireEvent.change(date, { target: { value: '2027-01-01' } });
+    expect(number.value).toBe('');
+    const signal = getNextCashOrderNumberMock.mock.lastCall?.[2];
+    expect(getNextCashOrderNumberMock).toHaveBeenLastCalledWith('Incoming', '2027-01-01', expect.any(AbortSignal));
+    fireEvent.change(number, { target: { value: 'Касса-27' } });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => finish({ number: 'ПКО-2027-0001', type: 'Incoming', date: '2027-01-01' }));
+    expect(number.value).toBe('Касса-27');
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      paymentOrderNumber: 'Касса-27', paymentDocumentDate: '2027-01-01',
+    })));
   });
 
   it('retains an explicitly selected cash order day across a save failure and retry', async () => {

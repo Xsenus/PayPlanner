@@ -9985,9 +9985,9 @@ export class ApiService {
     return this.request<CashOrder>(`/cash-orders/from-money-operation/${operationId}`, { method: 'POST' });
   }
 
-  async getNextCashOrderNumber(type: CashOrder['type'], date: string) {
+  async getNextCashOrderNumber(type: CashOrder['type'], date: string, signal?: AbortSignal) {
     const q = buildQuery({ type, date });
-    return this.request<NextCashOrderNumber>(`/cash-orders/next-number${q}`);
+    return this.request<NextCashOrderNumber>(`/cash-orders/next-number${q}`, { signal, cache: 'no-store' });
   }
 
   async createCashOrder(payload: CashOrder) {
