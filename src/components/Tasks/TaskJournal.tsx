@@ -650,7 +650,7 @@ function getNextDateFilterKey(value: string) {
   ].join('-');
 }
 
-function parseDateFilterValue(value: string, boundary: 'start' | 'end') {
+function parseDateFilterValue(value: string, boundary: 'start' | 'end', timeZoneId = activeTaskJournalTimeZoneId) {
   if (!isDateFilterValue(value) || !value) {
     return null;
   }
@@ -662,20 +662,20 @@ function parseDateFilterValue(value: string, boundary: 'start' | 'end') {
   }
 
   if (boundary === 'start') {
-    return new Date(fromTimeZoneDateTimeInput(`${value}T00:00`, activeTaskJournalTimeZoneId));
+    return new Date(fromTimeZoneDateTimeInput(`${value}T00:00`, timeZoneId));
   }
 
-  return new Date(new Date(fromTimeZoneDateTimeInput(`${getNextDateFilterKey(value)}T00:00`, activeTaskJournalTimeZoneId)).getTime() - 1);
+  return new Date(Date.parse(fromTimeZoneDateTimeInput(`${getNextDateFilterKey(value)}T00:00`, timeZoneId)) - 1);
 }
 
-function getTaskDateRangeBounds(dateFrom: string, dateTo: string) {
-  const from = parseDateFilterValue(dateFrom, 'start');
-  const to = parseDateFilterValue(dateTo, 'end');
+function getTaskDateRangeBounds(dateFrom: string, dateTo: string, timeZoneId: string) {
+  const from = parseDateFilterValue(dateFrom, 'start', timeZoneId);
+  const to = parseDateFilterValue(dateTo, 'end', timeZoneId);
 
   if (from && to && from.getTime() > to.getTime()) {
     return {
-      from: parseDateFilterValue(dateTo, 'start'),
-      to: parseDateFilterValue(dateFrom, 'end'),
+      from: parseDateFilterValue(dateTo, 'start', timeZoneId),
+      to: parseDateFilterValue(dateFrom, 'end', timeZoneId),
     };
   }
 
@@ -3455,7 +3455,7 @@ export function TaskJournal({
     const legalEntityId = contextLegalEntityId && selectedFilterLegalEntityId && contextLegalEntityId !== selectedFilterLegalEntityId
       ? -1
       : contextLegalEntityId ?? selectedFilterLegalEntityId;
-    const manualRange = getTaskDateRangeBounds(dateFromFilter, dateToFilter);
+    const manualRange = getTaskDateRangeBounds(dateFromFilter, dateToFilter, activeTaskJournalTimeZoneId);
     let from = manualRange.from?.toISOString();
     let to = manualRange.to?.toISOString();
     if (!from && !to && metricFilter === 'none' && periodMode !== 'all') {
@@ -4534,9 +4534,17 @@ export function TaskJournal({
     const member = assigneeById.get(id);
     return member ? [{ id, name: member.name }] : [];
   }), [assigneeById, taskCalendarAssigneeIds]);
-  const taskCalendarExportRange = calendarLayout
+  const dateRangeBounds = useMemo(() => getTaskDateRangeBounds(dateFromFilter, dateToFilter, effectiveTaskJournalTimeZoneId),
+    [dateFromFilter, dateToFilter, effectiveTaskJournalTimeZoneId]);
+  const calendarGridRange = calendarLayout
     ? calendarVisibleRange(calendarAnchorDate, viewMode === 'timeline' ? 'timeline' : periodMode, effectiveTaskJournalTimeZoneId)
     : null;
+  const filterFrom = dateRangeBounds.from?.toISOString();
+  const filterTo = dateRangeBounds.to?.toISOString();
+  const taskCalendarExportRange = calendarGridRange && {
+    from: filterFrom && filterFrom > calendarGridRange.from ? filterFrom : calendarGridRange.from,
+    to: filterTo && filterTo < calendarGridRange.to ? filterTo : calendarGridRange.to,
+  };
   const taskCalendarExportParams = {
     from: taskCalendarExportRange?.from,
     to: taskCalendarExportRange?.to,
@@ -4548,7 +4556,7 @@ export function TaskJournal({
     assigneeUserIds: taskCalendarAssigneeIds,
   };
   const canExportTaskCalendar = canExportTasks && !calendarScopeUnconfirmed && !offlineCalendarSnapshot
-    && (!calendarLayout || canViewTaskCalendar);
+    && (!taskCalendarExportRange || (canViewTaskCalendar && taskCalendarExportRange.from <= taskCalendarExportRange.to));
   const taskCalendarExportScope = JSON.stringify([
     caseReferenceScope, calendarDepartmentScope, permissions.tasks, permissions.calendar,
     canExportTaskCalendar, taskCalendarExportParams,
@@ -4888,8 +4896,6 @@ export function TaskJournal({
         .sort((a, b) => a.label.localeCompare(b.label, 'ru')),
     [clients, legalEntities],
   );
-
-  const dateRangeBounds = useMemo(() => getTaskDateRangeBounds(dateFromFilter, dateToFilter), [dateFromFilter, dateToFilter]);
 
   const scopeFilteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -6976,6 +6982,8 @@ export function TaskJournal({
                     type="button"
                     onClick={() => void handleCalendarExport()}
                     disabled={!canExportTaskCalendar || taskCalendarExporting}
+                    title={taskCalendarExportRange && taskCalendarExportRange.from > taskCalendarExportRange.to
+                      ? 'Фильтр дат не пересекается с открытым периодом календаря' : undefined}
                     className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                   >
                     <CalendarDays className="h-4 w-4" />

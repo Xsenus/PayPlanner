@@ -1125,6 +1125,45 @@ describe('TaskJournal', () => {
     }
   });
 
+  it('recalculates date filters and ICS boundaries when switching employee time zones', async () => {
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      viewMode: 'calendar', periodMode: 'month', calendarAnchor: '2026-11-15', calendarEmployee: '7',
+      dateFrom: '2026-11-15', dateTo: '2026-11-15',
+    }));
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', timeZoneId: 'Europe/Moscow' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', timeZoneId: 'Asia/Novosibirsk' },
+    ];
+    await renderJournal([
+      createTask({ id: 101, assigneeUserId: 7, dueAt: '2026-11-15T19:00:00.000Z' }),
+      createTask({ id: 102, assigneeUserId: 8, dueAt: '2026-11-14T19:00:00.000Z' }),
+      createTask({ id: 103, assigneeUserId: 8, dueAt: '2026-11-15T19:00:00.000Z' }),
+    ], { initialView: 'calendar', waitForTitle: null, assignees });
+    const filter = await screen.findByLabelText('Календарь сотрудника или отдела');
+    expect(await screen.findByTestId('task-calendar-task-101')).toBeTruthy();
+    await within(filter).findByText('Анна');
+    fireEvent.change(filter, { target: { value: '8' } });
+    expect(await screen.findByTestId('task-calendar-task-102')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-103')).toBeNull();
+
+    const exportButton = within(screen.getByRole('button', { name: 'CSV' }).parentElement!).getByRole('button', { name: 'ICS' });
+    const download = apiMock.downloadTaskJournalCalendar;
+    let finishExport!: (result: { blob: Blob; fileName: string }) => void;
+    download.mockReturnValueOnce(new Promise(resolve => { finishExport = resolve; }));
+    fireEvent.click(exportButton);
+    expect(download).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      from: '2026-11-14T17:00:00.000Z', to: '2026-11-15T16:59:59.999Z', assigneeUserIds: [8],
+    }), { signal: expect.any(AbortSignal) });
+    const request = download.mock.calls[0][1];
+
+    fireEvent.change(screen.getByLabelText('Дата исполнения с'), { target: { value: '2026-10-01' } });
+    fireEvent.change(screen.getByLabelText('Дата исполнения по'), { target: { value: '2026-10-01' } });
+    expect(request.signal.aborted).toBe(true);
+    expect(exportButton).toHaveProperty('disabled', true);
+    await act(async () => { finishExport({ blob: new Blob(['old']), fileName: 'old.ics' }); });
+    expect(toastMock.success).not.toHaveBeenCalledWith('Календарь задач выгружен в ICS.', 'Календарь задач');
+  });
+
   it('links an administrator from task calendar to the exact shared visibility setting', async () => {
     await renderJournal([], { initialView: 'calendar', waitForTitle: null });
     const link = await screen.findByRole('link', { name: 'Выполненные и отменённые задачи в календарях' });
