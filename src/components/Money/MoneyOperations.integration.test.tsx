@@ -5275,7 +5275,7 @@ describe('MoneyOperations integration', () => {
       expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledExactlyOnceWith(44, expect.any(AbortSignal));
     }, 15000);
 
-    it.each(['saved', 'lost-confirmed', 'lost-different'] as const)('confirms a transfer from a filtered bank statement (%s)', async mode => {
+    it.each(['saved', 'lost-confirmed', 'lost-different', 'lost-retry'] as const)('confirms a transfer from a filtered bank statement (%s)', async mode => {
       const user = userEvent.setup();
       prepare();
       getMoneyTransferCandidatesMock.mockResolvedValue([
@@ -5288,6 +5288,7 @@ describe('MoneyOperations integration', () => {
       getConfirmedMoneyTransferPairMock.mockResolvedValue([
         createOperation({ id: mode === 'lost-different' ? 73 : 72, direction: 'Income', isInternalTransfer: true }),
       ]);
+      if (mode === 'lost-retry') getConfirmedMoneyTransferPairMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
       const { dialog } = await openBatch(user);
       await filteredSecondPage(user, dialog);
       await user.click(within(dialog).getByRole('button', { name: 'Сверить перевод по строке 51' }));
@@ -5297,16 +5298,19 @@ describe('MoneyOperations integration', () => {
       await user.click(await within(pair).findByRole('radio', { name: /№ 72.*Резервный счёт/ }));
       await user.click(within(pair).getByRole('button', { name: 'Подтвердить' }));
       await waitFor(() => expect(changeMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(44, 72, false));
-      if (mode === 'lost-different') {
+      if (mode === 'lost-different' || mode === 'lost-retry') {
         expect((await within(pair).findByRole('alert')).textContent).toContain('Не удалось подтвердить изменение перевода');
         expect(within(pair).getByRole('radio', { name: /№ 72.*Резервный счёт/ })).toHaveProperty('checked', true);
         expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
         expect(getConfirmedMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(44, expect.any(AbortSignal));
-        return;
+        expect(within(pair).queryByRole('button', { name: 'Подтвердить' })).toBeNull();
+        if (mode === 'lost-different') return;
+        await user.click(within(pair).getByRole('button', { name: 'Проверить связь' }));
       }
       const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
       await within(statement).findByText('Внутренний перевод');
-      expect(getConfirmedMoneyTransferPairMock).toHaveBeenCalledTimes(mode === 'saved' ? 0 : 1);
+      expect(getConfirmedMoneyTransferPairMock).toHaveBeenCalledTimes(mode === 'saved' ? 0 : mode === 'lost-retry' ? 2 : 1);
+      expect(changeMoneyTransferPairMock).toHaveBeenCalledTimes(1);
       expect(within(statement).queryByText('Списание')).toBeNull();
       expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');

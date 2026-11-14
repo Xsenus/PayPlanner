@@ -46,6 +46,7 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
   const [lookup, setLookup] = useState({ candidateId: undefined as number | undefined });
   const [loaded, setLoaded] = useState<{ lookup: typeof lookup; items: MoneyOperation[] } | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [unconfirmedCandidate, setUnconfirmedCandidate] = useState<MoneyOperation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const unlink = Boolean(operation.isInternalTransfer);
   const candidates = loaded?.lookup === lookup ? loaded.items : null;
@@ -70,29 +71,36 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
     return () => controller.abort();
   }, [operation.id, lookup]);
 
-  const save = async () => {
-    if (!candidate || savingRef.current) return;
+  const runTransferAction = async (target: MoneyOperation, checkOnly: boolean) => {
+    if (savingRef.current) return;
+    const request = new AbortController();
+    saveRead.current = request;
     savingRef.current = true;
     setSaving(true);
     setError(null);
-    const [expenseId, incomeId] = operation.direction === 'Expense'
-      ? [operation.id, candidate.id] : [candidate.id, operation.id];
-    const request = new AbortController();
-    saveRead.current = request;
     try {
-      try {
-        await apiService.changeMoneyTransferPair(expenseId, incomeId, unlink);
-      } catch (cause) {
-        if (request.signal.aborted) return;
-        if (!isUncertainSaveOutcome(cause)) throw cause;
-        const timeout = window.setTimeout(() => request.abort(), 8000);
-        const confirmed = await confirmTransferChange(operation, candidate, unlink, request.signal).catch(() => false)
-          .finally(() => window.clearTimeout(timeout));
-        if (!confirmed || request.signal.aborted) {
-          throw new Error('Не удалось подтвердить изменение перевода. Откройте его заново, чтобы проверить связь.');
+      if (!checkOnly) {
+        const [expenseId, incomeId] = operation.direction === 'Expense'
+          ? [operation.id, target.id] : [target.id, operation.id];
+        try {
+          await apiService.changeMoneyTransferPair(expenseId, incomeId, unlink);
+          if (!request.signal.aborted) onSaved();
+          return;
+        } catch (cause) {
+          if (request.signal.aborted) return;
+          if (!isUncertainSaveOutcome(cause)) throw cause;
+          setUnconfirmedCandidate(target);
         }
       }
-      if (!request.signal.aborted) onSaved();
+
+      const timeout = window.setTimeout(() => request.abort(), 8000);
+      const confirmed = await confirmTransferChange(operation, target, unlink, request.signal).catch(() => false)
+        .finally(() => window.clearTimeout(timeout));
+      if (confirmed && !request.signal.aborted) {
+        onSaved();
+      } else if (saveRead.current === request) {
+        setError('Не удалось подтвердить изменение перевода. Повторите проверку связи.');
+      }
     } catch (cause) {
       if (saveRead.current === request) setError(extractDisplayErrorMessage(cause, 'Не удалось сохранить изменение.'));
     } finally {
@@ -119,6 +127,7 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
         {!unlink && (
           <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={event => {
             event.preventDefault();
+            if (savingRef.current || unconfirmedCandidate) return;
             setError(null);
             setSelectedId(null);
             setLookup({ candidateId: candidateInput.trim() ? candidateId : undefined });
@@ -126,9 +135,9 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
             <label className="grid gap-1 text-sm">
               ID второй операции
               <input type="number" min={1} max={2147483647} value={candidateInput} onChange={event => setCandidateInput(event.target.value)}
-                disabled={saving} className="rounded border border-slate-300 px-2 py-1" />
+                disabled={saving || unconfirmedCandidate !== null} className="rounded border border-slate-300 px-2 py-1" />
             </label>
-            <button type="submit" disabled={saving} className="rounded border border-slate-300 px-3 py-1 text-sm">
+            <button type="submit" disabled={saving || unconfirmedCandidate !== null} className="rounded border border-slate-300 px-3 py-1 text-sm">
               Найти
             </button>
           </form>
@@ -140,7 +149,7 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
         </p>}
         {!!candidates?.length && (
           unlink ? <p className="mt-3 text-sm text-slate-700">{operationLabel(candidates[0], timeZoneId)}</p> : (
-            <fieldset className="mt-3 space-y-1" disabled={saving}>
+            <fieldset className="mt-3 space-y-1" disabled={saving || unconfirmedCandidate !== null}>
               <legend className="text-sm font-medium text-slate-800">
                 {lookup.candidateId ? 'Найденная операция' : 'Ближайшие операции за две недели до и после'}
               </legend>
@@ -158,9 +167,12 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
           <button ref={closeRef} type="button" disabled={saving} onClick={close} className="rounded border border-slate-300 px-3 py-2 text-sm">
             Закрыть
           </button>
-          <button type="button" disabled={!candidate || saving} onClick={() => void save()}
+          <button type="button" disabled={!(unconfirmedCandidate ?? candidate) || saving} onClick={() => {
+            const target = unconfirmedCandidate ?? candidate;
+            if (target) void runTransferAction(target, unconfirmedCandidate !== null);
+          }}
             className="rounded bg-indigo-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
-            {unlink ? 'Снять подтверждение' : 'Подтвердить'}
+            {unconfirmedCandidate ? (saving ? 'Проверяем связь…' : 'Проверить связь') : unlink ? 'Снять подтверждение' : 'Подтвердить'}
           </button>
         </div>
       </div>
