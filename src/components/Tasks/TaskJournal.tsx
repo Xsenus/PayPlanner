@@ -10253,16 +10253,14 @@ function getCaseCalendarEventTone(event: CaseCalendarEvent) {
 }
 
 function formatCaseCalendarEventDate(event: CaseCalendarEvent, timeZoneId: string) {
-  const start = new Date(event.startAt);
-  if (Number.isNaN(start.getTime())) {
-    return 'Дата не задана';
-  }
-
   if (event.allDay) {
-    return getTaskDateLabel(start, timeZoneId) || start.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
+    const day = /^(\d{4}-\d{2}-\d{2})(?:T|$)/.exec(event.startAt)?.[1];
+    // The date of an all-day event is a calendar date, independent of time zone.
+    return (day && getTaskDateLabel(day, 'UTC')) || 'Дата не задана';
   }
 
-  return `${getTaskDateLabel(start, timeZoneId) || start.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' })} ${formatTimeOnly(start, timeZoneId)}`;
+  const label = getTaskDateLabel(event.startAt, timeZoneId);
+  return label ? `${label} ${formatTimeOnly(event.startAt, timeZoneId)}` : 'Дата не задана';
 }
 
 function TaskTimelineCalendar({

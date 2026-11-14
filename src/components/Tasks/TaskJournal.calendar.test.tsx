@@ -429,6 +429,32 @@ describe('TaskJournal', () => {
     }), { signal: expect.any(AbortSignal) }));
   });
 
+  it('keeps all-day case deadlines on their calendar date while converting timed events', async () => {
+    const deadline: CaseCalendarEvent = {
+      id: 'procedural-deadline:1', kind: 'procedural-deadline', sourceType: 'motion', title: 'Срок на весь день',
+      startAt: '2026-06-04T00:00:00', endAt: '2026-06-05T00:00:00', allDay: true,
+      clientCaseId: 100, caseTitle: 'Дело', responsibleUserId: 8, responsibleName: 'Сотрудник',
+      status: 'planned', priority: 'normal', isOverdue: false, isWarning: false,
+    };
+    apiMock.getCaseCalendarEvents.mockImplementation(async ({ responsibleUserId } = {}) => responsibleUserId === 8 ? [
+      deadline,
+      { ...deadline, id: 'court:2', kind: 'court', title: 'Заседание по времени', allDay: false,
+        startAt: '2026-06-04T00:30:00Z', endAt: '2026-06-04T01:30:00Z' },
+    ] : []);
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', timeZoneId: 'Europe/Moscow' },
+      { id: 8, name: 'Сотрудник', email: 'assignee@example.com', timeZoneId: 'America/New_York' },
+    ];
+    await renderJournal([], { initialView: 'calendar', assignees, waitForTitle: null });
+    const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(selector).findByText('Сотрудник');
+    fireEvent.change(selector, { target: { value: '8' } });
+    const allDay = await screen.findByText('Срок на весь день');
+    const timed = screen.getByText('Заседание по времени');
+    expect(allDay.closest('article')?.textContent).toMatch(/04 июня 2026/);
+    expect(timed.closest('article')?.textContent).toMatch(/03 июня 2026.*20:30/);
+  });
+
   it('limits task calendar rows to the current user when the calendar role scope is own', async () => {
     authState.isAdmin = false;
     permissionsState.taskViewScope = 'all';
