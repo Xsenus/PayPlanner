@@ -9,7 +9,7 @@ namespace PayPlanner.Api.Services.Notifications;
 
 internal static class TaskReminderDeliveryGuard
 {
-    internal static async Task<string?> ReadCurrentMaxTitleAsync(PaymentContext context,
+    internal static async Task<(string Title, string Reminder)?> ReadCurrentMaxReminderAsync(PaymentContext context,
         IQueryable<TaskJournalItem> visibleTasks, int taskId, int recipientUserId, string eventKey, DateTime nowUtc,
         CancellationToken ct)
     {
@@ -29,7 +29,7 @@ internal static class TaskReminderDeliveryGuard
             return null;
 
         return await MatchesCurrentScheduleAsync(context, recipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct)
-            ? task.Title : null;
+            ? (task.Title, parts[3]) : null;
     }
 
     internal static async Task<bool> MatchesCurrentScheduleAsync(PaymentContext context, int recipientUserId,

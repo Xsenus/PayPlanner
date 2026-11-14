@@ -29,7 +29,8 @@ internal static class MaxTaskNotificationPresentation
             && taskId > 0 && uri.AbsoluteUri == TaskUri(frontend, taskId).AbsoluteUri;
     }
 
-    internal static string Render(string title, string notificationType, Uri uri, string? changeMetadata = null)
+    internal static string Render(string title, string notificationType, Uri uri, string? changeMetadata = null,
+        string? reminder = null)
     {
         var clean = new StringBuilder();
         var pendingSpace = false;
@@ -52,6 +53,20 @@ internal static class MaxTaskNotificationPresentation
         if (boundaries.Length > 160) normalized = normalized[..boundaries[160]] + "…";
         if (normalized.Length == 0) normalized = "Без названия";
         var change = UserNotificationTypes.Find(notificationType)!.Label;
+        if (notificationType == UserNotificationTypes.TaskReminder)
+        {
+            change = reminder switch
+            {
+                "before7d" => "Напоминание за 7 дней",
+                "before3d" => "Напоминание за 3 дня",
+                "before1d" => "Напоминание за день",
+                "before1h" => "Напоминание за час",
+                "before15m" => "Напоминание за 15 минут",
+                "atDue" => "Напоминание в срок",
+                "dailyOverdue" => "Ежедневное напоминание о просрочке",
+                _ => change,
+            };
+        }
         if (notificationType == UserNotificationTypes.TaskChanged && changeMetadata is not null)
         {
             var fields = ReadPublicChangeFields(changeMetadata);

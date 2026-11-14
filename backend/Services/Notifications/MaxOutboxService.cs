@@ -782,13 +782,19 @@ public sealed class MaxOutboxProcessor(
                                 [new Claim(ClaimTypes.NameIdentifier, message.RecipientUserId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))], "MAX"));
                             var access = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
                             string? title = null;
+                            string? reminder = null;
                             if (access?.Permission?.CanView == true)
                             {
                                 var tasks = db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(access.Visibility, db);
-                                title = notificationType switch
+                                if (notificationType == UserNotificationTypes.TaskReminder)
                                 {
-                                    UserNotificationTypes.TaskReminder => await TaskReminderDeliveryGuard.ReadCurrentMaxTitleAsync(db,
-                                        tasks, taskId, message.RecipientUserId.Value, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct),
+                                    var current = await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db,
+                                        tasks, taskId, message.RecipientUserId.Value, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct);
+                                    title = current?.Title;
+                                    reminder = current?.Reminder;
+                                }
+                                else title = notificationType switch
+                                {
                                     UserNotificationTypes.TaskCompleted => await ReadCurrentCompletionTitleAsync(tasks, taskId,
                                         message.RecipientUserId.Value, sourceEventKey, ct),
                                     UserNotificationTypes.TaskAssigned => await ReadCurrentAssignmentTitleAsync(tasks, taskId,
@@ -812,7 +818,7 @@ public sealed class MaxOutboxProcessor(
                                 continue;
                             }
                             text = MaxTaskNotificationPresentation.Render(title, notificationType, actionUrl!,
-                                source?.TaskId == taskId ? source?.ChangeMetadata : null);
+                                source?.TaskId == taskId ? source?.ChangeMetadata : null, reminder);
                         }
                         else if (frontend is not null)
                         {

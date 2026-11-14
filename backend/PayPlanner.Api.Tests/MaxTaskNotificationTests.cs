@@ -118,13 +118,15 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
-    [InlineData("before15m")]
-    [InlineData("dailyOverdue")]
-    public async Task TaskReminder_DeliversWhenTheOriginalScheduleIsStillCurrent(string reminder)
+    [InlineData("before15m", 5, "Напоминание за 15 минут")]
+    [InlineData("before1h", 40, "Напоминание за час")]
+    [InlineData("atDue", 0, "Напоминание в срок")]
+    [InlineData("dailyOverdue", -2880, "Ежедневное напоминание о просрочке")]
+    public async Task TaskReminder_DeliversWhenTheOriginalScheduleIsStillCurrent(string reminder, int dueInMinutes, string expectedLabel)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
-        task.DueAt = reminder == "dailyOverdue" ? fixture.Now.AddDays(-2) : fixture.Now.AddMinutes(5);
+        task.DueAt = fixture.Now.AddMinutes(dueInMinutes);
         task.ChannelsJson = """["inApp"]""";
         task.RemindersJson = JsonSerializer.Serialize(new[] { reminder });
         if (reminder == "dailyOverdue")
@@ -150,7 +152,8 @@ public sealed partial class MaxOutboxServiceTests
 
         var api = new RecordingApiClient();
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
-        Assert.Single(api.Messages);
+        var sent = Assert.Single(api.Messages);
+        Assert.Equal($"Задача: {task.Title}\n{expectedLabel}\nhttps://crm.example.test/tasks/{task.Id}", sent.Text);
         Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
     }
 
