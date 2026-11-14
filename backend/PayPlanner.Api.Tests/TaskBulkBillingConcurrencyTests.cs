@@ -111,6 +111,35 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
             item => item.Text.Contains("привязана к ранее выставленному", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("link")]
+    [InlineData("reconcileFirstTask")]
+    public async Task ClientReconciliationRejectsStaleInvoiceAfterAnotherTaskWasLinked(string firstOperation)
+    {
+        await using var fixture = await CreateAsync(taskCount: 2);
+        if (fixture is null) return;
+        var (first, second) = await fixture.RaceAsync(firstOperation, "reconcileOtherTask");
+        Assert.IsType<OkObjectResult>(first);
+        Assert.IsType<ConflictObjectResult>(second);
+
+        await using var db = fixture.Open();
+        var tasks = await db.TaskJournalItems.AsNoTracking().OrderBy(task => task.Id).ToArrayAsync();
+        Assert.Equal(fixture.InvoiceId, tasks[0].BillingInvoiceId);
+        Assert.Null(tasks[1].BillingInvoiceId);
+        var invoice = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == fixture.InvoiceId);
+        Assert.Equal(100m, invoice.Amount);
+        Assert.Equal("SYNTHETIC-RACE", invoice.Account);
+
+        var response = await fixture.Invoices(db).GetById(fixture.InvoiceId, CancellationToken.None);
+        var refreshed = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.NotEqual(fixture.InvoiceVersion, refreshed.BillingReconciliationUpdatedAt);
+        var request = fixture.ReconcileRequest([tasks[1].Id]);
+        request.ExpectedInvoiceUpdatedAt = refreshed.BillingReconciliationUpdatedAt;
+        Assert.IsType<OkObjectResult>((await fixture.Tasks(db).BulkLinkTaskBillingInvoice(request, CancellationToken.None)).Result);
+        Assert.IsType<OkObjectResult>((await fixture.Tasks(db).BulkLinkTaskBillingInvoice(request, CancellationToken.None)).Result);
+        Assert.Equal(2, await db.TaskJournalComments.CountAsync());
+    }
+
     [Fact]
     public async Task OppositeIdOrdersTakeOrderedLocksAndReturnPersistedMicrosecondTokens()
     {
@@ -466,6 +495,16 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
 
         public TasksController Tasks(PostgreSqlPaymentContext db) => new(db, DispatchProxy.Create<INotificationService, NoOutboundNotifications>()) { ControllerContext = Context() };
 
+        public InvoicesController Invoices(PostgreSqlPaymentContext db) => new(db, null!, new NoRequiredFields()) { ControllerContext = Context() };
+
+        public BulkLinkTaskBillingInvoiceRequest ReconcileRequest(int[] ids) => new()
+        {
+            InvoiceId = InvoiceId,
+            ConfirmedIncludedInInvoice = true,
+            ExpectedInvoiceUpdatedAt = InvoiceVersion,
+            ExpectedUpdatedAtById = ids.ToDictionary(id => id, id => Token(Versions[id])),
+        };
+
         private async Task<IActionResult> ExecuteAsync(PostgreSqlPaymentContext db, string name)
         {
             var controller = Tasks(db);
@@ -477,14 +516,10 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
                 "bulkReverse" => (await controller.BulkUpdateTasks(Request(TaskClientBillingClassification.Billable, reverse: true), CancellationToken.None)).Result!,
                 "single" => (await controller.UpdateTaskBillingClassification(TaskIds[0], new UpdateTaskBillingClassificationRequest { Classification = TaskClientBillingClassification.Billable }, CancellationToken.None)).Result!,
                 "link" => (await controller.LinkTaskBillingInvoice(TaskIds[0], new LinkTaskBillingInvoiceRequest { InvoiceId = InvoiceId, ConfirmedIncludedInInvoice = true }, CancellationToken.None)).Result!,
-                "reconcile" => (await controller.BulkLinkTaskBillingInvoice(new BulkLinkTaskBillingInvoiceRequest
-                {
-                    InvoiceId = InvoiceId,
-                    ConfirmedIncludedInInvoice = true,
-                    ExpectedInvoiceUpdatedAt = InvoiceVersion,
-                    ExpectedUpdatedAtById = Versions.ToDictionary(pair => pair.Key, pair => Token(pair.Value)),
-                }, CancellationToken.None)).Result!,
-                "create" => (await new InvoicesController(db, null!, new NoRequiredFields()) { ControllerContext = Context() }.Create(new UpsertInvoiceRequest
+                "reconcile" => (await controller.BulkLinkTaskBillingInvoice(ReconcileRequest(TaskIds), CancellationToken.None)).Result!,
+                "reconcileFirstTask" => (await controller.BulkLinkTaskBillingInvoice(ReconcileRequest([TaskIds[0]]), CancellationToken.None)).Result!,
+                "reconcileOtherTask" => (await controller.BulkLinkTaskBillingInvoice(ReconcileRequest([TaskIds[1]]), CancellationToken.None)).Result!,
+                "create" => (await Invoices(db).Create(new UpsertInvoiceRequest
                 {
                     Number = "SYNTHETIC-CREATED",
                     Date = DateTime.UtcNow.Date,

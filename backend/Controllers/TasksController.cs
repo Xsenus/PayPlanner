@@ -4007,6 +4007,13 @@ public class TasksController : ControllerBase
                 new { invoiceId = invoice.Id });
         }
 
+        if (_db.UseObjectAuditModel)
+        {
+            // A new task binding changes the reconciliation snapshot, even if the invoice lines stay the same.
+            // Both task entry points hold the same invoice payment lock before reaching this write.
+            _db.Entry(invoice).Property<DateTime?>("UpdatedAt").IsModified = true;
+        }
+
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         await _realtimePublisher.PublishTaskJournalChangedAsync(ct);

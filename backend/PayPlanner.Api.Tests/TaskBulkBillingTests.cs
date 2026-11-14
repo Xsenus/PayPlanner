@@ -109,7 +109,12 @@ public sealed class TaskBulkBillingTests
                 Assert.Equal(2, page.Total);
                 Assert.Equal(invoice.Id, Assert.Single(page.Items).BillingInvoiceId);
                 fixture.Db.ChangeTracker.Clear();
+                var refreshedVersion = await fixture.Db.Payments.AsNoTracking().Where(item => item.Id == invoice.Id)
+                    .Select(item => EF.Property<DateTime?>(item, "UpdatedAt")).SingleAsync();
+                Assert.NotEqual(invoiceVersion, refreshedVersion);
                 Assert.IsType<OkObjectResult>((await fixture.Controller().BulkLinkTaskBillingInvoice(link, CancellationToken.None)).Result);
+                Assert.Equal(refreshedVersion, await fixture.Db.Payments.AsNoTracking().Where(item => item.Id == invoice.Id)
+                    .Select(item => EF.Property<DateTime?>(item, "UpdatedAt")).SingleAsync());
                 Assert.Equal(2, await fixture.Db.TaskJournalComments.CountAsync());
                 Assert.All(await fixture.Db.TaskJournalItems.AsNoTracking().ToArrayAsync(), task => Assert.Equal(invoice.Id, task.BillingInvoiceId));
                 Assert.Equal("done", (await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == second.Id)).Status);
