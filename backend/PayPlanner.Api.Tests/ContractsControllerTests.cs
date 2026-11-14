@@ -2062,6 +2062,7 @@ public class ContractsControllerTests
         Assert.Equal(300m, row.Paid);
         Assert.Equal(700m, row.Outstanding);
         Assert.False(row.RequiresInvoiceLinkReview);
+        Assert.False(check.HasRestrictedStandalonePayments);
         Assert.Null(check.SettlementVersion);
 
         var viewer = await CreateContractUserAsync(db, "contracts-standalone-debt", canCreate: false, canEdit: true, canDelete: false);
@@ -2077,6 +2078,7 @@ public class ContractsControllerTests
         var restrictedCheck = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(restrictedRead.Result).Value);
         Assert.True(restrictedCheck.HasStandaloneOutstanding);
         Assert.Empty(restrictedCheck.StandalonePayments);
+        Assert.True(restrictedCheck.HasRestrictedStandalonePayments);
         Assert.Null(restrictedCheck.SettlementVersion);
 
         var request = new TerminateContractRequest

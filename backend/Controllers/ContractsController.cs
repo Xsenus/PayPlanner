@@ -1319,7 +1319,8 @@ public class ContractsController : ControllerBase
             check.Invoices = check.Invoices.Where(invoice => readable.Contains(invoice.Id)).ToList();
         }
 
-        if (check.StandalonePayments.Count == 0) return;
+        var standalonePaymentCount = check.StandalonePayments.Count;
+        if (standalonePaymentCount == 0) return;
         var paymentVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
         if (paymentVisibility is null)
         {
@@ -1333,6 +1334,7 @@ public class ContractsController : ControllerBase
             var visibleSet = visibleIds.ToHashSet();
             check.StandalonePayments = check.StandalonePayments.Where(payment => visibleSet.Contains(payment.Id)).ToList();
         }
+        check.HasRestrictedStandalonePayments = check.StandalonePayments.Count < standalonePaymentCount;
         if (includeReferencedInvoices && invoiceVisibility is not null && paymentVisibility is not null)
             await AddTerminationPaymentInvoiceLinksAsync(check, invoiceVisibility, paymentVisibility, ct);
     }

@@ -2082,6 +2082,7 @@ describe('ContractDetailPage integration', () => {
       expect(await reconciliation.findByText('120 ₽')).toBeTruthy();
       vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce({
         hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 999,
+        hasRestrictedStandalonePayments: true,
         standalonePayments: [
           { id: 52, reference: 'Доплата клиента', direction: 'Income', dueDate: '2026-06-15', paid: 120, outstanding: 700 },
           { id: 53, reference: 'Оплата поставщику', direction: 'Expense', dueDate: '2026-06-16', paid: 0, outstanding: 50 },
@@ -2094,6 +2095,7 @@ describe('ContractDetailPage integration', () => {
       });
       fireEvent.click(outstandingPayments!);
       const unpaidIncome = await reconciliation.findByRole('link', { name: 'Доплата клиента' });
+      expect(reconciliation.getByText('Сверка неполная. Часть платежей скрыта по правам доступа.')).toBeTruthy();
       expect(unpaidIncome.getAttribute('href')).toBe('/payments/52?ppTab=paymentsIncome');
       expect(reconciliation.getByRole('link', { name: 'Оплата поставщику' }).getAttribute('href')).toBe('/payments/53?ppTab=paymentsExpense');
       expect(reconciliation.getByText('Осталось получить 700 ₽')).toBeTruthy();
@@ -2140,13 +2142,14 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
       hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
-      hasStandaloneOutstanding: true,
+      hasStandaloneOutstanding: true, hasRestrictedStandalonePayments: true,
       standalonePayments: [{ id: 52, reference: 'Платёж клиента', direction: 'Income', dueDate: '2026-06-15', paid: 300, outstanding: 700 }],
     });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
     expect(await dialog.findByRole('table', { name: 'Платежи вне расчёта по счетам договора' })).toBeTruthy();
+    expect(dialog.getByText(/Часть платежей вне расчёта скрыта по правам доступа/)).toBeTruthy();
     expect(dialog.getByRole('rowheader', { name: /Платёж клиента/ })).toBeTruthy();
     const paymentLink = dialog.getByRole('link', { name: 'Платёж клиента' });
     expect(paymentLink.getAttribute('href')).toBe('/payments/52?ppTab=paymentsIncome');

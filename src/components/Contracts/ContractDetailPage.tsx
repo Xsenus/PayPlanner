@@ -328,7 +328,7 @@ export function ContractDetailPage({
   const standaloneResult = showStandaloneSettlement && standaloneSettlement?.key === standaloneKey ? standaloneSettlement.result : null;
   const [outstandingPaymentsScope, setOutstandingPaymentsScope] = useState<string | null>(null);
   const [outstandingPayments, setOutstandingPayments] = useState<{
-    key: string; result: OutstandingStandalonePayments | { error: string };
+    key: string; result: { payments: OutstandingStandalonePayments; restricted: boolean } | { error: string };
   } | null>(null);
   const showOutstandingPayments = showAgreementSettlement && canViewPayments && outstandingPaymentsScope === paymentListScope;
   const outstandingPaymentsKey = JSON.stringify([standaloneKey, rolePermissions.accounts]);
@@ -356,8 +356,9 @@ export function ContractDetailPage({
     const controller = new AbortController();
     void apiService.getContractTerminationCheck(contractId, controller.signal).then(check => {
       if (!controller.signal.aborted) {
+        const payments = (check.standalonePayments ?? []).filter(payment => payment.outstanding > 0 || payment.requiresInvoiceLinkReview);
         setOutstandingPayments({ key: outstandingPaymentsKey,
-          result: (check.standalonePayments ?? []).filter(payment => payment.outstanding > 0 || payment.requiresInvoiceLinkReview) });
+          result: { payments, restricted: check.hasRestrictedStandalonePayments === true } });
       }
     }).catch(error => {
       if (!controller.signal.aborted) setOutstandingPayments({ key: outstandingPaymentsKey,
@@ -3178,9 +3179,14 @@ export function ContractDetailPage({
                   {showOutstandingPayments && (!outstandingPaymentsResult
                     ? <p role="status">Загрузка платежей для сверки…</p>
                     : 'error' in outstandingPaymentsResult ? <p role="alert">{outstandingPaymentsResult.error}</p>
-                      : outstandingPaymentsResult.length === 0 ? <p>Среди доступных платежей вне счетов нет остатков и связей, требующих проверки.</p>
-                        : <ul className="divide-y divide-slate-100 rounded border border-slate-200">
-                          {outstandingPaymentsResult.map(payment => (
+                      : <>
+                        {outstandingPaymentsResult.restricted && (
+                          <p className="text-amber-900">Сверка неполная. Часть платежей скрыта по правам доступа.</p>
+                        )}
+                        {outstandingPaymentsResult.payments.length === 0
+                          ? <p>Среди доступных платежей вне счетов нет остатков и связей, требующих проверки.</p>
+                          : <ul className="divide-y divide-slate-100 rounded border border-slate-200">
+                          {outstandingPaymentsResult.payments.map(payment => (
                             <li key={payment.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1 p-2">
                               <div className="grid min-w-0 gap-1">
                                 <a href={`/payments/${payment.id}?ppTab=${payment.direction === 'Expense' ? 'paymentsExpense' : 'paymentsIncome'}`}
@@ -3207,7 +3213,8 @@ export function ContractDetailPage({
                               )}
                             </li>
                           ))}
-                        </ul>)}
+                        </ul>}
+                      </>)}
                 </section>
               )}
               <div className="flex flex-wrap items-center gap-2">

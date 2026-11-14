@@ -667,6 +667,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             {check?.hasStandaloneOutstanding && (
               <p className="text-sm text-amber-900">Есть остатки по платежам, которые не вошли в расчёт по счетам договора. Сверьте их привязку и укажите в финансовых условиях, какие суммы остаются к оплате.</p>
             )}
+            {check?.hasRestrictedStandalonePayments && (
+              <p className="text-sm text-amber-900">Часть платежей вне расчёта скрыта по правам доступа. Для полной сверки обратитесь к сотруднику, у которого есть доступ к этим платежам.</p>
+            )}
             {standalonePayments.length > 0 && (
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="w-full whitespace-nowrap text-right text-sm">
