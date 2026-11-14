@@ -1824,13 +1824,15 @@ function CaseDetailScreen({
   const caseDiskFolder = caseDiskBindingStatus.kind === 'ready' ? caseDiskBindingStatus.folder : null;
   const caseDiskFolderLinked = caseDiskFolder?.linked === true;
   const diskCopyVersion = caseDiskFolderLinked ? caseDiskFolder.version : null;
-  const [copyUploadedDocumentToDisk, setCopyUploadedDocumentToDisk] = useState(false);
+  const [diskCopySelection, setDiskCopySelection] = useState<{ file: File; version: string } | null>(null);
+  const selectedDiskCopyVersion = diskCopySelection && diskCopySelection.file === documentFile
+    && diskCopySelection.version === diskCopyVersion ? diskCopySelection.version : null;
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
   const [diskBindingRevision, setDiskBindingRevision] = useState(0);
   const [pendingDiskCopies, setPendingDiskCopies] = useState<{ id: number; fileName: string; error: string; version: string }[]>([]);
   const handleCaseDiskBindingStatus = useCallback((status: CaseDiskBindingStatus) => {
     setCaseDiskBindingStatus(status);
-    setCopyUploadedDocumentToDisk(false);
+    setDiskCopySelection(null);
   }, []);
   const recheckCaseDiskFolder = () => {
     handleCaseDiskBindingStatus({ kind: 'loading' });
@@ -1941,6 +1943,7 @@ function CaseDetailScreen({
     setParticipantSourceId('');
     setParticipantSearch('');
     setDocumentFile(null);
+    setDiskCopySelection(null);
     setDocumentSourceType('case');
     setDocumentSourceId('');
     setDocumentSourceStage('');
@@ -3091,13 +3094,14 @@ function CaseDetailScreen({
       setDocumentTypeDraft('');
       setDocumentStatusDraft('');
       setDocumentFile(null);
+      setDiskCopySelection(null);
       if (documentSourceType !== 'stage') {
         setDocumentSourceId('');
       }
       setActiveTab('documents');
       setDocumentReloadToken((value) => value + 1);
-      if (diskCopyVersion && copyUploadedDocumentToDisk) {
-        await copyDocumentToBoundFolder(caseItem.id, uploaded.id, fileName, diskCopyVersion, operation.isCurrent);
+      if (selectedDiskCopyVersion) {
+        await copyDocumentToBoundFolder(caseItem.id, uploaded.id, fileName, selectedDiskCopyVersion, operation.isCurrent);
       } else {
         setNotice(`Документ «${fileName}» загружен.`);
       }
@@ -5308,7 +5312,11 @@ function CaseDetailScreen({
                       <input
                         aria-label="Файл документа"
                         type="file"
-                        onChange={(event) => setDocumentFile(event.target.files?.[0] ?? null)}
+                        disabled={uploadingDocument}
+                        onChange={(event) => {
+                          setDiskCopySelection(null);
+                          setDocumentFile(event.target.files?.[0] ?? null);
+                        }}
                         className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-blue-700"
                       />
                     </label>
@@ -5396,8 +5404,10 @@ function CaseDetailScreen({
                     {caseDiskFolderLinked ? (
                       <>
                         <label className="flex items-center gap-2">
-                          <input type="checkbox" checked={copyUploadedDocumentToDisk} disabled={uploadingDocument || !diskCopyVersion}
-                            onChange={event => setCopyUploadedDocumentToDisk(event.target.checked)} />
+                          <input type="checkbox" checked={selectedDiskCopyVersion !== null}
+                            disabled={uploadingDocument || !diskCopyVersion || !documentFile}
+                            onChange={event => setDiskCopySelection(event.target.checked && documentFile && diskCopyVersion
+                              ? { file: documentFile, version: diskCopyVersion } : null)} />
                           Сохранить копию в папку дела на Яндекс.Диске
                         </label>
                         {canConfigureCaseDiskFolder && caseDiskFolder.path && (

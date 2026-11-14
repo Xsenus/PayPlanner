@@ -4871,6 +4871,38 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Документ «claim.pdf» загружен.')).toBeTruthy();
   });
 
+  it('copies only the selected file and resets the disk choice on file replacement and after upload', async () => {
+    vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+    copy.mockReset().mockResolvedValue({ success: true, path: 'second.pdf' });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+
+    const fileInput = await screen.findByLabelText('Файл документа');
+    const checkbox = await screen.findByRole('checkbox', { name: 'Сохранить копию в папку дела на Яндекс.Диске' });
+    expect(checkbox).toHaveProperty('disabled', true);
+    fireEvent.change(fileInput, { target: { files: [new File(['first'], 'first.pdf')] } });
+    fireEvent.click(checkbox);
+    expect(checkbox).toHaveProperty('checked', true);
+
+    const second = new File(['second'], 'second.pdf');
+    fireEvent.change(fileInput, { target: { files: [second] } });
+    expect(checkbox).toHaveProperty('checked', false);
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole('button', { name: /^Загрузить$/u }));
+    expect(await screen.findByText('Документ «second.pdf» сохранён в CRM и в папке дела на Яндекс.Диске.')).toBeTruthy();
+    expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9, '"bound"');
+    expect(checkbox).toHaveProperty('checked', false);
+
+    const third = new File(['third'], 'third.pdf');
+    fireEvent.change(fileInput, { target: { files: [third] } });
+    fireEvent.click(screen.getByRole('button', { name: /^Загрузить$/u }));
+    expect(await screen.findByText('Документ «third.pdf» загружен.')).toBeTruthy();
+    expect(vi.mocked(apiService.uploadCaseDocument).mock.calls.map(([, file]) => file)).toEqual([second, third]);
+    expect(copy).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['success', 'error', 'unconfirmed', 'changed'] as const)('keeps the CRM upload when the bound folder copy returns %s', async outcome => {
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"original"' });
