@@ -19,6 +19,7 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU');
 const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 const quantityFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
 type LinkCheckResult = {
+  invoiceId: number;
   invoiceNumber: string;
   linkedIds: number[];
   confirmedAtSave?: boolean;
@@ -29,8 +30,17 @@ type LinkCheckResult = {
 
 export type ReconciliationReceipt = {
   ownerName: string;
-  result: Pick<LinkCheckResult, 'invoiceNumber' | 'linkedIds'>;
+  result: Pick<LinkCheckResult, 'invoiceId' | 'invoiceNumber' | 'linkedIds'>;
 };
+
+function ReconciliationInvoiceLink({ invoiceId, children }: { invoiceId: number; children: string }) {
+  return (
+    <a href={`/invoices/${invoiceId}`} target="_blank" rel="noopener noreferrer"
+      className="font-medium text-indigo-700 underline hover:text-indigo-900">
+      {children}
+    </a>
+  );
+}
 
 function CheckedTaskLinks({ ids }: { ids: number[] }) {
   return ids.map((id, index) => (
@@ -234,10 +244,7 @@ function ReconciliationInvoiceDetails({ invoice, linkedTasks, onSearchTasks, tas
     <div className="max-h-72 space-y-2 overflow-y-auto rounded bg-slate-50 p-2 text-sm">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="font-medium">Состав счёта №{invoice.number} от {toRuDate(invoice.date)}</p>
-        <a href={`/invoices/${invoice.id}`} target="_blank" rel="noopener noreferrer"
-          className="font-medium text-indigo-700 underline hover:text-indigo-900">
-          Открыть счёт в новой вкладке
-        </a>
+        <ReconciliationInvoiceLink invoiceId={invoice.id}>Открыть счёт в новой вкладке</ReconciliationInvoiceLink>
       </div>
       <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
         <div><dt>Сумма счёта</dt><dd className="font-medium">{amountFormatter.format(invoice.amount)}</dd></div>
@@ -451,7 +458,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const changeOwner = async (value: string) => {
     if (value === currentOwnerValue || ownerChangeBlocked || saving.current || pendingOwnerConfirmation.current) return;
     const receipt = linkCheckResult?.linkedIds.length
-      ? { ownerName: owner.name, result: { invoiceNumber: linkCheckResult.invoiceNumber, linkedIds: linkCheckResult.linkedIds } }
+      ? { ownerName: owner.name, result: { invoiceId: linkCheckResult.invoiceId, invoiceNumber: linkCheckResult.invoiceNumber, linkedIds: linkCheckResult.linkedIds } }
       : previousReceipt;
     if (selected.length === 0 && !bulk.hasDraft) {
       onOwnerChange(value, receipt);
@@ -586,7 +593,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             // Keep the confirmed results if the optional check of other tasks fails.
           }
         }
-        setLinkCheckResult({ invoiceNumber: attempt.invoiceNumber, linkedIds, remaining, elsewhereIds, unconfirmedIds: [...unconfirmed] });
+        setLinkCheckResult({ invoiceId: attempt.invoiceId, invoiceNumber: attempt.invoiceNumber, linkedIds, remaining, elsewhereIds, unconfirmedIds: [...unconfirmed] });
         if (linkedIds.length > 0) notifyChanged.current(linkedIds);
         pendingLinkCheck.current = null;
         setLinkCheckRequested(false);
@@ -866,7 +873,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
       pendingLinkCheck.current = null;
       setLinkCheckResult({
-        invoiceNumber: invoice.number, linkedIds: selected.map(task => task.id), confirmedAtSave: true,
+        invoiceId: invoice.id, invoiceNumber: invoice.number, linkedIds: selected.map(task => task.id), confirmedAtSave: true,
         remaining: 0, elsewhereIds: [], unconfirmedIds: [],
       });
       reloadRows(linked.map(task => task.id));
@@ -905,6 +912,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             <summary className="cursor-pointer font-medium">Предыдущая привязка: {previousReceipt.ownerName}</summary>
             <p className="mt-1 break-words">Счёт №{previousReceipt.result.invoiceNumber}, задач: {previousReceipt.result.linkedIds.length}.</p>
             <p className="break-words">Задачи: <CheckedTaskLinks ids={previousReceipt.result.linkedIds} />.</p>
+            <ReconciliationInvoiceLink invoiceId={previousReceipt.result.invoiceId}>Открыть предыдущий счёт в новой вкладке</ReconciliationInvoiceLink>
           </details>
         )}
         <div className="grid gap-3 lg:grid-cols-2">
@@ -1289,6 +1297,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                 </div>
               ) : linkCheckResult.linkedIds.length > 0 && (
                 <p>Связь со счётом №{linkCheckResult.invoiceNumber} подтверждена для задач: <CheckedTaskLinks ids={linkCheckResult.linkedIds} />.</p>
+              )}
+              {linkCheckResult.linkedIds.length > 0 && (
+                <ReconciliationInvoiceLink invoiceId={linkCheckResult.invoiceId}>Открыть счёт из итога в новой вкладке</ReconciliationInvoiceLink>
               )}
               {linkCheckResult.remaining > 0 && <p>Задач без счёта среди проверенных: {linkCheckResult.remaining}.</p>}
               {linkCheckResult.elsewhereIds.length > 0 && (

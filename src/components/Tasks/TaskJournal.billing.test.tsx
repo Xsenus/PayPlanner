@@ -614,6 +614,9 @@ describe('TaskJournal', () => {
     expect(receipt.open).toBe(false);
     receipt.open = true;
     expect(within(receipt).getByText('Счёт №СВ-987, задач: 1.')).toBeTruthy();
+    const previousInvoice = within(receipt).getByRole('link', { name: 'Открыть предыдущий счёт в новой вкладке' });
+    expect(previousInvoice).toHaveProperty('target', '_blank');
+    expect(previousInvoice.getAttribute('href')).toBe('/invoices/987');
     expect(within(receipt).getByRole('link', { name: 'Открыть задачу №340 в новой вкладке' }).getAttribute('href')).toBe('/tasks/340');
     expect(nextDialog.queryByRole('region', { name: 'Итог последней привязки' })).toBeNull();
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
@@ -998,6 +1001,7 @@ describe('TaskJournal', () => {
     fireEvent.click(linkButton);
     const linkResult = within(await dialog.findByRole('region', { name: 'Итог последней привязки' }));
     expect(linkResult.getByText('К счёту №SYNTHETIC-987 привязано задач: 2.')).toBeTruthy();
+    expect(linkResult.getByRole('link', { name: 'Открыть счёт из итога в новой вкладке' }).getAttribute('href')).toBe('/invoices/987');
     const newlyLinkedTask = linkResult.getByRole('link', { name: 'Открыть задачу №341 в новой вкладке' });
     expect(newlyLinkedTask.getAttribute('href')).toBe('/tasks/341');
     expect(newlyLinkedTask.getAttribute('target')).toBe('_blank');
@@ -1368,6 +1372,7 @@ describe('TaskJournal', () => {
     expect(confirmedLink.getAttribute('href')).toBe('/tasks/342');
     expect(confirmedLink.getAttribute('target')).toBe('_blank');
     const recoveredNotice = confirmedLink.closest('[role="status"]')!;
+    expect(within(recoveredNotice).getByRole('link', { name: 'Открыть счёт из итога в новой вкладке' }).getAttribute('href')).toBe('/invoices/987');
     if (allLinked) {
       expect(await dialog.findByText('У этого контрагента нет доступных платных задач без счёта.')).toBeTruthy();
       expect(dialog.queryByRole('button', { name: 'Показать все задачи без счёта' })).toBeNull();
