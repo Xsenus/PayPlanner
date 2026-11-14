@@ -3955,7 +3955,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         var statusSegment = string.Equals(type, UserNotificationTypes.TaskDeadlineChangeApproved, StringComparison.OrdinalIgnoreCase)
             ? "approved"
             : "rejected";
-        var eventKey = $"task:{task.Id}:deadline-change-request:{request.Id}:{statusSegment}";
+        var eventKey = FormattableString.Invariant($"task:{task.Id}:deadline-change-request:{request.Id}:{statusSegment}");
         var actorName = string.IsNullOrWhiteSpace(request.DecidedByName) ? request.ReviewerName : request.DecidedByName.Trim();
         var recipientTimeZones = await CalendarTimeZoneHelper.ResolveUserTimeZonesAsync(
             _context,

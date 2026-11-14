@@ -458,6 +458,17 @@ public sealed partial class MaxOutboxServiceTests
             await fixture.Db.SaveChangesAsync();
         }
         var eventKey = type == UserNotificationTypes.TaskCompleted ? $"task:{task.Id}:completed" : new string('я', 240);
+        if (type == UserNotificationTypes.TaskDeadlineChangeRejected)
+        {
+            var request = new TaskJournalDeadlineChangeRequest
+            {
+                TaskJournalItemId = task.Id, RequestedByUserId = fixture.UserId, Status = "rejected",
+                CurrentDueAt = task.DueAt, RequestedDueAt = task.DueAt.AddDays(1), DecidedAt = fixture.Now,
+            };
+            fixture.Db.TaskJournalDeadlineChangeRequests.Add(request);
+            await fixture.Db.SaveChangesAsync();
+            eventKey = $"task:{task.Id}:deadline-change-request:{request.Id}:rejected";
+        }
         var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type) with { EventKey = eventKey }, CancellationToken.None);
         Assert.DoesNotContain(task.Title, fixture.ReadPayload(message));
         task.Title = "Актуальное название";
@@ -808,6 +819,98 @@ public sealed partial class MaxOutboxServiceTests
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
         Assert.Equal(shouldSend ? null : "task-deadline-request-no-longer-current", queued.LastErrorCode);
+        if (shouldSend)
+            Assert.Equal(notification.ActionUrl, Assert.Single(api.Messages).Url?.AbsoluteUri);
+        else
+            Assert.Empty(api.Messages);
+    }
+
+    [Theory]
+    [InlineData("approved", "requester", true)]
+    [InlineData("rejected", "requester", true)]
+    [InlineData("approved", "observer", true)]
+    [InlineData("rejected", "co-assignee", true)]
+    [InlineData("approved", "reviewer", true)]
+    [InlineData("approved", "legacy-requester", true)]
+    [InlineData("rejected", "legacy-link", true)]
+    [InlineData("approved", "former-requester", false)]
+    [InlineData("approved", "former-reviewer", false)]
+    [InlineData("approved", "unrelated-assignee", false)]
+    [InlineData("rejected", "removed-observer", false)]
+    [InlineData("approved", "self", false)]
+    [InlineData("approved", "wrong-decision", false)]
+    [InlineData("rejected", "not-decided", false)]
+    [InlineData("approved", "no-approved-due", false)]
+    [InlineData("approved", "rescheduled", false)]
+    [InlineData("rejected", "newer-request", false)]
+    [InlineData("approved", "closed", false)]
+    [InlineData("rejected", "unknown-request", false)]
+    public async Task DeadlineChangeDecisionDeliveryRechecksOutcomeAndAudience(string status, string scenario, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        if (scenario is "reviewer" or "former-reviewer") task.AuthorUserId = fixture.UserId;
+        var observer = new TaskJournalParticipant { Role = "observer", UserId = fixture.UserId };
+        if (scenario is "observer" or "removed-observer") task.Participants.Add(observer);
+        if (scenario == "co-assignee")
+            task.Participants.Add(new TaskJournalParticipant { Role = "assignee", UserId = fixture.UserId });
+        if (scenario is "observer" or "removed-observer" or "co-assignee" or "reviewer" or "former-reviewer")
+            task.AssigneeUserId = null;
+        var request = new TaskJournalDeadlineChangeRequest
+        {
+            TaskJournalItemId = task.Id,
+            ReviewerUserId = task.AuthorUserId,
+            RequestedByUserId = scenario is "observer" or "removed-observer" or "reviewer" or "former-reviewer" or "legacy-requester"
+                ? null : fixture.UserId,
+            DecidedByUserId = scenario == "self" ? fixture.UserId : null,
+            Status = scenario == "wrong-decision" ? "rejected" : status,
+            DecidedAt = scenario == "not-decided" ? null : fixture.Now,
+            CurrentDueAt = task.DueAt.AddDays(-1), RequestedDueAt = task.DueAt,
+            DecisionDueAt = status == "approved" && scenario != "no-approved-due" ? task.DueAt : null,
+        };
+        if (scenario == "unrelated-assignee")
+        {
+            request.RequestedByUser = new User
+            {
+                Email = "previous-requester@example.test", FullName = "Прежний исполнитель",
+                RoleId = (await fixture.Db.Users.SingleAsync(user => user.Id == fixture.UserId)).RoleId,
+                PasswordHash = "hash", IsActive = true, IsApproved = true,
+            };
+        }
+        fixture.Db.TaskJournalDeadlineChangeRequests.Add(request);
+        await fixture.Db.SaveChangesAsync();
+
+        var requestId = scenario == "unknown-request" ? request.Id + 1 : request.Id;
+        var key = FormattableString.Invariant($"task:{task.Id}:deadline-change-request:{requestId}:{status}");
+        var type = status == "approved" ? UserNotificationTypes.TaskDeadlineChangeApproved : UserNotificationTypes.TaskDeadlineChangeRejected;
+        var legacyLink = scenario == "legacy-link";
+        var notification = TaskRequest(fixture, task, type);
+        var queued = await fixture.Outbox.QueueAsync(notification with
+        {
+            EventKey = key,
+            TaskId = legacyLink ? null : task.Id,
+            ActionUrl = legacyLink ? "https://crm.example.test/" : notification.ActionUrl,
+        }, default);
+
+        if (scenario == "former-requester") task.AssigneeUserId = null;
+        if (scenario == "former-reviewer") task.AuthorUserId = null;
+        if (scenario == "removed-observer") fixture.Db.TaskJournalParticipants.Remove(observer);
+        if (scenario == "closed") task.Status = "done";
+        if (scenario == "rescheduled") task.DueAt = task.DueAt.AddDays(1);
+        if (scenario == "newer-request")
+        {
+            fixture.Db.TaskJournalDeadlineChangeRequests.Add(new TaskJournalDeadlineChangeRequest
+            {
+                TaskJournalItemId = task.Id, CurrentDueAt = task.DueAt, RequestedDueAt = task.DueAt.AddDays(2),
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal(shouldSend ? null : "task-deadline-decision-no-longer-current", queued.LastErrorCode);
         if (shouldSend)
             Assert.Equal(notification.ActionUrl, Assert.Single(api.Messages).Url?.AbsoluteUri);
         else

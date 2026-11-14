@@ -684,10 +684,11 @@ public sealed class MaxOutboxProcessor(
                             continue;
                         }
                         if (originalSourceKey is null && message.TaskId.HasValue
-                            && (notificationType is UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskCompleted
+                            && (IsTaskDeadlineChangeNotification(notificationType)
+                                || notificationType is UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskCompleted
                                 or UserNotificationTypes.TaskReminder or UserNotificationTypes.TaskApprovalRequested
                                 or UserNotificationTypes.TaskApprovalOverdue or UserNotificationTypes.TaskApproved
-                                or UserNotificationTypes.TaskRevisionRequested or UserNotificationTypes.TaskDeadlineChangeRequested))
+                                or UserNotificationTypes.TaskRevisionRequested))
                         {
                             message.Status = MaxOutboxStatuses.Cancelled;
                             message.LastErrorCode = "task-source-unresolved";
@@ -805,8 +806,9 @@ public sealed class MaxOutboxProcessor(
                         // Rebuild only the link to the verified task on the configured CRM origin.
                         if (!hasTaskLink && message.TaskId is null && expectedTaskId is int legacyTaskId && frontend is not null
                             && actionUrl?.AbsoluteUri == frontend.AbsoluteUri
-                            && (notificationType is UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskChanged
-                                or UserNotificationTypes.TaskComment or UserNotificationTypes.TaskDeadlineChangeRequested))
+                            && (IsTaskDeadlineChangeNotification(notificationType)
+                                || notificationType is UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskChanged
+                                or UserNotificationTypes.TaskComment))
                         {
                             actionUrl = MaxTaskNotificationPresentation.TaskUri(frontend, legacyTaskId);
                             hasTaskLink = true;
@@ -822,10 +824,9 @@ public sealed class MaxOutboxProcessor(
                             await CancelAsync(message, "task-reminder-link-invalid", ct);
                             continue;
                         }
-                        if ((notificationType is UserNotificationTypes.TaskChanged
+                        if ((IsTaskDeadlineChangeNotification(notificationType) || notificationType is UserNotificationTypes.TaskChanged
                                 or UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue
-                                or UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested
-                                or UserNotificationTypes.TaskDeadlineChangeRequested)
+                                or UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested)
                             && !hasTaskLink)
                         {
                             await CancelAsync(message, "task-link-invalid", ct);
@@ -1040,6 +1041,8 @@ public sealed class MaxOutboxProcessor(
                 await ReadCurrentApprovalDecisionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata, ct),
             UserNotificationTypes.TaskDeadlineChangeRequested =>
                 await ReadCurrentDeadlineChangeRequestTitleAsync(tasks, taskId, recipientId, eventKey, ct),
+            UserNotificationTypes.TaskDeadlineChangeApproved or UserNotificationTypes.TaskDeadlineChangeRejected =>
+                await ReadCurrentDeadlineChangeDecisionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, ct),
             _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
         };
         var cancellationCode = notificationType switch
@@ -1062,6 +1065,7 @@ public sealed class MaxOutboxProcessor(
         UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue => "task-approval-no-longer-current",
         UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested => "task-approval-decision-no-longer-current",
         UserNotificationTypes.TaskDeadlineChangeRequested => "task-deadline-request-no-longer-current",
+        UserNotificationTypes.TaskDeadlineChangeApproved or UserNotificationTypes.TaskDeadlineChangeRejected => "task-deadline-decision-no-longer-current",
         _ => "task-access-revoked",
     };
 
@@ -1300,10 +1304,7 @@ public sealed class MaxOutboxProcessor(
     private Task<string?> ReadCurrentDeadlineChangeRequestTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,
         int recipientId, string eventKey, CancellationToken ct)
     {
-        var keyParts = eventKey.Split(':');
-        if (keyParts.Length is not (5 or 7) || MaxTaskNotificationPresentation.TaskIdFromEventKey(eventKey) != taskId
-            || keyParts[2] != "deadline-change-request"
-            || !int.TryParse(keyParts[3], NumberStyles.None, CultureInfo.InvariantCulture, out var requestId) || requestId <= 0)
+        if (!TryReadDeadlineChangeKey(eventKey, taskId, out var keyParts, out var requestId))
             return Task.FromResult<string?>(null);
 
         var tasks = visibleTasks.WhereOpenForTaskNotification().Where(task => task.Id == taskId);
@@ -1330,6 +1331,42 @@ public sealed class MaxOutboxProcessor(
             return Task.FromResult<string?>(null);
         }
         return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
+    }
+
+    private Task<string?> ReadCurrentDeadlineChangeDecisionTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,
+        int recipientId, string notificationType, string eventKey, CancellationToken ct)
+    {
+        var approved = notificationType == UserNotificationTypes.TaskDeadlineChangeApproved;
+        var expectedStatus = approved ? "approved" : "rejected";
+        if (!TryReadDeadlineChangeKey(eventKey, taskId, out var keyParts, out var requestId)
+            || keyParts.Length != 5 || keyParts[4] != expectedStatus)
+            return Task.FromResult<string?>(null);
+
+        var requests = db.TaskJournalDeadlineChangeRequests.AsNoTracking()
+            .Where(request => request.Id == requestId && request.TaskJournalItemId == taskId
+                && request.Status == expectedStatus && request.DecidedAt != null && request.DecidedByUserId != recipientId);
+        return visibleTasks.WhereOpenForTaskNotification().Where(task => task.Id == taskId
+            && !db.TaskJournalDeadlineChangeRequests.Any(later => later.TaskJournalItemId == taskId && later.Id > requestId)
+            && requests.Any(request => (!approved || request.DecisionDueAt == task.DueAt)
+                && ((task.AuthorUserId == recipientId && (request.ReviewerUserId ?? task.AuthorUserId) == recipientId)
+                    || ((request.RequestedByUserId ?? task.AssigneeUserId) == recipientId
+                        && (task.AssigneeUserId == recipientId || task.Participants.Any(participant =>
+                            participant.UserId == recipientId && participant.Role.ToLower() == "assignee")))
+                    || task.Participants.Any(participant => participant.UserId == recipientId && participant.Role.ToLower() == "observer"))))
+            .Select(task => task.Title).SingleOrDefaultAsync(ct);
+    }
+
+    private static bool IsTaskDeadlineChangeNotification(string notificationType)
+        => notificationType is UserNotificationTypes.TaskDeadlineChangeRequested
+            or UserNotificationTypes.TaskDeadlineChangeApproved or UserNotificationTypes.TaskDeadlineChangeRejected;
+
+    private static bool TryReadDeadlineChangeKey(string eventKey, int taskId, out string[] keyParts, out int requestId)
+    {
+        keyParts = eventKey.Split(':');
+        requestId = 0;
+        return keyParts.Length is 5 or 7 && keyParts[2] == "deadline-change-request"
+            && MaxTaskNotificationPresentation.TaskIdFromEventKey(eventKey) == taskId
+            && int.TryParse(keyParts[3], NumberStyles.None, CultureInfo.InvariantCulture, out requestId) && requestId > 0;
     }
 
     private Task<string?> ReadCurrentCompletionTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,

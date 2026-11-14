@@ -3044,6 +3044,8 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'Решение по согласованию устарело, получатель больше не участвует или задача недоступна.';
     case 'task-deadline-request-no-longer-current':
       return 'Запрос переноса срока уже обработан, переназначен или задача недоступна.';
+    case 'task-deadline-decision-no-longer-current':
+      return 'Решение по переносу срока устарело, получатель больше не участвует или задача недоступна.';
     case 'task-source-unresolved':
       return 'Не удалось подтвердить исходное событие задачи.';
     case 'task-link-invalid':
