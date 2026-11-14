@@ -4528,7 +4528,7 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
     expect(await screen.findByText(secondTaskMessage.text)).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '84');
-    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'Проверить акт');
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', ' Проверить акт ');
     expect(taskFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: 'Проверить акт', taskId: 84, beforeId: undefined }));
     taskFeed.mockResolvedValueOnce({ items: [secondTaskMessage] });
     fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
@@ -4929,7 +4929,9 @@ describe('CaseDetailPage', () => {
 
   it('shows an error when internal case conversation file upload fails', async () => {
     const file = new File(['large body'], 'large.pdf', { type: 'application/pdf' });
-    vi.mocked(apiService.addCaseConversationEntry).mockRejectedValueOnce(new Error('Файл вложения не должен превышать 25 МБ.'));
+    vi.mocked(apiService.addCaseConversationEntry).mockRejectedValueOnce(
+      new ApiHttpFailure(400, 'Файл вложения не должен превышать 25 МБ.'),
+    );
 
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
 
@@ -4945,6 +4947,8 @@ describe('CaseDetailPage', () => {
 
     expect(await screen.findByText('Файл вложения не должен превышать 25 МБ.')).toBeTruthy();
     expect(screen.getByText('large.pdf')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Отправить', exact: true })).toHaveProperty('disabled', false);
+    expect(screen.queryByRole('button', { name: 'Проверить отправку' })).toBeNull();
   });
 
   it('keeps internal case conversation read-only without edit access', async () => {
