@@ -373,8 +373,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       linkBlockCounts.set(reason, (linkBlockCounts.get(reason) ?? 0) + 1);
     }
   }
-  const invoiceReady = invoice !== null && invoice.id === invoiceId && hasOwner(invoice)
-    && invoices?.items.some(item => item.id === invoiceId) === true;
+  const invoiceListed = invoices?.items.some(item => item.id === invoiceId);
+  const invoiceMissing = invoiceId !== null && invoiceListed === false;
+  const invoiceReady = invoice !== null && invoice.id === invoiceId && hasOwner(invoice) && invoiceListed === true;
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
   const pageTasks = tasks?.items ?? [];
@@ -683,7 +684,6 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           setLinkedTasksExpanded(false);
           setLinkedTaskPosition(initialLinkedTaskPosition);
           setInvoice(null);
-          setInvoiceId(null);
           setMatchFilterInvoiceId(null);
           setInvoicePage(lastPage);
           return;
@@ -698,7 +698,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoiceCaseFilter?.id, invoicePage, invoiceFilters, reload, invoiceListRetry]);
 
   useEffect(() => {
-    if (invoiceId === null) return;
+    if (invoiceId === null || !invoiceListed) return;
     const controller = new AbortController();
     setDetailError('');
     void apiService.getInvoice(invoiceId, { signal: controller.signal }).then(item => {
@@ -715,7 +715,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       setInvoice(item);
     }).catch(error => { if (!controller.signal.aborted) setDetailError(extractDisplayErrorMessage(error, 'Не удалось загрузить состав счёта.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, invoiceId, invoiceCaseFilter, invoiceFilters.status, reload, invoiceDetailRetry]);
+  }, [clientId, legalEntityId, invoiceId, invoiceListed, invoiceCaseFilter, invoiceFilters.status, reload, invoiceDetailRetry]);
 
   const selectTasks = (items: TaskJournalItem[]) => setSelection(previous => {
     const next = new Map(previous);
@@ -1245,7 +1245,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               <button type="button" disabled={busy} className="font-medium underline"
                 onClick={() => setInvoiceListRetry(value => value + 1)}>Повторить загрузку счетов</button>
             </div> : null}
-            <SystemSelect aria-label="Счёт для сверки" className="form-input w-full" value={invoiceId ?? ''} disabled={busy || !invoices?.items.length}
+            <SystemSelect aria-label="Счёт для сверки" className="form-input w-full" value={invoiceListed ? invoiceId ?? '' : ''} disabled={busy || !invoices?.items.length}
               onChange={event => {
                 const nextId = event.target.value ? Number(event.target.value) : null;
                 if (nextId === invoiceId) return;
@@ -1267,12 +1267,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               <span>{invoicePage}</span>
               <button type="button" className="rounded border px-2 py-1" disabled={busy || invoicePage * invoicePageSize >= invoices.total} onClick={() => changeInvoicePage(invoicePage + 1)}>Следующие счета</button>
             </div> : null}
-            {invoiceId && detailError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
+            {invoiceListed && detailError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
               <p>{detailError}</p>
               <button type="button" disabled={busy} className="font-medium underline"
                 onClick={() => setInvoiceDetailRetry(value => value + 1)}>Повторить загрузку состава счёта</button>
             </div> : null}
-            {invoiceId && !invoice && !detailError ? <p role="status" className="text-sm">Загружаем состав счёта…</p> : null}
+            {invoiceListed && !invoice && !detailError ? <p role="status" className="text-sm">Загружаем состав счёта…</p> : null}
             {invoice && invoiceReady ? <ReconciliationInvoiceDetails key={`${invoice.id}:${reload}`} invoice={invoice}
               taskSearchDisabled={taskActionsDisabled || bulk.busy}
               onSearchTasks={name => {
@@ -1283,7 +1283,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               }}
               linkedTasks={<LinkedInvoiceTasks invoiceId={invoice.id} expanded={linkedTasksExpanded}
                 onExpandedChange={setLinkedTasksExpanded} position={linkedTaskPosition} onPositionChange={setLinkedTaskPosition} />} /> : null}
-            {invoice && invoices && !invoiceReady ? <p role="status" className="text-sm">Счёт больше не доступен в этом списке. Выберите другой счёт.</p> : null}
+            {invoiceMissing && <p role="status" className="text-sm">Выбранного счёта больше нет на этой странице. Измените отбор или выберите другой счёт.</p>}
           </section>
         </div>
         {tasks && selectedOnOtherPages.length > 0 && (

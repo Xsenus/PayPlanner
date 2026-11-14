@@ -1318,11 +1318,26 @@ describe('TaskJournal', () => {
     expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(taskReads);
 
-    apiMock.getInvoices.mockResolvedValueOnce({ items: [], total: 0 });
+    const invoiceDetailReads = apiMock.getInvoice.mock.calls.length;
+    const nextInvoice = { ...invoice, id: 988, number: 'СВ-988', description: 'Другой счёт клиента' };
+    apiMock.getInvoices.mockResolvedValueOnce({ items: [nextInvoice], total: 1 });
     fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета' }));
-    expect(await dialog.findByText('Счёт больше не доступен в этом списке. Выберите другой счёт.')).toBeTruthy();
+    expect(await dialog.findByText('Выбранного счёта больше нет на этой странице. Измените отбор или выберите другой счёт.')).toBeTruthy();
+    expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceDetailReads);
+    expect(dialog.queryByText('Загружаем состав счёта…')).toBeNull();
+    expect(dialog.queryByRole('button', { name: 'Повторить загрузку состава счёта' })).toBeNull();
     expect(dialog.queryByText('Состав после правки счёта')).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
     expect(link).toHaveProperty('disabled', true);
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+
+    apiMock.getInvoice.mockResolvedValueOnce(nextInvoice);
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-988/ }));
+    await dialog.findByText(nextInvoice.description);
+    expect(dialog.queryByText(/Выбранного счёта больше нет/)).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(link).toHaveProperty('disabled', false);
   });
 
   it('retries a failed task page, removes work already invoiced, and keeps the open invoice', async () => {
