@@ -1977,9 +1977,9 @@ public class ContractsControllerTests
             new TerminateContractRequest
             {
                 TerminationDate = new DateTime(2026, 5, 22),
-                Terms = "Стороны прекращают обязательства по соглашению.",
+                Terms = "Стороны прекращают обязательства по соглашению.\r\nДокументы передаются по описи.",
                 Reason = "Соглашение сторон",
-                FinancialTerms = "Возвратов и штрафов нет.",
+                FinancialTerms = "Учтено оплат: 600 ₽.\n\nК доплате: 40 ₽. Примечание: <условие>.",
             },
             CancellationToken.None);
 
@@ -1988,8 +1988,8 @@ public class ContractsControllerTests
         var content = Assert.IsType<ContentResult>(actionResult);
         Assert.Equal("text/html; charset=utf-8", content.ContentType);
         Assert.Contains("Соглашение о расторжении договора № CT-TERM-1", content.Content);
-        Assert.Contains("Стороны прекращают обязательства", content.Content);
-        Assert.Contains("Возвратов и штрафов нет", content.Content);
+        Assert.Contains("Стороны прекращают обязательства по соглашению.<br>Документы передаются по описи.", content.Content);
+        Assert.Contains("Учтено оплат: 600 ₽.<br><br>К доплате: 40 ₽. Примечание: &lt;условие&gt;.", content.Content);
     }
 
     [Fact]

@@ -330,12 +330,12 @@ public static class ContractDocumentTemplateEngine
 
   <h2>2. Условия расторжения</h2>
   <div class="section">
-    <p>{{Encode(contract.TerminationTerms ?? "Условия расторжения не заполнены в карточке договора.")}}</p>
+    <p>{{EncodeWithLineBreaks(contract.TerminationTerms ?? "Условия расторжения не заполнены в карточке договора.")}}</p>
   </div>
 
   <h2>3. Финансовые условия</h2>
   <div class="section">
-    <p>{{Encode(financialTerms)}}</p>
+    <p>{{EncodeWithLineBreaks(financialTerms)}}</p>
   </div>
 
   <h2>4. Заключительные положения</h2>
@@ -648,4 +648,7 @@ public static class ContractDocumentTemplateEngine
 
     private static string Encode(string? value)
         => WebUtility.HtmlEncode(value ?? string.Empty);
+
+    private static string EncodeWithLineBreaks(string value)
+        => Encode(value).ReplaceLineEndings("<br>");
 }
