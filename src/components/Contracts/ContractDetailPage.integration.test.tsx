@@ -877,6 +877,7 @@ describe('ContractDetailPage integration', () => {
   });
 
   it('opens on the overview with amounts and settlement terms, then switches to the working lists', async () => {
+    const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
     vi.mocked(apiService.getContract).mockResolvedValue({
       ...contractFixture, status: 'Terminated', terminationDate: '2026-11-12',
       invoiceAmountTotal: 70_000, activeIncomeInvoiceAmountTotal: 50_000,
@@ -894,7 +895,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
       { type: 'Income', paid: 120, lastPaymentDate: '2026-11-07' },
     ]);
-    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
     const overview = await screen.findByRole('region', { name: 'Обзор договора' });
     expect(screen.getByRole('button', { name: 'Обзор' }).getAttribute('aria-current')).toBe('true');
     expect(within(overview).getByText('Возврат по соглашению сторон')).toBeTruthy();
@@ -927,11 +928,45 @@ describe('ContractDetailPage integration', () => {
     expect(await screen.findByRole('heading', { name: 'Акты в договоре' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
 
+    fireEvent.click(stages.getByRole('button', { name: 'Последнее поступление по счетам' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Счета в договоре' }));
+    expect(screen.getByText('Действующие доходные счета договора.')).toBeTruthy();
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith({
+      contractId: 77, type: 'Income', activeOnly: true, page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc',
+    });
+    vi.mocked(apiService.getInvoices).mockResolvedValue({
+      items: [{ id: 87, number: 'Д-87', date: '2026-11-04', createdAt: '2026-11-04', amount: 250,
+        paidAmount: 250, outstandingAmount: 0, isPaid: true, status: 'Completed', type: 'Expense' }],
+      total: 11, page: 1, pageSize: 10,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    await stages.findByRole('button', { name: 'Последняя оплата расходного счёта' });
+    fireEvent.click(stages.getByRole('button', { name: 'Последняя оплата расходного счёта' }));
+    expect(screen.getByText('Действующие расходные счета договора.')).toBeTruthy();
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith({
+      contractId: 77, type: 'Expense', activeOnly: true, page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc',
+    });
+    await screen.findByRole('button', { name: 'Д-87' });
+    fireEvent.click(screen.getByRole('button', { name: 'Вперёд' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Д-87' }));
+    const position = openInvoice.mock.calls[0][1];
+    expect(position).toMatchObject({ tab: 'invoices', page: 2, outstandingType: null, settlementType: 'Expense' });
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ activeOnly: true, type: 'Expense', page: 2 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Показать все счета договора' }));
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith({
+      contractId: 77, page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+
     fireEvent.click(screen.getByRole('button', { name: 'Контрагенты' }));
     expect(screen.queryByRole('region', { name: 'Обзор договора' })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Контрагенты договора' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
     expect(screen.getByRole('region', { name: 'Обзор договора' })).toBe(overview);
+    view.unmount();
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
+    expect(await screen.findByText('Действующие расходные счета договора.')).toBeTruthy();
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ activeOnly: true, type: 'Expense', page: 2 }));
   });
 
   it('opens contract-only financial lists from the overview and focuses the selected list', async () => {

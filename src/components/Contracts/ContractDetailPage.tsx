@@ -44,7 +44,7 @@ export type ContractDocumentListPosition = {
   scope: string;
   page: number;
   relatedScope: RelatedDocumentsScope;
-} & ({ tab: 'invoices'; outstandingType: Invoice['type'] | null } | { tab: 'acts' });
+} & ({ tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type'] } | { tab: 'acts' });
 
 interface Props {
   contractId: number;
@@ -483,20 +483,24 @@ export function ContractDetailPage({
     scope: invoiceListScope, page: invoiceReturn?.page ?? 1,
     relatedScope: invoiceReturn?.relatedScope ?? 'contract' as RelatedDocumentsScope,
     outstandingType: invoiceReturn?.outstandingType ?? null,
+    settlementType: invoiceReturn?.settlementType,
   }));
   const invoicePage = invoicePosition.scope === invoiceListScope ? invoicePosition.page : 1;
   const invoiceScope = invoicePosition.scope === invoiceListScope ? invoicePosition.relatedScope : 'contract';
   const outstandingInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.outstandingType : null;
+  const settlementInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.settlementType : undefined;
   const setInvoicePage = (page: number) => setInvoicePosition({
     scope: invoiceListScope, page, relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
+    settlementType: settlementInvoiceType,
   });
   const [invoiceState, setInvoiceState] = useState<TabListState<Invoice>>(() => createTabListState());
 
-  const showInvoices = (scope: RelatedDocumentsScope, outstandingType: Invoice['type'] | null = null) => {
-    if (invoiceScope !== scope || invoicePage !== 1 || outstandingInvoiceType !== outstandingType || activeTab !== 'invoices') {
+  const showInvoices = (scope: RelatedDocumentsScope, outstandingType: Invoice['type'] | null = null, settlementType?: Invoice['type']) => {
+    if (invoiceScope !== scope || invoicePage !== 1 || outstandingInvoiceType !== outstandingType
+      || settlementInvoiceType !== settlementType || activeTab !== 'invoices') {
       setInvoiceState({ ...createTabListState<Invoice>(), loading: true });
     }
-    setInvoicePosition({ scope: invoiceListScope, page: 1, relatedScope: scope, outstandingType });
+    setInvoicePosition({ scope: invoiceListScope, page: 1, relatedScope: scope, outstandingType, settlementType });
     setActiveTab('invoices');
   };
 
@@ -590,10 +594,10 @@ export function ContractDetailPage({
     setActiveTab('money');
   };
 
-  const openFinancialList = (tab: 'invoices' | 'acts' | 'money', type?: Invoice['type']) => {
+  const openFinancialList = (tab: 'invoices' | 'acts' | 'money', type?: Invoice['type'], fromSettlementStage = false) => {
     if (!visibleTabs.includes(tab)) return;
     focusOpenedSection.current = tab;
-    if (tab === 'invoices') showInvoices('contract', type);
+    if (tab === 'invoices') showInvoices('contract', fromSettlementStage ? null : type, fromSettlementStage ? type : undefined);
     else if (tab === 'acts') showContractActs();
     else showContractPayments(type);
   };
@@ -687,6 +691,7 @@ export function ContractDetailPage({
             ? { contractId: contractId! }
             : { clientIds: contractClientIdsQuery }),
           ...(outstandingInvoiceType ? { type: outstandingInvoiceType, outstandingOnly: true } : {}),
+          ...(settlementInvoiceType ? { type: settlementInvoiceType, activeOnly: true } : {}),
           page: invoicePage,
           pageSize: invoicePageSize,
           sortBy: 'date',
@@ -697,7 +702,10 @@ export function ContractDetailPage({
 
         const lastPage = Math.max(1, Math.ceil(response.total / invoicePageSize));
         if (invoicePage > lastPage) {
-          setInvoicePosition({ scope: invoiceListScope, page: lastPage, relatedScope: invoiceScope, outstandingType: outstandingInvoiceType });
+          setInvoicePosition({
+            scope: invoiceListScope, page: lastPage, relatedScope: invoiceScope,
+            outstandingType: outstandingInvoiceType, settlementType: settlementInvoiceType,
+          });
           return;
         }
 
@@ -724,7 +732,7 @@ export function ContractDetailPage({
       cancel = true;
     };
   }, [activeTab, canViewInvoices, contract?.id, contractClientIdsQuery, invoiceListScope, invoicePage, invoicePageSize,
-    invoiceScope, outstandingInvoiceType]);
+    invoiceScope, outstandingInvoiceType, settlementInvoiceType]);
 
   useEffect(() => {
     if (activeTab !== 'acts' || !canViewActs) {
@@ -1272,9 +1280,9 @@ export function ContractDetailPage({
     { label: 'Передан на подписание', date: contract.sentForSigningAt },
     { label: 'Договор заключён', date: contract.concludedAt },
     { label: 'Последнее поступление по счетам', date: settlementResult && !('error' in settlementResult)
-      ? settlementResult.income.lastPaymentDate : null, target: 'invoices' },
+      ? settlementResult.income.lastPaymentDate : null, target: 'invoices', direction: 'Income' },
     { label: 'Последняя оплата расходного счёта', date: settlementResult && !('error' in settlementResult)
-      ? settlementResult.expense.lastPaymentDate : null, target: 'invoices' },
+      ? settlementResult.expense.lastPaymentDate : null, target: 'invoices', direction: 'Expense' },
     ...(standaloneResult && !('error' in standaloneResult) ? standaloneResult.map(row => ({
       label: row.type === 'Income' ? 'Поступление вне счетов' : 'Оплата вне счетов',
       date: row.lastPaymentDate,
@@ -1732,7 +1740,7 @@ export function ContractDetailPage({
                 {datedLifecycle.map(({ label, date, target, direction }) => (
                   <li key={label} className="border-l-2 border-blue-200 pl-2 text-sm">
                     {target ? (
-                      <button type="button" onClick={() => openFinancialList(target, direction)}
+                      <button type="button" onClick={() => openFinancialList(target, direction, target === 'invoices')}
                         className="block text-left font-medium text-blue-700 hover:underline">{label}</button>
                     ) : <div className="font-medium text-slate-900">{label}</div>}
                     <time dateTime={date} className="text-slate-600">{formatDate(date)}</time>
@@ -2108,13 +2116,15 @@ export function ContractDetailPage({
                     ? 'Доходные счета договора с остатком к получению.'
                     : outstandingInvoiceType === 'Expense'
                       ? 'Расходные счета договора с остатком к оплате.'
+                      : settlementInvoiceType
+                        ? settlementInvoiceType === 'Income' ? 'Действующие доходные счета договора.' : 'Действующие расходные счета договора.'
                       : 'Сейчас показаны только счета, связанные с договором.'
                   : 'Сейчас показаны все счета клиентов договора. В верхнюю сумму входят только счета, связанные с договором.'}
               </p>
               <div className="mt-3 inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 text-sm">
                 <button
                   type="button"
-                  onClick={() => { if (invoiceScope !== 'contract' || outstandingInvoiceType) showInvoices('contract'); }}
+                  onClick={() => { if (invoiceScope !== 'contract' || outstandingInvoiceType || settlementInvoiceType) showInvoices('contract'); }}
                   className={`rounded-md px-3 py-1.5 ${
                     invoiceScope === 'contract' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                   }`}
@@ -2134,6 +2144,10 @@ export function ContractDetailPage({
               {outstandingInvoiceType && (
                 <button type="button" onClick={() => showInvoices('contract')}
                   className="ml-3 text-sm font-medium text-blue-700 hover:underline">Сбросить фильтр по остатку</button>
+              )}
+              {settlementInvoiceType && (
+                <button type="button" onClick={() => showInvoices('contract')}
+                  className="ml-3 text-sm font-medium text-blue-700 hover:underline">Показать все счета договора</button>
               )}
             </div>
             <button
@@ -2267,6 +2281,7 @@ export function ContractDetailPage({
                               onClick={() => canViewInvoices && onOpenInvoiceEditor?.(item.id, {
                                 tab: 'invoices', scope: invoiceListScope, page: invoicePage,
                                 relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
+                                ...(settlementInvoiceType && { settlementType: settlementInvoiceType }),
                               })}
                             >
                               {item.number}
