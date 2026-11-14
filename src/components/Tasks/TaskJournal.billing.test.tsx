@@ -515,6 +515,52 @@ describe('TaskJournal', () => {
     );
   });
 
+  it('moves to the next counterparty after the last task is linked and refreshes the main queue', async () => {
+    const first = createTask({ id: 340, title: 'Последняя работа Иванова', billingStatus: 'unbilled' });
+    const next = createTask({ ...first, id: 341, title: 'Следующая работа организации',
+      clientId: null, legalEntityId: 20, legalEntityName: 'ООО Ромашка' });
+    const tasks = [first, next];
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: first.clientId, clientCaseId: first.clientCaseId, description: 'Проверенный состав' };
+    apiMock.getInvoices.mockImplementation(async params => ({
+      items: params?.clientId === first.clientId ? [invoice] : [],
+      total: params?.clientId === first.clientId ? 1 : 0,
+    }));
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    apiMock.bulkLinkTaskBillingInvoice.mockImplementation(async () => {
+      tasks[0] = { ...first, billingStatus: 'invoiced', billingInvoiceId: invoice.id };
+      return [tasks[0]];
+    });
+    await renderJournal(tasks, { billingAnalysisMode: true });
+    const picker = await screen.findByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
+    fireEvent.change(picker, { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович · 1' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    const task = await dialog.findByRole('checkbox', { name: /Последняя работа Иванова/ });
+    expect(dialog.queryByRole('button', { name: /Следующий контрагент/ })).toBeNull();
+    fireEvent.click(task);
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    await dialog.findByText('Проверенный состав');
+    fireEvent.click(dialog.getByRole('button', { name: 'Привязать к счёту' }));
+
+    expect(await dialog.findByRole('region', { name: 'Итог последней привязки' })).toBeTruthy();
+    const nextButton = await dialog.findByRole('button', { name: 'Следующий контрагент: ООО Ромашка · 1' });
+    await screen.findByRole('button', { name: '1 задача без счёта у 1 клиента' });
+    await waitFor(() => expect(nextButton).toHaveProperty('disabled', false));
+    fireEvent.click(nextButton);
+    const nextDialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await nextDialog.findByText(next.title)).toBeTruthy();
+    expect(nextDialog.queryByText(first.title)).toBeNull();
+    expect(nextDialog.getByText('Выбрано задач: 0')).toBeTruthy();
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(nextDialog.getByRole('button', { name: 'Закрыть' }));
+    fireEvent.change(picker, { target: { value: 'Иванов' } });
+    expect(screen.queryByRole('option', { name: /Иванов Иван Иванович/ })).toBeNull();
+  });
+
   it('keeps the previous reconciliation selection on cancel and clears it after confirming the counterparty change', async () => {
     const clientTask = createTask({ id: 340, title: 'Работа для Иванова', billingStatus: 'unbilled' });
     const legalTask = createTask({ id: 341, title: 'Работа для организации', clientId: null,

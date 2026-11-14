@@ -97,6 +97,7 @@ type Props = {
   initialCase?: ReconciliationCase;
   initialContract?: ReconciliationContract;
   ownerOptions: LookupSelectOption[];
+  nextUnbilledOwner?: LookupSelectOption;
   onOwnerChange: (value: string) => void;
   initialIds: number[];
   identityKey: string;
@@ -256,7 +257,7 @@ function ReconciliationInvoiceDetails({ invoice, linkedTasks, onSearchTasks, tas
   );
 }
 
-export function TaskBillingReconciliation({ owner, initialCase, initialContract, ownerOptions, onOwnerChange, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ owner, initialCase, initialContract, ownerOptions, nextUnbilledOwner, onOwnerChange, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const active = useRef(false);
@@ -930,6 +931,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                   <button type="button" className="font-medium underline disabled:opacity-50"
                     disabled={taskActionsDisabled || bulk.busy || Boolean(pendingLinkCheck.current)}
                     onClick={showAllOwnerTasks}>Показать все задачи без счёта</button>
+                )}
+                {tasks.total === 0 && !hasTaskFilters && nextUnbilledOwner && (
+                  <button type="button" className="font-medium underline disabled:opacity-50"
+                    disabled={ownerChangeBlocked}
+                    onClick={() => void changeOwner(nextUnbilledOwner.value)}>
+                    Следующий контрагент: {nextUnbilledOwner.label}
+                  </button>
                 )}
               </div>
             )}

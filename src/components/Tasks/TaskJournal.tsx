@@ -5187,6 +5187,13 @@ export function TaskJournal({
       value, label: `${label} · ${count}`,
     }));
   }, [canViewClients, canViewLegalEntities, filterCounterpartyOptions, taskListSummary?.unbilledOwners]);
+  const reconciliationOwnerKey = billingReconciliation?.owner.clientId
+    ? `client:${billingReconciliation.owner.clientId}`
+    : `legal:${billingReconciliation?.owner.legalEntityId}`;
+  const nextUnbilledOwner = billingReconciliation?.scope === reconciliationScope
+    && !contextFilter?.clientId && !contextFilter?.legalEntityId && !loading && !taskListLoadError
+    ? unbilledOwnerOptions.find(option => option.value !== reconciliationOwnerKey)
+    : undefined;
   const reconciliationOwnerFromOption = (value: string): BillingReconciliationOwner | null => {
     const option = filterCounterpartyOptions.find(item => item.value === value);
     if (!option) return null;
@@ -7505,6 +7512,7 @@ export function TaskJournal({
             initialCase={billingReconciliation.initialCase}
             initialContract={billingReconciliation.initialContract}
             ownerOptions={contextFilter?.clientId || contextFilter?.legalEntityId ? [] : filterCounterpartyOptions}
+            nextUnbilledOwner={nextUnbilledOwner}
             onOwnerChange={value => {
               if (contextFilter?.clientId || contextFilter?.legalEntityId) return;
               const owner = reconciliationOwnerFromOption(value);
