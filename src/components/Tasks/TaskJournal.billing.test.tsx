@@ -424,7 +424,7 @@ describe('TaskJournal', () => {
     }), expect.anything());
   });
 
-  it('rechecks selected tasks in reconciliation before opening an invoice draft', async () => {
+  it.each(['invoiced', 'unavailable'] as const)('rechecks selected tasks before opening an invoice draft (%s)', async state => {
     const onCreateInvoiceDraft = vi.fn();
     const billed = createTask({ id: 340, title: 'Работа, которую выставили в другом окне', billingStatus: 'unbilled' });
     const remaining = createTask({ id: 341, title: 'Работа без счёта', billingStatus: 'unbilled' });
@@ -445,11 +445,26 @@ describe('TaskJournal', () => {
     expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
 
     const fresh = { ...remaining, title: 'Уточнённая работа без счёта' };
-    apiMock.getTaskJournalItems.mockImplementation(async params => ({
-      items: [fresh], total: 1, page: 1, pageSize: params?.pageSize ?? 100,
-    }));
+    apiMock.getTaskJournalItems.mockImplementation(async params => {
+      const items = params?.taskIds?.length === 1 && params.taskIds[0] === billed.id
+        ? (state === 'invoiced' ? [{ ...billed, billingStatus: 'invoiced', billingInvoiceId: 988 }] : [])
+        : [fresh];
+      return { items, total: items.length, page: 1, pageSize: params?.pageSize ?? 100 };
+    });
+    apiMock.getInvoice.mockResolvedValue({ id: 988, number: 'СВ-988', type: 'Income', clientId: billed.clientId });
     fireEvent.click(dialog.getByRole('button', { name: 'Подготовить новый счёт' }));
     expect(await dialog.findByText(/Для нового счёта больше не подходят задачи: 1/)).toBeTruthy();
+    const details = dialog.getByText('Какие задачи изменились (1)').closest('details')!;
+    details.open = true;
+    expect(apiMock.getInvoice).not.toHaveBeenCalled();
+    if (state === 'invoiced') {
+      expect(within(details).getByText(/Работа уже привязана к другому счёту. Отметка снята/)).toBeTruthy();
+      fireEvent.click(within(details).getByRole('button', { name: 'Проверить доступ к счёту' }));
+      expect((await within(details).findByRole('link', { name: 'Открыть счёт №СВ-988' })).getAttribute('href')).toBe('/invoices/988');
+    } else {
+      expect(within(details).getByText(/№340.*Задача больше недоступна для сверки/)).toBeTruthy();
+      expect(within(details).queryByRole('link')).toBeNull();
+    }
     expect(await dialog.findByRole('checkbox', { name: /Уточнённая работа без счёта/ })).toHaveProperty('checked', true);
     expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('button', { name: 'Подготовить новый счёт' }));

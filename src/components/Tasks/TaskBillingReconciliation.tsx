@@ -43,6 +43,32 @@ type LinkCheckResult = {
   unconfirmedIds: number[];
 };
 
+type SelectionReviewRow = {
+  id: number;
+  title?: string;
+  removed: boolean;
+  reason: string;
+  invoiceId?: number;
+};
+
+function RemovedWorkDetails({ rows, clientId, legalEntityId }: {
+  rows: SelectionReviewRow[]; clientId?: number | null; legalEntityId?: number | null;
+}) {
+  return (
+    <details className="mt-1 rounded border px-2 py-1">
+      <summary className="cursor-pointer font-medium">Какие задачи изменились ({rows.length})</summary>
+      <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto">
+        {rows.map(task => <li key={task.id} className="break-words">
+          {task.title !== undefined ? <><CheckedTaskLinks ids={[task.id]} /> {task.title}</> : `№${task.id}`}
+          {'. '}{task.reason}{task.removed && ' Отметка снята.'}
+          {task.invoiceId !== undefined && <> <OtherInvoiceLink key={task.invoiceId} invoiceId={task.invoiceId}
+            clientId={clientId} legalEntityId={legalEntityId} /></>}
+        </li>)}
+      </ul>
+    </details>
+  );
+}
+
 export type ReconciliationReceipt = {
   ownerName: string;
   result: Pick<LinkCheckResult, 'invoiceId' | 'invoiceNumber' | 'linkedIds'>;
@@ -1107,6 +1133,27 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     });
   };
 
+  const explainRemovedWork = async (ids: number[], signal: AbortSignal, targetInvoiceId?: number): Promise<SelectionReviewRow[]> => {
+    const visibleTasks = new Map<number, TaskJournalItem>();
+    for (let index = 0; index < ids.length; index += taskRefreshBatchSize) {
+      try {
+        const batch = await readVisibleTaskBatch(ids.slice(index, index + taskRefreshBatchSize), signal);
+        for (const task of batch) visibleTasks.set(task.id, task);
+      } catch {
+        signal.throwIfAborted();
+        // The original queue read already excluded these rows from the operation.
+      }
+    }
+    return ids.map(id => {
+      const task = visibleTasks.get(id);
+      return task?.billingInvoiceId ? {
+        id, title: task.title, removed: true, invoiceId: task.billingInvoiceId,
+        reason: task.billingInvoiceId === targetInvoiceId
+          ? 'Работа уже привязана к этому счёту.' : 'Работа уже привязана к другому счёту.',
+      } : { id, removed: true, reason: 'Задача больше недоступна для сверки.' };
+    });
+  };
+
   const prepareDraft = async () => {
     if (saving.current || bulk.busy || !canCreate || !tasks || !hasCases || billingActionsDisabled) return;
     const controller = new AbortController();
@@ -1118,21 +1165,24 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     try {
       const current = await readSelectedWork(controller.signal);
       if (controller.signal.aborted || !active.current) return;
-      const removed = selected.length - current.length;
+      const currentIds = new Set(current.map(task => task.id));
+      const removedIds = selected.filter(task => !currentIds.has(task.id)).map(task => task.id);
       const updated = current.some(task => {
         const previous = selection.get(task.id);
         return !previous || taskChangedSinceSelection(previous, task);
       });
-      if (removed > 0 || updated) {
+      if (removedIds.length > 0 || updated) {
+        const removed = await explainRemovedWork(removedIds, controller.signal);
+        if (controller.signal.aborted || !active.current) return;
         setSelection(new Map(current.map(task => [task.id, task])));
-        const currentIds = new Set(current.map(task => task.id));
-        for (const task of selected) {
-          if (!currentIds.has(task.id)) quickSelections.current.delete(task.id);
-        }
+        for (const id of removedIds) quickSelections.current.delete(id);
         setTasks(null);
         setTaskListRetry(value => value + 1);
-        setRefreshNotice(removed > 0
-          ? `Для нового счёта больше не подходят задачи: ${removed}. Проверьте оставшиеся отметки перед подготовкой счёта.`
+        setRefreshNotice(removed.length > 0
+          ? <>
+              <p>{`Для нового счёта больше не подходят задачи: ${removed.length}. Проверьте оставшиеся отметки перед подготовкой счёта.`}</p>
+              <RemovedWorkDetails rows={removed} clientId={clientId} legalEntityId={legalEntityId} />
+            </>
           : 'Данные выбранных задач изменились. Проверьте список и снова нажмите «Подготовить новый счёт».');
         return;
       }
@@ -1192,59 +1242,35 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (confirmation.signal.aborted || !active.current) return;
       const refreshed = new Map(freshTasks.map(task => [task.id, task]));
       const missingIds = selected.filter(task => !refreshed.has(task.id)).map(task => task.id);
-      const outsideQueue = new Map<number, TaskJournalItem>();
-      try {
-        for (let index = 0; index < missingIds.length; index += taskRefreshBatchSize) {
-          const ids = missingIds.slice(index, index + taskRefreshBatchSize);
-          const visible = await readVisibleTaskBatch(ids, confirmation.signal);
-          for (const task of visible) outsideQueue.set(task.id, task);
-        }
-      } catch {
-        // The queue refresh still prevents a write if this supplementary read fails.
-      }
+      const removedWork = await explainRemovedWork(missingIds, confirmation.signal, invoice.id);
+      const review = new Map(removedWork.map(row => [row.id, row]));
       if (confirmation.signal.aborted || !active.current) return;
-      const review = selected.flatMap<{ id: number; title?: string; removed: boolean; reason: string; invoiceId?: number }>(task => {
+      for (const task of selected) {
         const fresh = refreshed.get(task.id);
         if (!fresh) {
           quickSelections.current.delete(task.id);
-          const current = outsideQueue.get(task.id);
-          if (current?.billingInvoiceId) {
-            return [{
-              id: task.id, title: current.title, removed: true, invoiceId: current.billingInvoiceId,
-              reason: current.billingInvoiceId === invoice.id ? 'Работа уже привязана к этому счёту.' : 'Работа уже привязана к другому счёту.',
-            }];
-          }
-          return [{ id: task.id, removed: true, reason: 'Задача больше недоступна для сверки.' }];
+          continue;
         }
         const block = linkBlockReason(fresh);
-        if (!block && !taskChangedSinceSelection(task, fresh)) return [];
+        if (!block && !taskChangedSinceSelection(task, fresh)) continue;
         const removed = quickSelections.current.delete(task.id);
         if (removed) refreshed.delete(task.id);
-        return [{
+        review.set(task.id, {
           id: task.id,
           title: fresh.title,
           removed,
           reason: block ?? (removed ? 'Данные изменились. Проверьте совпадение с позицией счёта вручную.' : 'Данные обновлены. Ручная отметка сохранена.'),
-        }];
-      });
-      if (review.length > 0) {
+        });
+      }
+      if (review.size > 0) {
         setSelection(refreshed);
         setTasks(null);
         setTaskListRetry(value => value + 1);
-        const removed = review.filter(task => task.removed).length;
+        const rows = [...review.values()];
+        const removed = rows.filter(task => task.removed).length;
         setRefreshNotice(<>
           <p>Выбранные задачи изменились. {removed > 0 && `Снято отметок: ${removed}. `}Проверьте обновлённый список перед привязкой.</p>
-          <details className="mt-1 rounded border px-2 py-1">
-            <summary className="cursor-pointer font-medium">Какие задачи изменились ({review.length})</summary>
-            <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto">
-              {review.map(task => <li key={task.id} className="break-words">
-                {task.title !== undefined ? <><CheckedTaskLinks ids={[task.id]} /> {task.title}</> : `№${task.id}`}
-                {'. '}{task.reason}{task.removed && ' Отметка снята.'}
-                {task.invoiceId !== undefined && <> <OtherInvoiceLink key={task.invoiceId} invoiceId={task.invoiceId}
-                  clientId={clientId} legalEntityId={legalEntityId} /></>}
-              </li>)}
-            </ul>
-          </details>
+          <RemovedWorkDetails rows={rows} clientId={clientId} legalEntityId={legalEntityId} />
         </>);
         return;
       }
