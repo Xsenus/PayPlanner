@@ -70,6 +70,7 @@ import { extractDisplayErrorMessage, isHttpErrorStatus } from "../../utils/error
 import { PaymentModal } from "../Calendar/PaymentModal";
 import type {
   Act,
+  ActCreateInitialValues,
   ActInput,
   ActResponsible,
   ActStatus,
@@ -170,7 +171,7 @@ interface ClientDetailProps {
     options?: { section?: "acts" | "accounts" },
   ) => void;
   onCreateActPage?: (
-    initialValues?: Partial<ActInput> & { amount?: number | null },
+    initialValues?: ActCreateInitialValues,
     options?: { section?: "acts" | "accounts" },
   ) => void;
   onOpenCasePage?: (caseId: number, clientId: number) => void;

@@ -11,7 +11,7 @@ import { useActs, type ActsSortKey } from '../../hooks/useActs';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { apiService } from '../../services/api';
-import type { Act, ActInput, ActResponsible, ActStatus, ActWorkflowStatus, Client, PaymentKind } from '../../types';
+import type { Act, ActCreateInitialValues, ActInput, ActResponsible, ActStatus, ActWorkflowStatus, Client, PaymentKind } from '../../types';
 import { toDateInputValue } from '../../utils/dateUtils';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -99,7 +99,7 @@ interface ActsProps {
   defaultType?: PaymentKind;
   lockType?: boolean;
   onOpenAct?: (actId: number) => void;
-  onCreateActPage?: (initialValues?: Partial<ActInput> & { amount?: number | null }) => void;
+  onCreateActPage?: (initialValues?: ActCreateInitialValues) => void;
   onOpenClient?: (clientId: number) => void;
   onOpenInvoiceEditor?: (invoiceId: number) => void;
   overviewPeriod?: { from: string; to: string; workflowStatus?: ActWorkflowStatus };
