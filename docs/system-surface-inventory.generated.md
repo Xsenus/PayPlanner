@@ -10,7 +10,7 @@
 - HTTP endpoints: 1000; с прямой тестовой связью: 718.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 542.
 - Критичных endpoints без прямой тестовой связи: 238.
-- Реальных HTML-форм: 40; с найденной тестовой связью: 30.
+- Реальных HTML-форм: 41; с найденной тестовой связью: 30.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
 - Исходящих HTTP-интеграций: 12; с найденной тестовой связью: 12.
 
@@ -94,6 +94,7 @@
 | ContractCommentsPanel | src/components/Contracts/ContractCommentsPanel.tsx | 93 | нет | нет |
 | ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx | 300 | нет | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
 | ContractModal | src/components/Contracts/ContractModal.tsx | 376 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/full-project-audit-2026-06-10.md |
+| ContractTasksPanel | src/components/Contracts/ContractTasksPanel.tsx | 60 | нет | нет |
 | ContractTerminationDialog | src/components/Contracts/ContractTerminationDialog.tsx | 205 | нет | нет |
 | DocumentImagePrintDialog | src/components/Documents/DocumentImagePrintDialog.tsx | 93 | да | docs/payplanner-company-roadmap-2026-10-14.md |
 | LegalEntityModal | src/components/LegalEntities/LegalEntityModal.tsx | 4057 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-autofill-ownership-checkpoint-2026-11-01.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-branch-version-checkpoint-2026-10-31.md, docs/company-branches-ui-checkpoint-2026-10-30.md, docs/company-deletion-atomicity-checkpoint-2026-10-30.md, docs/company-finance-ownership-checkpoint-2026-10-31.md, docs/company-images-remaining-audit-2026-10-30.md, docs/company-payment-write-ownership-checkpoint-2026-10-31.md, docs/company-profile-concurrency-checkpoint-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/development-profile-max-planning-final-gate-2026-10-23.md, docs/full-project-audit-2026-06-10.md, docs/invoice-case-ownership-checkpoint-2026-10-31.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-access-security-roadmap-2026-10-14.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-work-order-2026-10-21.md |
@@ -127,6 +128,7 @@
 | ContractAddendumDialog | src/components/Contracts/ContractAddendumDialog.tsx:61 | нет |
 | ContractCommentsPanel | src/components/Contracts/ContractCommentsPanel.tsx:93 | нет |
 | ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx:300 | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
+| ContractTasksPanel | src/components/Contracts/ContractTasksPanel.tsx:60 | нет |
 | ContractTerminationDialog | src/components/Contracts/ContractTerminationDialog.tsx:205 | нет |
 | MoneyTransferPairDialog | src/components/Money/MoneyTransferPairDialog.tsx:83 | нет |
 | SalesRequestReportPanel | src/components/Requests/SalesRequestReportPanel.tsx:57 | нет |

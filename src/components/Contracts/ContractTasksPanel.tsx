@@ -4,15 +4,26 @@ import { apiService, type PagedResult } from '../../services/api';
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { TASK_JOURNAL_STATUS_LABELS, type TaskJournalItem } from '../../utils/taskJournalStore';
+import { SystemSelect } from '../ui/SystemSelect';
 import { TablePagination } from '../ui/TablePagination';
 
 const PAGE_SIZES = [10, 25, 50];
+const STATUS_OPTIONS = {
+  all: 'Все статусы',
+  active: 'Открытые',
+  done: 'Готово',
+  cancelled: 'Отменено',
+} as const;
+type StatusFilter = keyof typeof STATUS_OPTIONS;
 
 export function ContractTasksPanel({ contractId, onOpenTask }: { contractId: number; onOpenTask?: (id: number) => void }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [retry, setRetry] = useState(0);
-  const { scope, capture } = useDocumentDeliveryOwner(JSON.stringify([contractId, page, pageSize, retry]));
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState<StatusFilter>('all');
+  const { scope, capture } = useDocumentDeliveryOwner(JSON.stringify([contractId, page, pageSize, retry, search, status]));
   const [result, setResult] = useState<{
     scope: string;
     outcome: { data: PagedResult<TaskJournalItem> } | { error: string };
@@ -25,6 +36,8 @@ export function ContractTasksPanel({ contractId, onOpenTask }: { contractId: num
     const controller = new AbortController();
     void apiService.getTaskJournalItems({
       billingContractId: contractId, page, pageSize, sortBy: 'dueAt', sortDir: 'desc',
+      ...(search && { search }),
+      ...(status !== 'all' && { status }),
     }, { signal: controller.signal }).then(data => {
       if (controller.signal.aborted || !owner.isCurrent()) return;
       const lastPage = Math.max(1, Math.ceil(data.total / pageSize));
@@ -39,18 +52,45 @@ export function ContractTasksPanel({ contractId, onOpenTask }: { contractId: num
       }
     });
     return () => controller.abort();
-  }, [capture, contractId, page, pageSize, scope]);
+  }, [capture, contractId, page, pageSize, scope, search, status]);
 
   return (
     <section aria-labelledby="contract-tasks-heading" className="rounded border bg-white">
       <h2 id="contract-tasks-heading" className="border-b px-3 py-2 font-semibold">Задачи по договору</h2>
+      <form className="flex flex-wrap items-center gap-2 border-b px-3 py-2" onSubmit={event => {
+        event.preventDefault();
+        setPage(1);
+        setSearch(searchInput.trim());
+      }}>
+        <input type="search" aria-label="Поиск задач договора" placeholder="Название задачи или дела"
+          className="form-input min-w-0 flex-1" value={searchInput} onChange={event => setSearchInput(event.target.value)} />
+        <button type="submit" className="rounded border px-3 py-2 text-sm">Найти задачи</button>
+        <SystemSelect aria-label="Статус задач договора" className="form-input" value={status} onChange={event => {
+          const value = event.target.value;
+          if (!Object.hasOwn(STATUS_OPTIONS, value)) return;
+          setPage(1);
+          setStatus(value as StatusFilter);
+        }}>
+          {Object.entries(STATUS_OPTIONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </SystemSelect>
+        {(searchInput || search || status !== 'all') && (
+          <button type="button" className="rounded border px-3 py-2 text-sm" onClick={() => {
+            setPage(1);
+            setSearchInput('');
+            setSearch('');
+            setStatus('all');
+          }}>Сбросить фильтры задач</button>
+        )}
+      </form>
       {!current ? <p role="status" className="p-3 text-sm text-slate-600">Загрузка задач…</p> :
         'error' in current.outcome ? <div className="flex flex-wrap items-center gap-2 p-3 text-sm">
           <p role="alert" className="text-rose-700">{current.outcome.error}</p>
           <button type="button" className="rounded border px-2 py-1" onClick={() => setRetry(value => value + 1)}>Повторить</button>
         </div> :
         current.outcome.data.total === 0 ? (
-          <p className="p-3 text-sm text-slate-600">По этому договору нет доступных задач.</p>
+          <p className="p-3 text-sm text-slate-600">
+            {search || status !== 'all' ? 'По выбранным фильтрам задачи не найдены.' : 'По этому договору нет доступных задач.'}
+          </p>
         ) : (
           <>
             <div className="overflow-x-auto">

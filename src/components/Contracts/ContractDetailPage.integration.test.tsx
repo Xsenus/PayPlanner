@@ -713,14 +713,17 @@ describe('ContractDetailPage integration', () => {
     } as TaskJournalItem;
     vi.mocked(apiService.getTaskJournalItems)
       .mockResolvedValueOnce({ items: [task], total: 26, page: 1, pageSize: 25 })
-      .mockResolvedValueOnce({ items: [{ ...task, id: 1273, title: 'Проверить документы' }], total: 26, page: 2, pageSize: 25 });
+      .mockResolvedValueOnce({ items: [{ ...task, id: 1273, title: 'Проверить документы' }], total: 26, page: 2, pageSize: 25 })
+      .mockResolvedValueOnce({ items: [task], total: 1, page: 1, pageSize: 25 })
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, pageSize: 25 })
+      .mockResolvedValueOnce({ items: [task], total: 1, page: 1, pageSize: 25 });
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenTask={onOpenTask} />);
     const tab = await screen.findByRole('button', { name: 'Задачи' });
     expect(apiService.getTaskJournalItems).not.toHaveBeenCalled();
     fireEvent.click(tab);
     fireEvent.click(await screen.findByRole('button', { name: 'Подготовить заявление' }));
     expect(onOpenTask).toHaveBeenCalledWith(1272);
-    expect(screen.getByText('Готово')).toBeTruthy();
+    expect(screen.getByRole('cell', { name: 'Готово' })).toBeTruthy();
     expect(apiService.getTaskJournalItems).toHaveBeenNthCalledWith(1,
       { billingContractId: 77, page: 1, pageSize: 25, sortBy: 'dueAt', sortDir: 'desc' },
       { signal: expect.any(AbortSignal) });
@@ -728,6 +731,23 @@ describe('ContractDetailPage integration', () => {
     await screen.findByRole('button', { name: 'Проверить документы' });
     expect(apiService.getTaskJournalItems).toHaveBeenNthCalledWith(2,
       expect.objectContaining({ billingContractId: 77, page: 2 }),
+      { signal: expect.any(AbortSignal) });
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск задач договора' }), { target: { value: '  заявление  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти задачи' }));
+    await screen.findByRole('button', { name: 'Подготовить заявление' });
+    expect(apiService.getTaskJournalItems).toHaveBeenNthCalledWith(3,
+      expect.objectContaining({ billingContractId: 77, page: 1, search: 'заявление' }),
+      { signal: expect.any(AbortSignal) });
+    fireEvent.change(screen.getByLabelText('Статус задач договора'), { target: { value: 'active' } });
+    await screen.findByText('По выбранным фильтрам задачи не найдены.');
+    expect(apiService.getTaskJournalItems).toHaveBeenNthCalledWith(4,
+      expect.objectContaining({ billingContractId: 77, page: 1, search: 'заявление', status: 'active' }),
+      { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить фильтры задач' }));
+    await screen.findByRole('button', { name: 'Подготовить заявление' });
+    expect(apiService.getTaskJournalItems).toHaveBeenNthCalledWith(5,
+      { billingContractId: 77, page: 1, pageSize: 25, sortBy: 'dueAt', sortDir: 'desc' },
       { signal: expect.any(AbortSignal) });
 
     rolePermissionsResult.tasks.canView = false;
