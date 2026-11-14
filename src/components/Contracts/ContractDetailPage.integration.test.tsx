@@ -2528,6 +2528,8 @@ describe('ContractDetailPage integration', () => {
 
     const review = await dialog.findByRole('button', { name: 'Подтвердить новый расчёт' });
     expect(dialog.getByText(/К зачёту 300\s₽/)).toBeTruthy();
+    expect(dialog.getByText('Оплачено до обновления').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('1000₽');
+    expect(dialog.getByText('Оплачено сейчас').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('1200₽');
     expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'По соглашению сторон');
     expect(submit).toHaveProperty('disabled', true);
     fireEvent.submit(submit.closest('form')!);
@@ -2536,6 +2538,7 @@ describe('ContractDetailPage integration', () => {
     if (previousCalls) expect(terminate.mock.calls[0][5]).toEqual({ agreedAmount: 900, settlementVersion: 'first', overpaymentToOffset: 100 });
 
     fireEvent.click(review);
+    expect(dialog.queryByText('Оплачено до обновления')).toBeNull();
     fireEvent.click(submit);
     await waitFor(() => expect(terminate).toHaveBeenCalledTimes(previousCalls + 1));
     expect(terminate.mock.calls[previousCalls][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: 300 });

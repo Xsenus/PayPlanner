@@ -73,7 +73,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [previousAgreedAmount, setPreviousAgreedAmount] = useState('');
   const [overpaymentMode, setOverpaymentMode] = useState<'refund' | 'offset' | 'split'>('refund');
   const [offsetAmount, setOffsetAmount] = useState('');
-  const [settlementVersionBeforeRefresh, setSettlementVersionBeforeRefresh] = useState<string | null>(null);
+  const [settlementBeforeRefresh, setSettlementBeforeRefresh] = useState<{
+    version: string; paidCents: number; outstandingCents: number;
+  } | null>(null);
   const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
   const [checkError, setCheckError] = useState('');
   const [submitError, setSubmitError] = useState('');
@@ -124,7 +126,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     } catch (error) {
       if (owner.isCurrent()) {
         setSubmitError(extractDisplayErrorMessage(error, 'Не удалось оформить расторжение.'));
-        setSettlementVersionBeforeRefresh(settlement?.settlementVersion ?? null);
+        rememberSettlement();
         refreshCheck();
       }
     } finally {
@@ -149,7 +151,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
           ...(partialClose ? { installmentAmountToClose: amountToClose / 100 } : {}) });
       if (updated?.id !== cancellation.id) throw new Error('CRM не подтвердила результат закрытия остатка.');
       if (owner.isCurrent()) {
-        setSettlementVersionBeforeRefresh(agreedAmount.trim() ? check?.settlementVersion ?? null : null);
+        rememberSettlement();
         setCancellationInvoiceId(null);
         setCancellationReason('');
         setNotice(partialClose
@@ -162,7 +164,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
       }
     } catch (error) {
       if (owner.isCurrent()) {
-        setSettlementVersionBeforeRefresh(previous => previous ?? (agreedAmount.trim() ? check?.settlementVersion ?? null : null));
+        rememberSettlement();
         const conflict = isHttpErrorStatus(error, 409);
         const rejected = [400, 401, 403, 404, 422].some(status => isHttpErrorStatus(error, status));
         if (conflict || rejected) {
@@ -240,8 +242,13 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
     : [];
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
-  const settlementNeedsReview = difference !== null && settlementVersionBeforeRefresh !== null
-    && check?.settlementVersion !== settlementVersionBeforeRefresh;
+  const settlementNeedsReview = difference !== null && settlementBeforeRefresh !== null
+    && check?.settlementVersion !== settlementBeforeRefresh.version;
+  function rememberSettlement() {
+    const version = check?.settlementVersion;
+    if (!version || !agreedAmount.trim() || !Number.isSafeInteger(paidCents) || !Number.isSafeInteger(outstandingCents)) return;
+    setSettlementBeforeRefresh(previous => previous ?? { version, paidCents, outstandingCents });
+  }
   const requiresFinancialTerms = Boolean(previousAgreedAmount || check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
     || (check?.hasUnpaidInvoices && difference === null));
   return createPortal(
@@ -267,7 +274,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                   : 'По договору нет счетов с неоплаченным остатком.'}</span>
                 <button type="button" className="font-medium underline" onClick={() => {
                   if (submitting.current || !owner.isCurrent()) return;
-                  setSettlementVersionBeforeRefresh(previous => previous ?? (agreedAmount.trim() ? check.settlementVersion ?? null : null));
+                  rememberSettlement();
                   refreshCheck();
                 }}>Обновить счета и платежи</button>
               </div>
@@ -335,11 +342,19 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                   </label>}
                   {invalidOffset && <p className="text-red-700">Введите сумму к зачёту больше нуля и меньше переплаты, с точностью до копеек.</p>}
                 </>}
-                {settlementNeedsReview && (
+                {settlementNeedsReview && settlementBeforeRefresh && (
                   <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
                     <p role="status">Данные счетов обновились. Проверьте новый расчёт, прежде чем сохранять соглашение.</p>
+                    {(settlementBeforeRefresh.paidCents !== paidCents || settlementBeforeRefresh.outstandingCents !== outstandingCents) && (
+                      <dl className="grid grid-cols-2 gap-x-3 tabular-nums">
+                        <dt>Оплачено до обновления</dt><dd>{money(settlementBeforeRefresh.paidCents / 100)}</dd>
+                        <dt>Оплачено сейчас</dt><dd>{money(paidCents / 100)}</dd>
+                        <dt>Долг до обновления</dt><dd>{money(settlementBeforeRefresh.outstandingCents / 100)}</dd>
+                        <dt>Долг сейчас</dt><dd>{money(outstandingCents / 100)}</dd>
+                      </dl>
+                    )}
                     <button type="button" className="font-semibold underline" onClick={() => {
-                      setSettlementVersionBeforeRefresh(null);
+                      setSettlementBeforeRefresh(null);
                       setSubmitError('');
                     }}>Подтвердить новый расчёт</button>
                   </div>
@@ -591,7 +606,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                   setAgreedAmount('');
                   setOffsetAmount('');
                   setOverpaymentMode('refund');
-                  setSettlementVersionBeforeRefresh(null);
+                  setSettlementBeforeRefresh(null);
                   setSubmitError('');
                 }}>Перейти к ручному расчёту</button>
               </div>
