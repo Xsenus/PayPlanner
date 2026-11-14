@@ -4,7 +4,7 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService } from '../../services/api';
 import type { MoneyOperation } from '../../types';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isUncertainSaveOutcome } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { formatMoneyOperationDate } from './moneyOperationFormatters';
 
@@ -16,6 +16,21 @@ function operationLabel(operation: MoneyOperation, timeZoneId: string | null | u
     amount, operation.paymentOrderNumber, operation.counterpartyName, operation.purpose].filter(Boolean).join(' · ');
 }
 
+async function confirmTransferChange(operation: MoneyOperation, candidate: MoneyOperation, unlink: boolean, signal: AbortSignal) {
+  if (unlink) {
+    const [original, other] = await Promise.all([
+      apiService.getMoneyOperation(operation.id, signal),
+      apiService.getMoneyOperation(candidate.id, signal),
+    ]);
+    return original?.id === operation.id && original.isInternalTransfer === false
+      && other?.id === candidate.id && other.isInternalTransfer === false;
+  }
+
+  const pair = await apiService.getConfirmedMoneyTransferPair(operation.id, signal);
+  return Array.isArray(pair) && pair.length === 1 && pair[0]?.id === candidate.id
+    && pair[0].direction === candidate.direction && pair[0].isInternalTransfer === true;
+}
+
 export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
   operation: MoneyOperation;
   onClose: () => void;
@@ -25,6 +40,7 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
   const timeZoneId = useUserTimeZone();
   const closeRef = useRef<HTMLButtonElement>(null);
   const savingRef = useRef(false);
+  const saveRead = useRef<AbortController | null>(null);
   const [saving, setSaving] = useState(false);
   const [candidateInput, setCandidateInput] = useState('');
   const [lookup, setLookup] = useState({ candidateId: undefined as number | undefined });
@@ -36,6 +52,11 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
   const candidate = unlink ? candidates?.[0] : candidates?.find(item => item.id === selectedId);
   const close = () => { if (!savingRef.current) onClose(); };
   const onKeyDown = useModalFocusTrap(dialogRef, true, close, closeRef);
+
+  useEffect(() => () => {
+    saveRead.current?.abort();
+    saveRead.current = null;
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -56,14 +77,30 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
     setError(null);
     const [expenseId, incomeId] = operation.direction === 'Expense'
       ? [operation.id, candidate.id] : [candidate.id, operation.id];
+    const request = new AbortController();
+    saveRead.current = request;
     try {
-      await apiService.changeMoneyTransferPair(expenseId, incomeId, unlink);
-      onSaved();
+      try {
+        await apiService.changeMoneyTransferPair(expenseId, incomeId, unlink);
+      } catch (cause) {
+        if (request.signal.aborted) return;
+        if (!isUncertainSaveOutcome(cause)) throw cause;
+        const timeout = window.setTimeout(() => request.abort(), 8000);
+        const confirmed = await confirmTransferChange(operation, candidate, unlink, request.signal).catch(() => false)
+          .finally(() => window.clearTimeout(timeout));
+        if (!confirmed || request.signal.aborted) {
+          throw new Error('Не удалось подтвердить изменение перевода. Откройте его заново, чтобы проверить связь.');
+        }
+      }
+      if (!request.signal.aborted) onSaved();
     } catch (cause) {
-      setError(extractDisplayErrorMessage(cause, 'Не удалось сохранить изменение.'));
+      if (saveRead.current === request) setError(extractDisplayErrorMessage(cause, 'Не удалось сохранить изменение.'));
     } finally {
-      savingRef.current = false;
-      setSaving(false);
+      if (saveRead.current === request) {
+        saveRead.current = null;
+        savingRef.current = false;
+        setSaving(false);
+      }
     }
   };
 

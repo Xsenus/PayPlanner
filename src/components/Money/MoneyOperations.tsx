@@ -79,7 +79,7 @@ import type {
   IncomeType,
   PaymentKind,
 } from '../../types';
-import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus, isUncertainSaveOutcome } from '../../utils/errorUtils';
 import { exactMoneyCents } from '../../utils/lineItemMoney';
 import { requestPaymentAdvanceReviewFilter } from '../../utils/paymentAdvanceReview';
 import { canEditMoneyAccountHistory, canUseMoneyAccountForNewOperation, initialMoneyAccount, moneyAccountLabel } from '../../utils/moneyAccountSelection';
@@ -1827,11 +1827,6 @@ type MoneyOperationDraft = MoneyOperation & {
   invoiceReversal?: MoneyOperationInvoiceReversalRequest;
 };
 const MAX_INVOICES_PER_DISTRIBUTION = 20;
-
-function isUncertainMoneySave(error: unknown) {
-  const status = error instanceof Error ? /^HTTP\s+(\d+)\b/i.exec(error.message)?.[1] : undefined;
-  return !status || status === '408' || Number(status) >= 500;
-}
 
 async function confirmSavedDistribution(
   operationId: number,
@@ -5142,7 +5137,7 @@ export function MoneyOperations({
             && result.shares.length === shares.length
             && shares.every(share => result.shares.some(saved => saved?.invoiceId === share.invoiceId && saved.amount === share.amount));
         } catch (error) {
-          if (!isUncertainMoneySave(error)) throw error;
+          if (!isUncertainSaveOutcome(error)) throw error;
         }
         if (!isCurrentImportEditor()) return;
         if (!confirmed && !await confirmSavedDistribution(operationId, shares)) {
@@ -5164,7 +5159,7 @@ export function MoneyOperations({
           confirmed ||= result?.id === operationId
             && result.linkedInvoiceId === prepared.linkedInvoiceId && result.matchStatus === 'Matched';
         } catch (error) {
-          if (!reconcileInvoice || !isUncertainMoneySave(error)) throw error;
+          if (!reconcileInvoice || !isUncertainSaveOutcome(error)) throw error;
         }
         if (!isCurrentImportEditor()) return;
         if (!confirmed) {

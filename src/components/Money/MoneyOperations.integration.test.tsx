@@ -16,6 +16,7 @@ const {
   createMoneyOperationMock,
   createMoneyOperationTransferMock,
   getMoneyTransferCandidatesMock,
+  getConfirmedMoneyTransferPairMock,
   changeMoneyTransferPairMock,
   deleteCashOrderMock,
   deleteMoneyOperationMock,
@@ -81,6 +82,7 @@ const {
     createMoneyOperationMock: vi.fn(),
     createMoneyOperationTransferMock: vi.fn(),
     getMoneyTransferCandidatesMock: vi.fn(),
+    getConfirmedMoneyTransferPairMock: vi.fn(),
     changeMoneyTransferPairMock: vi.fn(),
     deleteCashOrderMock: vi.fn(),
     deleteMoneyOperationMock: vi.fn(),
@@ -236,6 +238,7 @@ vi.mock('../../services/api', () => ({
     createMoneyOperation: createMoneyOperationMock,
     createMoneyOperationTransfer: createMoneyOperationTransferMock,
     getMoneyTransferCandidates: getMoneyTransferCandidatesMock,
+    getConfirmedMoneyTransferPair: getConfirmedMoneyTransferPairMock,
     changeMoneyTransferPair: changeMoneyTransferPairMock,
     deleteCashOrder: deleteCashOrderMock,
     deleteMoneyOperation: deleteMoneyOperationMock,
@@ -438,6 +441,7 @@ describe('MoneyOperations integration', () => {
     createMoneyOperationMock.mockReset();
     createMoneyOperationTransferMock.mockReset();
     getMoneyTransferCandidatesMock.mockReset();
+    getConfirmedMoneyTransferPairMock.mockReset();
     changeMoneyTransferPairMock.mockReset();
     deleteCashOrderMock.mockReset();
     deleteMoneyOperationMock.mockReset();
@@ -2471,13 +2475,17 @@ describe('MoneyOperations integration', () => {
     expect(screen.queryByRole('dialog', { name: 'Подтвердить внутренний перевод' })).toBeNull();
   });
 
-  it('shows the linked expense before unlinking from the income side', async () => {
+  it.each([false, true])('shows the linked expense before unlinking from the income side (lost reply: %s)', async lostReply => {
     const user = userEvent.setup();
     operations = [createOperation({ id: 92, direction: 'Income', moneyAccountId: 101, isInternalTransfer: true })];
     getMoneyTransferCandidatesMock.mockResolvedValue([
       createOperation({ id: 71, moneyAccountId: 102, accountName: 'Резервный счёт', isInternalTransfer: true }),
     ]);
     changeMoneyTransferPairMock.mockResolvedValue(undefined);
+    if (lostReply) {
+      changeMoneyTransferPairMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      getMoneyOperationMock.mockImplementation(async id => createOperation({ id, isInternalTransfer: false }));
+    }
     render(<MoneyOperations source="Bank" />);
 
     await user.click(await screen.findByRole('button', { name: 'Открыть внутренний перевод' }));
@@ -2485,6 +2493,10 @@ describe('MoneyOperations integration', () => {
     expect(await dialog.findByText(/№ 71.*Резервный счёт/)).toBeTruthy();
     await user.click(dialog.getByRole('button', { name: 'Снять подтверждение' }));
     await waitFor(() => expect(changeMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(71, 92, true));
+    if (lostReply) {
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Подтверждённый внутренний перевод' })).toBeNull());
+      expect(getMoneyOperationMock.mock.calls.map(([id]) => id)).toEqual([92, 71]);
+    }
   });
 
   it('shows total turnover cards across all money sources', async () => {
@@ -5263,13 +5275,19 @@ describe('MoneyOperations integration', () => {
       expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledExactlyOnceWith(44, expect.any(AbortSignal));
     }, 15000);
 
-    it('confirms a transfer directly from a filtered bank statement without losing the import page', async () => {
+    it.each(['saved', 'lost-confirmed', 'lost-different'] as const)('confirms a transfer from a filtered bank statement (%s)', async mode => {
       const user = userEvent.setup();
       prepare();
       getMoneyTransferCandidatesMock.mockResolvedValue([
         createOperation({ id: 72, direction: 'Income', moneyAccountId: 102, accountName: 'Резервный счёт', amount: 25000 }),
       ]);
-      changeMoneyTransferPairMock.mockImplementation(async () => { rowReconciliation = { isInternalTransfer: true }; });
+      changeMoneyTransferPairMock.mockImplementation(async () => {
+        rowReconciliation = { isInternalTransfer: true };
+        if (mode !== 'saved') throw new TypeError('Failed to fetch');
+      });
+      getConfirmedMoneyTransferPairMock.mockResolvedValue([
+        createOperation({ id: mode === 'lost-different' ? 73 : 72, direction: 'Income', isInternalTransfer: true }),
+      ]);
       const { dialog } = await openBatch(user);
       await filteredSecondPage(user, dialog);
       await user.click(within(dialog).getByRole('button', { name: 'Сверить перевод по строке 51' }));
@@ -5279,8 +5297,16 @@ describe('MoneyOperations integration', () => {
       await user.click(await within(pair).findByRole('radio', { name: /№ 72.*Резервный счёт/ }));
       await user.click(within(pair).getByRole('button', { name: 'Подтвердить' }));
       await waitFor(() => expect(changeMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(44, 72, false));
+      if (mode === 'lost-different') {
+        expect((await within(pair).findByRole('alert')).textContent).toContain('Не удалось подтвердить изменение перевода');
+        expect(within(pair).getByRole('radio', { name: /№ 72.*Резервный счёт/ })).toHaveProperty('checked', true);
+        expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
+        expect(getConfirmedMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(44, expect.any(AbortSignal));
+        return;
+      }
       const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
       await within(statement).findByText('Внутренний перевод');
+      expect(getConfirmedMoneyTransferPairMock).toHaveBeenCalledTimes(mode === 'saved' ? 0 : 1);
       expect(within(statement).queryByText('Списание')).toBeNull();
       expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');

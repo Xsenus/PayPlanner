@@ -80,3 +80,8 @@ export function isHttpErrorStatus(error: unknown, status: number): boolean {
   const raw = error instanceof Error ? error.message : String(error ?? '');
   return new RegExp(`(?:^|\\s)HTTP\\s+${status}(?:\\s|$)`, 'i').test(raw);
 }
+
+export function isUncertainSaveOutcome(error: unknown): boolean {
+  const status = error instanceof Error ? /^HTTP\s+(\d+)\b/i.exec(error.message)?.[1] : undefined;
+  return !status || status === '408' || Number(status) >= 500;
+}
