@@ -356,6 +356,18 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 <p className="text-slate-600">Сумма сохранена в черновике. Расчёт появится после проверки счетов.</p>
               </div>
             )}
+            {!check && cancellationInvoiceId !== null && (
+              <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
+                <p className="font-medium">Черновик закрытия остатка</p>
+                <label className="grid gap-1">Сумма к закрытию
+                  <input value={cancellationAmount} readOnly className={inputClass} />
+                </label>
+                <label className="grid gap-1">Причина закрытия
+                  <textarea rows={2} value={cancellationReason} readOnly className={inputClass} />
+                </label>
+                <button type="button" className="underline" onClick={() => setCancellationInvoiceId(null)}>Назад к расчёту</button>
+              </div>
+            )}
             {canCalculate && (
               <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
                 <p>По счетам уже оплачено <strong>{money(paidCents / 100)}</strong>.</p>
@@ -673,7 +685,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                   <button type="button" onClick={() => setCancellationInvoiceId(null)} className="rounded-lg border px-3 py-2">Назад к расчёту</button>
                   <button type="button" disabled={!validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || cancellationNeedsReview || !cancellationReason.trim()} onClick={() => void cancelInstallments()}
                     className="rounded-lg bg-orange-700 px-3 py-2 font-semibold text-white disabled:opacity-50">
-                    {cancellation.scope === 'DirectInvoiceRemainder' ? 'Подтвердить закрытие остатка' : 'Подтвердить отмену взносов'}
+                    {busy ? 'Закрываем остаток…'
+                      : cancellation.scope === 'DirectInvoiceRemainder' ? 'Подтвердить закрытие остатка' : 'Подтвердить отмену взносов'}
                   </button>
                 </div>
               </div>
@@ -804,7 +817,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             <button type="button" disabled={busy} onClick={close} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Отмена</button>
             <button type="submit" aria-describedby={hasPendingDebtClosure ? outstandingNoticeId : undefined}
               disabled={busy || !check || settlementNeedsReview || invalidAgreedAmount || invalidOffset || cancellationInvoiceId !== null || !!unconfirmedCancellation} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
-              {busy ? 'Оформляем расторжение…' : 'Оформить расторжение'}
+              {busy && cancellationInvoiceId === null ? 'Оформляем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>
         </form>

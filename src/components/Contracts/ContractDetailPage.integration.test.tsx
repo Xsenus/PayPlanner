@@ -2406,7 +2406,8 @@ describe('ContractDetailPage integration', () => {
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, paid: 600, outstanding: 400,
       ownershipConfirmed: true, installmentCancellationVersion: 'original', closableDirectOutstanding: 400 };
     const check = { hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1, invoices: [invoice] };
-    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check).mockResolvedValue({
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check)
+      .mockRejectedValueOnce(new Error('Счета временно недоступны.')).mockResolvedValue({
       ...check, unpaidInvoiceAmount: 250, invoices: [{ ...invoice, paid: 750, outstanding: 250,
         closableDirectOutstanding: 250, installmentCancellationVersion: 'fresh' }],
     });
@@ -2422,6 +2423,12 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText(reasonLabel), { target: { value: 'Согласовано с клиентом' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
 
+    const retry = await dialog.findByRole('button', { name: 'Проверить счета ещё раз' });
+    expect(dialog.getByLabelText('Сумма к закрытию', { exact: true })).toHaveProperty('value', '300');
+    expect(dialog.getByLabelText('Причина закрытия', { exact: true })).toHaveProperty('value', 'Согласовано с клиентом');
+    expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    expect(apiService.cancelInvoice).toHaveBeenCalledTimes(1);
+    fireEvent.click(retry);
     await dialog.findByText(/Введите сумму больше нуля и не больше 250 ₽/);
     expect(dialog.getByText('Оплачено до и после обновления').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('600₽→750₽');
     expect(dialog.getByText('Остаток до и после обновления').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('400₽→250₽');
