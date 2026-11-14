@@ -4987,6 +4987,7 @@ describe('MoneyOperations integration', () => {
       openOperation,
       within(dialog).getByRole('button', { name: 'Сверить перевод по строке 2' }),
       within(dialog).getByRole('button', { name: 'Сверить со счётом строку 2' }),
+      within(dialog).getByRole('button', { name: 'История сверки строки 2' }),
     ];
     for (const action of operationActions) {
       await user.tab();
@@ -5240,6 +5241,56 @@ describe('MoneyOperations integration', () => {
       const statement = within(await screen.findByRole('dialog', { name: 'statement.csv' }));
       expect(statement.getByText(/Страница 2 из 2/)).toBeTruthy();
       expect(statement.getByRole('searchbox')).toHaveProperty('value', 'ёжик');
+    }, 15000);
+
+    it('opens archived reconciliation for a statement row without edit permission', async () => {
+      const user = userEvent.setup();
+      const operation = prepare();
+      permissionsState.paymentsCanEdit = false;
+      getMoneyOperationInvoiceReversalsMock.mockResolvedValue({ items: [{
+        requestId: 'reversal-1', reversedAtUtc: '2026-04-29T10:00:00Z', actorUserId: 14,
+        reason: 'Уточнили назначение', shares: [{ invoiceId: 201, invoiceNumber: 'А-201', amount: 400 }],
+      }] });
+      const { dialog, rerender } = await openBatch(user);
+      await filteredSecondPage(user, dialog);
+      expect(getMoneyOperationInvoiceReversalsMock).not.toHaveBeenCalled();
+      await user.click(within(dialog).getByRole('button', { name: 'История сверки строки 51' }));
+      const history = within(await screen.findByRole('dialog', { name: 'История сверки' }));
+      expect(await history.findByText('Уточнили назначение')).toBeTruthy();
+      expect(history.getByText('Счёт А-201 · 400,00 ₽')).toBeTruthy();
+      expect(getMoneyOperationInvoiceReversalsMock).toHaveBeenCalledExactlyOnceWith(44, expect.any(AbortSignal));
+      expect(getMoneyOperationInvoiceAllocationsMock).not.toHaveBeenCalled();
+      await user.keyboard('{Escape}');
+      const statement = within(await screen.findByRole('dialog', { name: 'statement.csv' }));
+      expect(statement.getByRole('searchbox')).toHaveProperty('value', 'ёжик');
+      expect(statement.getByText(/Страница 2 из 2/)).toBeTruthy();
+
+      await user.click(statement.getByRole('button', { name: 'История сверки строки 51' }));
+      expect(await screen.findByRole('dialog', { name: 'История сверки' })).toBeTruthy();
+      permissionsState.accountsCanView = false;
+      rerender(<MoneyOperations source="Bank" />);
+      expect(screen.queryByRole('dialog', { name: 'История сверки' })).toBeNull();
+      expect(statement.queryByRole('button', { name: 'История сверки строки 51' })).toBeNull();
+
+      permissionsState.accountsCanView = true;
+      rerender(<MoneyOperations source="Bank" />);
+      let complete!: (value: MoneyOperation) => void;
+      let signal!: AbortSignal;
+      getMoneyOperationMock.mockImplementationOnce((_id: number, cancellation: AbortSignal) => {
+        signal = cancellation;
+        return new Promise<MoneyOperation>(resolve => { complete = resolve; });
+      });
+      await user.click(statement.getByRole('button', { name: 'История сверки строки 51' }));
+      await waitFor(() => expect(complete).toBeDefined());
+      permissionsState.accountsCanView = false;
+      rerender(<MoneyOperations source="Bank" />);
+      expect(signal.aborted).toBe(true);
+      permissionsState.accountsCanView = true;
+      rerender(<MoneyOperations source="Bank" />);
+      await act(async () => complete(operation));
+      expect(screen.queryByRole('dialog', { name: 'История сверки' })).toBeNull();
+      expect(getMoneyOperationInvoiceReversalsMock).toHaveBeenCalledTimes(2);
+      expect(updateMoneyOperationMock).not.toHaveBeenCalled();
     }, 15000);
 
     it('does not open the old reconciliation result after the operation was reversed', async () => {

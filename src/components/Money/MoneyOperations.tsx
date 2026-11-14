@@ -1863,19 +1863,20 @@ async function confirmSavedDistribution(
   }
 }
 
-function BankImportReconciliationResult({ operation, canViewInvoices, onClose }: {
-  operation: MoneyOperation; canViewInvoices: boolean; onClose: () => void;
+function BankImportReconciliationResult({ operation, canViewInvoices, showReversals, onClose }: {
+  operation: MoneyOperation; canViewInvoices: boolean; showReversals: boolean; onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const timeZoneId = useUserTimeZone();
   const handleKeyDown = useModalFocusTrap(dialogRef, true, onClose, closeRef);
+  const title = showReversals ? 'История сверки' : 'Результат сверки';
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Результат сверки" onKeyDown={handleKeyDown}
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} onKeyDown={handleKeyDown}
         className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl bg-white p-4 shadow-xl">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold text-slate-900">Результат сверки</h2>
+          <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
           <button ref={closeRef} type="button" onClick={onClose}
             className="rounded-lg border border-slate-200 px-3 py-2 text-sm">К выписке</button>
         </div>
@@ -1883,7 +1884,9 @@ function BankImportReconciliationResult({ operation, canViewInvoices, onClose }:
           {operation.direction === 'Income' ? 'Поступление' : 'Списание'} · {formatMoney(operation.amount)} {moneyBalanceCurrencyLabel(operation.currency ?? null)}
           {' · '}{formatDate(operation.date)}
         </p>
-        {operation.linkedInvoiceId && !operation.isInvoiceLinkProtected ? (
+        {showReversals ? (
+          <InvoiceReversalHistory operationId={operation.id} timeZoneId={timeZoneId} showEmpty />
+        ) : operation.linkedInvoiceId && !operation.isInvoiceLinkProtected ? (
           <InvoiceAllocationHistory operationId={operation.id} invoiceId={operation.linkedInvoiceId} timeZoneId={timeZoneId}
             getInvoiceHref={canViewInvoices ? id =>
               `/invoices/${id}?ppTab=${operation.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}` : undefined} />
@@ -1893,7 +1896,9 @@ function BankImportReconciliationResult({ operation, canViewInvoices, onClose }:
   );
 }
 
-function InvoiceReversalHistory({ operationId, timeZoneId }: { operationId: number; timeZoneId?: string | null }) {
+function InvoiceReversalHistory({ operationId, timeZoneId, showEmpty = false }: {
+  operationId: number; timeZoneId?: string | null; showEmpty?: boolean;
+}) {
   const [history, setHistory] = useState<MoneyOperationInvoiceReversalHistory | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -1906,12 +1911,14 @@ function InvoiceReversalHistory({ operationId, timeZoneId }: { operationId: numb
         else setFailed(true);
       })
       .catch(err => {
-        if (!request.signal.aborted && !isHttpErrorStatus(err, 404)) setFailed(true);
+        if (!request.signal.aborted && (showEmpty || !isHttpErrorStatus(err, 404))) setFailed(true);
       });
     return () => request.abort();
-  }, [operationId]);
+  }, [operationId, showEmpty]);
 
   if (failed) return <p role="status" className="mt-3 text-sm text-slate-600">Не удалось загрузить отменённые распределения.</p>;
+  if (showEmpty && !history) return <p role="status" className="mt-3 text-sm text-slate-600">Загружаем историю сверки…</p>;
+  if (showEmpty && history?.items.length === 0) return <p className="mt-3 text-sm text-slate-600">Доступных отменённых распределений нет.</p>;
   if (!history?.items.length) return null;
   return (
     <section aria-label="Отменённые распределения" className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
@@ -3169,6 +3176,7 @@ export function MoneyOperations({
   const [importReconciliationResult, setImportReconciliationResult] = useState<{
     operation: MoneyOperation;
     scope: BankStatementImportScope;
+    showReversals: boolean;
   } | null>(null);
   const [pendingUnallocatedAdvanceOperation, setPendingUnallocatedAdvanceOperation] = useState<MoneyOperation | null>(null);
   const [selectedOperationIds, setSelectedOperationIds] = useState<number[]>([]);
@@ -3240,6 +3248,7 @@ export function MoneyOperations({
   const bankImportInFlightRef = useRef(false);
   const bankImportDetailRequestRef = useRef(0);
   const bankImportDetailAbortRef = useRef<AbortController | null>(null);
+  const bankImportHistoryAbortRef = useRef<AbortController | null>(null);
   const bankImportViewsRef = useRef(new Map<number, BankImportView>());
   const bankImportOperationEditorRef = useRef<BankImportOperationEditor | null>(null);
   const bankImportDialogRef = useRef<HTMLDivElement>(null);
@@ -3614,7 +3623,8 @@ export function MoneyOperations({
   const isCurrentBankImportScope = (scope: BankStatementImportScope) =>
     bankImportMountedRef.current && bankImportScopeRef.current === scope;
   const activeTransferPair = transferPair?.scope === bankImportScopeRef.current ? transferPair : null;
-  const activeImportReconciliationResult = importReconciliationResult?.scope === bankImportScopeRef.current ? importReconciliationResult : null;
+  const activeImportReconciliationResult = importReconciliationResult?.scope === bankImportScopeRef.current
+    && (!importReconciliationResult.showReversals || canOpenLinkedAccounts) ? importReconciliationResult : null;
   const closeBankImportDetail = () => {
     if (selectedBankImport) {
       const views = bankImportViewsRef.current;
@@ -3634,6 +3644,12 @@ export function MoneyOperations({
   const handleBankImportKeyDown = useModalFocusTrap(bankImportDialogRef,
     Boolean(selectedBankImport) && !modalOpen && !activeTransferPair && !activeImportReconciliationResult,
     closeBankImportDetail, bankImportCloseRef);
+  useEffect(() => {
+    if (!canOpenLinkedAccounts) {
+      bankImportHistoryAbortRef.current?.abort();
+      setImportReconciliationResult(current => current?.showReversals ? null : current);
+    }
+  }, [canOpenLinkedAccounts]);
   useEffect(() => {
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
@@ -4777,14 +4793,17 @@ export function MoneyOperations({
   };
 
   const handleOpenImportedOperation = async (
-    operationId: number, batch?: BankStatementImportBatchDetail, action: 'edit' | 'transfer' | 'invoice' | 'result' = 'edit',
+    operationId: number, batch?: BankStatementImportBatchDetail, action: 'edit' | 'transfer' | 'invoice' | 'result' | 'history' = 'edit',
   ) => {
-    if (!permissions.payments.canView || (action !== 'result' && !canEditMoneyOperations) || operationId <= 0) return;
+    const readOnly = action === 'result' || action === 'history';
+    if (!permissions.payments.canView || (!readOnly && !canEditMoneyOperations) || operationId <= 0
+      || (action === 'history' && !canOpenLinkedAccounts)) return;
     const scope = bankImportScopeRef.current;
     const request = ++bankImportDetailRequestRef.current;
     bankImportDetailAbortRef.current?.abort();
     const abort = new AbortController();
     bankImportDetailAbortRef.current = abort;
+    if (action === 'history') bankImportHistoryAbortRef.current = abort;
     setBankImportDetailsLoading(false);
     setBankImportOpeningOperationId(operationId);
     try {
@@ -4796,12 +4815,14 @@ export function MoneyOperations({
       if (batch?.moneyAccountId != null && operation.moneyAccountId !== batch.moneyAccountId) {
         throw new Error('Счёт операции изменился. Обновите карточку выписки перед уточнением.');
       }
-      if (action === 'result') {
-        if (operation.matchStatus !== 'Matched' || operation.isInternalTransfer || operation.isReadonly
+      if (readOnly) {
+        if ((action === 'result' && operation.matchStatus !== 'Matched')
+          || (action === 'history' && operation.accountingType !== 'Fact')
+          || operation.isInternalTransfer || operation.isReadonly
           || (operation.direction !== 'Income' && operation.direction !== 'Expense')) {
           throw new Error('Состояние сверки изменилось. Обновите карточку выписки.');
         }
-        setImportReconciliationResult({ operation, scope });
+        setImportReconciliationResult({ operation, scope, showReversals: action === 'history' });
         return;
       }
       if (action === 'invoice' && (operation.isInternalTransfer || operation.accountingType !== 'Fact'
@@ -4834,6 +4855,7 @@ export function MoneyOperations({
       const message = extractDisplayErrorMessage(error, 'Не удалось открыть импортированную операцию.');
       if (!abort.signal.aborted && request === bankImportDetailRequestRef.current && isCurrentBankImportScope(scope)) toast.error(message, 'Выписка банка');
     } finally {
+      if (bankImportHistoryAbortRef.current === abort) bankImportHistoryAbortRef.current = null;
       if (bankImportDetailAbortRef.current === abort) bankImportDetailAbortRef.current = null;
       if (request === bankImportDetailRequestRef.current && isCurrentBankImportScope(scope)) setBankImportOpeningOperationId(null);
     }
@@ -7498,6 +7520,12 @@ export function MoneyOperations({
                                 disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
                                 onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'invoice')}
                                 className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Сверить со счётом</button>}
+                              {canOpenLinkedAccounts && row.operationMatchStatus !== 'Matched' && !row.isInternalTransfer && (
+                                <button type="button" aria-label={`История сверки строки ${row.rowNumber}`}
+                                  disabled={bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
+                                  onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'history')}
+                                  className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">История сверки</button>
+                              )}
                             </div>
                           ) : <span className="text-xs text-slate-400">Операция не создана</span>}
                         </td>
@@ -7551,6 +7579,7 @@ export function MoneyOperations({
       )}
       {activeImportReconciliationResult && (
         <BankImportReconciliationResult operation={activeImportReconciliationResult.operation} canViewInvoices={canOpenLinkedAccounts}
+          showReversals={activeImportReconciliationResult.showReversals}
           onClose={() => setImportReconciliationResult(null)} />
       )}
       <MoneyOperationModal
