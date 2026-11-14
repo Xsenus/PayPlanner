@@ -460,7 +460,30 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         const remaining = attempt.taskIds.length - taskIds.length;
         if (remaining > 0) notices.push(`Задач без счёта среди проверенных: ${remaining}.`);
         if (unconfirmed.size > 0) {
-          notices.push(`В текущей очереди и в исходном счёте не найдены задачи: ${[...unconfirmed].map(id => `№${id}`).join(', ')}. Проверьте их отдельно.`);
+          const remainingIds = [...unconfirmed];
+          try {
+            const page = await apiService.getTaskJournalItems({
+              clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
+              status: 'all', taskIds: remainingIds, page: 1, pageSize: remainingIds.length,
+            }, { signal: controller.signal });
+            if (controller.signal.aborted) return;
+            const requested = new Set(remainingIds);
+            if (page.total === page.items.length && page.items.every(task => requested.delete(task.id)
+              && (task.clientId ?? null) === (clientId ?? null)
+              && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
+              const elsewhere = page.items.filter(task => task.billingInvoiceId != null && task.billingInvoiceId !== attempt.invoiceId);
+              if (elsewhere.length > 0) {
+                notices.push(`Уже включены в другой счёт задачи: ${elsewhere.map(task => `№${task.id}`).join(', ')}.`);
+                elsewhere.forEach(task => unconfirmed.delete(task.id));
+              }
+            }
+          } catch {
+            if (controller.signal.aborted) return;
+            // Keep the confirmed results if the optional check of other tasks fails.
+          }
+        }
+        if (unconfirmed.size > 0) {
+          notices.push(`Нужно проверить отдельно задачи: ${[...unconfirmed].map(id => `№${id}`).join(', ')}.`);
         }
         setLinkCheckNotice(notices.join(' '));
         if (linkedIds.length > 0) notifyChanged.current(linkedIds);

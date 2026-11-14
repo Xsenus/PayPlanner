@@ -952,9 +952,9 @@ describe('TaskJournal', () => {
     ));
   });
 
-  it.each(['partial', 'all', 'mixed', 'retry check'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
+  it.each(['partial', 'all', 'mixed', 'retry check', 'other invoice check failed'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
     const allLinked = outcome === 'all';
-    const mixed = outcome === 'mixed';
+    const mixed = outcome === 'mixed' || outcome === 'other invoice check failed';
     const first = createTask({ id: 341, title: 'Работа для сверки', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа уже учтена' });
     const third = createTask({ ...first, id: 343, title: 'Работа в другом счёте' });
@@ -989,6 +989,16 @@ describe('TaskJournal', () => {
     const reload = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
     expect(link.disabled).toBe(true);
     expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' }).disabled).toBe(true);
+    if (outcome === 'other invoice check failed') {
+      const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+      apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
+        const params = args[0];
+        if (params?.status === 'all' && params.taskIds?.length === 1 && params.taskIds[0] === third.id && !params.billingInvoiceId) {
+          throw new Error('Дополнительная проверка временно недоступна.');
+        }
+        return readTasks(...args);
+      });
+    }
     if (outcome === 'retry check') {
       const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
       let failed = false;
@@ -1012,7 +1022,8 @@ describe('TaskJournal', () => {
     expect(recoveredNotice.textContent).toContain(`№${second.id}`);
     expect(recoveredNotice.textContent?.includes(`№${first.id}`)).toBe(allLinked);
     expect(recoveredNotice.textContent?.includes('Задач без счёта среди проверенных: 1.')).toBe(!allLinked);
-    expect(recoveredNotice.textContent?.includes('В текущей очереди и в исходном счёте не найдены задачи: №343.')).toBe(mixed);
+    expect(recoveredNotice.textContent?.includes('Уже включены в другой счёт задачи: №343.')).toBe(outcome === 'mixed');
+    expect(recoveredNotice.textContent?.includes('Нужно проверить отдельно задачи: №343.')).toBe(outcome === 'other invoice check failed');
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
       billingInvoiceId: original.id, clientId: first.clientId, status: 'all', taskIds: checkedIds,
       page: 1, pageSize: checkedIds.length,
