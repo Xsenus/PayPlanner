@@ -440,6 +440,48 @@ describe('AccountingOverview', () => {
       3, { from: '2026-01-01', to: '2026-01-15', includeOpeningAccounts: true }, { signal: expect.any(AbortSignal) });
   });
 
+  it('shows zero turnover and carries the closing balance across days without movements', async () => {
+    vi.setSystemTime(new Date('2026-01-05T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 100, endBalance: 130, income: 50, expense: 20, incomeCount: 1, expenseCount: 1,
+        currency: 'RUB', currencyStatus: 'single', bySource: [] },
+    });
+    const row = {
+      currency: 'RUB', source: 'Bank', accountName: 'Расчётный счёт', balanceKey: 'bank-1',
+      includesOpeningAccounts: true, openingBalance: 100, closingBalance: 150, income: 50, expense: 0,
+      externalIncome: 50, externalExpense: 0, incomeCount: 1, expenseCount: 0, isBalanced: true,
+    } as const;
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([
+      { ...row, date: '2026-01-02' },
+      { ...row, date: '2026-01-04', openingBalance: 150, closingBalance: 130, income: 0, expense: 20,
+        externalIncome: 0, externalExpense: 20, incomeCount: 0, expenseCount: 1 },
+    ]);
+    const onOpenMoneyJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewMoney onOpenMoneyJournal={onOpenMoneyJournal} />);
+    const panel = within(screen.getByRole('heading', { name: 'Динамика операций' }).closest('section')!);
+    fireEvent.click(await panel.findByText('Суммы по дням'));
+
+    const amounts = (date: string) => within(panel.getByRole('rowheader', { name: date }).closest('tr')!)
+      .getAllByRole('cell').map(cell => cell.textContent);
+    expect(panel.getAllByRole('rowheader')).toHaveLength(5);
+    expect(amounts('01.01.2026')).toEqual([0, 0, 0, 100].map(value => formatCurrencySmart(value).full));
+    expect(amounts('03.01.2026')).toEqual([0, 0, 0, 150].map(value => formatCurrencySmart(value).full));
+    expect(amounts('05.01.2026')).toEqual([0, 0, 0, 130].map(value => formatCurrencySmart(value).full));
+    expect(panel.queryByRole('button', { name: '03.01.2026' })).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: /^Расходы за 04.01.2026/ }));
+    expect(onOpenMoneyJournal).toHaveBeenCalledWith('moneyTotal', {
+      from: '2026-01-04', to: '2026-01-04', turnoverCurrency: 'RUB', direction: 'Expense',
+    });
+
+    fireEvent.change(screen.getByLabelText('Начало периода'), { target: { value: '2025-01-01' } });
+    fireEvent.click(await panel.findByText('Суммы по дням'));
+    expect(panel.getAllByRole('rowheader').map(cell => cell.textContent)).toEqual([
+      '01.01.2025', '02.01.2026', '04.01.2026', '05.01.2026',
+    ]);
+    expect(amounts('05.01.2026')).toEqual([0, 0, 0, 130].map(value => formatCurrencySmart(value).full));
+  });
+
   it('shows recent facts from the same request as the totals with their own currencies', async () => {
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
       items: [

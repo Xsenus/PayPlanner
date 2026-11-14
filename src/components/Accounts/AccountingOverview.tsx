@@ -87,6 +87,7 @@ const money = (value: number | null, currency: string | null | undefined) => {
 };
 
 const millisecondsPerDay = 86_400_000;
+const maxContinuousMovementDays = 62;
 const turnoverChangeFormat = new Intl.NumberFormat('ru-RU', {
   style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero',
 });
@@ -1127,16 +1128,28 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
   const externalTurnover = Boolean(currency && !byCurrency.unconfirmedTurnoverCurrencies.has(currency));
   const canOpenTurnover = Boolean(onOpen && externalTurnover);
   const showBalance = Boolean(currency && !byCurrency.incompleteCurrencies.has(currency));
-  const dates = totals && monthly
-    ? Array.from({ length: 12 }, (_, index) => monthOffset(period.from, index))
-    : Array.from(new Set([...(showBalance ? [period.from, period.to] : []), ...(totals?.keys() ?? [])])).sort();
+  const startDay = Date.parse(`${period.from}T00:00:00Z`);
+  const endDay = Date.parse(`${period.to}T00:00:00Z`);
+  const dayCount = (endDay - startDay) / millisecondsPerDay + 1;
+  const continuousDays = dayCount >= 1 && dayCount <= maxContinuousMovementDays;
+  const useTimeAxis = !monthly && !continuousDays;
+  let dates: string[] = [];
+  if (totals) {
+    if (monthly) {
+      dates = Array.from({ length: 12 }, (_, index) => monthOffset(period.from, index));
+    } else if (continuousDays) {
+      dates = Array.from({ length: dayCount }, (_, index) => new Date(startDay + index * millisecondsPerDay).toISOString().slice(0, 10));
+    } else {
+      dates = [...new Set([period.from, period.to, ...totals.keys()])].sort();
+    }
+  }
   let balance = byCurrency.openingByCurrency.get(currency) ?? 0;
   const chart = dates.map(day => {
     const amounts = totals?.get(day);
     const income = (externalTurnover ? amounts?.externalIncome : amounts?.income) ?? 0;
     const expense = (externalTurnover ? amounts?.externalExpense : amounts?.expense) ?? 0;
     balance += amounts?.balanceChange ?? 0;
-    return { day, income, expense, net: income - expense, balance: showBalance ? balance : null };
+    return { day, time: Date.parse(`${day}T00:00:00Z`), income, expense, net: income - expense, balance: showBalance ? balance : null };
   });
   const hasUnclassified = rows.some(row => !row.currency || !/^[A-Z]{3}$/.test(row.currency));
   const formatDate = (date: string) => monthly ? toRuDate(date).slice(3) : toRuDate(date);
@@ -1181,14 +1194,18 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chart}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="day" tickFormatter={day => monthly ? formatDate(String(day)) : formatDate(String(day)).slice(0, 5)} />
+                {useTimeAxis
+                  ? <XAxis dataKey="time" type="number" scale="utc" domain={['dataMin', 'dataMax']}
+                      tickFormatter={time => formatDate(new Date(Number(time)).toISOString().slice(0, 10)).slice(0, 5)} />
+                  : <XAxis dataKey="day" tickFormatter={day => monthly ? formatDate(String(day)) : formatDate(String(day)).slice(0, 5)} />}
                 <YAxis width={68} />
-                <Tooltip labelFormatter={day => formatDate(String(day))} formatter={value => money(Number(value), currency)} />
+                <Tooltip labelFormatter={label => formatDate(useTimeAxis ? new Date(Number(label)).toISOString().slice(0, 10) : String(label))}
+                  formatter={value => money(Number(value), currency)} />
                 <Legend />
                 <Bar dataKey="income" name="Поступления" fill="#0f766e" />
                 <Bar dataKey="expense" name="Расходы" fill="#b45309" />
                 <Line dataKey="net" name="Чистый поток" stroke="#4338ca" dot={false} />
-                {showBalance && <Line dataKey="balance" name="Остаток на конец периода" stroke="#0369a1" dot={chart.length === 1} />}
+                {showBalance && <Line dataKey="balance" type="stepAfter" name="Остаток на конец периода" stroke="#0369a1" dot={chart.length === 1} />}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
@@ -1202,7 +1219,7 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
               <tbody>{chart.map(day => (
                 <tr key={day.day} className="border-t border-slate-100">
                   <th className="text-left font-normal" scope="row">
-                    {canOpenTurnover ? <button type="button" className="font-medium text-indigo-700 hover:underline"
+                    {canOpenTurnover && (monthly || totals?.has(day.day)) ? <button type="button" className="font-medium text-indigo-700 hover:underline"
                       onClick={() => openDate(day.day)}>{formatDate(day.day)}</button> : formatDate(day.day)}
                   </th>
                   <td>{turnoverAmount(day.day, day.income, 'Income')}</td>
