@@ -191,10 +191,13 @@ public sealed class MoneyOperationsSummaryDto
     public string CurrencyStatus { get; init; } = "unknown";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
     public string? Currency { get; init; }
+    public MoneyPeriodTurnoverDto? PeriodTurnover { get; init; }
     public int IncomeCount { get; init; }
     public int ExpenseCount { get; init; }
     public IReadOnlyList<MoneyOperationSourceSummaryDto> BySource { get; init; } = Array.Empty<MoneyOperationSourceSummaryDto>();
 }
+
+public sealed record MoneyPeriodTurnoverDto(string CurrencyStatus, string? Currency, decimal? Income, decimal? Expense);
 
 public sealed class MoneyOperationsPageResponse : PagedResponse<MoneyOperationListItemDto>
 {

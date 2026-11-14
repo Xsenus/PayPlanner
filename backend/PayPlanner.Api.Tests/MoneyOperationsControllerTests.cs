@@ -202,12 +202,13 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(12_000m, cashOrder.Amount);
 
         var date = response.SourceOperation.Date;
-        var journal = await controller.GetPaged(date, date, null, null, MoneyOperationAccountingType.Fact);
+        var journal = await controller.GetPaged(date, date, null, null, MoneyOperationAccountingType.Fact, includePeriodTurnover: true);
         var page = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(journal.Result).Value);
         Assert.Equal(12_000m, page.Summary.Income);
         Assert.Equal(12_000m, page.Summary.Expense);
         Assert.Equal(0m, page.Summary.ExternalIncome);
         Assert.Equal(0m, page.Summary.ExternalExpense);
+        Assert.Equal(new MoneyPeriodTurnoverDto("empty", null, 0m, 0m), page.Summary.PeriodTurnover);
         Assert.All(page.Items, item => Assert.True(item.IsInternalTransfer));
 
         var daily = await controller.GetDailyBalances(date, date, null, null);
@@ -2421,6 +2422,41 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(-2_000m, cash.StartBalance);
         Assert.Equal(3_000m, cash.Income);
         Assert.Equal(1_000m, cash.EndBalance);
+    }
+
+    [Fact]
+    public async Task MoneyJournal_PeriodTurnoverIgnoresOpeningCurrenciesAndPlannedMovements()
+    {
+        await using var db = await CreateContextAsync();
+        var day = new DateTime(2026, 4, 20);
+        MoneyOperation Entry(DateTime date, string currency, decimal amount, MoneyOperationDirection direction,
+            MoneyOperationAccountingType type = MoneyOperationAccountingType.Fact) => new()
+        {
+            Source = MoneyOperationSource.Bank, Direction = direction, AccountingType = type, Amount = amount,
+            Currency = currency, Date = date, AccountName = "Банк", CreatedAt = DateTime.UtcNow,
+        };
+        db.MoneyOperations.AddRange(
+            Entry(day.AddDays(-1), "RUB", 100m, MoneyOperationDirection.Income),
+            Entry(day, "EUR", 200m, MoneyOperationDirection.Income),
+            Entry(day.AddHours(23), "EUR", 50m, MoneyOperationDirection.Expense),
+            Entry(day, "USD", 900m, MoneyOperationDirection.Expense, MoneyOperationAccountingType.Plan),
+            Entry(day.AddDays(1), "USD", 300m, MoneyOperationDirection.Income));
+        await db.SaveChangesAsync();
+
+        var controller = await CreateAuthorizedJournalControllerAsync(db);
+        async Task<MoneyOperationsSummaryDto> ReadAsync(DateTime from, DateTime to, bool includeTurnover = true)
+        {
+            var response = await controller.GetPaged(from, to, null, null, null, includePeriodTurnover: includeTurnover);
+            return Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(response.Result).Value).Summary;
+        }
+        var daily = await ReadAsync(day, day);
+        Assert.Equal("mixed", daily.CurrencyStatus);
+        Assert.Null(daily.EndBalance);
+        Assert.Null(daily.ExternalIncome);
+        Assert.Equal(new MoneyPeriodTurnoverDto("single", "EUR", 200m, 50m), daily.PeriodTurnover);
+        Assert.Equal(new MoneyPeriodTurnoverDto("mixed", null, null, null), (await ReadAsync(day, day.AddDays(1))).PeriodTurnover);
+        Assert.Equal(new MoneyPeriodTurnoverDto("empty", null, 0m, 0m), (await ReadAsync(day.AddDays(2), day.AddDays(2))).PeriodTurnover);
+        Assert.Null((await ReadAsync(day, day, includeTurnover: false)).PeriodTurnover);
     }
 
     [Fact]

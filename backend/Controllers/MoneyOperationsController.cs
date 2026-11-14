@@ -152,7 +152,8 @@ public partial class MoneyOperationsController : ControllerBase
         CancellationToken ct = default,
         [FromQuery] string? expenseCurrency = null,
         [FromQuery] string? expenseCategory = null,
-        [FromQuery] string? turnoverCurrency = null)
+        [FromQuery] string? turnoverCurrency = null,
+        [FromQuery] bool includePeriodTurnover = false)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 5, 200);
@@ -226,6 +227,29 @@ public partial class MoneyOperationsController : ControllerBase
                 : currencies.Length > 1 ? "mixed"
                 : string.IsNullOrWhiteSpace(currencies[0]) ? "unknown" : "single";
             var comparable = currencyStatus is "single" or "empty";
+
+            MoneyPeriodTurnoverDto? periodTurnover = null;
+            if (supportsCurrencyContract && includePeriodTurnover)
+            {
+                // The balance needs opening movements. The turnover uses only
+                // external income and expenses inside the requested dates.
+                var turnoverCurrencies = await query
+                    .Where(item => item.AccountingType == nameof(MoneyOperationAccountingType.Fact)
+                        && !item.IsInternalTransfer
+                        && (item.Direction == nameof(MoneyOperationDirection.Income)
+                            || item.Direction == nameof(MoneyOperationDirection.Expense)))
+                    .Select(item => item.Currency == null ? null : item.Currency.Trim().ToUpper())
+                    .Distinct().Take(2).ToListAsync(cancellationToken);
+                periodTurnover = turnoverCurrencies.Count switch
+                {
+                    0 => new("empty", null, 0m, 0m),
+                    > 1 => new("mixed", null, null, null),
+                    _ when turnoverCurrencies[0] is { Length: 3 } periodCurrency
+                        && periodCurrency.All(letter => letter is >= 'A' and <= 'Z')
+                        => new("single", periodCurrency, factSummary?.ExternalIncome ?? 0m, factSummary?.ExternalExpense ?? 0m),
+                    _ => new("unknown", null, null, null),
+                };
+            }
 
             var openingSummary = openingQuery is null
                 ? null
@@ -333,6 +357,7 @@ public partial class MoneyOperationsController : ControllerBase
                     EndBalance = comparable ? startBalance + income - expense : null,
                     CurrencyStatus = currencyStatus,
                     Currency = currencyStatus == "single" ? currencies[0] : null,
+                    PeriodTurnover = periodTurnover,
                     IncomeCount = factSummary?.IncomeCount ?? 0,
                     ExpenseCount = factSummary?.ExpenseCount ?? 0,
                     BySource = orderedSourceRows,

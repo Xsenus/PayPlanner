@@ -220,7 +220,7 @@ describe('AccountingOverview', () => {
     fireEvent.click(panel.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }));
     await panel.findByText('Изменение поступлений');
     expect(apiService.getMoneyOperationsPaged).toHaveBeenLastCalledWith({
-      from: '2026-02-25', to: '2026-02-28', accountingType: 'Fact', pageSize: 5,
+      from: '2026-02-25', to: '2026-02-28', accountingType: 'Fact', pageSize: 5, includePeriodTurnover: true,
     }, { signal: expect.any(AbortSignal) });
     expect(panel.getByText('Изменение поступлений').nextElementSibling?.textContent).toContain('(+25');
     expect(panel.getByText('Изменение расходов').nextElementSibling?.textContent).toBe(`+${formatCurrencySmart(50).full}`);
@@ -256,6 +256,32 @@ describe('AccountingOverview', () => {
     expect(value).toContain(formatCurrencySmart(empty === 'current' ? -250 : 250, { currency: 'EUR' }).full);
     if (empty === 'current') expect(value).toContain('-100');
     else expect(value).not.toContain('%');
+  });
+
+  it('shows and compares period turnover when older balances include other currencies', async () => {
+    vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ from } = {}) => ({
+      items: [], total: 1, page: 1, pageSize: 5,
+      summary: {
+        startBalance: null, endBalance: null, income: null, expense: null, externalIncome: null, externalExpense: null,
+        currency: null, currencyStatus: 'mixed', incomeCount: 1, expenseCount: 0, bySource: [],
+        periodTurnover: { currencyStatus: 'single', currency: 'EUR', income: from === '2026-02-25' ? 150 : 300, expense: 0 },
+      },
+    }));
+    const onOpenMoneyJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewMoney onOpenMoneyJournal={onOpenMoneyJournal} />);
+    const panel = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    const turnover = await panel.findByRole('button', { name: 'Открыть поступления за период' });
+    expect(turnover.textContent).toBe(formatCurrencySmart(300, { currency: 'EUR' }).full);
+    expect(panel.getByText('Остаток на конец периода').nextElementSibling?.textContent).toBe('—');
+    expect(panel.getByText(/Общий остаток недоступен/)).toBeTruthy();
+    fireEvent.click(turnover);
+    expect(onOpenMoneyJournal).toHaveBeenCalledWith('moneyTotal', {
+      from: '2026-03-01', to: '2026-03-04', turnoverCurrency: 'EUR', direction: 'Income',
+    });
+    fireEvent.click(panel.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }));
+    expect((await panel.findByText('Изменение поступлений')).nextElementSibling?.textContent).toContain('(+100');
   });
 
   it.each(['EUR', 'mixed', 'missingExternal', 'invalidEmpty'] as const)('does not compare incompatible turnover (%s)', async scenario => {
@@ -420,7 +446,7 @@ describe('AccountingOverview', () => {
     expect(screen.getByText('Валюта не указана')).toBeTruthy();
     expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
     expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledWith(
-      { from: expect.any(String), to: expect.any(String), accountingType: 'Fact', pageSize: 5 },
+      { from: expect.any(String), to: expect.any(String), accountingType: 'Fact', pageSize: 5, includePeriodTurnover: true },
       { signal: expect.any(AbortSignal) },
     );
     fireEvent.click(screen.getByRole('button', { name: 'Открыть журнал операций' }));

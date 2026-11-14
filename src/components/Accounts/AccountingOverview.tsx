@@ -133,13 +133,23 @@ function useOverviewData<K, T>(
 const operationPageSize = 5;
 const loadMoney = ({ from, to, page }: Period & { page?: number }, signal: AbortSignal) =>
   apiService.getMoneyOperationsPaged({
-    from, to, accountingType: 'Fact', pageSize: operationPageSize, ...(page !== undefined && { page }),
+    from, to, accountingType: 'Fact', pageSize: operationPageSize,
+    ...(page !== undefined ? { page } : { includePeriodTurnover: true }),
   }, { signal });
-const hasEmptyTurnover = (summary: MoneyOperationsSummary) => summary.currencyStatus === 'empty'
-  && summary.incomeCount === 0 && summary.expenseCount === 0 && summary.externalIncome === 0 && summary.externalExpense === 0;
 
-const turnoverCurrency = (summary: MoneyOperationsSummary) =>
-  summary.currencyStatus === 'single' && summary.currency && /^[A-Z]{3}$/.test(summary.currency) ? summary.currency : null;
+const readTurnover = (summary: MoneyOperationsSummary) => summary.periodTurnover ?? {
+  currencyStatus: summary.currencyStatus === 'empty' && (summary.incomeCount !== 0 || summary.expenseCount !== 0)
+    ? 'unknown' : summary.currencyStatus,
+  currency: summary.currency,
+  income: summary.externalIncome,
+  expense: summary.externalExpense,
+};
+
+type Turnover = ReturnType<typeof readTurnover>;
+const hasEmptyTurnover = (turnover: Turnover) =>
+  turnover.currencyStatus === 'empty' && turnover.income === 0 && turnover.expense === 0;
+const turnoverCurrency = (turnover: Turnover) =>
+  turnover.currencyStatus === 'single' && turnover.currency && /^[A-Z]{3}$/.test(turnover.currency) ? turnover.currency : null;
 
 function TurnoverComparison({ current, previous, period }: {
   current: MoneyOperationsSummary;
@@ -148,20 +158,21 @@ function TurnoverComparison({ current, previous, period }: {
 }) {
   if (!previous) return <p role="status" className="mt-3 text-sm text-slate-600">Загрузка оборотов за предыдущий период…</p>;
   if ('error' in previous) return <p role="alert" className="mt-3 text-sm text-red-700">{previous.error}</p>;
-  const baseline = previous.data.summary;
-  const currentEmpty = hasEmptyTurnover(current);
+  const baseline = readTurnover(previous.data.summary);
+  const currentTurnover = readTurnover(current);
+  const currentEmpty = hasEmptyTurnover(currentTurnover);
   const baselineEmpty = hasEmptyTurnover(baseline);
   if (currentEmpty && baselineEmpty) {
     return <p className="mt-3 text-sm text-slate-600">В обоих периодах нет фактических поступлений и расходов.</p>;
   }
-  const currency = turnoverCurrency(current) ?? turnoverCurrency(baseline);
-  if (!currency || (!currentEmpty && turnoverCurrency(current) !== currency)
+  const currency = turnoverCurrency(currentTurnover) ?? turnoverCurrency(baseline);
+  if (!currency || (!currentEmpty && turnoverCurrency(currentTurnover) !== currency)
     || (!baselineEmpty && turnoverCurrency(baseline) !== currency)) {
     return <p className="mt-3 text-sm text-slate-600">Для сравнения нужны обороты в одной валюте за оба периода либо пустой период.</p>;
   }
   const entries = [
-    ['Изменение поступлений', current.externalIncome, baseline.externalIncome],
-    ['Изменение расходов', current.externalExpense, baseline.externalExpense],
+    ['Изменение поступлений', currentTurnover.income, baseline.income],
+    ['Изменение расходов', currentTurnover.expense, baseline.expense],
   ] as const;
   const knownEntries = entries.filter((entry): entry is readonly [typeof entry[0], number, number] =>
     typeof entry[1] === 'number' && typeof entry[2] === 'number' && Number.isFinite(entry[1]) && Number.isFinite(entry[2]));
@@ -1410,15 +1421,19 @@ export default function AccountingOverview({
               </label>
             )}>{({ summary }) => {
               const incomparable = summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown';
-              const currency = incomparable ? null : summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
-              const { externalIncome, externalExpense } = summary;
-              const externalTurnover = externalIncome != null && Number.isFinite(externalIncome)
-                && externalExpense != null && Number.isFinite(externalExpense);
-              const income = externalTurnover ? externalIncome : summary.income;
-              const expense = externalTurnover ? externalExpense : summary.expense;
+              const balanceCurrency = incomparable ? null : summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
+              const periodTurnover = readTurnover(summary);
+              const periodCurrency = turnoverCurrency(periodTurnover);
+              const externalTurnover = periodTurnover.income != null && Number.isFinite(periodTurnover.income)
+                && periodTurnover.expense != null && Number.isFinite(periodTurnover.expense);
+              const currency = summary.periodTurnover
+                ? periodCurrency ?? (hasEmptyTurnover(periodTurnover) ? balanceCurrency : null)
+                : balanceCurrency;
+              const income = externalTurnover ? periodTurnover.income : summary.periodTurnover ? null : summary.income;
+              const expense = externalTurnover ? periodTurnover.expense : summary.periodTurnover ? null : summary.expense;
               const turnover = (value: number | null, direction: 'Income' | 'Expense') => {
                 const amount = money(value, currency);
-                if (!externalTurnover || value == null || summary.currencyStatus !== 'single' || !currency || !onOpenMoneyJournal) return amount;
+                if (!externalTurnover || value == null || !periodCurrency || !onOpenMoneyJournal) return amount;
                 return <button type="button" className="text-left text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
                   aria-label={direction === 'Income' ? 'Открыть поступления за период' : 'Открыть расходы за период'}
                   onClick={() => onOpenMoneyJournal('moneyTotal', { from, to, turnoverCurrency: currency, direction })}>
@@ -1428,7 +1443,12 @@ export default function AccountingOverview({
               return (
                 <>
                   {incomparable && (
-                    <p className="mb-3 text-sm text-amber-800">Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.</p>
+                    <p className="mb-3 text-sm text-amber-800">{summary.periodTurnover
+                      ? 'Общий остаток недоступен. В журнале есть разные валюты или операции без валюты.'
+                      : 'Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.'}</p>
+                  )}
+                  {summary.periodTurnover && !externalTurnover && (
+                    <p className="mb-3 text-sm text-amber-800">Обороты за период нельзя сложить из-за разных или неизвестных валют.</p>
                   )}
                   {currency && !externalTurnover && (income != null || expense != null) && (
                     <p className="mb-3 text-sm text-amber-800">В общих оборотах могут учитываться внутренние переводы.</p>
@@ -1438,7 +1458,7 @@ export default function AccountingOverview({
                     ['Расходы', turnover(expense, 'Expense')],
                     [externalTurnover || incomparable ? 'Чистый денежный поток' : 'Разница поступлений и расходов',
                       money(income == null || expense == null ? null : income - expense, currency)],
-                    ['Остаток на конец периода', money(summary.endBalance, currency)],
+                    ['Остаток на конец периода', money(summary.endBalance, balanceCurrency)],
                   ]} />
                   {currentView.compareTurnover && comparisonPeriod &&
                     <TurnoverComparison current={summary} previous={comparison} period={comparisonPeriod} />}

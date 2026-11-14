@@ -9735,6 +9735,7 @@ export class ApiService {
       expenseCurrency?: string;
       expenseCategory?: string;
       turnoverCurrency?: string;
+      includePeriodTurnover?: boolean;
       linkedInvoiceId?: number;
       search?: string;
       page?: number;

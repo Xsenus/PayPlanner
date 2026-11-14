@@ -2388,6 +2388,7 @@ export interface MoneyOperationInvoiceCandidatePage {
 }
 
 export interface MoneyOperationsSummary {
+  periodTurnover?: MoneyPeriodTurnover | null;
   externalIncome?: number | null;
   externalExpense?: number | null;
   startBalance: number | null;
@@ -2399,6 +2400,13 @@ export interface MoneyOperationsSummary {
   incomeCount: number;
   expenseCount: number;
   bySource: MoneyOperationSourceSummary[];
+}
+
+export interface MoneyPeriodTurnover {
+  currencyStatus: 'single' | 'empty' | 'mixed' | 'unknown';
+  currency: string | null;
+  income: number | null;
+  expense: number | null;
 }
 
 export interface CashFlowSourceBreakdown {
