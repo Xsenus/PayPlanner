@@ -79,6 +79,7 @@ export function CaseDiskFolder({
   const [copyReceipt, setCopyReceipt] = useState<{ version: string; folder: string; name: string } | null>(null);
   const savedCopyName = copyReceipt && copyReceipt.version === binding?.version && copyReceipt.folder === relativePath
     ? copyReceipt.name : null;
+  const savedCopyPath = savedCopyName ? [relativePath, savedCopyName].filter(Boolean).join('/') : null;
   const { capture, begin } = owner;
   const listingRequest = useMemo(
     () => open && binding?.linked ? { caseId, relativePath, offset, capture, binding, revision, listingRevision } : null,
@@ -176,13 +177,13 @@ export function CaseDiskFolder({
     setBindingRetry(value => value + 1);
   }
 
-  async function run(action: (isCurrent: () => boolean) => Promise<void>) {
+  async function run(action: (isCurrent: () => boolean) => Promise<void>, clearMessage = true) {
     if (busy) return;
     const operation = begin('document:caseDiskFolder');
     if (!operation) return;
     setBusy(true);
     setError('');
-    setMessage('');
+    if (clearMessage) setMessage('');
     try {
       await action(operation.isCurrent);
     } catch (failure) {
@@ -190,6 +191,8 @@ export function CaseDiskFolder({
         const message = extractDisplayErrorMessage(failure, 'Не удалось выполнить действие.');
         if (failure instanceof ApiHttpFailure && failure.status === 412) {
           setCopySelection(null);
+          setMessage('');
+          setCopyReceipt(null);
           onBindingStatus({ kind: 'unavailable', message });
         } else {
           setError(message);
@@ -201,6 +204,15 @@ export function CaseDiskFolder({
     }
   }
 
+  function downloadFile(path: string) {
+    const version = binding?.version;
+    if (!version) return;
+    void run(async current => {
+      const result = await apiService.downloadCaseDiskFile(caseId, path, version);
+      if (current()) downloadBlob(result.blob, result.fileName);
+    }, false);
+  }
+
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-4">
       <button type="button" aria-expanded={open} disabled={busy} onClick={() => setOpen(value => !value)}
@@ -210,8 +222,12 @@ export function CaseDiskFolder({
       {open && <div className="mt-3 space-y-3 text-sm">
         {error && <p role="alert" className="text-red-700">{error}</p>}
         {message && <p role="status" className="text-emerald-800">{message}</p>}
-        {savedCopyName && (
-          <p className="break-all text-emerald-800">Путь внутри папки дела: {relativePath ? `${relativePath}/${savedCopyName}` : savedCopyName}</p>
+        {savedCopyPath && (
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <p className="break-all text-emerald-800">Путь внутри папки дела: {savedCopyPath}</p>
+            <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
+              onClick={() => downloadFile(savedCopyPath)}>Скачать сохранённую копию</button>
+          </div>
         )}
         {bindingStatus.kind === 'unavailable' ? (
           <div>
@@ -324,12 +340,8 @@ export function CaseDiskFolder({
                   )}
                 </span>
                 {item.isDirectory ? <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(path)}>Открыть</button>
-                  : <button type="button" disabled={busy} className="text-indigo-700 disabled:opacity-50" onClick={() => void run(async current => {
-                    const version = binding.version;
-                    if (!version) return;
-                    const result = await apiService.downloadCaseDiskFile(caseId, path, version);
-                    if (current()) downloadBlob(result.blob, result.fileName);
-                  })}>Скачать</button>}
+                  : <button type="button" disabled={busy} className="text-indigo-700 disabled:opacity-50"
+                      onClick={() => downloadFile(path)}>Скачать</button>}
               </li>;
             })}
           </ul>}
