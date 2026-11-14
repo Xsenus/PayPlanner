@@ -5420,6 +5420,12 @@ export function TaskJournal({
     + billingAnalysis.unclassified;
   const allVisibleBulkSelected = selectableTasks.length > 0 && selectableTasks.every((task) => selectedTaskIds.has(task.id));
 
+  const openCalendarDate = (date: Date) => {
+    setCalendarAnchorDate(date);
+    setCalendarSelectedDate(date);
+    setCalendarAnchorPreference(toLocalDateKey(date));
+  };
+
   const shiftCalendarPeriod = (direction: -1 | 1) => {
     const next =
       periodMode === 'day'
@@ -5427,16 +5433,11 @@ export function TaskJournal({
         : periodMode === 'week'
           ? addDays(calendarAnchorDate, direction * 7)
           : addMonths(calendarAnchorDate, direction);
-    setCalendarAnchorDate(next);
-    setCalendarSelectedDate(next);
-    setCalendarAnchorPreference(toLocalDateKey(next));
+    openCalendarDate(next);
   };
 
   const shiftTimelineWeek = (direction: -1 | 1) => {
-    const next = addDays(calendarAnchorDate, direction * 7);
-    setCalendarAnchorDate(next);
-    setCalendarSelectedDate(next);
-    setCalendarAnchorPreference(toLocalDateKey(next));
+    openCalendarDate(addDays(calendarAnchorDate, direction * 7));
   };
 
   const resetCalendarPeriod = () => {
@@ -7047,6 +7048,18 @@ export function TaskJournal({
                 </optgroup>
               )}
             </SystemSelect>
+            <span>Перейти к дате</span>
+            <SystemDateInput
+              type="date"
+              aria-label="Перейти к дате календаря"
+              value={toLocalDateKey(calendarAnchorDate)}
+              showInlineClear={false}
+              className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm"
+              onChange={event => {
+                const date = readCalendarAnchor(event.target.value);
+                if (date) openCalendarDate(dateKeyToCalendarDate(date));
+              }}
+            />
             {canViewEmployeeTaskCalendars && canReadTaskAssignees && !offlineCalendarSnapshot && !assigneeSnapshot.error && (
               <button type="button" className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-xs disabled:opacity-50"
                 disabled={assigneeSnapshot.loading} onClick={() => void assigneeSnapshot.refresh()}>

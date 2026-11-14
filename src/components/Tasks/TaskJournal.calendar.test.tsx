@@ -76,7 +76,7 @@ describe('TaskJournal', () => {
     await expect(loadAllTaskJournalItems()).rejects.toThrow('неполную выборку');
   });
 
-  it('restores the date and employee on return to the calendar and clears the date on Today', async () => {
+  it('opens a chosen date for the employee, restores it on return and clears it on Today', async () => {
     vi.setSystemTime(new Date('2026-11-14T12:00:00Z'));
     const key = 'pp.task_journal.filters.v1.calendar.user:7';
     window.localStorage.setItem(key, JSON.stringify({
@@ -88,15 +88,24 @@ describe('TaskJournal', () => {
     const first = render(<TaskJournal initialView="calendar" calendarEntry />);
     expect(await screen.findByTestId('task-calendar-day-2026-11-20')).toBeTruthy();
     expect(screen.getByLabelText('Календарь сотрудника или отдела')).toHaveProperty('value', '8');
+    const date = screen.getByLabelText('Перейти к дате календаря');
+    expect(date).toHaveProperty('value', '2026-11-20');
+    fireEvent.change(date, { target: { value: '2026-12-18' } });
+    expect(await screen.findByTestId('task-calendar-day-2026-12-18')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Следующий период' }));
-    expect(await screen.findByTestId('task-calendar-day-2026-11-21')).toBeTruthy();
-    expect(JSON.parse(window.localStorage.getItem(key) ?? '{}')).toMatchObject({ calendarAnchor: '2026-11-21' });
+    expect(await screen.findByTestId('task-calendar-day-2026-12-19')).toBeTruthy();
+    expect(JSON.parse(window.localStorage.getItem(key) ?? '{}')).toMatchObject({ calendarAnchor: '2026-12-19' });
     first.unmount();
 
     render(<TaskJournal initialView="calendar" calendarEntry />);
-    expect(await screen.findByTestId('task-calendar-day-2026-11-21')).toBeTruthy();
+    expect(await screen.findByTestId('task-calendar-day-2026-12-19')).toBeTruthy();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
-      expect.objectContaining({ responsibleUserId: 8 }), expect.anything()));
+      expect.objectContaining({ responsibleUserId: 8, from: '2026-12-19', to: '2026-12-19' }), expect.anything()));
+    fireEvent.click(screen.getByTestId('task-view-timeline'));
+    fireEvent.change(screen.getByLabelText('Перейти к дате календаря'), { target: { value: '2026-12-15' } });
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserId: 8, from: '2026-12-14', to: '2026-12-20' }), expect.anything()));
+    fireEvent.click(screen.getByTestId('task-view-calendar'));
     fireEvent.click(screen.getByRole('button', { name: 'Сегодня' }));
     expect(await screen.findByTestId('task-calendar-day-2026-11-14')).toBeTruthy();
     expect(JSON.parse(window.localStorage.getItem(key) ?? '{}').calendarAnchor).toBeUndefined();
