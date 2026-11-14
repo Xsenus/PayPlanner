@@ -198,8 +198,9 @@ public sealed class MaxOutboxService(
             ?? throw new InvalidOperationException("Получатель не привязал MAX или отозвал согласие.");
 
         var normalizedEventKey = NormalizeEventKey(request.EventKey);
+        var reminderTaskId = request.TaskId.GetValueOrDefault();
         var hasReminderIdentity = notificationType == UserNotificationTypes.TaskReminder
-            && request.TaskId is int reminderTaskId
+            && reminderTaskId > 0
             && MaxTaskNotificationPresentation.TryTaskId(actionUri, MaxTaskNotificationPresentation.FrontendUri(configuration), out var linkedTaskId)
             && linkedTaskId == reminderTaskId && IsScheduledReminderKey(normalizedEventKey, reminderTaskId);
         var legacyIdempotencyKey = Sha256($"{normalizedEventKey}|{scenario}|{link.Id}|{Sha256(text)}|{actionUri?.AbsoluteUri}");
@@ -241,7 +242,7 @@ public sealed class MaxOutboxService(
                 .OrderByDescending(item => item.Status == MaxOutboxStatuses.Sent)
                 .ThenBy(item => item.Id)
                 .ToListAsync(ct);
-            existing = previousDeliveries.FirstOrDefault(IsTaskReminder);
+            existing = previousDeliveries.FirstOrDefault(message => MatchesPreviousTaskReminder(message, reminderTaskId));
             if (existing is not null) return existing;
         }
 
@@ -425,8 +426,9 @@ public sealed class MaxOutboxService(
         catch (CryptographicException) { return false; }
     }
 
-    private bool IsTaskReminder(MaxOutboxMessage message)
+    private bool MatchesPreviousTaskReminder(MaxOutboxMessage message, int taskId)
     {
+        if (message.TaskId is int recordedTaskId && recordedTaskId != taskId) return false;
         try
         {
             return MaxMessageTemplateCatalog.ResolveNotificationType(_protector.Unprotect(message.ProtectedText), null)
@@ -434,7 +436,9 @@ public sealed class MaxOutboxService(
         }
         catch (CryptographicException)
         {
-            return false;
+            // The caller already matched the employee, canonical event key and delivery state.
+            // The stored task ID can still corroborate the reminder after loss of a protection key.
+            return message.TaskId == taskId;
         }
     }
 

@@ -91,13 +91,20 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
-    [InlineData(MaxOutboxStatuses.Sent, null, true)]
-    [InlineData(MaxOutboxStatuses.Failed, MaxOutboxService.UnknownDeliveryError, true)]
-    [InlineData(MaxOutboxStatuses.Processing, null, true)]
-    [InlineData(MaxOutboxStatuses.Processing, MaxOutboxService.TaskDeliveryNotStarted, false)]
-    [InlineData(MaxOutboxStatuses.Queued, null, false)]
-    [InlineData(MaxOutboxStatuses.Cancelled, "recipient-unlinked", false)]
-    public async Task TaskReminder_QueueChecksPreviousLinkForTheSameEmployee(string status, string? lastError, bool reuseOriginal)
+    [InlineData(MaxOutboxStatuses.Sent, null, "intact", true)]
+    [InlineData(MaxOutboxStatuses.Failed, MaxOutboxService.UnknownDeliveryError, "intact", true)]
+    [InlineData(MaxOutboxStatuses.Processing, null, "intact", true)]
+    [InlineData(MaxOutboxStatuses.Processing, MaxOutboxService.TaskDeliveryNotStarted, "intact", false)]
+    [InlineData(MaxOutboxStatuses.Queued, null, "intact", false)]
+    [InlineData(MaxOutboxStatuses.Cancelled, "recipient-unlinked", "intact", false)]
+    [InlineData(MaxOutboxStatuses.Sent, null, "unreadable", true)]
+    [InlineData(MaxOutboxStatuses.Failed, MaxOutboxService.UnknownDeliveryError, "unreadable", true)]
+    [InlineData(MaxOutboxStatuses.Queued, null, "unreadable", false)]
+    [InlineData(MaxOutboxStatuses.Sent, null, "unreadable-without-task", false)]
+    [InlineData(MaxOutboxStatuses.Sent, null, "other-task", false)]
+    [InlineData(MaxOutboxStatuses.Sent, null, "other-type", false)]
+    public async Task TaskReminder_QueueChecksPreviousLinkForTheSameEmployee(
+        string status, string? lastError, string history, bool reuseOriginal)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
@@ -108,6 +115,11 @@ public sealed partial class MaxOutboxServiceTests
         previous.Status = status;
         previous.LastErrorCode = lastError;
         previous.SentAt = status == MaxOutboxStatuses.Sent ? fixture.Now : null;
+        if (history is "unreadable" or "unreadable-without-task") previous.ProtectedText = "invalid-protected-payload";
+        if (history == "unreadable-without-task") previous.TaskId = null;
+        if (history == "other-task") previous.TaskId = task.Id + 1;
+        if (history == "other-type")
+            fixture.SetPayload(previous, MaxMessageTemplateCatalog.CreateNotificationPayload(UserNotificationTypes.TaskAssigned));
         previousLink.Status = MaxRecipientLinkStatuses.Blocked;
         var currentLink = new MaxRecipientLink
         {
