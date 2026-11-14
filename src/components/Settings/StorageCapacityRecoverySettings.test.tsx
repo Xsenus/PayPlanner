@@ -185,6 +185,26 @@ describe('StorageCapacityRecoverySettings', () => {
     await waitFor(() => expect(mocks.reconcile).toHaveBeenCalledWith({ afterKey: partial.key, limit: 50 }));
     fireEvent.click(screen.getByRole('button', { name: 'Назад' }));
     await waitFor(() => expect(mocks.reconcile).toHaveBeenLastCalledWith({ afterKey: null, limit: 50 }));
+    expect(mocks.getHealth).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the S3 queue visible when reservations cannot be loaded', async () => {
+    mocks.getHealth.mockResolvedValueOnce({ status: 'degraded', pendingCapacityReservations: 0, pendingStageCapacityReservations: 0,
+      caseDocumentS3Queue: { pending: 3, deadLetter: 1, workerEnabled: false } });
+    mocks.reconcile.mockRejectedValueOnce(new Error('Не удалось прочитать резервы'));
+    render(<StorageCapacityRecoverySettings />);
+    expect(await screen.findByText('Не удалось прочитать резервы')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Очередь копий документов дела в S3' })).toBeTruthy();
+    expect(screen.getByText(/Фоновая обработка очереди отключена/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Подтвердить восстановление/ })).toHaveProperty('disabled', true);
+  });
+
+  it('keeps the reservation preview visible when the S3 queue status is unavailable', async () => {
+    mocks.getHealth.mockRejectedValueOnce(new Error('Состояние недоступно'));
+    render(<StorageCapacityRecoverySettings />);
+    expect(await screen.findByText(/Не удалось проверить состояние очереди S3/)).toBeTruthy();
+    expect(await screen.findByText('Полный файл — можно подтвердить')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Очередь копий документов дела в S3' })).toBeNull();
   });
 
   it('does not allow applying an old preview after refresh fails', async () => {

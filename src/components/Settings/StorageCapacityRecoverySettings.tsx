@@ -42,21 +42,33 @@ export function StorageCapacityRecoverySettings({ releasedMarkers = false }: { r
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [health, setHealth] = useState<StorageCapacityHealthDto | null>(null);
+  const [healthFailed, setHealthFailed] = useState(false);
+  const [healthLoading, setHealthLoading] = useState(!releasedMarkers);
   const [report, setReport] = useState<StorageStageRecoveryReportDto | null>(null);
+
+  useEffect(() => {
+    if (releasedMarkers) return;
+    let current = true;
+    setHealth(null);
+    setHealthFailed(false);
+    setHealthLoading(true);
+    void apiService.getStorageCapacityHealth().then(nextHealth => {
+      if (current) setHealth(nextHealth);
+    }).catch(() => {
+      if (current) setHealthFailed(true);
+    }).finally(() => {
+      if (current) setHealthLoading(false);
+    });
+    return () => { current = false; };
+  }, [refreshId, releasedMarkers]);
 
   useEffect(() => {
     let current = true;
     setLoading(true);
     setError(null);
-    setHealth(null);
     setReport(null);
-    void Promise.all([
-      releasedMarkers ? Promise.resolve(null) : apiService.getStorageCapacityHealth(),
-      reconcileReport(releasedMarkers, { afterKey, limit: 50 }),
-    ]).then(([nextHealth, nextReport]) => {
-      if (!current) return;
-      setHealth(nextHealth);
-      setReport(nextReport);
+    void reconcileReport(releasedMarkers, { afterKey, limit: 50 }).then(nextReport => {
+      if (current) setReport(nextReport);
     }).catch((loadError: unknown) => {
       if (current) setError(extractDisplayErrorMessage(loadError, 'Не удалось проверить резервы хранилища.'));
     }).finally(() => {
@@ -109,11 +121,12 @@ export function StorageCapacityRecoverySettings({ releasedMarkers = false }: { r
             <h4 className="font-semibold text-slate-900">Резервы места для файлов</h4>
             <p className="text-sm text-slate-600">Сверка не удаляет файлы и не освобождает место у неполных загрузок.</p>
           </div>
-          <button type="button" onClick={() => setRefreshId(value => value + 1)} disabled={loading || applying}
+          <button type="button" onClick={() => setRefreshId(value => value + 1)} disabled={loading || healthLoading || applying}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">
             Обновить
           </button>
         </div>
+        {healthFailed && <p role="status" className="mt-3 text-sm text-amber-900">Не удалось проверить состояние очереди S3 и резервы места. Нажмите «Обновить».</p>}
         {health?.caseDocumentS3AdmissionIssue && (
           <p role="status" className="mt-3 text-sm text-amber-900">
             {health.caseDocumentS3AdmissionIssue === 'connectionMissing'
