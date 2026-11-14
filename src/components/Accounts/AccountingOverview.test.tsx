@@ -1430,7 +1430,7 @@ describe('AccountingOverview', () => {
     fireEvent.click(status);
     expect(onOpenInvoiceJournal).toHaveBeenLastCalledWith('Income', { from: '2026-11-01', to: '2026-11-13', workflowStatus: 'OnApproval' });
     const act = within((await statuses.findByText('Статусы актов')).closest('details')!);
-    expect(act.getByText('Подписан клиентом').closest('dt')?.nextElementSibling?.textContent).toMatch(/^3\s+\(75\s*%\)$/);
+    expect((await act.findByText('Подписан клиентом')).closest('dt')?.nextElementSibling?.textContent).toMatch(/^3\s+\(75\s*%\)$/);
     expect(act.getByText('Статус не распознан').nextElementSibling?.textContent).toMatch(/^1\s+\(25\s*%\)$/);
     fireEvent.click(act.getByText('Подписан клиентом'));
     expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13', workflowStatus: 'Signed' });
@@ -1459,13 +1459,52 @@ describe('AccountingOverview', () => {
     const statuses = within(screen.getByRole('heading', { name: 'Статусы документов за период' }).closest('section')!);
     const actDetails = (await statuses.findByText('Статусы актов')).closest('details')!;
     actDetails.open = true;
-    expect(within(actDetails).getByText('За выбранный период документов нет.')).toBeTruthy();
+    expect(await within(actDetails).findByText('За выбранный период документов нет.')).toBeTruthy();
     expect(statuses.queryByText(/%/)).toBeNull();
     expect(statuses.queryByText('Статусы доходных счетов')).toBeNull();
     expect(apiService.getAccountsRegistry).not.toHaveBeenCalled();
 
     view.rerender(<AccountingOverview {...props} />);
     expect(screen.queryByRole('heading', { name: 'Статусы документов за период' })).toBeNull();
+  });
+
+  it('keeps the restored act status group open and retries its shared summary for the same period', async () => {
+    const empty = { amount: 0, count: 0 };
+    const signed = { amount: 500, count: 2 };
+    const invoiceSummary = vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
+      total: empty, pending: empty, paid: empty, overdue: empty,
+    });
+    const payables = vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0,
+      paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    const actSummary = vi.mocked(apiService.getActsSummary)
+      .mockRejectedValueOnce(new Error('Сводка временно недоступна.'))
+      .mockResolvedValueOnce({
+        created: empty, transferred: empty, signed, terminated: empty, totalAmount: 500, totalCount: 2,
+        byWorkflowStatus: [{ status: 'Signed', count: 2 }],
+      });
+    const onOpenActJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewAccounts canViewActs onOpenActJournal={onOpenActJournal}
+      view={{ selection: { from: '2026-10-01', to: '2026-10-31' },
+        annualMovements: false, expandedInvoices: {}, expandedWorkflow: { Acts: true } }} />);
+
+    const details = screen.getByText('Статусы актов').closest('details')!;
+    const group = within(details);
+    expect(details.open).toBe(true);
+    expect((await group.findByRole('alert')).textContent).toBe('Сводка временно недоступна.');
+    fireEvent.click(group.getByRole('button', { name: 'Повторить загрузку статусов актов' }));
+    expect(details.open).toBe(true);
+    expect(group.getByRole('status').textContent).toBe('Загрузка статусов актов…');
+    fireEvent.click(await group.findByRole('button', { name: 'Подписан клиентом' }));
+    expect(onOpenActJournal).toHaveBeenCalledExactlyOnceWith({ from: '2026-10-01', to: '2026-10-31', workflowStatus: 'Signed' });
+    expect(await screen.findByRole('button', { name: 'Открыть акты' })).toBeTruthy();
+    expect(actSummary.mock.calls.map(([period]) => period)).toEqual([
+      { from: '2026-10-01', to: '2026-10-31' }, { from: '2026-10-01', to: '2026-10-31' },
+    ]);
+    expect(invoiceSummary).toHaveBeenCalledTimes(2);
+    expect(payables).toHaveBeenCalledTimes(1);
+    expect(apiService.getAccountsRegistry).not.toHaveBeenCalled();
   });
 
   it('loads only the expanded invoice lists and opens the selected document in the matching journal', async () => {

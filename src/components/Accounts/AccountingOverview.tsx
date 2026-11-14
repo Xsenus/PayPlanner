@@ -327,7 +327,7 @@ async function loadDebtDocuments(request: DebtDocumentRequest, signal: AbortSign
     total: group?.visiblePaymentCount ?? 0, page: group?.documentPage ?? 1,
   };
 }
-const loadActs = (period: Period, signal: AbortSignal) => apiService.getActsSummary(period, { signal });
+const loadActs = ({ from, to }: Period, signal: AbortSignal) => apiService.getActsSummary({ from, to }, { signal });
 const loadContracts = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getContractStatusSummary({ from, to }, { signal });
 const loadTaxCompanies = (_refreshCount: number, signal: AbortSignal) => apiService.getOwnCompanyOptions({ signal });
@@ -1352,6 +1352,7 @@ export default function AccountingOverview({
   const [operationsRetry, setOperationsRetry] = useState(0);
   const [payablesRetry, setPayablesRetry] = useState(0);
   const [upcomingPaymentsRetry, setUpcomingPaymentsRetry] = useState(0);
+  const [actsRetry, setActsRetry] = useState(0);
   const [taxCompaniesRetry, setTaxCompaniesRetry] = useState(0);
   const [year, month, day] = today.split('-').map(Number);
   const profileDate = new Date(year, month - 1, day, 12);
@@ -1496,7 +1497,10 @@ export default function AccountingOverview({
         ...(restoredDebtor && { returnToDebtorGroup: undefined }) });
     }
   }, [debtorSummary, debtorPage, debtorDocumentPages, requestedDebtorPage, firstDebtorPage, restoringDebtor, setView]);
-  const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
+  const actsSnapshot = useMemo(() => ({ ...period, actsRetry }), [period, actsRetry]);
+  const acts = useOverviewData(canViewActs && validPeriod, actsSnapshot, loadActs);
+  const actWorkflowRows = acts && 'data' in acts ? acts.data.byWorkflowStatus : undefined;
+  const actWorkflowExpanded = currentView.expandedWorkflow?.Acts === true;
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
   const statusSettings = useDocumentStatusSettings({ enabled: (canViewContracts || canViewAccounts || canViewActs) && validPeriod });
   const contractLabels = getDocumentStatusLabels(statusSettings, 'contract', DEFAULT_CONTRACT_STATUS_LABELS);
@@ -1855,12 +1859,16 @@ export default function AccountingOverview({
               </>
             )}
             {canViewActs && (
-              acts === null ? <p role="status" className="mt-3 text-sm text-slate-500">Загрузка статусов актов…</p>
-                : 'error' in acts ? <p className="mt-3 text-sm text-red-700">Статусы актов недоступны.</p>
-                  : <WorkflowCounts<ActWorkflowStatus> title="Статусы актов" rows={acts.data.byWorkflowStatus}
-                      labels={actLabels}
-                      expanded={currentView.expandedWorkflow?.Acts === true} onToggle={value => setWorkflowExpanded('Acts', value)}
-                      onOpen={onOpenActJournal && (workflowStatus => onOpenActJournal({ from, to, workflowStatus }))} />
+              <WorkflowCounts<ActWorkflowStatus> title="Статусы актов" rows={actWorkflowRows} labels={actLabels}
+                expanded={actWorkflowExpanded} onToggle={value => setWorkflowExpanded('Acts', value)}
+                onOpen={onOpenActJournal && (workflowStatus => onOpenActJournal({ from, to, workflowStatus }))}
+                status={actWorkflowExpanded && (acts === null ? <p role="status" className="mt-2">Загрузка статусов актов…</p>
+                  : actWorkflowRows === undefined && <div className="mt-2 space-y-1">
+                    <p role="alert" className="text-red-700">{'error' in acts ? acts.error : 'Статусы актов недоступны.'}</p>
+                    <button type="button" className="text-indigo-700 underline" onClick={() => setActsRetry(value => value + 1)}>
+                      Повторить загрузку статусов актов
+                    </button>
+                  </div>)} />
             )}
           </section>
         )}
