@@ -28,19 +28,22 @@ internal static class TaskReminderDeliveryGuard
             || !ContainsSetting(task.RemindersJson, parts[3]))
             return null;
 
-        var dueAt = DateTime.SpecifyKind(task.DueAt, DateTimeKind.Utc);
-        if (parts[3] == "dailyOverdue")
-        {
-            var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(context, recipientUserId, ct);
-            var localNow = CalendarTimeZoneHelper.ToUserLocal(nowUtc, zone);
-            return TaskJournalReminderNotificationService.IsReminderDue(dueAt, parts[3], nowUtc, zone)
-                && parts[4] == localNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture) ? task.Title : null;
-        }
-
-        if (parts[4] != dueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture))
-            return null;
-        return TaskJournalReminderNotificationService.IsReminderDue(dueAt, parts[3], nowUtc, TimeZoneInfo.Utc)
+        return await MatchesCurrentScheduleAsync(context, recipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct)
             ? task.Title : null;
+    }
+
+    internal static async Task<bool> MatchesCurrentScheduleAsync(PaymentContext context, int recipientUserId,
+        DateTime taskDueAt, string reminder, string dateKey, DateTime nowUtc, CancellationToken ct)
+    {
+        var dueAt = DateTime.SpecifyKind(taskDueAt, DateTimeKind.Utc);
+        var zone = reminder == "dailyOverdue"
+            ? await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(context, recipientUserId, ct)
+            : TimeZoneInfo.Utc;
+        var expectedKey = reminder == "dailyOverdue"
+            ? CalendarTimeZoneHelper.ToUserLocal(nowUtc, zone).ToString("yyyyMMdd", CultureInfo.InvariantCulture)
+            : dueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+        return dateKey == expectedKey
+            && TaskJournalReminderNotificationService.IsReminderDue(dueAt, reminder, nowUtc, zone);
     }
 
     private static bool ContainsSetting(string? json, string value)

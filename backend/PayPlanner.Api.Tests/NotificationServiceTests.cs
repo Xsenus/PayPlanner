@@ -10882,28 +10882,43 @@ public partial class NotificationServiceTests
     }
 
     [Theory]
-    [InlineData("done", false)]
-    [InlineData("new", true)]
-    public async Task RetryDeliveryAsync_RevalidatesTaskReminderBeforeTransport(string status, bool shouldSend)
+    [InlineData("atDue", 0, "done", "20260604173000", false)]
+    [InlineData("atDue", 0, "new", "20260604173000", true)]
+    [InlineData("atDue", 1, "new", "20260604183000", false)]
+    [InlineData("atDue", 0, "new", "20260604163000", false)]
+    [InlineData("before15m", 0, "new", "20260604173000", false)]
+    [InlineData("before15m", 0.125, "new", "20260604173730", true)]
+    [InlineData("dailyOverdue", -24, "new", "20260605", true)]
+    [InlineData("dailyOverdue", -24, "new", "20260604", false)]
+    [InlineData("dailyOverdue", -0.25, "new", "20260605", false)]
+    public async Task RetryDeliveryAsync_RevalidatesTaskReminderBeforeTransport(
+        string reminder, double dueInHours, string status, string dateKey, bool shouldSend)
     {
         await using var db = await CreateContextAsync();
         await SeedEmailSettingsAsync(db);
         var user = await CreateUserAsync(db, "task-reminder-retry@example.com");
+        db.UserSettings.Add(new UserSetting
+        {
+            UserId = user.Id,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = "Asia/Novosibirsk",
+        });
+        var now = new DateTime(2026, 6, 4, 17, 30, 0, DateTimeKind.Utc);
         var task = new TaskJournalItem
         {
             ObjectName = "Дело",
             Title = "Напоминание",
             AssigneeUserId = user.Id,
-            DueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc),
+            DueAt = now.AddHours(dueInHours),
             Status = status,
-            RemindersJson = "[\"atDue\"]",
+            RemindersJson = JsonSerializer.Serialize(new[] { reminder }),
             ChannelsJson = "[\"email\"]",
         };
         db.TaskJournalItems.Add(task);
         await db.SaveChangesAsync();
         var original = new NotificationDelivery
         {
-            EventKey = $"task:{task.Id}:reminder:atDue:20260604100000",
+            EventKey = $"task:{task.Id}:reminder:{reminder}:{dateKey}",
             Channel = NotificationChannels.Email,
             RecipientUserId = user.Id,
             RecipientAddress = user.Email,
@@ -10914,12 +10929,13 @@ public partial class NotificationServiceTests
         db.NotificationDeliveries.Add(original);
         await db.SaveChangesAsync();
         var email = new RecordingEmailService();
-        var service = CreateService(db, email, new RecordingTelegramService());
+        var service = CreateService(db, email, new RecordingTelegramService(), timeProvider: new FixedTimeProvider(now));
 
         var delivery = Assert.Single(await service.RetryDeliveryAsync(original.Id));
 
         Assert.Equal(shouldSend ? NotificationDeliveryStatus.Sent : NotificationDeliveryStatus.Skipped, delivery.Status);
         Assert.Equal(shouldSend ? 1 : 0, email.Messages.Count);
+        Assert.Equal(NotificationDeliveryStatus.Failed, original.Status);
     }
 
     [Fact]

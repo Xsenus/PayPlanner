@@ -4711,8 +4711,16 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             || !DeserializeList(task.ChannelsJson).Contains(delivery.Channel, StringComparer.OrdinalIgnoreCase))
             return false;
 
+        var nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        if (parts.Length == 6)
+        {
+            return parts[5].StartsWith("retry:", StringComparison.Ordinal)
+                && await TaskReminderDeliveryGuard.MatchesCurrentScheduleAsync(_context,
+                    delivery.RecipientUserId.Value, task.DueAt, parts[3], parts[4], nowUtc, ct);
+        }
+
         return parts[3] == "dailyOverdue"
-            ? task.DueAt < _timeProvider.GetUtcNow().UtcDateTime
+            ? task.DueAt < nowUtc
             : task.DueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) == parts[4];
     }
 
