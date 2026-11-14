@@ -18,6 +18,24 @@ const taskRefreshBatchSize = 75;
 const dateFormatter = new Intl.DateTimeFormat('ru-RU');
 const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 const quantityFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
+type LinkCheckResult = {
+  invoiceNumber: string;
+  linkedIds: number[];
+  remaining: number;
+  elsewhereIds: number[];
+  unconfirmedIds: number[];
+};
+
+function CheckedTaskLinks({ ids }: { ids: number[] }) {
+  return ids.map((id, index) => (
+    <span key={id}>
+      {index > 0 && ', '}
+      <a href={`/tasks/${id}`} target="_blank" rel="noopener noreferrer"
+        aria-label={`Открыть задачу №${id} в новой вкладке`} className="font-medium text-blue-700 underline">№{id}</a>
+    </span>
+  ));
+}
+
 const paymentStatusLabels: Record<PaymentStatus, string> = {
   Pending: 'Ожидает оплаты',
   Processing: 'Частично оплачен',
@@ -279,7 +297,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(() =>
     initialSelection.current.length ? initialSelection.current : null);
   const [refreshNotice, setRefreshNotice] = useState('');
-  const [linkCheckNotice, setLinkCheckNotice] = useState('');
+  const [linkCheckResult, setLinkCheckResult] = useState<LinkCheckResult | null>(null);
 
   const { clientId, legalEntityId } = owner;
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
@@ -453,12 +471,8 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             throw new Error(`Не удалось проверить связи со счётом №${attempt.invoiceNumber}. Обновите задачи и счёт ещё раз.`);
           }
         }
-        const notices: string[] = [];
-        if (linkedIds.length > 0) {
-          notices.push(`Связь со счётом №${attempt.invoiceNumber} подтверждена для задач: ${linkedIds.map(id => `№${id}`).join(', ')}.`);
-        }
         const remaining = attempt.taskIds.length - taskIds.length;
-        if (remaining > 0) notices.push(`Задач без счёта среди проверенных: ${remaining}.`);
+        const elsewhereIds: number[] = [];
         if (unconfirmed.size > 0) {
           const remainingIds = [...unconfirmed];
           try {
@@ -471,10 +485,11 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             if (page.total === page.items.length && page.items.every(task => requested.delete(task.id)
               && (task.clientId ?? null) === (clientId ?? null)
               && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
-              const elsewhere = page.items.filter(task => task.billingInvoiceId != null && task.billingInvoiceId !== attempt.invoiceId);
-              if (elsewhere.length > 0) {
-                notices.push(`Уже включены в другой счёт задачи: ${elsewhere.map(task => `№${task.id}`).join(', ')}.`);
-                elsewhere.forEach(task => unconfirmed.delete(task.id));
+              for (const task of page.items) {
+                if (task.billingInvoiceId != null && task.billingInvoiceId !== attempt.invoiceId) {
+                  elsewhereIds.push(task.id);
+                  unconfirmed.delete(task.id);
+                }
               }
             }
           } catch {
@@ -482,10 +497,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             // Keep the confirmed results if the optional check of other tasks fails.
           }
         }
-        if (unconfirmed.size > 0) {
-          notices.push(`Нужно проверить отдельно задачи: ${[...unconfirmed].map(id => `№${id}`).join(', ')}.`);
-        }
-        setLinkCheckNotice(notices.join(' '));
+        setLinkCheckResult({ invoiceNumber: attempt.invoiceNumber, linkedIds, remaining, elsewhereIds, unconfirmedIds: [...unconfirmed] });
         if (linkedIds.length > 0) notifyChanged.current(linkedIds);
         pendingLinkCheck.current = null;
         setLinkCheckRequested(false);
@@ -639,7 +651,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     setSelectionToRefresh(ids.length || needsLinkCheck ? ids : null);
     setLinkCheckRequested(needsLinkCheck);
     setRefreshNotice('');
-    setLinkCheckNotice('');
+    setLinkCheckResult(null);
     setWriteError(''); setResult(null); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
@@ -680,7 +692,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       });
       pendingLinkConfirmation.current = null;
       if (!accepted || confirmation.signal.aborted || !active.current) return;
-      setLinkCheckNotice('');
+      setLinkCheckResult(null);
       pendingLinkCheck.current = { invoiceId: invoice.id, invoiceNumber: invoice.number, taskIds: selected.map(task => task.id) };
       const versions = Object.fromEntries(selected.map(task => [task.id, task.updatedAt ?? null]));
       const linked = await apiService.bulkLinkTaskBillingInvoice(invoice.id, invoice.billingReconciliationUpdatedAt ?? null, versions);
@@ -1012,7 +1024,20 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
           </div>
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
         {refreshNotice && <p role="status" className="text-sm text-slate-700">{refreshNotice}</p>}
-        {linkCheckNotice && <p role="status" className="break-words text-sm text-slate-700">{linkCheckNotice}</p>}
+        {linkCheckResult && (
+          <div role="status" className="space-y-1 break-words text-sm text-slate-700">
+            {linkCheckResult.linkedIds.length > 0 && (
+              <p>Связь со счётом №{linkCheckResult.invoiceNumber} подтверждена для задач: <CheckedTaskLinks ids={linkCheckResult.linkedIds} />.</p>
+            )}
+            {linkCheckResult.remaining > 0 && <p>Задач без счёта среди проверенных: {linkCheckResult.remaining}.</p>}
+            {linkCheckResult.elsewhereIds.length > 0 && (
+              <p>Уже включены в другой счёт задачи: <CheckedTaskLinks ids={linkCheckResult.elsewhereIds} />.</p>
+            )}
+            {linkCheckResult.unconfirmedIds.length > 0 && (
+              <p>Нужно проверить отдельно задачи: {linkCheckResult.unconfirmedIds.map(id => `№${id}`).join(', ')}.</p>
+            )}
+          </div>
+        )}
         {selectionToRefresh && <p role="status" className="text-sm text-slate-700">Обновляем выбранные задачи…</p>}
         {result && <div className="space-y-1 text-sm">
           <p role="status" className={result.unresolved?.length ? 'text-amber-800' : 'text-emerald-800'}>{result.summary}</p>

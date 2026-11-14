@@ -1018,12 +1018,17 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи и счёт' }));
     expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
     const checkedIds = allLinked ? [first.id, second.id] : mixed ? [second.id, third.id] : [second.id];
-    const recoveredNotice = await dialog.findByText(/Связь со счётом №СВ-987 подтверждена для задач/);
+    const confirmedLink = await dialog.findByRole('link', { name: 'Открыть задачу №342 в новой вкладке' });
+    expect(confirmedLink.getAttribute('href')).toBe('/tasks/342');
+    expect(confirmedLink.getAttribute('target')).toBe('_blank');
+    const recoveredNotice = confirmedLink.closest('[role="status"]')!;
     expect(recoveredNotice.textContent).toContain(`№${second.id}`);
     expect(recoveredNotice.textContent?.includes(`№${first.id}`)).toBe(allLinked);
     expect(recoveredNotice.textContent?.includes('Задач без счёта среди проверенных: 1.')).toBe(!allLinked);
     expect(recoveredNotice.textContent?.includes('Уже включены в другой счёт задачи: №343.')).toBe(outcome === 'mixed');
     expect(recoveredNotice.textContent?.includes('Нужно проверить отдельно задачи: №343.')).toBe(outcome === 'other invoice check failed');
+    const otherInvoiceLink = within(recoveredNotice as HTMLElement).queryByRole('link', { name: 'Открыть задачу №343 в новой вкладке' });
+    expect(otherInvoiceLink?.getAttribute('href') ?? null).toBe(outcome === 'mixed' ? '/tasks/343' : null);
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
       billingInvoiceId: original.id, clientId: first.clientId, status: 'all', taskIds: checkedIds,
       page: 1, pageSize: checkedIds.length,
