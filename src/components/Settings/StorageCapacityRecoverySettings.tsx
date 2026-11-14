@@ -92,6 +92,7 @@ function CaseDocumentS3Coverage() {
   const [selectedCopyIds, setSelectedCopyIds] = useState<number[]>([]);
   const [copyIssues, setCopyIssues] = useState<Record<number, string>>({});
   const [batchResult, setBatchResult] = useState<{ page: number; text: string }>();
+  const [queuedPageIndex, setQueuedPageIndex] = useState<number>();
   const started = pages.length > 0;
   const lastPage = pages.at(-1);
   const result = pages.reduce((total, page) => ({
@@ -111,12 +112,13 @@ function CaseDocumentS3Coverage() {
   const batchSize = Math.min(S3_COPY_BATCH_SIZE, selectableRows.length);
   useEffect(() => () => request.current?.abort(), []);
 
-  const scan = async (mode: 'restart' | 'next' | 'refresh') => {
+  const scan = async (mode: 'restart' | 'next' | 'refresh', refreshIndex = pageIndex) => {
     const restart = mode === 'restart';
     const refreshing = mode === 'refresh';
-    if (refreshing && (!currentPage || lastPage?.throughId === undefined)) return;
-    const afterId = restart || (refreshing && pageIndex === 0) ? 0
-      : refreshing ? pages[pageIndex - 1]?.nextAfterId : lastPage?.nextAfterId;
+    const pageToRefresh = refreshing ? pages[refreshIndex] : undefined;
+    if (refreshing && (!pageToRefresh || lastPage?.throughId === undefined)) return;
+    const afterId = restart || (refreshing && refreshIndex === 0) ? 0
+      : refreshing ? pages[refreshIndex - 1]?.nextAfterId : lastPage?.nextAfterId;
     if (afterId == null || request.current) return;
     const rawCaseNumber = caseNumber.trim();
     const requestedCaseId = rawCaseNumber ? Number(rawCaseNumber) : undefined;
@@ -137,19 +139,23 @@ function CaseDocumentS3Coverage() {
         setError('Граница проверки изменилась. Начните проверку заново.');
         return;
       }
-      if (refreshing && currentPage) {
-        if (page.nextAfterId !== currentPage.nextAfterId) {
+      if (pageToRefresh) {
+        if (page.nextAfterId !== pageToRefresh.nextAfterId) {
           setError('Состав порции изменился. Начните проверку заново, чтобы проверить все версии.');
           return;
         }
-        setPages(previous => previous.map((item, index) => index === pageIndex ? page : item));
-        setSelectedCopyIds([]);
-        setCopyIssues({});
-        setBatchResult(undefined);
+        setPages(previous => previous.map((item, index) => index === refreshIndex ? page : item));
+        if (refreshIndex === pageIndex) setSelectedCopyIds([]);
+        const refreshedIds = new Set(pageToRefresh.unconfirmedVersions?.map(row => row.id));
+        setCopyIssues(previous => Object.fromEntries(
+          Object.entries(previous).filter(([id]) => !refreshedIds.has(Number(id))),
+        ));
+        setBatchResult(previous => previous?.page === refreshIndex ? undefined : previous);
         return;
       }
       setPages(previous => restart ? [page] : [...previous, page]);
       if (restart) {
+        setQueuedPageIndex(undefined);
         setSelectedCopyIds([]);
         setCopyIssues({});
         setBatchResult(undefined);
@@ -170,6 +176,8 @@ function CaseDocumentS3Coverage() {
   };
 
   const markQueued = (ids: ReadonlySet<number>) => {
+    if (ids.size === 0) return;
+    setQueuedPageIndex(pageIndex);
     setPages(previous => previous.map((page, index) => index === pageIndex ? {
       ...page, unconfirmedVersions: page.unconfirmedVersions?.map(item => ids.has(item.id)
         ? { ...item, queueState: 'pending', stopReason: null, retryOperationId: null } : item),
@@ -472,6 +480,9 @@ function CaseDocumentS3Coverage() {
         </button>
         {currentPage && lastPage?.throughId !== undefined && <button type="button" disabled={loading}
           onClick={() => void scan('refresh')} className="rounded border px-2 py-1 font-medium disabled:opacity-50">Перепроверить эту порцию</button>}
+        {queuedPageIndex !== undefined && queuedPageIndex !== pageIndex && lastPage?.throughId !== undefined &&
+          <button type="button" disabled={loading} onClick={() => void scan('refresh', queuedPageIndex)}
+            className="rounded border px-2 py-1 font-medium disabled:opacity-50">Перепроверить порцию с поставленными копиями ({queuedPageIndex + 1})</button>}
         {lastPage?.nextAfterId != null && <button type="button"
           disabled={loading || caseNumber.trim() !== String(scannedCaseId ?? '')} onClick={() => void scan('next')}
           className="rounded border px-2 py-1 font-medium disabled:opacity-50">Проверить следующие версии</button>}

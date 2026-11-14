@@ -1,5 +1,6 @@
+import { webcrypto } from 'node:crypto';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StorageCapacityRecoverySettings } from './StorageCapacityRecoverySettings';
 
 const mocks = vi.hoisted(() => ({
@@ -113,6 +114,7 @@ describe('StorageCapacityRecoverySettings', () => {
   });
 
   beforeEach(() => {
+    vi.stubGlobal('crypto', webcrypto);
     vi.clearAllMocks();
     mocks.getHealth.mockResolvedValue({
       status: 'degraded', pendingCapacityReservations: 2,
@@ -126,6 +128,8 @@ describe('StorageCapacityRecoverySettings', () => {
     });
     mocks.confirm.mockResolvedValue(false);
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   it.each([
     ['connectionMissing', /подключение не задано/],
@@ -324,6 +328,41 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(mocks.retryCopy).toHaveBeenCalledExactlyOnceWith(17, operationId, expect.any(AbortSignal));
     expect(screen.getByText('Операция в очереди', { selector: 'span' })).toBeTruthy();
     expect(screen.getByText(/с подтверждённой копией 0.*без подтверждения 2/)).toBeTruthy();
+  });
+
+  it('rechecks the queued copy on its original page when the stopped filter moves to another page', async () => {
+    const operationId = '341b2a7e-63a6-4a4c-87a9-02b1981d9297';
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 2, workerEnabled: true } });
+    mocks.getCoverage
+      .mockResolvedValueOnce({ inspected: 200, verified: 199, unconfirmed: 1, nextAfterId: 200, throughId: 201,
+        unconfirmedVersions: [{ id: 17, clientCaseId: 9, version: 1, queueState: 'stopped' }],
+      })
+      .mockResolvedValueOnce({ inspected: 1, verified: 0, unconfirmed: 1, nextAfterId: null, throughId: 201,
+        unconfirmedVersions: [{ id: 201, clientCaseId: 9, version: 2, queueState: 'stopped', retryOperationId: operationId }],
+      })
+      .mockResolvedValueOnce({ inspected: 1, verified: 1, unconfirmed: 0, nextAfterId: null, throughId: 201 });
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.retryCopy.mockResolvedValueOnce({ documentId: 201, operationId, status: 'pending' });
+
+    render(<StorageCapacityRecoverySettings />);
+    fireEvent.change(await screen.findByLabelText('Номер дела для проверки'), { target: { value: '9' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить наличие копий' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить следующие версии' }));
+    await screen.findByText('Порция 2 из 2');
+    fireEvent.change(screen.getByLabelText('Состояние очереди в проверенных порциях'), { target: { value: 'stopped' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Следующая проверенная порция' }));
+    fireEvent.click(screen.getByText(/Версии без подтверждения в этой порции/));
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить копирование документа №201 в S3' }));
+
+    const recheck = await screen.findByRole('button', { name: 'Перепроверить порцию с поставленными копиями (2)' });
+    expect(screen.getByText('Документ №17 · версия 1')).toBeTruthy();
+    expect(screen.getByText(/с подтверждённой копией 199.*без подтверждения 2/)).toBeTruthy();
+    fireEvent.click(recheck);
+
+    expect(await screen.findByText(/с подтверждённой копией 200.*без подтверждения 1/)).toBeTruthy();
+    expect(mocks.getCoverage).toHaveBeenLastCalledWith(200, expect.any(AbortSignal), 9, 201);
+    expect(mocks.retryCopy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Документ №17 · версия 1')).toBeTruthy();
   });
 
   it('previews an unqueued legacy copy and submits the same plan only after confirmation', async () => {
