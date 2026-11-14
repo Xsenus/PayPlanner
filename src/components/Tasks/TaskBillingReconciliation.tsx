@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { apiService, type TaskJournalListParams } from '../../services/api';
+import { ApiHttpFailure, apiService, type TaskJournalListParams } from '../../services/api';
 import type { Invoice, InvoiceLineItem, PaymentStatus } from '../../types';
 import type { TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -929,6 +929,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       });
       reloadRows(linked.map(task => task.id));
     } catch (error) {
+      if (error instanceof ApiHttpFailure && error.status === 409) pendingLinkCheck.current = null;
       if (active.current) setWriteError(extractDisplayErrorMessage(error, 'Не удалось подтвердить привязку. Обновите данные.'));
     } finally {
       pendingLinkConfirmation.current = null;

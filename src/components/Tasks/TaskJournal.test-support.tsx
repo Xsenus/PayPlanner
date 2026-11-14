@@ -128,7 +128,8 @@ const permissionsState = vi.hoisted(() => ({
   calendarVisibleUserIds: [] as number[],
 }));
 
-vi.mock('../../services/api', () => ({
+vi.mock('../../services/api', async importOriginal => ({
+  ApiHttpFailure: (await importOriginal<typeof import('../../services/api')>()).ApiHttpFailure,
   apiService: apiMock,
 }));
 
