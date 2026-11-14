@@ -1559,6 +1559,7 @@ type RetainedCaseConversation = {
   text?: string;
   files?: File[];
   pendingSend?: ReturnType<typeof apiService.addCaseConversationEntry>;
+  sendNeedsReview?: boolean;
 };
 
 function CaseDetailScreen({
@@ -1880,6 +1881,7 @@ function CaseDetailScreen({
   const [historyDraft, setHistoryDraft] = useState('');
   const [conversationDraft, setConversationDraft] = useState(retainedConversation.text ?? '');
   const [conversationFiles, setConversationFiles] = useState<File[]>(retainedConversation.files ?? []);
+  const [conversationSendNeedsReview, setConversationSendNeedsReview] = useState(retainedConversation.sendNeedsReview === true);
   useEffect(() => {
     const pendingSend = retainedConversation.pendingSend;
     if (!pendingSend) {
@@ -1898,7 +1900,14 @@ function CaseDetailScreen({
         setConversationPublication(value => value + 1);
       },
       () => {
-        if (mounted && captureScreen()) setError('Не удалось подтвердить отправку. Проверьте переписку перед повтором.');
+        if (mounted && captureScreen()) {
+          setConversationSendNeedsReview(retainedConversation.sendNeedsReview === true);
+          if (retainedConversation.sendNeedsReview) {
+            setConversationLoading(true);
+            setConversationReadAttempt(value => value + 1);
+            setError('Не удалось подтвердить отправку. Проверьте переписку перед повтором.');
+          }
+        }
       },
     ).finally(() => {
       if (mounted && captureScreen()) setAddingConversationEntry(false);
@@ -3431,7 +3440,7 @@ function CaseDetailScreen({
   };
 
   const addConversationEntry = async () => {
-    if (!caseItem || !canEdit || retainedConversation.pendingSend) return;
+    if (!caseItem || !canEdit || retainedConversation.pendingSend || retainedConversation.sendNeedsReview) return;
     const text = conversationDraft.trim();
     if (!text) {
       setError('Введите текст сообщения по делу.');
@@ -3460,7 +3469,17 @@ function CaseDetailScreen({
       setConversationPublication(value => value + 1);
       setNotice('Сообщение добавлено в переписку по делу.');
     } catch (err) {
-      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось добавить сообщение в переписку по делу.'));
+      const needsReview = !(err instanceof ApiHttpFailure) || err.status === 408 || err.status >= 500;
+      retainedConversation.sendNeedsReview = needsReview;
+      if (operation.isCurrent()) {
+        setConversationSendNeedsReview(needsReview);
+        if (needsReview) {
+          setConversationLoading(true);
+          setConversationReadAttempt(value => value + 1);
+        }
+        setError(needsReview ? 'Не удалось подтвердить отправку. Проверьте переписку перед повтором.'
+          : extractDisplayErrorMessage(err, 'Не удалось добавить сообщение в переписку по делу.'));
+      }
     } finally {
       retainedConversation.pendingSend = undefined;
       if (operation.isCurrent()) setAddingConversationEntry(false);
@@ -5680,11 +5699,32 @@ function CaseDetailScreen({
                     <button
                       type="button"
                       onClick={() => void addConversationEntry()}
-                      disabled={addingConversationEntry || !conversationDraft.trim()}
+                      disabled={addingConversationEntry || conversationSendNeedsReview || !conversationDraft.trim()}
                       className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
                       {addingConversationEntry ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Отправить
                     </button>
                   </div>
+                  {conversationSendNeedsReview && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-amber-900">
+                      <span>Отправка не подтверждена. Проверьте, появилось ли сообщение в переписке по делу.</span>
+                      {canViewTasks && conversationSource !== 'case' && (
+                        <button type="button" className="font-semibold underline" onClick={() => setConversationSource('case')}>
+                          Открыть переписку по делу
+                        </button>
+                      )}
+                      {(!canViewTasks || conversationSource === 'case') && (
+                        <button type="button" className="font-semibold underline" disabled={conversationLoading || Boolean(conversationLoadError)}
+                          onClick={() => {
+                            if (!captureScreen() || conversationLoading || conversationLoadError) return;
+                            retainedConversation.sendNeedsReview = false;
+                            setConversationSendNeedsReview(false);
+                            setError(null);
+                          }}>
+                          Сообщения нет, разрешить повтор
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </section>
               ) : (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Переписка доступна только для просмотра.</div>

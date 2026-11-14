@@ -4775,10 +4775,19 @@ describe('CaseDetailPage', () => {
       expect(composer()).toHaveProperty('value', '');
       expect(screen.queryByText(file.name)).toBeNull();
     } else {
+      const history = vi.mocked(apiService.getCaseConversation);
+      history.mockRejectedValueOnce(new Error('Переписка пока недоступна'));
       await act(async () => fail(new TypeError('Connection lost')));
       expect(await screen.findByText('Не удалось подтвердить отправку. Проверьте переписку перед повтором.')).toBeTruthy();
       expect(composer()).toHaveProperty('value', message.text);
       expect(screen.getByText(file.name)).toBeTruthy();
+      expect(sendButton()).toHaveProperty('disabled', true);
+      const allowRetry = await screen.findByRole('button', { name: 'Сообщения нет, разрешить повтор' });
+      expect(await screen.findByText('Переписка пока недоступна')).toBeTruthy();
+      expect(allowRetry).toHaveProperty('disabled', true);
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку переписки' }));
+      await waitFor(() => expect(allowRetry).toHaveProperty('disabled', false));
+      fireEvent.click(allowRetry);
       expect(sendButton()).toHaveProperty('disabled', false);
     }
     expect(send).toHaveBeenCalledTimes(1);
