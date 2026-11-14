@@ -930,7 +930,7 @@ describe('TaskJournal', () => {
     expect(within(positionDetails).getByText('№3 ПОДГОТОВКА отчёта')).toBeTruthy();
     expect(within(positionDetails).getAllByText(/Цена за единицу 250,00/)).toHaveLength(2);
     fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
-    expect(dialog.getByRole('checkbox', { name: /Согласование документов/ })).toHaveProperty('checked', true);
+    await waitFor(() => expect(dialog.getByRole('checkbox', { name: /Согласование документов/ })).toHaveProperty('checked', true));
     expect(dialog.getByRole('checkbox', { name: /Подготовка отчёта/ })).toHaveProperty('checked', false);
     expect(dialog.getByRole('checkbox', { name: /№332/ })).toHaveProperty('checked', false);
     expect(dialog.getByRole('checkbox', { name: /№331/ })).toHaveProperty('checked', true);
@@ -1043,7 +1043,7 @@ describe('TaskJournal', () => {
     fireEvent.click(onlyMatches);
     expect(dialog.queryByRole('button', { name: /^Отметить по делу и правам/ })).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
-    expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    expect(await dialog.findByText('Выбрано задач: 2')).toBeTruthy();
     expect(dialog.queryByRole('button', { name: /Отметить по делу и правам/ })).toBeNull();
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
     fireEvent.click(onlyMatches);
@@ -1685,12 +1685,61 @@ describe('TaskJournal', () => {
     const repeatedCheckbox = await dialog.findByRole('checkbox', { name: /№800/ });
     expect(within(repeatedCheckbox.closest('li')!).getByText('Название повторяется в счёте или среди задач для сверки')).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
+    await waitFor(() => expect(dialog.getByRole('checkbox', { name: /№801/ })).toHaveProperty('checked', true));
     expect(repeatedCheckbox).toHaveProperty('checked', false);
-    expect(dialog.getByRole('checkbox', { name: /№801/ })).toHaveProperty('checked', true);
     fireEvent.click(dialog.getByText('Выбрано вне текущего списка (1)'));
     fireEvent.click(dialog.getByRole('button', { name: 'Снять отметку с задачи №700' }));
     fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
-    expect(repeatedCheckbox).toHaveProperty('checked', true);
+    await waitFor(() => expect(repeatedCheckbox).toHaveProperty('checked', true));
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
+  it.each(['complete', 'changed', 'large'] as const)('checks already linked names before quick selection (%s)', async scenario => {
+    const first = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
+    const unique = createTask({ ...first, id: 701, title: 'Отправка документов' });
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: first.clientId, lineItems: [first.title, unique.title].map((name, index) => ({
+        id: index + 1, name, quantity: 1, unit: 'шт', price: 500,
+      })) };
+    const earlierLinks = Array.from({ length: 200 }, (_, index) => createTask({
+      ...first, id: 1000 + index, title: `Связанная работа ${index + 1}`, billingStatus: 'invoiced', billingInvoiceId: invoice.id,
+    }));
+    const lastLink = { ...earlierLinks[0], id: 1200, title: ' ПОДГОТОВКА  заявления ' };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    await renderJournal([first, unique], { billingAnalysisMode: true });
+    const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+    apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
+      const params = args[0];
+      if (params?.billingInvoiceId !== invoice.id) return readTasks(...args);
+      return params.page === 1
+        ? { items: earlierLinks, total: scenario === 'large' ? 601 : 201 }
+        : { items: [lastLink], total: scenario === 'changed' ? 202 : 201 };
+    });
+    fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Подготовка заявления' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Снять все отметки' }));
+    expect(apiMock.getTaskJournalItems.mock.calls.some(([params]) => params?.billingInvoiceId === invoice.id)).toBe(false);
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (2)' }));
+
+    if (scenario === 'complete') {
+      expect(await dialog.findByText('Задача с таким названием уже привязана к счёту')).toBeTruthy();
+      expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
+    } else {
+      expect(await dialog.findByText(scenario === 'large' ? /слишком много связанных задач/ : /Не удалось проверить задачи/)).toBeTruthy();
+      expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', false);
+    }
+    const repeated = dialog.getByRole('checkbox', { name: /№700/ });
+    expect(repeated).toHaveProperty('checked', false);
+    expect(apiMock.getTaskJournalItems.mock.calls.filter(([params]) => params?.billingInvoiceId === invoice.id)
+      .map(([params]) => [params?.page, params?.search])).toEqual(scenario === 'large' ? [[1, undefined]] : [[1, undefined], [2, undefined]]);
+    fireEvent.click(repeated);
+    expect(repeated).toHaveProperty('checked', true);
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
