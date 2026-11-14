@@ -1,12 +1,15 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AccountingOverview, { type AccountingOverviewView } from './AccountingOverview';
 import { apiService } from '../../services/api';
+import { documentCopyTestSession } from '../../test/documentCopySession';
+import { downloadBlob } from '../../utils/downloadBlob';
 import { formatCurrencySmart } from '../../utils/formatters';
 
 vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'Europe/Moscow' }));
 vi.mock('../../hooks/useDocumentStatusSettings', () => ({ useDocumentStatusSettings: () => null }));
+vi.mock('../../utils/downloadBlob', () => ({ downloadBlob: vi.fn() }));
 vi.mock('../../services/api', () => ({
   apiService: {
     getMoneyOperationsPaged: vi.fn(),
@@ -25,6 +28,7 @@ vi.mock('../../services/api', () => ({
     getContractStatusSummary: vi.fn(),
     getOwnCompanyOptions: vi.fn(),
     getTaxRegisterBook: vi.fn(),
+    downloadTaxRegisterExport: vi.fn(),
   },
 }));
 
@@ -1610,5 +1614,55 @@ describe('AccountingOverview', () => {
     expect(screen.queryByText('Документ компании 4, страница 2')).toBeNull();
     expect(await screen.findByRole('cell', { name: 'Документ компании 8, страница 1' })).toBeTruthy();
     expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(8, 2025, 1, 10, expect.any(Object));
+  });
+
+  it('exports the confirmed company and year, ignoring files from a prior selection or login', async () => {
+    const session = documentCopyTestSession();
+    try {
+      vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValue([
+        { id: 4, shortName: 'Первая компания', isDefault: true, branches: [] },
+        { id: 8, shortName: 'Вторая компания', isDefault: false, branches: [] },
+      ]);
+      vi.mocked(apiService.getTaxRegisterBook).mockImplementation(async (legalEntityId, year, page, pageSize) => ({
+        legalEntityId, year, page, pageSize, isClosed: true, totals: { income: 0, expense: 0, taxBase: 0, entries: 0 }, entries: [],
+      }));
+      let finishOldExport!: (blob: Blob) => void;
+      let finishPreviousLoginExport!: (blob: Blob) => void;
+      const xlsx = new Blob(['xlsx']);
+      vi.mocked(apiService.downloadTaxRegisterExport)
+        .mockImplementationOnce(() => new Promise(resolve => { finishOldExport = resolve; }))
+        .mockRejectedValueOnce(new Error('Выгрузка временно недоступна'))
+        .mockResolvedValueOnce(xlsx)
+        .mockImplementationOnce(() => new Promise(resolve => { finishPreviousLoginExport = resolve; }));
+      function OverviewWithSelection() {
+        const [view, setView] = useState<AccountingOverviewView>();
+        return <AccountingOverview {...props} canViewTaxRegister view={view} onViewChange={setView} />;
+      }
+      render(<OverviewWithSelection />);
+      await screen.findByRole('button', { name: 'Выгрузить CSV' });
+      fireEvent.change(screen.getByLabelText('Год налогового регистра'), { target: { value: '2025' } });
+      fireEvent.click(await screen.findByRole('button', { name: 'Выгрузить CSV' }));
+      const xlsxButton = screen.getByRole('button', { name: 'Выгрузить XLSX' });
+      expect(xlsxButton).toHaveProperty('disabled', true);
+      fireEvent.click(xlsxButton);
+      expect(apiService.downloadTaxRegisterExport).toHaveBeenCalledExactlyOnceWith(4, 2025, 'csv');
+
+      fireEvent.change(screen.getByLabelText('Компания'), { target: { value: '8' } });
+      await act(async () => finishOldExport(new Blob(['old company'])));
+      expect(downloadBlob).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByRole('button', { name: 'Выгрузить XLSX' }));
+      expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Выгрузка временно недоступна');
+      fireEvent.click(screen.getByRole('button', { name: 'Выгрузить XLSX' }));
+      await waitFor(() => expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(xlsx, 'kudir-2025.xlsx'));
+      expect(apiService.downloadTaxRegisterExport).toHaveBeenLastCalledWith(8, 2025, 'xlsx');
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Выгрузить CSV' }));
+      session.replace();
+      await act(async () => finishPreviousLoginExport(new Blob(['old login'])));
+      expect(downloadBlob).toHaveBeenCalledTimes(1);
+    } finally {
+      session.restore();
+    }
   });
 });

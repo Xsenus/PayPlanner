@@ -8,6 +8,8 @@
 
 `TaxRegisterService` хранит созданное человеком, не квалифицирует расход автоматически. Есть черновик/утверждение с первичкой/архив, immutable-история/сторно, блокирование закрытого года, компания-row lock для всех изменений, уникальность bank operation/correction, страницы журнала/книги, server totals и потоковый CSV/XLSX. Контроллер требует текущего администратора, а не обещанные широкие роли бухгалтера. Конкретные tests: `Approve_RequiresDocument_AndMovesToApprovedWithHistory`, `BankOperation_GivesAtMostOneEntry_AndTakesValuesFromStatement`, `ClosedYear_BlocksApprovalCreationAndCorrection_AndRequiresNoDrafts`, `FailedHistorySave_RollsBackEntryAndCorrection`, `DatabaseRefusesSecondCorrectionOfSameEntry`, `LargeYear_IsReadInBatches_TotalsMatchAndYearHashIsStableAcrossBatches`. Это регистр, не полностью готовая законодательно принятая налоговая книга.
 
+В обзоре «Бухгалтерии» администратор может выгрузить утверждённые записи выбранной компании за весь выбранный год. CSV и XLSX формирует существующий серверный экспорт, текущая страница записей на состав файла не влияет. Рабочая приёмка открыта.
+
 ## Приоритет и зависимости
 
 Сначала TAX-01 и TAX-02; C0 формы TAX-05 независимо. Существующие черновики/Excel не переписывать. [BANK](payplanner-bank-roadmap-2026-10-14.md) передаёт подтверждённый источник, [документы](payplanner-financial-documents-roadmap-2026-10-14.md) — первичку; зарплата отдельным пакетом.

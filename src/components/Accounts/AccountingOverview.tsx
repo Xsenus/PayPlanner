@@ -3,12 +3,14 @@ import { createPortal } from 'react-dom';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { InvoiceAllocationHistory } from '../Money/InvoiceAllocationHistory';
 import { apiService } from '../../services/api';
 import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationDirection, MoneyOperationsSummary, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
+import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { resolvePreset } from '../../utils/periodUtils';
@@ -579,6 +581,8 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
                   ['Статус года', result.data.isClosed ? 'Закрыт' : 'Открыт'],
                 ]} />
               </>}
+      <TaxRegisterExport key={`${companyId}:${yearValue}`} companyId={companyId} year={year}
+        enabled={validYear && result !== null && 'data' in result} />
       {validYear && (
         <>
           <button type="button" aria-expanded={expanded} aria-controls={entriesId}
@@ -618,6 +622,39 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onVie
         </>
       )}
     </>
+  );
+}
+
+function TaxRegisterExport({ companyId, year, enabled }: { companyId: number; year: number; enabled: boolean }) {
+  const owner = useDocumentDeliveryOwner(`${companyId}:${year}`);
+  const [error, setError] = useState<{ scope: string; message: string } | null>(null);
+
+  const download = async (format: 'csv' | 'xlsx') => {
+    const operation = owner.begin(format);
+    if (!operation) return;
+    setError(null);
+    try {
+      const blob = await apiService.downloadTaxRegisterExport(companyId, year, format);
+      if (operation.isCurrent()) downloadBlob(blob, `kudir-${year}.${format}`);
+    } catch (error) {
+      if (operation.isCurrent()) {
+        setError({ scope: owner.scope, message: extractDisplayErrorMessage(error, 'Не удалось выгрузить регистр.') });
+      }
+    } finally {
+      operation.finish();
+    }
+  };
+
+  if (!enabled) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+      <button type="button" className="rounded-lg border border-slate-200 px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        disabled={owner.busy} onClick={() => void download('csv')}>Выгрузить CSV</button>
+      <button type="button" className="rounded-lg border border-slate-200 px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        disabled={owner.busy} onClick={() => void download('xlsx')}>Выгрузить XLSX</button>
+      {owner.busy && <span role="status" className="text-slate-600">Подготовка выгрузки…</span>}
+      {error?.scope === owner.scope && <p role="alert" className="text-red-700">{error.message}</p>}
+    </div>
   );
 }
 
