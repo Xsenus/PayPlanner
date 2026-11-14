@@ -556,13 +556,22 @@ public sealed class YandexDiskControllerTests
         Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
         Assert.False(reader.Stream!.CanRead);
 
+        Assert.IsType<BadRequestObjectResult>((await controller.UploadBoundCaseDocumentToSubfolder(
+            clientCase.Id, document.Id, bound.Version, "../Другое дело", ct)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.UploadBoundCaseDocumentToSubfolder(
+            clientCase.Id, document.Id, bound.Version, null, ct)).Result);
+        Assert.Equal(1, service.BoundUploadCount);
+        var nested = await controller.UploadBoundCaseDocumentToSubfolder(clientCase.Id, document.Id, bound.Version, "Суд/Решения", ct);
+        Assert.Equal("Суд/Решения/report.pdf", nested.Value!.Path);
+        Assert.Equal(nested.Value.Path, service.BoundUploadPath);
+
         reader.BeforeReadReturns = async () =>
         {
             Assert.False((await controller.UnbindCaseFolder(clientCase.Id, bound.Version, ct)).Value!.Linked);
         };
         var unboundDuringRead = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct);
         Assert.Equal(412, Assert.IsType<ObjectResult>(unboundDuringRead.Result).StatusCode);
-        Assert.Equal(1, service.BoundUploadCount);
+        Assert.Equal(2, service.BoundUploadCount);
         Assert.False(reader.Stream!.CanRead);
     }
 
@@ -989,6 +998,7 @@ public sealed class YandexDiskControllerTests
     private sealed class FakeYandexDiskService : IYandexDiskService
     {
         public byte[]? BoundUploadContent { get; private set; }
+        public string? BoundUploadPath { get; private set; }
         public int BoundUploadCount { get; private set; }
 
         public async Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
@@ -997,6 +1007,7 @@ public sealed class YandexDiskControllerTests
             using var buffer = new MemoryStream();
             await content.CopyToAsync(buffer, ct);
             BoundUploadContent = buffer.ToArray();
+            BoundUploadPath = fileName;
             BoundUploadCount++;
             return new() { Success = true, Path = fileName };
         }

@@ -118,6 +118,7 @@ export function CaseDiskFolder({
 
   function navigate(path: string, nextOffset = 0) {
     setError('');
+    if (path !== relativePath) setCopySelection(null);
     setRelativePath(path);
     setOffset(nextOffset);
     setListingRevision(value => value + 1);
@@ -236,8 +237,8 @@ export function CaseDiskFolder({
         {binding?.linked && binding.version && <>
           <div className="flex flex-wrap items-center gap-3">
             <span className="break-all text-slate-600">{relativePath || 'Папка дела'}</span>
-            {relativePath && <button type="button" className="font-medium text-indigo-700" onClick={() => navigate(relativePath.split('/').slice(0, -1).join('/'))}>На уровень выше</button>}
-            <button type="button" className="font-medium text-indigo-700" onClick={() => navigate(relativePath, offset)}>
+            {relativePath && <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => navigate(relativePath.split('/').slice(0, -1).join('/'))}>На уровень выше</button>}
+            <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => navigate(relativePath, offset)}>
               {listing?.kind === 'unavailable' ? 'Повторить загрузку списка' : 'Обновить список'}
             </button>
           </div>
@@ -249,7 +250,7 @@ export function CaseDiskFolder({
               const path = relativePath ? `${relativePath}/${item.name}` : item.name;
               return <li key={item.name} className="flex items-center justify-between gap-2 py-2">
                 <span className="break-all">{item.name}</span>
-                {item.isDirectory ? <button type="button" className="text-indigo-700" onClick={() => navigate(path)}>Открыть</button>
+                {item.isDirectory ? <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(path)}>Открыть</button>
                   : <button type="button" disabled={busy} className="text-indigo-700 disabled:opacity-50" onClick={() => void run(async current => {
                     const version = binding.version;
                     if (!version) return;
@@ -260,12 +261,12 @@ export function CaseDiskFolder({
             })}
           </ul>}
           {page && (offset > 0 || page.nextOffset !== null) && <div className="flex gap-3">
-            {offset > 0 && <button type="button" className="text-indigo-700" onClick={() => navigate(relativePath, Math.max(0, offset - Math.max(1, page.pageSize)))}>Назад</button>}
-            {page.nextOffset !== null && <button type="button" className="text-indigo-700" onClick={() => navigate(relativePath, page.nextOffset ?? 0)}>Далее</button>}
+            {offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, Math.max(0, offset - Math.max(1, page.pageSize)))}>Назад</button>}
+            {page.nextOffset !== null && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, page.nextOffset ?? 0)}>Далее</button>}
           </div>}
           {canEdit && binding.version && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
             <label className="grid min-w-0 max-w-full gap-1">Документ из карточки дела
-              <select value={documentId} disabled={busy} onChange={event => {
+              <select value={documentId} disabled={busy || !page} onChange={event => {
                 const version = binding.version;
                 const documentId = event.target.value;
                 setCopySelection(version && documentId ? { documentId, version } : null);
@@ -275,18 +276,20 @@ export function CaseDiskFolder({
                 {documents.map(document => <option key={document.id} value={document.id}>{document.originalFileName} · версия {document.version}</option>)}
               </select>
             </label>
-            <button type="button" disabled={busy || !documents.some(document => String(document.id) === documentId)}
+            <button type="button" disabled={busy || !page || !documents.some(document => String(document.id) === documentId)}
               className="rounded-md border px-3 py-1.5 disabled:opacity-50" onClick={() => void run(async current => {
                 const version = binding.version;
                 if (!version) return;
-                const result = await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version);
+                const result = relativePath
+                  ? await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version, undefined, relativePath)
+                  : await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version);
                 if (!current()) return;
                 if (!result.success) throw new Error('Яндекс.Диск не подтвердил отправку документа.');
                 setCopySelection(null);
                 onCopied?.(Number(documentId));
-                navigate('');
+                navigate(relativePath, offset);
                 setMessage('Документ сохранён в папке дела.');
-              })}>Сохранить в папку дела</button>
+              })}>{relativePath ? 'Сохранить в открытую подпапку' : 'Сохранить в папку дела'}</button>
           </div>}
         </>}
       </div>}

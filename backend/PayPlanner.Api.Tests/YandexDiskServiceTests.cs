@@ -78,6 +78,46 @@ public sealed class YandexDiskServiceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BoundSubfolderMustExistBeforeUploading(bool subfolderExists)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var requests = new List<(HttpMethod Method, string Url)>();
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            requests.Add((request.Method, url));
+            if (url == "https://upload.local/case-file") return new HttpResponseMessage(HttpStatusCode.Created);
+            if (url.Contains("/resources/upload?", StringComparison.Ordinal))
+                return JsonResponse("""{"href":"https://upload.local/case-file"}""");
+            if (url.Contains("Case%2042%2FDecisions&", StringComparison.Ordinal))
+                return subfolderExists
+                    ? JsonResponse("""{"type":"dir","path":"disk:/Clients/Case 42/Decisions","resource_id":"child"}""")
+                    : new HttpResponseMessage(HttpStatusCode.NotFound);
+            return JsonResponse("""{"type":"dir","path":"disk:/Clients/Case 42","resource_id":"case"}""");
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var connection = await service.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
+        { Name = "Clients", OAuthToken = "owned-test-token", RootPath = "/Clients", IsEnabled = true });
+        var ct = CancellationToken.None;
+        var folder = await service.GetExistingFolderIdentityAsync(connection.Id, "Case 42", ct);
+        using var content = new MemoryStream([1, 2, 3]);
+        var copy = () => service.UploadToExistingFolderAsync(connection.Id, folder, "Decisions/file.pdf", content, "application/pdf", ct);
+
+        if (!subfolderExists)
+        {
+            Assert.Equal(404, (await Assert.ThrowsAsync<YandexDiskOperationException>(copy)).StatusCode);
+            Assert.DoesNotContain(requests, row => row.Url.Contains("/resources/upload?", StringComparison.Ordinal) || row.Method != HttpMethod.Get);
+            return;
+        }
+
+        Assert.True((await copy()).Success);
+        Assert.Contains(requests, row => row.Url.Contains("Case%2042%2FDecisions%2Ffile.pdf&overwrite=false", StringComparison.Ordinal));
+        Assert.Single(requests, row => row.Method == HttpMethod.Put);
+    }
+
+    [Theory]
     [InlineData(false, true, false)]
     [InlineData(false, false, false)]
     [InlineData(true, true, false)]

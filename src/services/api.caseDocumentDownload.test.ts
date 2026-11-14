@@ -4,6 +4,24 @@ import { documentCopyTestSession } from '../test/documentCopySession';
 let session: ReturnType<typeof documentCopyTestSession>;
 beforeEach(() => { session = documentCopyTestSession(); });
 afterEach(() => { vi.unstubAllGlobals(); session.restore(); });
+
+it('uses a separate versioned upload route for a bound subfolder', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () =>
+    Response.json({ message: 'Папка недоступна' }, { status: 404 }));
+  vi.stubGlobal('fetch', fetch);
+
+  await expect(apiService.uploadCaseDocumentToBoundDiskFolder(19, 41, '"bound"', undefined, 'Суд/Решения'))
+    .rejects.toThrow('Папка недоступна');
+
+  expect(fetch).toHaveBeenCalledOnce();
+  const [url, init] = fetch.mock.calls[0];
+  const request = new URL(String(url), window.location.origin);
+  expect(request.pathname).toMatch(/\/crm\/cases\/19\/folder\/documents\/41\/subfolder$/);
+  expect(request.searchParams.get('path')).toBe('Суд/Решения');
+  expect(init?.method).toBe('POST');
+  expect(new Headers(init?.headers).get('If-Match')).toBe('"bound"');
+});
+
 describe('case file download HTTP cancellation', () => {
   it('retains legacy route, blob and file name while forwarding signal without cache', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response('contents', { headers: { 'Content-Disposition': 'attachment; filename="case.pdf"' } })); vi.stubGlobal('fetch', fetch);

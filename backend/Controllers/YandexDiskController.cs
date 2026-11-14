@@ -1222,11 +1222,24 @@ public sealed class YandexDiskController : ControllerBase
     }
 
     [HttpPost("crm/cases/{caseId:int}/folder/documents/{documentId:int}")]
-    public async Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundCaseDocument(int caseId, int documentId,
+    public Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundCaseDocument(int caseId, int documentId,
         [FromHeader(Name = "If-Match")] string? version, CancellationToken ct)
+        => UploadBoundCaseDocumentAsync(caseId, documentId, version, null, ct);
+
+    [HttpPost("crm/cases/{caseId:int}/folder/documents/{documentId:int}/subfolder")]
+    public async Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundCaseDocumentToSubfolder(int caseId, int documentId,
+        [FromHeader(Name = "If-Match")] string? version, [FromQuery] string? path, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(path)) return BadRequest("Выберите подпапку дела.");
+        return await UploadBoundCaseDocumentAsync(caseId, documentId, version, path, ct);
+    }
+
+    private async Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundCaseDocumentAsync(int caseId, int documentId,
+        string? version, string? path, CancellationToken ct)
     {
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
         if (clientCase is null) return NotFound();
+        if (!TryCaseFolderPath(path, out var relative)) return BadRequest("Некорректный путь внутри папки дела.");
         var stored = await ReadCaseFolderValueAsync(caseId, ct);
         if (version != CaseFolderVersion(stored) || ReadBindingForCase(stored, clientCase) is not { } binding)
             return CaseFolderChanged();
@@ -1253,11 +1266,12 @@ public sealed class YandexDiskController : ControllerBase
             return CaseFolderChanged();
         try
         {
+            var destination = relative.Length == 0 ? fileName : $"{relative}/{fileName}";
             var result = await _service.UploadToExistingFolderAsync(binding.ConnectionId, binding.Folder,
-                fileName, stream, document.ContentType, ct);
+                destination, stream, document.ContentType, ct);
             await AddAuditAsync("CrmDocumentUploadedToCaseFolder", "Документ сохранён в папке дела на Яндекс.Диске.",
                 new { CaseId = caseId, DocumentId = documentId }, ct);
-            return new YandexDiskOperationResultDto { Success = result.Success, Path = fileName };
+            return new YandexDiskOperationResultDto { Success = result.Success, Path = destination };
         }
         catch (YandexDiskOperationException ex)
         {

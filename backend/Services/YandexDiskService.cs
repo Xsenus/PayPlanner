@@ -895,6 +895,8 @@ public sealed class YandexDiskService : IYandexDiskService
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         var target = await ResolveBoundPathAsync(settings, folder, fileName, ct);
+        if (fileName.Contains('/'))
+            await ReadFolderIdentityAsync(settings, target[..target.LastIndexOf('/')], ct);
         var start = content.CanSeek ? content.Position : (long?)null;
         try
         {
