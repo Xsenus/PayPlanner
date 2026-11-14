@@ -12,7 +12,7 @@ public class InvoiceDto
     public decimal Amount { get; set; }
     public decimal PaidAmount { get; set; }
     public decimal OutstandingAmount { get; set; }
-    internal decimal OverdueOutstanding { get; set; }
+    public decimal? OverdueOutstanding { get; set; }
     public PaymentType Type { get; set; }
     public PaymentStatus Status { get; set; }
     public string WorkflowStatus { get; set; } = InvoiceWorkflowStatus.Draft;

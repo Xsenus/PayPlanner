@@ -4323,6 +4323,7 @@ export interface Invoice {
   amount: number;
   paidAmount?: number | null;
   outstandingAmount?: number | null;
+  overdueOutstanding?: number | null;
   closedRemainderAmount?: number | null;
   type: 'Income' | 'Expense';
   status: PaymentStatus;

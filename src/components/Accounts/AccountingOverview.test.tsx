@@ -963,7 +963,7 @@ describe('AccountingOverview', () => {
       return {
         total: { amount: 4200, count: 2 }, paid: { amount: 2000, count: 1 },
         pending: { amount: 700, count: 1 }, overdue: { amount: 0, count: 0 },
-        outstandingInvoiceCount: 1, overdueOutstanding: 250,
+        outstandingInvoiceCount: 2, overdueOutstanding: 250,
       };
     });
     const openJournal = vi.fn();
@@ -983,19 +983,27 @@ describe('AccountingOverview', () => {
     expect(within(received as HTMLElement).getByText(/^4 200 ₽$/)).toBeTruthy();
     expect(expense.getByText('Остаток к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(700).full);
     expect(expense.getByText('Просрочено к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(250).full);
-    expect(expense.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('1');
+    expect(expense.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('2');
 
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     vi.mocked(apiService.getInvoices).mockResolvedValueOnce({
-      total: 1, page: 1, pageSize: 5,
+      total: 2, page: 1, pageSize: 5,
       items: [{ id: 48, number: 'Р-48', date: '2026-11-12', createdAt: '2026-11-12',
-        amount: 1250, outstandingAmount: 700, type: 'Expense', status: 'Processing', isPaid: false }],
+        amount: 1250, outstandingAmount: 500, overdueOutstanding: 250, type: 'Expense', status: 'Processing', isPaid: false },
+      { id: 49, number: 'Р-49', date: '2026-11-11', createdAt: '2026-11-11',
+        amount: 200, outstandingAmount: 200, overdueOutstanding: 0, type: 'Expense', status: 'Pending', isPaid: false }],
     });
     const outstandingToggle = expense.getByText('Посмотреть счета с остатком');
     fireEvent.click(outstandingToggle);
-    fireEvent.click(await expense.findByRole('button', { name: 'Счёт № Р-48' }));
+    const overdueInvoice = await expense.findByRole('button', { name: 'Счёт № Р-48' });
+    fireEvent.click(overdueInvoice);
     expect(props.onOpenInvoice).toHaveBeenCalledWith(48, 'Expense');
-    expect(expense.getByText(/^Остаток 700 ₽$/)).toBeTruthy();
+    const overdueRow = within(overdueInvoice.closest('li')!);
+    expect(overdueRow.getByText(/^Остаток 500 ₽$/)).toBeTruthy();
+    expect(overdueRow.getByText(/^Просрочено 250 ₽$/)).toBeTruthy();
+    const currentRow = within(expense.getByRole('button', { name: 'Счёт № Р-49' }).closest('li')!);
+    expect(currentRow.getByText(/^Остаток 200 ₽$/)).toBeTruthy();
+    expect(currentRow.queryByText(/^Просрочено/)).toBeNull();
     expect(apiService.getInvoices).toHaveBeenCalledExactlyOnceWith(
       { from: '2026-11-01', to: '2026-11-13', type: 'Expense', outstandingOnly: true, page: 1,
         pageSize: 5, sortBy: 'date', sortDir: 'desc' },

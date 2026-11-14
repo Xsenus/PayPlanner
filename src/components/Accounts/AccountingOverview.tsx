@@ -566,6 +566,7 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
                         : [invoice.counterpartyName, invoice.expenseLegalEntityName, invoice.expenseClientName, invoice.legalEntityName, invoice.clientName];
                       const name = names.find(value => value?.trim())?.trim();
                       const date = toRuDate(invoice.date);
+                      const overdue = invoice.overdueOutstanding ?? 0;
                       return (
                         <li key={invoice.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                           <div className="min-w-0">
@@ -578,10 +579,15 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
                               {name && ` · ${name}`}
                             </p>
                           </div>
-                          <span className="whitespace-nowrap tabular-nums">
-                            {outstandingOnly && 'Остаток '}
-                            {money(outstandingOnly ? invoice.outstandingAmount ?? null : invoice.amount, 'RUB')}
-                          </span>
+                          <div className="whitespace-nowrap text-right tabular-nums">
+                            <p>
+                              {outstandingOnly && 'Остаток '}
+                              {money(outstandingOnly ? invoice.outstandingAmount ?? null : invoice.amount, 'RUB')}
+                            </p>
+                            {outstandingOnly && overdue > 0 && (
+                              <p className="text-xs text-rose-700">Просрочено {money(overdue, 'RUB')}</p>
+                            )}
+                          </div>
                         </li>
                       );
                     })}

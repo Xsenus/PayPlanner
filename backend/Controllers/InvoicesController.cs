@@ -306,6 +306,7 @@ public class InvoicesController : ControllerBase
         if (status.HasValue || outstandingOnly || activeOnly || closedRemainderOnly)
         {
             var requiresMetadataBeforePagination = string.Equals(sortBy, "responsible", StringComparison.OrdinalIgnoreCase);
+            DateTime? debtAsOf = outstandingOnly && !contractId.HasValue ? await ResolveInvoiceTodayAsync(ct) : null;
             var invoiceItems = await QueryInvoiceDtosAsync(
                 from,
                 to,
@@ -326,6 +327,7 @@ public class InvoicesController : ControllerBase
                 visibility,
                 installmentsOnly,
                 activeOnly || closedRemainderOnly,
+                debtAsOf: debtAsOf,
                 exactNumber: exactNumber);
 
             var filteredItems = invoiceItems.Where(item =>
@@ -553,9 +555,7 @@ public class InvoicesController : ControllerBase
                 Amount = overdueItems.Sum(item => item.OutstandingAmount),
                 Count = overdueItems.Count,
             },
-            OverdueOutstanding = items
-                .Where(item => item.Date.Date <= today && HasOutstandingSummaryBalance(item) && IsActiveForSettlement(item))
-                .Sum(item => item.OverdueOutstanding),
+            OverdueOutstanding = items.Sum(item => item.OverdueOutstanding.GetValueOrDefault()),
             OutstandingInvoiceCount = items.Count(HasOutstandingSummaryBalance),
             OverdueAging = new InvoiceOverdueAgingDto
             {
@@ -576,6 +576,9 @@ public class InvoicesController : ControllerBase
     private static bool HasOutstandingSummaryBalance(InvoiceDto item)
         => item.OutstandingAmount > 0m && item.Status is PaymentStatus.Pending or PaymentStatus.Processing or PaymentStatus.Overdue;
 
+    private static bool HasIssuedInvoiceDebt(InvoiceDto item, DateTime today)
+        => item.Date.Date <= today && HasOutstandingSummaryBalance(item) && IsActiveForSettlement(item);
+
     private static bool IsActiveForSettlement(InvoiceDto item)
         => item.Status != PaymentStatus.Cancelled
             && InvoiceWorkflowStatus.Normalize(item.WorkflowStatus) != InvoiceWorkflowStatus.Cancelled;
@@ -594,7 +597,7 @@ public class InvoicesController : ControllerBase
             responsibleId: null, search: null,
             type: PaymentType.Income, workflowStatus: null, clientRole: null, includeMetadata: false, ct, visibility,
             debtAsOf: today);
-        var debts = invoices.Where(invoice => HasOutstandingSummaryBalance(invoice) && IsActiveForSettlement(invoice))
+        var debts = invoices.Where(invoice => HasIssuedInvoiceDebt(invoice, today))
             .Select(invoice => new
             {
                 Invoice = invoice,
@@ -610,7 +613,7 @@ public class InvoicesController : ControllerBase
                 {
                     GroupKey = group.Key.LegalEntityId is int entityId ? $"entity:{entityId}"
                         : group.Key.ClientId is int clientId ? $"client:{clientId}" : $"name:{group.Key.Label}",
-                    OverdueOutstanding = group.Sum(row => row.Invoice.OverdueOutstanding),
+                    OverdueOutstanding = group.Sum(row => row.Invoice.OverdueOutstanding.GetValueOrDefault()),
                 },
                 Invoices = group.Select(row => row.Invoice),
             })
@@ -639,7 +642,7 @@ public class InvoicesController : ControllerBase
                             .Skip((page - 1) * pageSize).Take(pageSize)
                             .Select(invoice => new ReceivableInvoiceDto(invoice.Id, invoice.Number,
                                 DateOnly.FromDateTime(invoice.Date), invoice.OutstandingAmount,
-                                invoice.OverdueOutstanding)).ToList(),
+                                invoice.OverdueOutstanding.GetValueOrDefault())).ToList(),
                     };
                 }).ToList())
         {
@@ -5238,12 +5241,9 @@ public class InvoicesController : ControllerBase
         var items = rawItems.Select(MapFromRaw).ToList();
         if (includeMetadata)
         {
-            await EnrichInvoiceDtosAsync(items, ct);
+            await EnrichInvoiceMetadataAsync(items, ct);
         }
-        else
-        {
-            await ApplyEffectiveInvoiceStateAsync(items, ct, debtAsOf);
-        }
+        await ApplyEffectiveInvoiceStateAsync(items, ct, debtAsOf);
 
         return items;
     }
@@ -5341,8 +5341,9 @@ public class InvoicesController : ControllerBase
         {
             foreach (var item in items)
             {
-                if (item.DueDate is { } due && due.Date < today)
-                    item.OverdueOutstanding = item.OutstandingAmount;
+                item.OverdueOutstanding = item.DueDate is { } due && due.Date < today && HasIssuedInvoiceDebt(item, today)
+                    ? item.OutstandingAmount
+                    : 0m;
             }
         }
 
@@ -5483,9 +5484,10 @@ public class InvoicesController : ControllerBase
                     - relatedPayments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).Sum(payment => payment.Amount));
                 if (debtAsOf is { } dueBefore)
                 {
-                    var overdueSourceOutstanding = statusSourcePayments
-                        .Where(payment => InvoicePaymentStateService.EffectivePlannedDate(payment) < dueBefore)
-                        .Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
+                    var overdueSourceOutstanding = HasIssuedInvoiceDebt(item, dueBefore)
+                        ? statusSourcePayments.Where(payment => InvoicePaymentStateService.EffectivePlannedDate(payment) < dueBefore)
+                            .Sum(InvoicePaymentStateService.ResolveOutstandingAmount)
+                        : 0m;
                     item.OverdueOutstanding = Math.Min(item.OutstandingAmount, NormalizeMoneyAmount(overdueSourceOutstanding));
                 }
             }

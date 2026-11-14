@@ -120,6 +120,11 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(report.TotalOutstanding, summary.Pending.Amount + summary.Overdue.Amount);
         Assert.Equal(1, summary.OutstandingInvoiceCount);
 
+        var rows = await controller.Get(issued, issued, null, clientId, null, null, null, null, null,
+            PaymentType.Income, "responsible", "asc", outstandingOnly: true);
+        var listed = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(Assert.IsType<OkObjectResult>(rows).Value, "items"));
+        Assert.Equal(summary.OverdueOutstanding, listed.OverdueOutstanding);
+
         Payment Installment(int day, decimal amount, decimal paid, PaymentStatus status) => new()
         {
             InvoiceId = invoice.InvoiceId,
@@ -165,6 +170,30 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(0m, summary.Overdue.Amount);
         Assert.Equal(200m, summary.OverdueOutstanding);
         Assert.Equal(1, summary.OutstandingInvoiceCount);
+
+        var tomorrow = today.AddDays(1);
+        var futureId = await CreateInvoicePaymentAsync(db, "FUTURE-EXPENSE", clientId, tomorrow, 800m,
+            PaymentStatus.Pending, PaymentType.Expense);
+        var future = await db.Payments.SingleAsync(payment => payment.Id == futureId);
+        future.PlannedDate = today.AddDays(-1);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var firstPage = await ReadPage(1);
+        var overdue = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(firstPage.Value, "items"));
+        Assert.Equal(2, GetAnonymousProperty<int>(firstPage.Value, "total"));
+        Assert.Equal(id, overdue.Id);
+        Assert.Equal(500m, overdue.OutstandingAmount);
+        Assert.Equal(summary.OverdueOutstanding, overdue.OverdueOutstanding);
+
+        var secondPage = await ReadPage(2);
+        var futureRow = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(secondPage.Value, "items"));
+        Assert.Equal(futureId, futureRow.Id);
+        Assert.Equal(0m, futureRow.OverdueOutstanding);
+
+        async Task<OkObjectResult> ReadPage(int page)
+            => Assert.IsType<OkObjectResult>(await controller.Get(issued, tomorrow, null, clientId, null, null, null, null,
+                null, PaymentType.Expense, "date", "asc", page: page, pageSize: 1, outstandingOnly: true));
 
         Payment Installment(DateTime dueDate, decimal amount, decimal paid, PaymentStatus status) => new()
         {
