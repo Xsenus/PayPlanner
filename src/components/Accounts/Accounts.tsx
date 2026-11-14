@@ -166,6 +166,10 @@ type TableColumn = {
 
 type AccountRow = AccountRegistryRow;
 
+function isHistoricalActMatch(act: Act) {
+  return act.invoiceId == null;
+}
+
 type PaymentModalInvoiceContext = {
   invoiceEntityId: number;
   invoiceRecordId?: number | null;
@@ -3288,9 +3292,13 @@ export function Accounts({
                     const type = row.type;
                     const typeBadgeClass = typeBadgeClasses[type];
                     const typeLabel = typeLabels[type];
-                    const actsForInvoice = row.acts ?? [];
+                    const rowActs = row.acts ?? [];
+                    const actsForInvoice = [
+                      ...rowActs.filter(act => !isHistoricalActMatch(act)),
+                      ...rowActs.filter(isHistoricalActMatch),
+                    ];
                     const primaryAct = actsForInvoice[0] ?? null;
-                    const extraActs = actsForInvoice.slice(1);
+                    const extraActCount = actsForInvoice.length - 1;
                     const primaryActWorkflowStatus = primaryAct ? resolveActWorkflowStatus(primaryAct) : null;
                     const primaryActStatusLabel = primaryAct && primaryActWorkflowStatus
                       ? (actWorkflowStatusLabels[primaryActWorkflowStatus] ?? actSigningStatusLabels[primaryAct.status] ?? actStatusLabels[primaryAct.status])
@@ -3298,7 +3306,7 @@ export function Accounts({
                     const primaryActStatusClass = primaryAct && primaryActWorkflowStatus
                       ? (actWorkflowStatusClasses[primaryActWorkflowStatus] ?? actSigningStatusClasses[primaryAct.status])
                       : null;
-                    const actListKey = `${row.accountNumber}-${invoice?.id ?? 'no-invoice'}`;
+                    const actListKey = row.groupKey;
                     const isActListOpen = expandedActListKey === actListKey;
                     const counterpartySummary = resolveAccountCounterparty(invoice, row.payments, row.type);
                     const primaryName = counterpartySummary.primaryName;
@@ -3313,7 +3321,7 @@ export function Accounts({
                         : '—';
 
                     return (
-                      <Fragment key={`${row.accountNumber}-${invoice?.id ?? 'no-invoice'}`}>
+                      <Fragment key={row.groupKey}>
                         <tr
                           onContextMenu={(event) => openTableMenu(event, invoiceId)}
                           className={`${
@@ -3490,8 +3498,11 @@ export function Accounts({
                                             <span className={`inline-flex max-w-full items-center justify-center rounded-full px-2 py-0.5 text-center text-[11px] font-medium leading-tight ${primaryActStatusClass}`}>
                                               {primaryActStatusLabel}
                                             </span>
+                                            {isHistoricalActMatch(primaryAct) && (
+                                              <span className="text-[11px] leading-tight text-slate-600">Совпадение по номеру</span>
+                                            )}
                                           </button>
-                                          {extraActs.length > 0 && (
+                                          {extraActCount > 0 && (
                                             <button
                                               type="button"
                                               onClick={(event) => {
@@ -3504,9 +3515,9 @@ export function Accounts({
                                                   : 'border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:text-blue-700'
                                               }`}
                                               aria-expanded={isActListOpen}
-                                              aria-label={`Показать все акты счета ${row.accountNumber}`}
+                                              aria-label={`Показать акты и совпадения для счёта ${row.accountNumber}`}
                                             >
-                                              +{extraActs.length}
+                                              +{extraActCount}
                                             </button>
                                           )}
                                           {isActListOpen && (
@@ -3515,7 +3526,7 @@ export function Accounts({
                                               onClick={(event) => event.stopPropagation()}
                                             >
                                               <div className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                                                Акты по счету
+                                                Акты по счёту и совпадения
                                               </div>
                                               <div className="space-y-1">
                                                 {actsForInvoice.map((act) => {
@@ -3540,6 +3551,9 @@ export function Accounts({
                                                           {act.number ? `Акт №${act.number}` : t('act') ?? 'Акт'}
                                                         </span>
                                                         <span className="block text-[11px] font-medium text-slate-500">{formatDate(act.date)}</span>
+                                                        {isHistoricalActMatch(act) && (
+                                                          <span className="block text-[11px] text-slate-600">Совпадение по номеру</span>
+                                                        )}
                                                       </span>
                                                       <span className={`inline-flex shrink-0 items-center justify-center rounded-full px-2 py-0.5 text-center text-[11px] font-medium leading-tight ${actStatusClass}`}>
                                                         {actStatusLabel}

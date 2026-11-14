@@ -1423,6 +1423,7 @@ describe('Accounts integration', () => {
     const linkedAct = {
       id: 901,
       number: 'ACT-901',
+      invoiceId: 528,
       date: '2026-04-05',
       amount: 15000,
       status: 'Created',
@@ -1473,7 +1474,9 @@ describe('Accounts integration', () => {
     });
 
     render(<Accounts />);
-    fireEvent.click(screen.getByRole('button', { name: /Акт №ACT-901/i }));
+    const actButton = screen.getByRole('button', { name: /Акт №ACT-901/i });
+    expect(Boolean(within(actButton).queryByText('Совпадение по номеру'))).toBe(invoiceId === null);
+    fireEvent.click(actButton);
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить акт' }));
 
     await waitFor(() => expect(updateActMock).toHaveBeenCalledWith(901, expect.objectContaining({
@@ -1482,13 +1485,14 @@ describe('Accounts integration', () => {
     })));
   });
 
-  it('keeps the acts cell compact and opens extra acts from the counter', async () => {
+  it('shows the linked act first and labels a newer historical match in the expanded list', async () => {
     const firstAct = {
       id: 901,
       number: 'ACT-901',
       date: '2026-04-05',
       amount: 15000,
       status: 'Created',
+      invoiceId: 528,
       workflowStatus: 'RequiresClientSignature',
     } as Act;
     const secondAct = {
@@ -1497,13 +1501,15 @@ describe('Accounts integration', () => {
       date: '2026-04-06',
       amount: 15000,
       status: 'Signed',
+      invoiceId: null,
+      invoiceNumber: '24',
     } as Act;
     const onOpenActPage = vi.fn();
 
     getAccountsRegistryResultMock.mockReturnValue({
       items: [{
         ...createAccountRow(),
-        acts: [firstAct, secondAct],
+        acts: [secondAct, firstAct],
       }],
       total: 1,
       summary: createSummary(),
@@ -1519,12 +1525,14 @@ describe('Accounts integration', () => {
     expect(primaryActButton).toBeTruthy();
     expect(within(primaryActButton).getByText('Требуется подпись клиента')).toBeTruthy();
     expect(within(primaryActButton).queryByText('Не подписан')).toBeNull();
+    expect(within(primaryActButton).queryByText('Совпадение по номеру')).toBeNull();
     expect(screen.queryByRole('button', { name: /Акт №ACT-902/i })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /Показать все акты счета 24/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Показать акты и совпадения для счёта 24' }));
 
     const secondaryActButton = screen.getByRole('button', { name: /Акт №ACT-902/i });
     expect(within(secondaryActButton).getByText('Подписан клиентом')).toBeTruthy();
+    expect(within(secondaryActButton).getByText('Совпадение по номеру')).toBeTruthy();
     fireEvent.click(secondaryActButton);
 
     expect(onOpenActPage).toHaveBeenCalledWith(902, {

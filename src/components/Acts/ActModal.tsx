@@ -1863,6 +1863,13 @@ export function ActModal({
                   disabled={invoiceOptionsLoading}
                 />
 
+                {isEdit && !linkedInvoiceId && form.invoiceNumber.trim() && (
+                  <p className="text-xs text-slate-600">
+                    В акте записан номер счёта №{form.invoiceNumber.trim()}. Связь со счётом не указана.
+                    {canViewInvoices && ' Чтобы привязать счёт, выберите его в списке.'}
+                  </p>
+                )}
+
                 {invoiceOptionsError ? (
                   <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
                     {invoiceOptionsError}

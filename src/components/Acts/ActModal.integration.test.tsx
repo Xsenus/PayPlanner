@@ -869,6 +869,36 @@ describe('ActModal integration', () => {
     expect(payload.lineItems).toEqual([]);
   });
 
+  it('shows the saved invoice number of a historical act without opening an invoice', async () => {
+    const historicalAct: Act = {
+      id: 961,
+      number: 'ACT-961',
+      date: '2026-04-20',
+      amount: 1200,
+      creationMode: 'Manual',
+      status: 'Created',
+      clientId: 7,
+      invoiceId: null,
+      invoiceNumber: '24',
+      createdAt: '2026-04-20T00:00:00Z',
+    };
+    getActMock.mockResolvedValue(historicalAct);
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const onOpenInvoice = vi.fn();
+    render(<ActModal open mode="edit" act={historicalAct} onClose={vi.fn()}
+      onSubmit={onSubmit} submitting={false} clients={[createClient(7, 'Иван Иванов')]}
+      responsibles={[]} lookupsLoading={false} presentation="page" onOpenInvoice={onOpenInvoice} />);
+
+    expect(await screen.findByText(/В акте записан номер счёта №24\. Связь со счётом не указана/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Сч[её]т №24/ })).toBeNull();
+    expect(getInvoiceMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      invoiceId: undefined,
+      invoiceNumber: '24',
+    })));
+  });
+
   describe('mandatory act access checks', () => {
     const sourceAct = (overrides: Partial<Act> = {}): Act => ({
       id: 61, number: 'ACT-PRIVATE-61', date: '2026-04-20', amount: 12345.67,
