@@ -34,6 +34,12 @@ const CASE_S3_POLICY_LABELS = {
   s3Selected: 'В политике хранения документов дела выбран S3 для записи новых копий.',
 } satisfies Record<NonNullable<StorageCapacityHealthDto['caseDocumentS3Policy']>, string>;
 
+const S3_QUEUE_STATE_LABELS = {
+  pending: 'Операция в очереди',
+  stopped: 'Операция остановлена',
+  notQueued: 'Текущих операций нет',
+};
+
 function CaseDocumentS3Coverage() {
   const request = useRef<AbortController | null>(null);
   const [result, setResult] = useState({ inspected: 0, verified: 0, unconfirmed: 0, nextAfterId: 0 as number | null });
@@ -101,11 +107,12 @@ function CaseDocumentS3Coverage() {
         <details>
           <summary className="cursor-pointer font-medium">Версии без подтверждения в последней проверенной порции ({currentPage.unconfirmedVersions.length})</summary>
           <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto">
-            {currentPage.unconfirmedVersions.map(({ id, clientCaseId, version }) => (
+            {currentPage.unconfirmedVersions.map(({ id, clientCaseId, version, queueState }) => (
               <li key={id} className="flex flex-wrap items-baseline gap-x-2">
                 <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents&${CASE_DOCUMENT_QUERY_PARAM}=${id}`}
                   target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">Документ №{id} · версия {version}</a>
                 <span>Дело №{clientCaseId}</span>
+                {queueState && <span>{S3_QUEUE_STATE_LABELS[queueState]}</span>}
               </li>
             ))}
           </ul>

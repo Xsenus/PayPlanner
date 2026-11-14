@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -329,11 +330,16 @@ public sealed class StorageAdminController(
         var hasMore = documents.Count > limit;
         if (hasMore) documents.RemoveAt(limit);
         var verified = await productReader.GetVerifiedS3CopiesAsync(documents, cancellationToken);
+        var unconfirmed = documents.Where(document => !verified.ContainsKey(document.Id)).ToArray();
+        var queueStates = await ReadS3QueueStatesAsync(unconfirmed, cancellationToken);
         if (!ReferenceEquals(settings, storageOptions!.CurrentValue))
             return Conflict(new { message = "Настройки хранилища изменились. Повторите проверку." });
 
-        var unconfirmedVersions = documents.Where(document => !verified.ContainsKey(document.Id))
-            .Select(document => new { document.Id, document.ClientCaseId, document.Version }).ToArray();
+        var unconfirmedVersions = unconfirmed.Select(document => new
+        {
+            document.Id, document.ClientCaseId, document.Version,
+            queueState = queueStates[document.Id],
+        }).ToArray();
         return Ok(new
         {
             inspected = documents.Count,
@@ -347,16 +353,43 @@ public sealed class StorageAdminController(
 
     private sealed record CaseDocumentS3Queue(long Pending, long DeadLetter, DateTime? OldestPendingAt, bool WorkerEnabled);
 
+    private async Task<Dictionary<int, string>> ReadS3QueueStatesAsync(ClientCaseDocument[] documents, CancellationToken ct)
+    {
+        if (documents.Length == 0) return [];
+        const string source = LegacyStorageSources.CaseDocuments;
+        var ids = documents.Select(document => (long)document.Id).ToArray();
+        var bindings = await db.StorageProductBindings.AsNoTracking()
+            .Where(binding => binding.Source == source && ids.Contains(binding.SourceId))
+            .ToDictionaryAsync(binding => binding.SourceId, binding => binding.StorageObjectId, ct);
+        var objectIds = documents.ToDictionary(document => document.Id, document =>
+            bindings.TryGetValue(document.Id, out var id) ? id : LegacyStorageSources.GetObjectId(source, document.Id));
+        var objects = objectIds.Values.Distinct().ToArray();
+        var operations = await CurrentCaseDocumentS3Operations().Where(operation => objects.Contains(operation.StorageObjectId))
+            .GroupBy(operation => new { operation.StorageObjectId, operation.StorageObject.OwnerId })
+            .Select(group => new
+            {
+                group.Key.StorageObjectId, group.Key.OwnerId,
+                Active = group.Count(operation => operation.Status != StorageOperationStatuses.DeadLetter),
+            }).ToListAsync(ct);
+        var states = operations.ToDictionary(operation => (operation.StorageObjectId, operation.OwnerId),
+            operation => operation.Active > 0 ? "pending" : "stopped");
+        return documents.ToDictionary(document => document.Id, document => states.GetValueOrDefault(
+            (objectIds[document.Id], document.Id.ToString(CultureInfo.InvariantCulture)), "notQueued"));
+    }
+
+    private IQueryable<StorageOperation> CurrentCaseDocumentS3Operations() => db.StorageOperations.AsNoTracking()
+        .Where(operation => operation.ProviderKey == "s3"
+            && (operation.OperationType == StorageOperationTypes.Replicate || operation.OperationType == StorageOperationTypes.Repair)
+            && operation.Status != StorageOperationStatuses.Succeeded
+            && operation.StorageObject.DataClass == "case-document" && !operation.StorageObject.IsDeleted
+            && !operation.StorageObject.Tombstones.Any()
+            && operation.StorageObjectGeneration != null
+            && operation.StorageObjectGeneration.StorageObjectId == operation.StorageObjectId
+            && operation.StorageObjectGeneration.Generation == operation.StorageObject.CurrentGeneration);
+
     private async Task<CaseDocumentS3Queue> ReadCaseDocumentS3QueueAsync(bool workerEnabled, CancellationToken ct)
     {
-        var counts = await db.StorageOperations.AsNoTracking()
-            .Where(operation => operation.ProviderKey == "s3"
-                && (operation.OperationType == StorageOperationTypes.Replicate || operation.OperationType == StorageOperationTypes.Repair)
-                && operation.Status != StorageOperationStatuses.Succeeded
-                && operation.StorageObject.DataClass == "case-document" && !operation.StorageObject.IsDeleted
-                && !operation.StorageObject.Tombstones.Any()
-                && operation.StorageObjectGeneration != null
-                && operation.StorageObjectGeneration.Generation == operation.StorageObject.CurrentGeneration)
+        var counts = await CurrentCaseDocumentS3Operations()
             .GroupBy(operation => operation.Status == StorageOperationStatuses.DeadLetter)
             .Select(group => new { DeadLetter = group.Key, Count = group.LongCount(), Oldest = group.Min(operation => operation.CreatedAt) })
             .ToListAsync(ct);

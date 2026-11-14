@@ -35,6 +35,28 @@ public sealed class StorageAdminHealthTests
         });
         await db.SaveChangesAsync();
 
+        void AddCopyOperation(int documentId, string status, long generationNumber = 1, bool bound = false)
+        {
+            const string source = LegacyStorageSources.CaseDocuments;
+            var storage = new StorageObject
+            {
+                Id = bound ? Guid.NewGuid() : LegacyStorageSources.GetObjectId(source, documentId),
+                DataClass = "case-document", OwnerType = "case-document", OwnerId = documentId.ToString(), CurrentGeneration = 1,
+            };
+            var generation = new StorageObjectGeneration { StorageObject = storage, Generation = generationNumber };
+            db.StorageOperations.Add(new StorageOperation
+            {
+                StorageObject = storage, StorageObjectGeneration = generation, ProviderKey = "s3",
+                OperationType = StorageOperationTypes.Replicate, Status = status, IdempotencyKey = Guid.NewGuid().ToString("N"),
+            });
+            if (bound) db.StorageProductBindings.Add(new StorageProductBinding { Source = source, SourceId = documentId, StorageObject = storage });
+        }
+
+        AddCopyOperation(2, StorageOperationStatuses.Pending, bound: true);
+        AddCopyOperation(3, StorageOperationStatuses.DeadLetter);
+        AddCopyOperation(4, StorageOperationStatuses.Pending, generationNumber: 2);
+        await db.SaveChangesAsync();
+
         var settings = new StorageOrchestrationOptions { Enabled = true, ProductReadEnabledClasses = ["case-document"] };
         var options = new SyntheticFixedOptions<StorageOrchestrationOptions>(settings);
         var controller = new StorageAdminController(null!, null!, null!, null!, null!, null!, null!, db, null!, options, new CoverageReader());
@@ -49,6 +71,9 @@ public sealed class StorageAdminHealthTests
         Assert.Equal(2, versions[0].GetProperty("Version").GetInt32());
         Assert.Equal(clientCase.Id, versions[0].GetProperty("ClientCaseId").GetInt32());
         Assert.False(versions[0].TryGetProperty("OriginalFileName", out _));
+        Assert.Equal("pending", versions[0].GetProperty("queueState").GetString());
+        Assert.Equal("stopped", versions[1].GetProperty("queueState").GetString());
+        Assert.Equal("notQueued", versions[2].GetProperty("queueState").GetString());
 
         var upperId = body.RootElement.GetProperty("throughId").GetInt32();
         Assert.Equal(202, upperId);

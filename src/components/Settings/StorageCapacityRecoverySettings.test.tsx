@@ -194,7 +194,9 @@ describe('StorageCapacityRecoverySettings', () => {
     mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', pendingCapacityReservations: 0, pendingStageCapacityReservations: 0,
       caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
     mocks.getCoverage.mockResolvedValueOnce({ inspected: 200, verified: 180, unconfirmed: 20, nextAfterId: 250, throughId: 300,
-      unconfirmedVersions: [{ id: 17, clientCaseId: 9, version: 2 }] })
+      unconfirmedVersions: [{ id: 17, clientCaseId: 9, version: 2, queueState: 'pending' },
+        { id: 18, clientCaseId: 9, version: 1, queueState: 'stopped' },
+        { id: 19, clientCaseId: 9, version: 1, queueState: 'notQueued' }] })
       .mockRejectedValueOnce(new Error('Временно недоступно'))
       .mockResolvedValueOnce({ inspected: 5, verified: 2, unconfirmed: 3, nextAfterId: null, throughId: 300,
         unconfirmedVersions: [{ id: 251, clientCaseId: 9, version: 1 }] });
@@ -213,6 +215,9 @@ describe('StorageCapacityRecoverySettings', () => {
     const versionLink = screen.getByRole('link', { name: 'Документ №17 · версия 2' });
     expect(versionLink).toHaveProperty('pathname', '/cases/9');
     expect(versionLink).toHaveProperty('search', '?ppCaseTab=documents&ppCaseDocument=17');
+    expect(screen.getByText('Операция в очереди')).toBeTruthy();
+    expect(screen.getByText('Операция остановлена')).toBeTruthy();
+    expect(screen.getByText('Текущих операций нет')).toBeTruthy();
     const next = screen.getByRole('button', { name: 'Проверить следующие версии' });
     fireEvent.change(caseNumber, { target: { value: '12' } });
     expect(next).toHaveProperty('disabled', true);
