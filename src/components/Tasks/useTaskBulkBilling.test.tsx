@@ -45,6 +45,9 @@ describe('shared safe bulk billing dialog', () => {
     expect(summary.getByRole('button', { name: 'Предварительно подходят: 1' })).toBeTruthy();
     const protectedGroup = summary.getByRole('button', { name: 'На проверку счёта или выплаты: 2' });
     expect(summary.getByRole('button', { name: 'Пропуск по условиям: 2' })).toBeTruthy();
+    const completed = screen.getByRole('checkbox', { name: /Также включить выбранные завершённые.*ещё 1/ });
+    const contracts = screen.getByRole('checkbox', { name: /Также включить договорные задачи.*ещё 1/ });
+    expect(summary.getByRole('button', { name: 'Оставить предварительно подходящие задачи (1)' })).toBeTruthy();
     fireEvent.click(protectedGroup);
     expect(protectedGroup.getAttribute('aria-pressed')).toBe('true');
     expect(list.getAllByRole('listitem')).toHaveLength(2);
@@ -54,9 +57,10 @@ describe('shared safe bulk billing dialog', () => {
     expect(list.getAllByRole('listitem')).toHaveLength(1);
     expect(list.getByText('#3 · Выбранная 1')).toBeTruthy();
     expect(list.getByText('Договор №12/26')).toBeTruthy();
-    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить выбранные завершённые/ }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
+    fireEvent.click(completed);
+    fireEvent.click(contracts);
     expect(summary.getByRole('button', { name: 'Предварительно подходят: 3' })).toBeTruthy();
+    expect(screen.queryByText('Предварительно подойдут ещё 1.')).toBeNull();
     expect(protectedGroup.getAttribute('aria-pressed')).toBe('true');
     expect(summary.getByRole('button', { name: 'Пропуск по условиям: 0' })).toBeTruthy();
     fireEvent.click(summary.getByRole('button', { name: 'Показать все выбранные задачи' }));
@@ -86,7 +90,6 @@ describe('shared safe bulk billing dialog', () => {
       { ...rows[0], id: 4 },
     ]} />);
     await open();
-    fireEvent.click(screen.getByRole('button', { name: 'Предварительно подходят: 2' }));
     fireEvent.click(screen.getByRole('button', { name: 'Оставить предварительно подходящие задачи (2)' }));
     expect(screen.getByText(/^Зафиксировано: 2\./)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Вернуть исходный выбор (4)' })).toBeTruthy();

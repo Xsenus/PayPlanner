@@ -63,6 +63,14 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
       else previewGroups.other.push(task);
     }
   }
+  const eligibleCount = previewGroups.eligible.length;
+  const eligibleWithCompleted = showPreview && hasCompletedTasks && !includeCompleted
+    ? tasks.filter(task => task.status === 'done' && getBillingPreviewReason(task, target, true, previewContractMode) === null).length
+    : 0;
+  const eligibleWithContracts = showPreview && hasContractTasks && !allowContracts && policyReady && contractMode === 'allowFutureClassification'
+    ? tasks.filter(task => (task.billingContractId != null || task.billingMode)
+      && getBillingPreviewReason(task, target, includeCompleted, contractMode) === null).length
+    : 0;
   const selectedPreviewGroup = showPreview && !candidateView && previewFilter?.snapshot === snapshot ? previewFilter.group : null;
   const tasksForReview = selectedPreviewGroup ? previewGroups[selectedPreviewGroup]
     : activeResultFilter ? unresolved.filter(task => byId.get(task.id)?.reason === activeResultFilter)
@@ -115,10 +123,20 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {!internalOnly && <label className="block text-sm">Новый тип учёта<SystemSelect aria-label="Новый тип учёта выбранных задач" value={target} disabled={busy || attempted} onChange={(event) => onTarget(event.target.value as BillingTarget)}>
           <option value="internal">Неоплачиваемая / внутренняя</option><option value="billable">Платная</option>
         </SystemSelect></label>}
-        {(!internalOnly || hasCompletedTasks) && <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={includeCompleted} disabled={busy || attempted} onChange={(event) => onIncludeCompleted(event.target.checked)} />Также включить выбранные завершённые задачи без счёта</label>}
+        {(!internalOnly || hasCompletedTasks) && <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" checked={includeCompleted} disabled={busy || attempted} onChange={(event) => onIncludeCompleted(event.target.checked)} />
+          <span>Также включить выбранные завершённые задачи без счёта
+            {eligibleWithCompleted > 0 && <span className="block text-xs text-slate-600">Предварительно подойдут ещё {eligibleWithCompleted}.</span>}
+          </span>
+        </label>}
         {policyLoading ? <p className="text-sm">Проверяем настройку учёта договорных задач…</p> : null}
         {policyError ? <p role="alert" className="text-sm text-rose-700">{policyError}</p> : null}
-        {(!internalOnly || hasContractTasks) && <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={allowContracts} disabled={busy || attempted || (!allowContracts && (!policyReady || contractMode !== 'allowFutureClassification'))} onChange={(event) => onAllowContracts(event.target.checked)} />Также включить договорные задачи без счетов и выплат, сохранив договор и его сумму</label>}
+        {(!internalOnly || hasContractTasks) && <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" checked={allowContracts} disabled={busy || attempted || (!allowContracts && (!policyReady || contractMode !== 'allowFutureClassification'))} onChange={(event) => onAllowContracts(event.target.checked)} />
+          <span>Также включить договорные задачи без счетов и выплат, сохранив договор и его сумму
+            {eligibleWithContracts > 0 && <span className="block text-xs text-slate-600">Предварительно подойдут ещё {eligibleWithContracts}.</span>}
+          </span>
+        </label>}
         {hasContractTasks && policyReady && contractMode !== 'allowFutureClassification' ? (
           <p className="text-xs text-slate-600">Изменение договорных задач отключено в настройках.</p>
         ) : null}
@@ -144,11 +162,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             </dl>
             {selectedPreviewGroup && <button type="button" onClick={() => setPreviewFilter(null)}
               className="mt-1 text-blue-700 underline">Показать все выбранные задачи</button>}
-            {selectedPreviewGroup === 'eligible' && !activeContract && !refreshRequired
-              && visibleTasks.length > 0 && visibleTasks.length < tasks.length && (
-                <button type="button" disabled={busy} onClick={() => onNarrowSelection(visibleTasks.map(task => task.id))}
+            {(!selectedPreviewGroup || selectedPreviewGroup === 'eligible') && !activeContract && !refreshRequired
+              && eligibleCount > 0 && eligibleCount < tasks.length && (
+                <button type="button" disabled={busy || !policyReady}
+                  onClick={() => onNarrowSelection(previewGroups.eligible.map(task => task.id))}
                   className="mt-1 block rounded border border-blue-200 bg-white px-2 py-1 font-medium text-blue-700 disabled:opacity-50">
-                  Оставить предварительно подходящие задачи ({visibleTasks.length})
+                  Оставить предварительно подходящие задачи ({eligibleCount})
                 </button>
               )}
             <p className="mt-1 text-xs text-slate-600">Перед сохранением сервер проверит каждую задачу. Меняется только дальнейший учёт.</p>
