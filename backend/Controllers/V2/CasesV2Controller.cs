@@ -5181,7 +5181,14 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     [HttpGet("{id:int}/documents/{documentId:int}/download")]
-    public async Task<IActionResult> DownloadDocument(int id, int documentId, CancellationToken ct)
+    public Task<IActionResult> DownloadDocument(int id, int documentId, CancellationToken ct)
+        => DownloadCaseDocumentAsync(id, documentId, fromS3: false, ct);
+
+    [HttpGet("{id:int}/documents/{documentId:int}/download-s3")]
+    public Task<IActionResult> DownloadDocumentFromS3(int id, int documentId, CancellationToken ct)
+        => DownloadCaseDocumentAsync(id, documentId, fromS3: true, ct);
+
+    private async Task<IActionResult> DownloadCaseDocumentAsync(int id, int documentId, bool fromS3, CancellationToken ct)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
         {
@@ -5210,9 +5217,10 @@ public partial class CasesV2Controller : ControllerBase
             return NotFound();
         }
 
-        if (await TryDownloadManagedDocumentAsync(clientCase, document, ct) is { } managedDownload)
+        if (await TryDownloadManagedDocumentAsync(clientCase, document, ct, fromS3) is { } managedDownload)
             return managedDownload;
 
+        if (fromS3) return CaseDocumentS3Unavailable();
         if (!_caseDocumentStorage.Exists(document.StoragePath))
         {
             return NotFound();
@@ -5266,11 +5274,17 @@ public partial class CasesV2Controller : ControllerBase
         return PhysicalFile(fullPath, document.ContentType, document.OriginalFileName);
     }
 
-    private async Task<IActionResult?> TryDownloadManagedDocumentAsync(ClientCase clientCase, ClientCaseDocument document, CancellationToken ct)
+    private ObjectResult CaseDocumentS3Unavailable()
+        => StatusCode(StatusCodes.Status503ServiceUnavailable,
+            new { message = "Не удалось прочитать проверенную копию документа из S3. Обновите список документов или повторите скачивание позже." });
+
+    private async Task<IActionResult?> TryDownloadManagedDocumentAsync(ClientCase clientCase, ClientCaseDocument document, CancellationToken ct, bool fromS3 = false)
     {
         if (_productStorageReader is null) return null;
-        var managed = await _productStorageReader.OpenReadAsync(LegacyStorageSources.CaseDocuments,
-            document.Id, document.OriginalFileName, document.ContentType, ct);
+        var managed = fromS3
+            ? await _productStorageReader.OpenVerifiedS3ReadAsync(document, ct)
+            : await _productStorageReader.OpenReadAsync(LegacyStorageSources.CaseDocuments,
+                document.Id, document.OriginalFileName, document.ContentType, ct);
         if (managed.Status == ProductStorageReadStatus.Legacy) return null;
         var file = managed.File;
         var handedOff = false;
@@ -5289,11 +5303,15 @@ public partial class CasesV2Controller : ControllerBase
                     && visible.ClientId == clientCase.ClientId && visible.LegalEntityId == clientCase.LegalEntityId), ct);
             if (!current) return NotFound();
             if (managed.Status == ProductStorageReadStatus.Deleted) return NotFound();
+            if (fromS3 && (managed.Status != ProductStorageReadStatus.Available || file?.ProviderKey != "s3"))
+                return CaseDocumentS3Unavailable();
             if (managed.Status != ProductStorageReadStatus.Available || file is null)
                 return StatusCode(StatusCodes.Status503ServiceUnavailable,
                     new { message = "Проверенная копия документа временно недоступна. Повторите скачивание позже." });
 
-            AddCaseDocumentAuditEvent(clientCase, document, "Downloaded", $"Документ «{document.OriginalFileName}» скачан.");
+            AddCaseDocumentAuditEvent(clientCase, document, "Downloaded", fromS3
+                ? $"Документ «{document.OriginalFileName}» скачан из S3."
+                : $"Документ «{document.OriginalFileName}» скачан.");
             await _db.SaveChangesAsync(ct);
             var result = new FileStreamResult(file.Content, document.ContentType)
             {

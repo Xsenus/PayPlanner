@@ -90,13 +90,20 @@ public sealed class StorageCorruptRepairWireTests
         }
         var localLocator = await db.StorageReplicas.AsNoTracking().Where(replica => replica.ProviderKey == "local"
             && replica.StorageObjectGeneration.StorageObjectId == write.ObjectId).Select(replica => replica.Locator).SingleAsync();
+        var path = $"/api/v2/cases/{document.ClientCaseId}/documents";
+        Assert.Equal(bytes, await runtime.Client.GetByteArrayAsync($"{path}/{document.Id}/download-s3"));
         Assert.Equal(StorageOperationStatus.Succeeded, (await local.DeleteAsync(localLocator, default)).Status);
 
-        var path = $"/api/v2/cases/{document.ClientCaseId}/documents";
         var listed = Assert.Single((await runtime.Client.GetFromJsonAsync<ClientCaseDocumentDto[]>(path))!);
         Assert.Equal(document.Id, listed.Id);
         Assert.NotNull(listed.S3CopyVerifiedAt);
         Assert.Equal(bytes, await runtime.Client.GetByteArrayAsync($"{path}/{document.Id}/download"));
+        Assert.Equal(bytes, await runtime.Client.GetByteArrayAsync($"{path}/{document.Id}/download-s3"));
+        using var missingCase = await runtime.Client.GetAsync($"/api/v2/cases/{document.ClientCaseId + 1000}/documents/{document.Id}/download-s3");
+        Assert.Equal(HttpStatusCode.NotFound, missingCase.StatusCode);
+        endpoint.RejectReads = true;
+        using var unavailableCopy = await runtime.Client.GetAsync($"{path}/{document.Id}/download-s3");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailableCopy.StatusCode);
         Assert.Equal(1, endpoint.PutCount);
         runtime.AssertNoServerErrors();
     }
@@ -129,6 +136,7 @@ public sealed class StorageCorruptRepairWireTests
             new MemoryStream(changed), "text/plain", changed.Length,
             Convert.ToHexString(SHA256.HashData(changed)).ToLowerInvariant(), Overwrite: true), CancellationToken.None)).Status);
 
+        Assert.Null(await storage.OpenVerifiedS3ReadAsync(result.ObjectId, CancellationToken.None));
         await using (var read = await storage.OpenReadAsync(result.ObjectId, CancellationToken.None))
         {
             Assert.NotNull(read);

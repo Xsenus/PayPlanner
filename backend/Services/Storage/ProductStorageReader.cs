@@ -16,6 +16,9 @@ public interface IProductStorageReader
     Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
         string contentType, CancellationToken cancellationToken);
 
+    Task<ProductStorageReadResult> OpenVerifiedS3ReadAsync(ClientCaseDocument document, CancellationToken ct)
+        => Task.FromResult(new ProductStorageReadResult(ProductStorageReadStatus.Unavailable));
+
     Task<IReadOnlyDictionary<int, DateTime>> GetVerifiedS3CopiesAsync(
         IReadOnlyCollection<ClientCaseDocument> documents, CancellationToken ct)
         => Task.FromResult<IReadOnlyDictionary<int, DateTime>>(new Dictionary<int, DateTime>());
@@ -87,8 +90,16 @@ public sealed class ProductStorageReader(
         return result;
     }
 
-    public async Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
+    public Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
         string contentType, CancellationToken cancellationToken)
+        => OpenProductReadAsync(source, fileId, logicalName, contentType, null, cancellationToken);
+
+    public Task<ProductStorageReadResult> OpenVerifiedS3ReadAsync(ClientCaseDocument document, CancellationToken ct)
+        => OpenProductReadAsync(LegacyStorageSources.CaseDocuments, document.Id, document.OriginalFileName,
+            document.ContentType, document.SizeBytes, ct);
+
+    private async Task<ProductStorageReadResult> OpenProductReadAsync(string source, long fileId, string logicalName,
+        string contentType, long? expectedS3Size, CancellationToken cancellationToken)
     {
         var dataClass = LegacyStorageSources.GetDataClass(source);
         if (fileId <= 0)
@@ -116,12 +127,16 @@ public sealed class ProductStorageReader(
             || entry.LogicalName != expectedName || entry.ContentType != expectedContentType)
             return new(ProductStorageReadStatus.Unavailable);
 
-        var file = await storage.OpenReadAsync(objectId, cancellationToken);
+        var file = expectedS3Size.HasValue
+            ? await storage.OpenVerifiedS3ReadAsync(objectId, cancellationToken)
+            : await storage.OpenReadAsync(objectId, cancellationToken);
         if (file is null) return new(ProductStorageReadStatus.Unavailable);
         var handedOff = false;
         try
         {
             if (file.ObjectId != objectId || file.LogicalName != expectedName || file.ContentType != expectedContentType)
+                return new(ProductStorageReadStatus.Unavailable);
+            if (expectedS3Size.HasValue && (file.ProviderKey != "s3" || file.SizeBytes != expectedS3Size.Value))
                 return new(ProductStorageReadStatus.Unavailable);
 
             // Reading may take long enough for a product replacement or catalog change.

@@ -2194,6 +2194,14 @@ describe('CaseDetailPage', () => {
     const status = within(confirmed).getByText('Копия в S3 проверена');
     expect(status.querySelector('time')?.dateTime).toBe(verifiedAt);
     expect(within(ordinary).queryByText('Копия в S3 проверена')).toBeNull();
+    vi.mocked(apiService.downloadCaseDocument).mockRejectedValueOnce(new Error('Копия S3 временно недоступна.'));
+    await openDocumentDetails('Проверенный.pdf');
+    fireEvent.click(screen.getByRole('button', { name: 'Скачать копию из S3 для документа Проверенный.pdf' }));
+    expect(await screen.findByText('Копия S3 временно недоступна.')).toBeTruthy();
+    expect(apiService.downloadCaseDocument).toHaveBeenCalledExactlyOnceWith(15, 71,
+      { signal: expect.any(AbortSignal), fromS3: true });
+    await openDocumentDetails('Обычный.pdf');
+    expect(screen.queryByRole('button', { name: 'Скачать копию из S3 для документа Обычный.pdf' })).toBeNull();
     const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;
     const backupFilter = screen.getByLabelText('Фильтр документов по копии в S3');
     fireEvent.change(backupFilter, { target: { value: 'verified' } });

@@ -3143,7 +3143,7 @@ function CaseDetailScreen({
     }
   };
 
-  const downloadDocument = async (caseDocument: ClientCaseDocument) => {
+  const downloadDocument = async (caseDocument: ClientCaseDocument, fromS3 = false) => {
     if (!caseItem || !captureScreen() || !caseReadConfirmed.current) return;
 
     const operation = documentReadOwner.begin('document:downloadDocument');
@@ -3155,9 +3155,11 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id,
+        { signal: controller.signal, ...(fromS3 && { fromS3: true }) }), operation.isCurrent);
       downloadBlob(result.blob, result.fileName || caseDocument.originalFileName || `case-document-${caseDocument.id}`);
-      setNotice(`Документ «${caseDocument.originalFileName}» подготовлен к скачиванию.`);
+      setNotice(fromS3 ? `Проверенная копия «${caseDocument.originalFileName}» скачивается из S3.`
+        : `Документ «${caseDocument.originalFileName}» подготовлен к скачиванию.`);
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) setError(err instanceof Error ? err.message : 'Не удалось скачать документ по делу.');
     } finally {
@@ -5484,7 +5486,7 @@ function CaseDetailScreen({
                   reading={documentReadOwner.busy}
                   mutating={pageBusy}
                   onPreview={(caseDocument) => void previewDocument(caseDocument)}
-                  onDownload={(caseDocument) => void downloadDocument(caseDocument)}
+                  onDownload={(caseDocument, fromS3) => void downloadDocument(caseDocument, fromS3)}
                   onSendToYandexDisk={(caseDocument) => void sendDocumentToYandexDisk(caseDocument)}
                   onUploadVersion={(caseDocument, file) => void uploadDocumentVersion(caseDocument, file)}
                   onUpdate={(caseDocument, payload) => void updateDocument(caseDocument, payload)}
@@ -9317,7 +9319,7 @@ function DocumentList({
   reading: boolean;
   mutating: boolean;
   onPreview: (caseDocument: ClientCaseDocument) => void;
-  onDownload: (caseDocument: ClientCaseDocument) => void;
+  onDownload: (caseDocument: ClientCaseDocument, fromS3?: boolean) => void;
   onSendToYandexDisk: (caseDocument: ClientCaseDocument) => void;
   onUploadVersion: (caseDocument: ClientCaseDocument, file: File | null | undefined) => void;
   onUpdate: (caseDocument: ClientCaseDocument, payload: { documentType: string; status: string }) => void;
@@ -9734,7 +9736,7 @@ function DocumentCard({
   reading: boolean;
   mutating: boolean;
   onPreview: (caseDocument: ClientCaseDocument) => void;
-  onDownload: (caseDocument: ClientCaseDocument) => void;
+  onDownload: (caseDocument: ClientCaseDocument, fromS3?: boolean) => void;
   onSendToYandexDisk?: (caseDocument: ClientCaseDocument) => void;
   onSendMessenger?: (caseDocument: ClientCaseDocument) => void;
   onUploadVersion: (caseDocument: ClientCaseDocument, file: File | null | undefined) => void;
@@ -9846,6 +9848,13 @@ function DocumentCard({
           className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
           {downloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Скачать
         </button>
+        {getDocumentUploadTimestamp(document.s3CopyVerifiedAt) !== null && (
+          <button type="button" onClick={() => onDownload(document, true)} disabled={reading || downloading || deleting}
+            aria-label={`Скачать копию из S3 для документа ${document.originalFileName}`}
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+            <Download className="h-4 w-4" aria-hidden="true" /> Скачать из S3
+          </button>
+        )}
         {onSendToYandexDisk ? (
         <button
           type="button"

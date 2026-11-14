@@ -48,6 +48,8 @@ public interface IStorageObjectService
 {
     Task<StorageObjectWriteResult> WriteAsync(StorageObjectWriteRequest request, CancellationToken cancellationToken);
     Task<StorageObjectReadResult?> OpenReadAsync(Guid objectId, CancellationToken cancellationToken);
+    Task<StorageObjectReadResult?> OpenVerifiedS3ReadAsync(Guid objectId, CancellationToken cancellationToken)
+        => Task.FromResult<StorageObjectReadResult?>(null);
     Task<bool> DeleteAsync(Guid objectId, int? deletedByUserId, string? reason, CancellationToken cancellationToken);
 }
 
@@ -478,7 +480,13 @@ public sealed partial class StorageObjectService(
         }
     }
 
-    public async Task<StorageObjectReadResult?> OpenReadAsync(Guid objectId, CancellationToken cancellationToken)
+    public Task<StorageObjectReadResult?> OpenReadAsync(Guid objectId, CancellationToken cancellationToken)
+        => OpenReadFromProviderAsync(objectId, null, cancellationToken);
+
+    public Task<StorageObjectReadResult?> OpenVerifiedS3ReadAsync(Guid objectId, CancellationToken cancellationToken)
+        => OpenReadFromProviderAsync(objectId, "s3", cancellationToken);
+
+    private async Task<StorageObjectReadResult?> OpenReadFromProviderAsync(Guid objectId, string? requiredProvider, CancellationToken cancellationToken)
     {
         var storageObject = await db.StorageObjects.AsNoTracking()
             .Where(item => !item.IsDeleted && !db.StorageTombstones.Any(t => t.StorageObjectId == item.Id))
@@ -491,7 +499,9 @@ public sealed partial class StorageObjectService(
         var ranking = policy.ReadProviders.Select((key, index) => (key, index))
             .ToDictionary(item => item.key, item => item.index, StringComparer.OrdinalIgnoreCase);
         var replicas = generation.Replicas
-            .Where(item => item.Status == StorageReplicaStatuses.Available)
+            .Where(item => item.Status == StorageReplicaStatuses.Available && (requiredProvider is null
+                || item.ProviderKey == requiredProvider && item.LastVerifiedAt.HasValue
+                && item.SizeBytes == generation.SizeBytes && item.Sha256 == generation.Sha256))
             .OrderBy(item => ranking.GetValueOrDefault(item.ProviderKey, int.MaxValue))
             .ThenByDescending(item => item.LastVerifiedAt)
             .ToArray();
@@ -547,6 +557,7 @@ public sealed partial class StorageObjectService(
                 // exact catalog authority before returning any verified bytes.
                 var current = await db.StorageReplicas.AsNoTracking().AnyAsync(item => item.Id == replica.Id
                     && item.Status == StorageReplicaStatuses.Available
+                    && (requiredProvider == null || item.LastVerifiedAt.HasValue)
                     && item.ProviderKey == replica.ProviderKey && item.ConnectionId == replica.ConnectionId
                     && item.Locator == replica.Locator && item.SizeBytes == replica.SizeBytes && item.Sha256 == replica.Sha256
                     && item.StorageObjectGenerationId == generation.Id

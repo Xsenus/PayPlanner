@@ -23,6 +23,15 @@ it('uses a separate versioned upload route for a bound subfolder', async () => {
 });
 
 describe('case file download HTTP cancellation', () => {
+  it('uses only the S3 route when an explicit backup download fails', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
+      Response.json({ message: 'Копия временно недоступна' }, { status: 503 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(apiService.downloadCaseDocument(19, 41, { fromS3: true })).rejects.toThrow('Копия временно недоступна');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(String(fetch.mock.calls[0][0])).toMatch(/\/v2\/cases\/19\/documents\/41\/download-s3$/);
+  });
+
   it('retains legacy route, blob and file name while forwarding signal without cache', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response('contents', { headers: { 'Content-Disposition': 'attachment; filename="case.pdf"' } })); vi.stubGlobal('fetch', fetch);
     const legacy = await apiService.downloadCaseDocument(19, 41); const controller = new AbortController(); const scoped = await apiService.downloadCaseDocument(19, 41, { signal: controller.signal });
