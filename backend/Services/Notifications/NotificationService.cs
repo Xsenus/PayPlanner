@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -4406,6 +4407,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         }
 
         var deliveries = new List<NotificationDelivery>();
+        var taskReminderKey = eventKey is null ? null : GetTaskReminderRootKey(eventKey);
         foreach (var channel in normalizedChannels)
         {
             if (channel == NotificationChannels.Sms
@@ -4426,7 +4428,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 smsSettings);
             foreach (var target in targets)
             {
-                if (!string.IsNullOrWhiteSpace(eventKey)
+                var reminderKey = channel is NotificationChannels.Email or NotificationChannels.Telegram ? taskReminderKey : null;
+                if (reminderKey is null && !string.IsNullOrWhiteSpace(eventKey)
                     && await HasCompletedDeliveryAsync(eventKey, channel, recipient, target.Id, cancellationToken))
                 {
                     continue;
@@ -4446,7 +4449,12 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     CreatedAt = DateTime.UtcNow,
                 };
 
-                if (channel == NotificationChannels.Sms)
+                if (reminderKey is not null)
+                {
+                    if (!await TryReserveTaskReminderDeliveryAsync(delivery, reminderKey, recipient, cancellationToken))
+                        continue;
+                }
+                else if (channel == NotificationChannels.Sms)
                 {
                     await SmsRateLimitGate.WaitAsync(cancellationToken);
                     try
@@ -4792,6 +4800,37 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 counts.DailyCount,
                 counts.RecipientDailyCount,
                 counts.BurstCount);
+    }
+
+    private async Task<bool> TryReserveTaskReminderDeliveryAsync(NotificationDelivery delivery, string reminderKey,
+        NotificationRecipient recipient, CancellationToken ct)
+    {
+        // Commit the pending row before calling the transport. A competing sender checks it under the same lock.
+        var postgres = _context.Database.IsNpgsql();
+        await using var transaction = await _context.Database.BeginTransactionAsync(
+            postgres ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable, ct);
+        if (postgres)
+        {
+            var identity = recipient.UserId is int userId
+                ? FormattableString.Invariant($"user:{userId}") : "address:" + delivery.RecipientAddress;
+            var lockKey = FormattableString.Invariant($"{reminderKey}|{delivery.Channel}|{delivery.NotificationSenderId}|{identity}");
+            await _context.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831038, hashtext({lockKey}))", ct);
+        }
+        if (await HasCompletedDeliveryAsync(delivery.EventKey, delivery.Channel, recipient, delivery.NotificationSenderId, ct))
+            return false;
+
+        _context.NotificationDeliveries.Add(delivery);
+        try
+        {
+            await _context.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return true;
+        }
+        catch
+        {
+            _context.Entry(delivery).State = EntityState.Detached;
+            throw;
+        }
     }
 
     private async Task<bool> HasCompletedDeliveryAsync(

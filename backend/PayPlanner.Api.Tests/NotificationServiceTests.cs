@@ -11048,6 +11048,82 @@ public partial class NotificationServiceTests
         }
     }
 
+    [Fact]
+    public async Task RetryDeliveryAsync_ConcurrentSchedulerSeesCommittedPendingReminder()
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = Guid.NewGuid().ToString("N"),
+            Mode = SqliteOpenMode.Memory,
+            Cache = SqliteCacheMode.Shared,
+            Pooling = false,
+        }.ToString();
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connectionString).Options;
+        await using var retryDb = new PaymentContext(options);
+        await using var schedulerDb = new PaymentContext(options);
+        await retryDb.Database.EnsureCreatedAsync();
+        await SeedEmailSettingsAsync(retryDb);
+        var user = await CreateUserAsync(retryDb, "concurrent-task-reminder@example.com");
+        var now = new DateTime(2026, 6, 4, 17, 30, 0, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело",
+            Title = "Напоминание",
+            AssigneeUserId = user.Id,
+            DueAt = now,
+            Status = "new",
+            RemindersJson = "[\"atDue\"]",
+            ChannelsJson = "[\"email\"]",
+        };
+        retryDb.TaskJournalItems.Add(task);
+        await retryDb.SaveChangesAsync();
+        var original = new NotificationDelivery
+        {
+            EventKey = $"task:{task.Id}:reminder:atDue:20260604173000",
+            Channel = NotificationChannels.Email,
+            RecipientUserId = user.Id,
+            RecipientAddress = user.Email,
+            Subject = "Напоминание",
+            Status = NotificationDeliveryStatus.Failed,
+        };
+        retryDb.NotificationDeliveries.Add(original);
+        await retryDb.SaveChangesAsync();
+
+        var transportStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTransport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retryEmail = new RecordingEmailService
+        {
+            OnSend = () =>
+            {
+                transportStarted.SetResult();
+                return releaseTransport.Task;
+            },
+        };
+        var schedulerEmail = new RecordingEmailService();
+        var clock = new FixedTimeProvider(now);
+        var retryService = CreateService(retryDb, retryEmail, new RecordingTelegramService(), timeProvider: clock);
+        var schedulerService = CreateService(schedulerDb, schedulerEmail, new RecordingTelegramService(), timeProvider: clock);
+        var retry = retryService.RetryDeliveryAsync(original.Id);
+        try
+        {
+            await transportStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, await schedulerDb.NotificationDeliveries.CountAsync(delivery => delivery.Status == NotificationDeliveryStatus.Pending));
+            Assert.Empty(await schedulerService.NotifyTaskReminderAsync(task, "atDue", now));
+            Assert.Empty(schedulerEmail.Messages);
+        }
+        finally
+        {
+            releaseTransport.TrySetResult();
+            await retry;
+        }
+
+        Assert.Equal(NotificationDeliveryStatus.Sent, Assert.Single(await retry).Status);
+        Assert.Single(retryEmail.Messages);
+        Assert.Equal(2, await schedulerDb.NotificationDeliveries.CountAsync());
+    }
+
     [Theory]
     [InlineData("before15m", -10, 0, false)]
     [InlineData("before15m", -10, -1, true)]
@@ -12022,6 +12098,7 @@ public partial class NotificationServiceTests
 
     internal sealed class RecordingEmailService : IEmailService
     {
+        public Func<Task>? OnSend { get; init; }
         public List<(string To, string Subject, string Body)> Messages { get; } = [];
 
         public Task SendEmailAsync(
@@ -12033,7 +12110,7 @@ public partial class NotificationServiceTests
             EmailSendSettings? settings = null)
         {
             Messages.Add((toEmail, subject, body));
-            return Task.CompletedTask;
+            return OnSend?.Invoke() ?? Task.CompletedTask;
         }
 
         public Task SendRegistrationPendingEmailAsync(string toEmail, string fullName) => Task.CompletedTask;
