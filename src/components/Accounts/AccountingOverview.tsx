@@ -243,6 +243,8 @@ function InvoiceTotal({ count, amount }: { count: number; amount: number }) {
   );
 }
 
+const workflowShareFormat = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 });
+
 function WorkflowCounts<T extends string>({ title, rows, labels, onOpen, onToggle, status }: {
   title: string;
   rows?: DocumentWorkflowStatusCount<T>[];
@@ -254,19 +256,24 @@ function WorkflowCounts<T extends string>({ title, rows, labels, onOpen, onToggl
   if (!rows && !onToggle) return null;
   const sorted = [...(rows ?? [])].sort((left, right) => right.count - left.count
     || (left.status ?? '').localeCompare(right.status ?? ''));
+  const total = sorted.reduce((sum, row) => sum + row.count, 0);
   return (
     <details className="mt-3 text-sm" onToggle={onToggle && (event => onToggle(event.currentTarget.open))}>
       <summary className="cursor-pointer font-medium text-slate-700">{title}</summary>
       {status}
-      {rows && (sorted.length === 0 ? <p className="mt-2 text-slate-600">За выбранный период документов нет.</p> : (
-        <dl className="mt-2 divide-y divide-slate-100">
+      {rows && (total === 0 ? <p className="mt-2 text-slate-600">За выбранный период документов нет.</p> : (
+        <dl className="mt-2 space-y-2">
           {sorted.map(({ status, count }) => {
             const label = status ? labels[status] : undefined;
-            return <div key={status ?? 'unknown'} className="flex justify-between gap-2 py-1">
+            const share = count / total;
+            return <div key={status ?? 'unknown'} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
               <dt>{status && label && onOpen ? (
-                <button type="button" className="text-indigo-700 hover:underline" onClick={() => onOpen(status)}>{label}</button>
+                <button type="button" className="text-left text-indigo-700 hover:underline" onClick={() => onOpen(status)}>{label}</button>
               ) : label ?? 'Статус не распознан'}</dt>
-              <dd className="tabular-nums">{count}</dd>
+              <dd className="text-right tabular-nums">{count} <span className="ml-1 text-xs text-slate-600">({workflowShareFormat.format(share)})</span></dd>
+              <dd aria-hidden="true" className="col-span-full h-1.5 overflow-hidden rounded-full bg-slate-100">
+                <div className="h-full rounded-full bg-indigo-500" style={{ width: `${share * 100}%` }} />
+              </dd>
             </div>;
           })}
         </dl>
@@ -1298,8 +1305,6 @@ export default function AccountingOverview({
                   ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
                 ]} />
-                <InvoiceWorkflowCounts type="Income" period={period} labels={invoiceLabels}
-                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Income', { from, to, workflowStatus }))} />
                 {open('accountsIncome', 'Открыть доходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Income', { from, to })))}
               </>
             )}</Panel>
@@ -1315,12 +1320,30 @@ export default function AccountingOverview({
                   ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
                 ]} />
-                <InvoiceWorkflowCounts type="Expense" period={period} labels={invoiceLabels}
-                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Expense', { from, to, workflowStatus }))} />
                 {open('accountsExpense', 'Открыть расходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Expense', { from, to })))}
               </>
             )}</Panel>
           </>
+        )}
+        {validPeriod && (canViewAccounts || canViewActs) && (
+          <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 className="text-lg font-semibold text-slate-900">Статусы документов за период</h2>
+            {canViewAccounts && (
+              <>
+                <InvoiceWorkflowCounts type="Income" period={period} labels={invoiceLabels}
+                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Income', { from, to, workflowStatus }))} />
+                <InvoiceWorkflowCounts type="Expense" period={period} labels={invoiceLabels}
+                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Expense', { from, to, workflowStatus }))} />
+              </>
+            )}
+            {canViewActs && (
+              acts === null ? <p role="status" className="mt-3 text-sm text-slate-500">Загрузка статусов актов…</p>
+                : 'error' in acts ? <p className="mt-3 text-sm text-red-700">Статусы актов недоступны.</p>
+                  : <WorkflowCounts<ActWorkflowStatus> title="Статусы актов" rows={acts.data.byWorkflowStatus}
+                      labels={actLabels}
+                      onOpen={onOpenActJournal && (workflowStatus => onOpenActJournal({ from, to, workflowStatus }))} />
+            )}
+          </section>
         )}
         {canViewAccounts && (
           <Panel title="Мы должны" result={supplierResult} footer={
@@ -1392,8 +1415,6 @@ export default function AccountingOverview({
                 ['Подписано', summary.signed.count],
                 ['Расторгнуто', summary.terminated.count],
               ]} />
-              <WorkflowCounts<ActWorkflowStatus> title="Статусы актов" rows={summary.byWorkflowStatus} labels={actLabels}
-                onOpen={onOpenActJournal && (workflowStatus => onOpenActJournal({ from, to, workflowStatus }))} />
               {open('acts', 'Открыть акты', onOpenActJournal && (() => onOpenActJournal({ from, to })))}
             </>
           )}</Panel>

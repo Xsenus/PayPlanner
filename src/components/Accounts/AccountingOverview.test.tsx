@@ -893,26 +893,45 @@ describe('AccountingOverview', () => {
     const onOpenInvoiceJournal = vi.fn();
     render(<AccountingOverview {...props} canViewAccounts canViewActs onOpenActJournal={onOpenActJournal} onOpenInvoiceJournal={onOpenInvoiceJournal} />);
 
-    const invoiceDetails = (await screen.findByText('Статусы доходных счетов')).closest('details')!;
+    const statuses = within(screen.getByRole('heading', { name: 'Статусы документов за период' }).closest('section')!);
+    const invoiceDetails = statuses.getByText('Статусы доходных счетов').closest('details')!;
     expect(apiService.getAccountsRegistry).not.toHaveBeenCalled();
     invoiceDetails.open = true;
     fireEvent(invoiceDetails, new Event('toggle'));
     const invoice = within(invoiceDetails);
     const status = await invoice.findByText('На согласовании');
-    expect(status.closest('dt')?.nextElementSibling?.textContent).toBe('2');
+    expect(status.closest('dt')?.nextElementSibling?.textContent).toMatch(/^2\s+\(100\s*%\)$/);
     expect(apiService.getAccountsRegistry).toHaveBeenCalledWith(
       { from: '2026-11-01', to: '2026-11-13', type: 'Income', workflowCountsOnly: true, pageSize: 1 },
       { signal: expect.any(AbortSignal) },
     );
     fireEvent.click(status);
     expect(onOpenInvoiceJournal).toHaveBeenLastCalledWith('Income', { from: '2026-11-01', to: '2026-11-13', workflowStatus: 'OnApproval' });
-    const act = within((await screen.findByText('Статусы актов')).closest('details')!);
-    expect(act.getByText('Подписан клиентом').closest('dt')?.nextElementSibling?.textContent).toBe('3');
-    expect(act.getByText('Статус не распознан').nextElementSibling?.textContent).toBe('1');
+    const act = within((await statuses.findByText('Статусы актов')).closest('details')!);
+    expect(act.getByText('Подписан клиентом').closest('dt')?.nextElementSibling?.textContent).toMatch(/^3\s+\(75\s*%\)$/);
+    expect(act.getByText('Статус не распознан').nextElementSibling?.textContent).toMatch(/^1\s+\(25\s*%\)$/);
     fireEvent.click(act.getByText('Подписан клиентом'));
     expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13', workflowStatus: 'Signed' });
     fireEvent.click(screen.getByRole('button', { name: 'Открыть акты' }));
     expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13' });
+  });
+
+  it('shows only authorized document status groups and never draws percentages for an empty period', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getActsSummary).mockResolvedValue({
+      created: empty, transferred: empty, signed: empty, terminated: empty, totalAmount: 0, totalCount: 0, byWorkflowStatus: [],
+    });
+    const view = render(<AccountingOverview {...props} canViewActs />);
+    const statuses = within(screen.getByRole('heading', { name: 'Статусы документов за период' }).closest('section')!);
+    const actDetails = (await statuses.findByText('Статусы актов')).closest('details')!;
+    actDetails.open = true;
+    expect(within(actDetails).getByText('За выбранный период документов нет.')).toBeTruthy();
+    expect(statuses.queryByText(/%/)).toBeNull();
+    expect(statuses.queryByText('Статусы доходных счетов')).toBeNull();
+    expect(apiService.getAccountsRegistry).not.toHaveBeenCalled();
+
+    view.rerender(<AccountingOverview {...props} />);
+    expect(screen.queryByRole('heading', { name: 'Статусы документов за период' })).toBeNull();
   });
 
   it('loads only the expanded invoice lists and opens the selected document in the matching journal', async () => {
