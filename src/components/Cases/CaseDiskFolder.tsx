@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import type { CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
 import { ApiHttpFailure, apiService, type CaseDiskFolderPage, type CaseDiskFolderState, type YandexDiskConnectionDto } from '../../services/api';
@@ -17,6 +17,7 @@ export type CaseDiskBindingStatus =
 const normalizeCopySearch = (value: string) => value.trim().toLocaleLowerCase('ru').replace(/ё/g, 'е');
 
 type FolderListing = { kind: 'ready'; page: CaseDiskFolderPage } | { kind: 'unavailable'; message: string; notFound: boolean };
+export type CaseDiskFolderRequest = { caseId: number; scope: string; version: string; path: string };
 
 type Props = {
   caseId: number;
@@ -28,14 +29,19 @@ type Props = {
   revision: number;
   bindingRevision?: number;
   bindingStatus: CaseDiskBindingStatus;
+  requestedFolder?: CaseDiskFolderRequest;
+  onFolderOpened?: (request: CaseDiskFolderRequest) => void;
   onBindingStatus: (status: CaseDiskBindingStatus) => void;
   onCopied?: (documentId: number) => void;
 };
 
 export function CaseDiskFolder({
-  caseId, timeZoneId, canConfigure, canEdit, documents, owner, revision, bindingRevision = 0, bindingStatus, onBindingStatus, onCopied,
+  caseId, timeZoneId, canConfigure, canEdit, documents, owner, revision, bindingRevision = 0,
+  bindingStatus, requestedFolder, onFolderOpened, onBindingStatus, onCopied,
 }: Props) {
   const [open, setOpen] = useState(false);
+  const folderToggle = useRef<HTMLButtonElement>(null);
+  const openedFolderRequest = useRef<Props['requestedFolder']>(undefined);
   const binding = bindingStatus.kind === 'ready' ? bindingStatus.folder : null;
   const [bindingRetry, setBindingRetry] = useState(0);
   const [connections, setConnections] = useState<YandexDiskConnectionDto[] | null>(null);
@@ -182,7 +188,7 @@ export function CaseDiskFolder({
     return () => controller.abort();
   }, [listingRequest, onBindingStatus]);
 
-  function navigate(path: string, nextOffset = 0) {
+  const navigate = useCallback((path: string, nextOffset = 0) => {
     setError('');
     if (nextOffset === 0) setPreviousOffsets([]);
     if (path !== relativePath) {
@@ -194,7 +200,20 @@ export function CaseDiskFolder({
     setRelativePath(path);
     setOffset(nextOffset);
     setListingRevision(value => value + 1);
-  }
+  }, [relativePath]);
+
+  useEffect(() => {
+    if (!requestedFolder || openedFolderRequest.current === requestedFolder
+      || requestedFolder.caseId !== caseId || requestedFolder.scope !== ownerScope
+      || !binding?.linked || binding.version !== requestedFolder.version || !capture()) return;
+    openedFolderRequest.current = requestedFolder;
+    setOpen(true);
+    setChoosingFolder(false);
+    parentPages.current.clear();
+    navigate(requestedFolder.path);
+    folderToggle.current?.focus();
+    onFolderOpened?.(requestedFolder);
+  }, [binding, capture, caseId, navigate, onFolderOpened, ownerScope, requestedFolder]);
 
   function goToPreviousPage() {
     const previousOffset = previousOffsets.at(-1);
@@ -280,7 +299,7 @@ export function CaseDiskFolder({
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-4">
-      <button type="button" aria-expanded={open} disabled={busy} onClick={() => setOpen(value => !value)}
+      <button ref={folderToggle} type="button" aria-expanded={open} disabled={busy} onClick={() => setOpen(value => !value)}
         className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800">
         <FolderOpen className="size-4" aria-hidden="true" /> Папка дела на Яндекс.Диске
       </button>

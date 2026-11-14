@@ -5416,8 +5416,25 @@ describe('CaseDetailPage', () => {
       fireEvent.click(pending.getByRole('button', { name: 'Проверить папку ещё раз' }));
       expect(await pending.findByText(/Привязка папки изменилась/)).toBeTruthy();
       expect(pending.queryByRole('button', { name: /отправку|Отправить в текущую папку/ })).toBeNull();
+      expect(pending.queryByRole('button', { name: 'Открыть папку копии на Яндекс.Диске: claim.pdf' })).toBeNull();
+      expect(copy).toHaveBeenCalledTimes(1);
     } else {
       if (outcome === 'retry') {
+        const folderButton = await screen.findByRole('button', { name: 'Открыть папку копии на Яндекс.Диске: claim.pdf' });
+        expect(screen.getByText('Папка назначения: Суд')).toBeTruthy();
+        list.mockClear().mockResolvedValueOnce({
+          items: [{ name: 'claim.pdf', isDirectory: false, size: 5, modified: null }],
+          nextOffset: null, pageSize: 100,
+        });
+        const panelToggle = screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' });
+        expect(panelToggle).toHaveAttribute('aria-expanded', 'false');
+        fireEvent.click(folderButton);
+        await waitFor(() => expect(list).toHaveBeenCalledExactlyOnceWith(15, 'Суд', 0, '"bound"', expect.any(AbortSignal)));
+        expect(panelToggle).toHaveAttribute('aria-expanded', 'true');
+        const download = await screen.findByRole('button', { name: 'Скачать', exact: true });
+        expect(download.closest('li')).toHaveTextContent('claim.pdf');
+        expect(copy).toHaveBeenCalledTimes(1);
+
         dialogMock.confirm.mockResolvedValueOnce(true);
         fireEvent.click(await screen.findByRole('button', { name: 'Повторить отправку на Яндекс.Диск: claim.pdf' }));
         expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('в подпапку «Суд»') }));

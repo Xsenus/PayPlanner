@@ -19,7 +19,7 @@ import { CourtRecoveryPanel } from './CourtRecoveryPanel';
 import { CourtPartiesReadError, CourtPartiesSummary } from './CourtPartiesSummary';
 import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
-import { CaseDiskFolder, type CaseDiskBindingStatus } from './CaseDiskFolder';
+import { CaseDiskFolder, type CaseDiskBindingStatus, type CaseDiskFolderRequest } from './CaseDiskFolder';
 import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -1873,6 +1873,10 @@ function CaseDetailScreen({
   const [pendingDiskCopies, setPendingDiskCopies] = useState<{
     id: number; fileName: string; error: string; version: string; folder: string; outcomeUnknown: boolean;
   }[]>([]);
+  const [requestedDiskFolder, setRequestedDiskFolder] = useState<CaseDiskFolderRequest>();
+  const acknowledgeDiskFolderOpen = useCallback((request: CaseDiskFolderRequest) => {
+    setRequestedDiskFolder(previous => previous === request ? undefined : previous);
+  }, []);
   const [diskCopyReceipt, setDiskCopyReceipt] = useState<{ version: string; path: string } | null>(null);
   const savedDiskCopyPath = diskCopyReceipt?.version === diskCopyVersion ? diskCopyReceipt?.path : undefined;
   const handleCaseDiskBindingStatus = useCallback((status: CaseDiskBindingStatus) => {
@@ -5709,6 +5713,15 @@ function CaseDetailScreen({
                   <div key={copy.id} className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
                     <p role="alert">Документ «{copy.fileName}» сохранён в CRM. Яндекс.Диск: {copy.error}</p>
                     {copy.outcomeUnknown && <p>Копия могла сохраниться на Яндекс.Диске.</p>}
+                    {diskCopyVersion === copy.version && <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <p className="break-all">Папка назначения: {copy.folder || 'Папка дела'}</p>
+                      <button type="button" disabled={childCaseOwner.busy} className="font-semibold underline disabled:opacity-50"
+                        aria-label={`Открыть папку копии на Яндекс.Диске: ${copy.fileName}`}
+                        onClick={() => {
+                          if (!childCaseOwner.capture() || currentDiskCopyVersion.current !== copy.version) return;
+                          setRequestedDiskFolder({ caseId: caseItem.id, scope: childCaseOwner.scope, version: copy.version, path: copy.folder });
+                        }}>Открыть папку копии на Яндекс.Диске</button>
+                    </div>}
                     {copy.folder && diskCopyVersion !== copy.version && caseDiskBindingStatus.kind === 'ready' && (
                       <p>Привязка папки изменилась. Откройте нужную подпапку на Яндекс.Диске и выберите сохранённый документ для копирования.</p>
                     )}
@@ -5743,6 +5756,7 @@ function CaseDetailScreen({
               )}
               <CaseDiskFolder caseId={caseItem.id} timeZoneId={caseTimeZoneId} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
                 documents={documents} owner={childCaseOwner} revision={diskFolderRevision} bindingRevision={diskBindingRevision}
+                requestedFolder={requestedDiskFolder} onFolderOpened={acknowledgeDiskFolderOpen}
                 bindingStatus={caseDiskBindingStatus} onBindingStatus={handleCaseDiskBindingStatus} onCopied={clearPendingDiskCopy} />
               {canManageDocuments ? <CaseDocumentUploadStatusPanel key={caseItem.id} caseId={caseItem.id} revision={uploadRevision}
                 actionOwner={childCaseOwner}
