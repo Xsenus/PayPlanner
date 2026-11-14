@@ -5205,6 +5205,48 @@ describe('MoneyOperations integration', () => {
       expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 1, 'ёжик', expect.any(AbortSignal), true);
     });
 
+    it.each([
+      { savedOverpayment: 5000, confirmed: true },
+      { savedOverpayment: 4999.99, confirmed: false },
+    ])('checks the saved invoice and overpayment after a lost single reconciliation response ($confirmed)', async ({
+      savedOverpayment, confirmed,
+    }) => {
+      const user = userEvent.setup();
+      prepare('Income');
+      const page = candidatePage();
+      getMoneyOperationInvoiceCandidatePageMock.mockResolvedValue({
+        ...page,
+        items: [{ ...page.items[0], clientId: 74, paidAmount: 5000, outstandingAmount: 20000 }],
+      });
+      updateMoneyOperationMock.mockImplementationOnce(async () => {
+        rowReconciliation = { operationMatchStatus: 'Matched', linkedInvoiceNumber: '201' };
+        throw new TypeError('Failed to fetch');
+      });
+      const allocation = { invoiceId: 201, currency: 'RUB', plannedDate: '2026-04-29', createdAtUtc: '2026-04-29T10:00:00Z' };
+      getMoneyOperationInvoiceAllocationsMock.mockResolvedValueOnce({
+        invoiceId: 201, overpayment: savedOverpayment,
+        items: [{ ...allocation, paymentId: 2010, amount: 15000 }, { ...allocation, paymentId: 2011, amount: 5000 }],
+      });
+      const { dialog } = await openBatch(user);
+      await user.click(within(dialog).getByRole('button', { name: 'Сверить со счётом строку 1' }));
+      const editor = within(await screen.findByRole('dialog', { name: 'Сверка операции из выписки' }));
+      await user.click(await editor.findByRole('button', { name: /Счёт 201/ }));
+      await user.click(editor.getByRole('button', { name: 'Подтвердить сверку' }));
+      if (confirmed) {
+        const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+        expect(await within(statement).findByRole('button', { name: 'Результат сверки строки 1' })).toBeTruthy();
+        expect(toastSuccessMock).toHaveBeenCalledWith('Операция сверена со счётом.', 'Деньги');
+      } else {
+        await editor.findByText(/Сервер не подтвердил сверку/);
+        expect(editor.getByRole('button', { name: /Счёт 201/ }).getAttribute('aria-pressed')).toBe('true');
+        expect(toastSuccessMock).not.toHaveBeenCalledWith('Операция сверена со счётом.', 'Деньги');
+      }
+      expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(44, expect.objectContaining({
+        linkedInvoiceId: 201, expectedInvoiceOutstanding: 20000,
+      }));
+      expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledExactlyOnceWith(44, expect.any(AbortSignal));
+    }, 15000);
+
     it('confirms a transfer directly from a filtered bank statement without losing the import page', async () => {
       const user = userEvent.setup();
       prepare();

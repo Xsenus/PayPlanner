@@ -1827,13 +1827,22 @@ type MoneyOperationDraft = MoneyOperation & {
 };
 const MAX_INVOICES_PER_DISTRIBUTION = 20;
 
-async function confirmSavedDistribution(operationId: number, shares: InvoiceDistributionShare[]) {
+function isUncertainMoneySave(error: unknown) {
+  const status = error instanceof Error ? /^HTTP\s+(\d+)\b/i.exec(error.message)?.[1] : undefined;
+  return !status || status === '408' || Number(status) >= 500;
+}
+
+async function confirmSavedDistribution(
+  operationId: number,
+  shares: Pick<InvoiceDistributionShare, 'invoiceId' | 'amount'>[],
+  expectedOverpayment = 0n,
+) {
   const request = new AbortController();
   const timeout = window.setTimeout(() => request.abort(), 8000);
   try {
     const history = await apiService.getMoneyOperationInvoiceAllocations(operationId, request.signal);
     if (request.signal.aborted || history?.invoiceId !== Math.min(...shares.map(share => share.invoiceId))
-      || (history.overpayment ?? 0) !== 0 || !Array.isArray(history.items)) return false;
+      || exactMoneyCents(history.overpayment ?? 0) !== expectedOverpayment || !Array.isArray(history.items)) return false;
     const totals = new Map<number, bigint>();
     for (const item of history.items) {
       const cents = exactMoneyCents(item.amount);
@@ -5127,8 +5136,7 @@ export function MoneyOperations({
             && result.shares.length === shares.length
             && shares.every(share => result.shares.some(saved => saved?.invoiceId === share.invoiceId && saved.amount === share.amount));
         } catch (error) {
-          const status = error instanceof Error ? /^HTTP\s+(\d+)\b/i.exec(error.message)?.[1] : undefined;
-          if (status && Number(status) < 500 && status !== '408') throw error;
+          if (!isUncertainMoneySave(error)) throw error;
         }
         if (!isCurrentImportEditor()) return;
         if (!confirmed && !await confirmSavedDistribution(operationId, shares)) {
@@ -5139,14 +5147,32 @@ export function MoneyOperations({
         if (!isCurrentImportEditor()) return;
         toast.success('Операция распределена по счетам.', 'Деньги');
       } else if (editingOperation) {
-        const result = await apiService.updateMoneyOperation(editingOperation.id, {
-          ...prepared,
-          updatedAt: editingOperation.updatedAt ?? null,
-        });
+        const operationId = editingOperation.id;
+        const reconcileInvoice = importEditor?.reconcileInvoices === true;
+        let confirmed = !reconcileInvoice;
+        try {
+          const result = await apiService.updateMoneyOperation(operationId, {
+            ...prepared,
+            updatedAt: editingOperation.updatedAt ?? null,
+          });
+          confirmed ||= result?.id === operationId
+            && result.linkedInvoiceId === prepared.linkedInvoiceId && result.matchStatus === 'Matched';
+        } catch (error) {
+          if (!reconcileInvoice || !isUncertainMoneySave(error)) throw error;
+        }
         if (!isCurrentImportEditor()) return;
-        if (importEditor?.reconcileInvoices && (result?.id !== editingOperation.id
-          || result.linkedInvoiceId !== prepared.linkedInvoiceId || result.matchStatus !== 'Matched')) {
-          throw new Error('Сервер не подтвердил сверку. Откройте операцию заново, чтобы проверить привязку.');
+        if (!confirmed) {
+          const amount = exactMoneyCents(editingOperation.amount);
+          const outstanding = exactMoneyCents(prepared.expectedInvoiceOutstanding ?? NaN);
+          const invoiceId = prepared.linkedInvoiceId;
+          if (invoiceId && amount !== null && outstanding !== null && amount > 0n && outstanding > 0n) {
+            const applied = amount < outstanding ? amount : outstanding;
+            confirmed = await confirmSavedDistribution(operationId, [{ invoiceId, amount: Number(applied) / 100 }], amount - applied);
+          }
+          if (!isCurrentImportEditor()) return;
+          if (!confirmed) {
+            throw new Error('Сервер не подтвердил сверку. Откройте операцию заново, чтобы проверить привязку.');
+          }
         }
         await reload();
         if (!isCurrentImportEditor()) return;
