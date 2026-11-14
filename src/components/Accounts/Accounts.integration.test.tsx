@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 
 import { Accounts } from './Accounts';
-import type { Act, AccountRegistryRow, AccountsSummary, Client, Contract, Invoice, Payment } from '../../types';
+import type { Act, ActInput, AccountRegistryRow, AccountsSummary, Client, Contract, Invoice, Payment } from '../../types';
 import { clearInvoiceEditorDraft, peekInvoiceEditorDraft, type InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 
 const {
@@ -18,6 +18,7 @@ const {
   getInvoiceMock,
   getInvoiceCreationResultMock,
   updateInvoiceMock,
+  updateActMock,
   invoiceModalPropsSpy,
   paymentModalPropsSpy,
   refreshAccountsMock,
@@ -43,6 +44,7 @@ const {
   getInvoiceMock: vi.fn(),
   getInvoiceCreationResultMock: vi.fn(),
   updateInvoiceMock: vi.fn(),
+  updateActMock: vi.fn(),
   invoiceModalPropsSpy: vi.fn(),
   paymentModalPropsSpy: vi.fn(),
   refreshAccountsMock: vi.fn(),
@@ -324,6 +326,7 @@ vi.mock('../../services/api', () => ({
     getInvoice: getInvoiceMock,
     getInvoiceCreationResult: getInvoiceCreationResultMock,
     updateInvoice: updateInvoiceMock,
+    updateAct: updateActMock,
     getClients: getClientsMock,
     getLegalEntities: getLegalEntitiesMock,
     getContracts: getContractsMock,
@@ -464,7 +467,22 @@ vi.mock('../Calendar/PaymentModal', () => ({
 }));
 
 vi.mock('../Acts/ActModal', () => ({
-  ActModal: () => null,
+  ActModal: ({ open, act, onSubmit }: {
+    open: boolean;
+    act: Act | null;
+    onSubmit: (payload: ActInput) => Promise<void>;
+  }) => open && act ? (
+    <button type="button" onClick={() => void onSubmit({
+      number: act.number,
+      date: act.date,
+      amount: act.amount,
+      status: act.status,
+      invoiceId: act.invoiceId ?? undefined,
+      invoiceNumber: act.invoiceNumber ?? undefined,
+    })}>
+      Сохранить акт
+    </button>
+  ) : null,
 }));
 
 vi.mock('../Clients/ClientStatusBadge', () => ({
@@ -607,6 +625,7 @@ describe('Accounts integration', () => {
     getInvoiceMock.mockReset();
     getInvoiceCreationResultMock.mockReset();
     updateInvoiceMock.mockReset();
+    updateActMock.mockReset();
     invoiceModalPropsSpy.mockReset();
     paymentModalPropsSpy.mockReset();
     refreshAccountsMock.mockReset();
@@ -1430,6 +1449,37 @@ describe('Accounts integration', () => {
     expect(onOpenActPage).toHaveBeenCalledWith(901, {
       invoiceId: null,
     });
+  });
+
+  it.each([null, 528])('saves an act from the accounts registry with its own invoice ID %s', async (invoiceId) => {
+    const existingAct = {
+      id: 901,
+      number: 'ACT-901',
+      date: '2026-04-05',
+      amount: 15000,
+      status: 'Created',
+      invoiceId,
+      invoiceNumber: '24',
+      createdAt: '2026-04-05T10:00:00Z',
+    } satisfies Act;
+    getAccountsRegistryResultMock.mockReturnValue({
+      items: [{ ...createAccountRow(), acts: [existingAct] }],
+      total: 1,
+      summary: createSummary(),
+      loading: false,
+      refreshing: false,
+      error: null,
+      refresh: refreshAccountsMock,
+    });
+
+    render(<Accounts />);
+    fireEvent.click(screen.getByRole('button', { name: /Акт №ACT-901/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить акт' }));
+
+    await waitFor(() => expect(updateActMock).toHaveBeenCalledWith(901, expect.objectContaining({
+      invoiceId: invoiceId ?? undefined,
+      invoiceNumber: '24',
+    })));
   });
 
   it('keeps the acts cell compact and opens extra acts from the counter', async () => {

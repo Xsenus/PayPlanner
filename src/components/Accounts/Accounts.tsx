@@ -2400,7 +2400,7 @@ export function Accounts({
     setActModalOpen(true);
   };
 
-  const openActEditModal = (act: Act, row: AccountRow) => {
+  const openActEditModal = (act: Act) => {
     if (!canEditAct) return;
     setExpandedActListKey(null);
     if (onOpenActPage) {
@@ -2413,20 +2413,8 @@ export function Accounts({
 
     setActModalMode('edit');
     setActiveAct(act);
-    setActModalInvoice(row);
-    setActInitialValues({
-      invoiceId: act.invoiceId ?? row.invoice?.id ?? null,
-      invoiceNumber: act.invoiceNumber ?? row.accountNumber,
-      number: act.number,
-      title: act.title ?? '',
-      date: act.date,
-      amount: act.amount,
-      clientId: act.clientId ?? row.invoice?.clientId ?? null,
-      responsibleId: act.responsibleId ?? row.invoice?.responsibleId ?? null,
-      comment: act.comment ?? '',
-      status: act.status,
-      counterpartyInn: act.counterpartyInn ?? '',
-    });
+    setActModalInvoice(null);
+    setActInitialValues(null);
     setActModalError(null);
     setActModalOpen(true);
   };
@@ -2449,11 +2437,7 @@ export function Accounts({
     setActModalError(null);
     try {
       if (actModalMode === 'edit' && activeAct) {
-        await apiService.updateAct(activeAct.id, {
-          ...payload,
-          invoiceId: payload.invoiceId ?? actModalInvoice?.invoice?.id,
-          invoiceNumber: payload.invoiceNumber || actModalInvoice?.accountNumber || payload.number,
-        });
+        await apiService.updateAct(activeAct.id, payload);
       } else {
         await apiService.createAct({
           ...payload,
@@ -3493,7 +3477,7 @@ export function Accounts({
                                           )}
                                           <button
                                             type="button"
-                                            onClick={(event) => { event.stopPropagation(); openActEditModal(primaryAct, row); }}
+                                            onClick={(event) => { event.stopPropagation(); openActEditModal(primaryAct); }}
                                             className="inline-flex w-[8.5rem] min-w-0 flex-col items-start gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-left text-xs shadow-sm transition hover:border-blue-200 hover:bg-blue-50"
                                             title={`${primaryAct.number ? `Акт №${primaryAct.number}` : t('act') ?? 'Акт'} · ${formatDate(primaryAct.date)} · ${primaryActStatusLabel}`}
                                           >
@@ -3548,7 +3532,7 @@ export function Accounts({
                                                     <button
                                                       key={act.id}
                                                       type="button"
-                                                      onClick={(event) => { event.stopPropagation(); openActEditModal(act, row); }}
+                                                      onClick={(event) => { event.stopPropagation(); openActEditModal(act); }}
                                                       className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left transition hover:bg-blue-50"
                                                     >
                                                       <span className="min-w-0">
