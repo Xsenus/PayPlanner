@@ -2163,7 +2163,6 @@ public class InvoicesController : ControllerBase
             await LockInvoiceAggregateAsync(invoiceEntityId.Value, ct);
         }
 
-        var previousInvoiceNumber = payment.Account;
         var originalStatus = payment.Status;
         var originalWorkflowStatus = payment.InvoiceWorkflowStatus;
         var actor = User.GetDisplayName();
@@ -2262,7 +2261,7 @@ public class InvoicesController : ControllerBase
 
         await SyncInvoiceLineItemsAsync(payment, request.LineItems, ct);
         await SyncInvoiceClientCasesAsync(payment, clientCaseValidation.ClientCaseIds, ct);
-        await SyncInvoiceActsAsync(payment, actValidation.ActIds, number, ct, previousInvoiceNumber);
+        await SyncInvoiceActsAsync(payment, actValidation.ActIds, number, ct);
         await SyncLinkedPaymentBindingsAsync(payment, clientCaseValidation.ClientCaseIds, responsibleIds, preservedProtectedPaymentId, ct);
         var installmentSyncError = await SyncInstallmentPaymentsAsync(payment, request, responsibleIds, ct);
         if (installmentSyncError is not null)
@@ -4253,6 +4252,8 @@ public class InvoicesController : ControllerBase
                     && (act.InvoiceId == x.Payment.Id
                         || (!act.InvoiceId.HasValue
                             && act.ClientId == x.Payment.ClientId && act.LegalEntityId == x.Payment.LegalEntityId
+                            && (!act.SellerCompanyId.HasValue || act.SellerCompanyId == x.Payment.SellerCompanyId)
+                            && (!act.SellerBranchId.HasValue || act.SellerBranchId == x.Payment.SellerBranchId)
                             && act.InvoiceNumber != null
                             && act.InvoiceNumber == (x.Payment.Invoice != null ? x.Payment.Invoice.Number : x.Payment.Account)))));
         }
@@ -6489,6 +6490,8 @@ public class InvoicesController : ControllerBase
                 Number = x.Invoice != null ? x.Invoice.Number : x.Account,
                 x.ClientId,
                 x.LegalEntityId,
+                x.SellerCompanyId,
+                x.SellerBranchId,
             })
             .ToListAsync(ct);
 
@@ -6515,6 +6518,8 @@ public class InvoicesController : ControllerBase
                 a.InvoiceId,
                 a.InvoiceNumber,
                 a.LegalEntityId,
+                a.SellerCompanyId,
+                a.SellerBranchId,
                 Act = new InvoiceActDto
                 {
                     Id = a.Id,
@@ -6564,7 +6569,9 @@ public class InvoicesController : ControllerBase
                 && invoiceIdsByNumber.TryGetValue(row.InvoiceNumber.Trim(), out var matchedInvoiceIds))
             {
                 targetIds.AddRange(matchedInvoiceIds.Where(id => invoiceMeta.Any(meta => meta.Id == id
-                    && meta.ClientId == row.Act.ClientId && meta.LegalEntityId == row.LegalEntityId)));
+                    && meta.ClientId == row.Act.ClientId && meta.LegalEntityId == row.LegalEntityId
+                    && (!row.SellerCompanyId.HasValue || meta.SellerCompanyId == row.SellerCompanyId)
+                    && (!row.SellerBranchId.HasValue || meta.SellerBranchId == row.SellerBranchId))));
             }
 
             foreach (var targetId in targetIds.Distinct())
@@ -6786,28 +6793,19 @@ public class InvoicesController : ControllerBase
         payment.SystemNotes = InvoiceLineItemStorage.RemoveFromSystemNotes(payment.SystemNotes);
     }
 
-    private async Task SyncInvoiceActsAsync(Payment payment, IReadOnlyCollection<int> actIds, string invoiceNumber, CancellationToken ct, string? previousInvoiceNumber = null)
+    private async Task SyncInvoiceActsAsync(Payment payment, IReadOnlyCollection<int> actIds, string invoiceNumber, CancellationToken ct)
     {
         var normalizedCurrentNumber = Normalize(invoiceNumber);
-        var invoiceNumbers = new[] { normalizedCurrentNumber, Normalize(previousInvoiceNumber) }
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
         var targetIds = actIds.Where(x => x > 0).Distinct().ToHashSet();
         var currentActs = await _db.Acts
-            .Where(a => a.InvoiceId == payment.Id
-                || (a.InvoiceId == null && a.InvoiceNumber != null && invoiceNumbers.Contains(a.InvoiceNumber)))
+            .Where(a => a.InvoiceId == payment.Id)
             .ToListAsync(ct);
 
         var now = DateTime.UtcNow;
         foreach (var act in currentActs.Where(a => !targetIds.Contains(a.Id)))
         {
             act.InvoiceId = null;
-            if (!string.IsNullOrWhiteSpace(act.InvoiceNumber) && invoiceNumbers.Contains(act.InvoiceNumber))
-            {
-                act.InvoiceNumber = null;
-            }
+            act.InvoiceNumber = null;
             act.UpdatedAt = now;
         }
 

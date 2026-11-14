@@ -1991,40 +1991,6 @@ export function Accounts({
     });
   }, [invoices, legacyPaymentsByInvoiceKey, paymentsById, paymentsByInvoiceEntityId]);
 
-  const loadActsForInvoices = useCallback(async () => {
-    const invoiceNumbers = Array.from(
-      new Set(
-        accountRows
-          .map((row) => accountKey(row.accountNumber))
-          .filter((value): value is string => Boolean(value)),
-      ),
-    );
-
-    if (!invoiceNumbers.length) {
-      setActsByInvoice({});
-      return;
-    }
-
-    setActsLoading(true);
-    setActsError(null);
-    try {
-      const entries = await Promise.all(
-        invoiceNumbers.map(async (number) => {
-          const response = await apiService.getActs({ search: number, pageSize: 50 });
-          const relatedActs = (response.items ?? []).filter(
-            (act) => accountKey(act.invoiceNumber ?? act.number) === number,
-          );
-          return [number, relatedActs] as const;
-        }),
-      );
-      setActsByInvoice(Object.fromEntries(entries));
-    } catch (err) {
-      setActsError(err instanceof Error ? err.message : 'Не удалось загрузить акты');
-    } finally {
-      setActsLoading(false);
-    }
-  }, [accountRows]);
-
   const summaryBuckets = useMemo(() => {
     const base = {
       total: { amount: 0, count: 0 },
@@ -2054,10 +2020,6 @@ export function Accounts({
 
     return summary ?? base;
   }, [accountRows, summary]);
-
-  useEffect(() => {
-    void loadActsForInvoices();
-  }, [loadActsForInvoices]);
 
   const summaryCards: SummaryCard[] = useMemo(
     () => [

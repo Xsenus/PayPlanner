@@ -2177,6 +2177,19 @@ public class InvoicesControllerCrudTests
             .OrderBy(id => id)
             .ToArray();
 
+        var historicalDate = new DateTime(2025, 4, 20);
+        var historicalInvoice = await controller.Create(CreateRequest("INV-601", clientId, historicalDate, 100m), CancellationToken.None);
+        Assert.IsType<CreatedResult>(historicalInvoice.Result);
+        var historical = new Act
+        {
+            Number = "HISTORICAL-601",
+            InvoiceNumber = "INV-601",
+            ClientId = clientId,
+            Date = historicalDate,
+        };
+        db.Acts.Add(historical);
+        await db.SaveChangesAsync();
+
         var updateRequest = CreateRequest("INV-601", clientId, new DateTime(2026, 4, 20), 15_000m);
         updateRequest.Status = PaymentStatus.Pending;
         updateRequest.PaidDate = null;
@@ -2290,6 +2303,9 @@ public class InvoicesControllerCrudTests
         var attachedAct = await db.Acts.AsNoTracking().SingleAsync(act => act.Id == actId2);
         Assert.Equal(createdDto.Id, attachedAct.InvoiceId);
         Assert.Equal("INV-601", attachedAct.InvoiceNumber);
+        var savedHistorical = await db.Acts.AsNoTracking().SingleAsync(act => act.Id == historical.Id);
+        Assert.Null(savedHistorical.InvoiceId);
+        Assert.Equal("INV-601", savedHistorical.InvoiceNumber);
 
         var updatedInstallments = await LoadInstallmentPaymentsAsync(db, updatedParent.InvoiceId!.Value, createdDto.Id);
         Assert.Equal(3, updatedInstallments.Count);

@@ -144,6 +144,8 @@ public class AccountsController : ControllerBase
                     && payment.SystemNotes.Contains(InvoiceManagedPaymentRules.InstallmentPaymentMarker),
                 ClientId = payment.ClientId,
                 LegalEntityId = payment.LegalEntityId,
+                SellerCompanyId = payment.SellerCompanyId,
+                SellerBranchId = payment.SellerBranchId,
                 LegalEntityName = payment.LegalEntity != null ? payment.LegalEntity.ShortName : null,
                 LegalEntityInn = payment.LegalEntity != null ? payment.LegalEntity.Inn : null,
                 ClientName = payment.Client != null ? payment.Client.Name : null,
@@ -492,6 +494,8 @@ public class AccountsController : ControllerBase
                     InvoiceNumber = act.InvoiceNumber,
                     InvoiceId = act.InvoiceId,
                     LegalEntityId = act.LegalEntityId,
+                    SellerCompanyId = act.SellerCompanyId,
+                    SellerBranchId = act.SellerBranchId,
                     ContractId = act.Invoice != null ? act.Invoice.ContractId : null,
                     CounterpartyInn = act.CounterpartyInn,
                     Status = act.Status,
@@ -536,6 +540,8 @@ public class AccountsController : ControllerBase
                     (act.InvoiceId.HasValue && group.InvoicePaymentIds.Contains(act.InvoiceId.Value))
                     || (!act.InvoiceId.HasValue && act.ClientId == group.Representative.ClientId
                         && act.LegalEntityId == group.Representative.LegalEntityId
+                        && (!act.SellerCompanyId.HasValue || act.SellerCompanyId == group.Representative.SellerCompanyId)
+                        && (!act.SellerBranchId.HasValue || act.SellerBranchId == group.Representative.SellerBranchId)
                         && AreAccountsEqual(act.InvoiceNumber, group.Representative.Number)))
                 .GroupBy(act => act.Id)
                 .Select(bucket => bucket.First())
@@ -1998,6 +2004,8 @@ public class AccountsController : ControllerBase
         public bool HasInstallmentMarker { get; init; }
         public int? ClientId { get; init; }
         public int? LegalEntityId { get; init; }
+        public int? SellerCompanyId { get; init; }
+        public int? SellerBranchId { get; init; }
         public string? LegalEntityName { get; init; }
         public string? LegalEntityInn { get; init; }
         public string? ClientName { get; init; }

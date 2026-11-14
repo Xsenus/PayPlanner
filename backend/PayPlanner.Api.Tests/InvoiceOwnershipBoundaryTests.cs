@@ -175,6 +175,43 @@ public partial class InvoicesControllerListTests
     }
 
     [Fact]
+    public async Task OwnershipBoundary_LegacyActWithKnownSellerAppearsOnlyOnThatSellersInvoice()
+    {
+        await using var db = await CreateContextAsync();
+        var seed = await SeedOwnershipBoundaryAsync(db, conflicting: false);
+        var sellerA = new LegalEntity { ShortName = "Seller A" };
+        var sellerB = new LegalEntity { ShortName = "Seller B" };
+        db.LegalEntities.AddRange(sellerA, sellerB);
+        await db.SaveChangesAsync();
+        seed.First.SellerCompanyId = sellerA.Id;
+        seed.Second.Invoice = new Invoice { Number = seed.First.Account!, Date = seed.First.Date.AddYears(1) };
+        seed.Second.Date = seed.First.Date.AddYears(1);
+        seed.Second.AccountDate = seed.Second.Date;
+        seed.Second.SellerCompanyId = sellerB.Id;
+        var historical = new Act
+        {
+            Number = "SELLER-A-LEGACY",
+            InvoiceNumber = seed.First.Account,
+            ClientId = seed.First.ClientId,
+            SellerCompanyId = sellerA.Id,
+            Date = seed.First.Date,
+            Amount = 1m,
+        };
+        db.Acts.Add(historical);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db);
+        controller.ControllerContext.HttpContext.User = BoundaryPrincipal(seed.Admin);
+
+        var detail = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetById(seed.Second.Id, CancellationToken.None)).Result).Value);
+        Assert.DoesNotContain(historical.Id, detail.ActIds);
+        var registry = new AccountsController(db) { ControllerContext = controller.ControllerContext };
+        var rows = Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>((await registry.GetRegistry(
+            null, null, null, null, null, null, null)).Result).Value);
+        Assert.Equal(seed.First.Id, Assert.Single(rows.Items.Where(row => row.Acts.Any(act => act.Id == historical.Id))).Invoice!.Id);
+    }
+
+    [Fact]
     public async Task OwnershipBoundary_SameClientDifferentSellerCompaniesAreQuarantined()
     {
         await using var db = await CreateContextAsync();
