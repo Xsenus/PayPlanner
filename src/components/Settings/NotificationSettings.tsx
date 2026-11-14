@@ -2370,9 +2370,10 @@ export function MaxDiagnosticsPanel({
   const [recipientSearch, setRecipientSearch] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
   const [deliveryStatusSearch, setDeliveryStatusSearch] = useState('');
+  const [cancellationCodeSearch, setCancellationCodeSearch] = useState('');
   const [deliveryDateSearch, setDeliveryDateSearch] = useState('');
   const [deliveryDateKind, setDeliveryDateKind] = useState<'sent' | 'created' | 'cancelled'>('sent');
-  const searchByCancellation = deliveryDateKind === 'cancelled' && deliveryDateSearch !== '';
+  const searchByCancellation = cancellationCodeSearch !== '' || (deliveryDateKind === 'cancelled' && deliveryDateSearch !== '');
   const [deliveryFilter, setDeliveryFilter] = useState<Omit<NonNullable<Parameters<typeof apiService.getMaxOutboxMessages>[1]>, 'signal'>>({});
   const [reminderFilter, setReminderFilter] = useState<{
     reminderEventKey: string; taskId: number; recipientUserId: number; label: string; returnPage: number;
@@ -2408,6 +2409,7 @@ export function MaxDiagnosticsPanel({
             || item.recipientUserId !== reminderFilter.recipientUserId
           : (deliveryFilter.recipientUserId !== undefined && item.recipientUserId !== deliveryFilter.recipientUserId)
           || (deliveryFilter.status && item.status !== deliveryFilter.status)
+          || (deliveryFilter.cancellationCode && (item.status !== 'cancelled' || item.lastErrorCode !== deliveryFilter.cancellationCode))
           || (deliveryFilter.sentFrom && deliveryFilter.sentBefore && !(
             Date.parse(item.sentAt ?? '') >= Date.parse(deliveryFilter.sentFrom)
             && Date.parse(item.sentAt ?? '') < Date.parse(deliveryFilter.sentBefore)
@@ -2465,7 +2467,8 @@ export function MaxDiagnosticsPanel({
     setDeliveries([]);
     setDeliveryPage(0);
     const status = searchByCancellation ? 'cancelled' : deliveryStatusSearch;
-    setDeliveryFilter({ recipientUserId, taskId, ...period, ...(status && { status }) });
+    setDeliveryFilter({ recipientUserId, taskId, ...period, ...(status && { status }),
+      ...(cancellationCodeSearch && { cancellationCode: cancellationCodeSearch }) });
   };
   const retryDelivery = async (item: MaxOutboxMessageDto) => {
     setRetryingId(item.publicId);
@@ -2708,6 +2711,23 @@ export function MaxDiagnosticsPanel({
               ))}
             </SystemSelect>
           </label>
+          <label className="grid gap-1 text-xs text-gray-600">Причина отмены
+            <SystemSelect aria-label="Причина отмены" value={cancellationCodeSearch}
+              onChange={event => {
+                const code = event.target.value;
+                setCancellationCodeSearch(code);
+                if (code && deliveryDateKind === 'sent') {
+                  setDeliveryDateKind('cancelled');
+                  setDeliveryDateSearch('');
+                }
+              }}
+              className="rounded-md border border-gray-300 bg-white px-2 py-1.5">
+              <option value="">Все причины</option>
+              {maxDeliveryCancellationCodes.map(code => (
+                <option key={code} value={code}>{maxDeliveryCancellationReason(code)}</option>
+              ))}
+            </SystemSelect>
+          </label>
           <label className="grid gap-1 text-xs text-gray-600">По какой дате искать
             <SystemSelect aria-label="По какой дате искать" value={deliveryDateKind}
               onChange={event => {
@@ -2715,7 +2735,7 @@ export function MaxDiagnosticsPanel({
                 if (kind === 'sent' || kind === 'created' || kind === 'cancelled') setDeliveryDateKind(kind);
               }}
               className="rounded-md border border-gray-300 bg-white px-2 py-1.5">
-              <option value="sent">По отправке</option>
+              <option value="sent" disabled={Boolean(cancellationCodeSearch)}>По отправке</option>
               <option value="created">По созданию записи</option>
               <option value="cancelled">По отмене доставки</option>
             </SystemSelect>
@@ -2880,6 +2900,16 @@ function formatDeliveryDate(value?: string | null, includeSeconds = false) {
     second: includeSeconds ? '2-digit' : undefined,
   }).format(date);
 }
+
+const maxDeliveryCancellationCodes = [
+  'task-reminder-task-closed',
+  'task-reminder-recipient-not-assigned',
+  'task-reminder-settings-changed',
+  'task-reminder-outside-current-schedule',
+  'task-access-revoked',
+  'recipient-unlinked',
+  'recipient-preference-disabled',
+];
 
 function maxDeliveryCancellationReason(code: string): string {
   switch (code) {

@@ -4216,6 +4216,7 @@ export class ApiService {
     recipientUserId?: number; taskId?: number; status?: string; sentFrom?: string; sentBefore?: string; signal?: AbortSignal;
     createdFrom?: string; createdBefore?: string;
     cancelledFrom?: string; cancelledBefore?: string;
+    cancellationCode?: string;
     skip?: number;
     reminderEventKey?: string;
   } = {}) {
@@ -4229,6 +4230,7 @@ export class ApiService {
     if (filters.createdBefore) query.set('createdBefore', filters.createdBefore);
     if (filters.cancelledFrom) query.set('cancelledFrom', filters.cancelledFrom);
     if (filters.cancelledBefore) query.set('cancelledBefore', filters.cancelledBefore);
+    if (filters.cancellationCode) query.set('cancellationCode', filters.cancellationCode);
     if (filters.skip !== undefined) query.set('skip', String(filters.skip));
     if (filters.reminderEventKey) query.set('reminderEventKey', filters.reminderEventKey);
     return this.request<MaxOutboxMessageDto[]>(`/max/messages?${query}`, { signal: filters.signal, cache: 'no-store' });

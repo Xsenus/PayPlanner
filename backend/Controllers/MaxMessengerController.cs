@@ -72,7 +72,8 @@ public sealed class MaxMessengerController(
         [FromQuery] DateTimeOffset? sentFrom = null, [FromQuery] DateTimeOffset? sentBefore = null,
         [FromQuery] DateTimeOffset? createdFrom = null, [FromQuery] DateTimeOffset? createdBefore = null,
         [FromQuery] DateTimeOffset? cancelledFrom = null, [FromQuery] DateTimeOffset? cancelledBefore = null,
-        [FromQuery] int skip = 0, [FromQuery] string? reminderEventKey = null)
+        [FromQuery] int skip = 0, [FromQuery] string? reminderEventKey = null,
+        [FromQuery] string? cancellationCode = null)
     {
         if (recipientUserId is <= 0 || taskId is <= 0)
             return BadRequest(new { message = "Укажите положительный номер сотрудника или задачи." });
@@ -88,9 +89,14 @@ public sealed class MaxMessengerController(
             return BadRequest(new { message = "Проверьте период создания записи MAX." });
         if (cancelledFrom.HasValue && cancelledBefore.HasValue && cancelledFrom.Value >= cancelledBefore.Value)
             return BadRequest(new { message = "Проверьте период отмены доставки MAX." });
+        if (cancellationCode is not null && (string.IsNullOrWhiteSpace(cancellationCode) || cancellationCode.Length > 128
+            || (status is not null && status != MaxOutboxStatuses.Cancelled) || sentFrom.HasValue || sentBefore.HasValue))
+            return BadRequest(new { message = "Причина отмены применяется только к отменённым доставкам без фильтра по отправке." });
 
         var query = db.MaxOutboxMessages.AsNoTracking();
         var filterCancellation = cancelledFrom.HasValue || cancelledBefore.HasValue;
+        if (cancellationCode is not null)
+            query = query.Where(item => item.Status == MaxOutboxStatuses.Cancelled && item.LastErrorCode == cancellationCode);
         if (filterCancellation)
         {
             if (status is not null && status != MaxOutboxStatuses.Cancelled)

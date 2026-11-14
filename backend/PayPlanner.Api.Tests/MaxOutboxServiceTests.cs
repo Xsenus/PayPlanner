@@ -192,11 +192,14 @@ public sealed partial class MaxOutboxServiceTests
         var earliest = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:atDue:20261112180000" }, default);
         earliest.Status = MaxOutboxStatuses.Cancelled;
         earliest.UpdatedAt = start.UtcDateTime;
+        earliest.LastErrorCode = "task-reminder-task-closed";
         var outside = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:atDue:20261112200000" }, default);
         outside.Status = MaxOutboxStatuses.Cancelled;
         outside.UpdatedAt = end.UtcDateTime;
+        outside.LastErrorCode = earliest.LastErrorCode;
         var queued = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:atDue:20261112210000" }, default);
         queued.UpdatedAt = end.AddSeconds(-1).UtcDateTime;
+        queued.LastErrorCode = earliest.LastErrorCode;
         await fixture.Db.SaveChangesAsync();
 
         var controller = fixture.JournalController();
@@ -205,6 +208,15 @@ public sealed partial class MaxOutboxServiceTests
         var rows = JsonSerializer.SerializeToElement(response.Value).EnumerateArray().ToArray();
         Assert.Equal(new[] { latest.PublicId, earliest.PublicId }, rows.Select(row => row.GetProperty("PublicId").GetGuid()));
         Assert.Equal(latest.UpdatedAt, rows[0].GetProperty("CancelledAt").GetDateTime());
+        var filtered = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, taskId: 7,
+            recipientUserId: fixture.UserId, cancelledFrom: start, cancelledBefore: end,
+            cancellationCode: earliest.LastErrorCode));
+        var match = Assert.Single(JsonSerializer.SerializeToElement(filtered.Value).EnumerateArray());
+        Assert.Equal(earliest.PublicId, match.GetProperty("PublicId").GetGuid());
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(status: MaxOutboxStatuses.Sent,
+            cancellationCode: earliest.LastErrorCode));
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(sentFrom: start,
+            cancellationCode: earliest.LastErrorCode));
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(cancelledFrom: end, cancelledBefore: start));
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(status: MaxOutboxStatuses.Sent, cancelledFrom: start));
     }

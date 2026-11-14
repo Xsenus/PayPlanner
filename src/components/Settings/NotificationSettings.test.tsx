@@ -265,6 +265,19 @@ describe('журнал доставки', () => {
       expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(20);
       expect(getMessages).toHaveBeenLastCalledWith(21, cancelledFilters);
       expect(screen.queryByRole('button', { name: 'Следующая страница' })).toBeNull();
+
+      const closed = { ...older, publicId: 'closed', lastErrorCode: 'task-reminder-task-closed' };
+      getMessages.mockResolvedValueOnce([closed]);
+      fireEvent.click(screen.getByRole('combobox', { name: 'Причина отмены' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Задача завершена или отменена.' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+      expect(await screen.findByText('Задача завершена или отменена.')).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, { ...cancelledFilters, cancellationCode: closed.lastErrorCode });
+
+      getMessages.mockResolvedValueOnce([older]);
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
+      expect(screen.queryByText('Напоминание больше не актуально или задача недоступна получателю.')).toBeNull();
     } finally {
       getMessages.mockRestore();
     }
