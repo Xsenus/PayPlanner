@@ -36,6 +36,7 @@ export interface SystemSelectProps extends SelectHTMLAttributes<HTMLSelectElemen
   /** Enables search explicitly. By default it appears for lists longer than 12 items. */
   searchable?: boolean;
   searchPlaceholder?: string;
+  matchesSearch?: (option: SystemSelectOptionView, normalizedQuery: string) => boolean;
   emptyMessage?: string;
   menuClassName?: string;
   renderOption?: (option: SystemSelectOptionView) => ReactNode;
@@ -141,6 +142,7 @@ export const SystemSelect = forwardRef<HTMLSelectElement, SystemSelectProps>(fun
     size,
     searchable,
     searchPlaceholder = 'Поиск по списку',
+    matchesSearch,
     emptyMessage = 'Ничего не найдено',
     menuClassName = '',
     renderOption,
@@ -178,12 +180,15 @@ export const SystemSelect = forwardRef<HTMLSelectElement, SystemSelectProps>(fun
     [options, selectedValue],
   );
   const hasSearch = searchable ?? options.length > SEARCH_THRESHOLD;
+  const optionMatches = useCallback((option: SelectOption, query: string) =>
+    !query || (matchesSearch ? matchesSearch(option, query) : normalizeSearch(option.searchLabel).includes(query)),
+  [matchesSearch]);
   const normalizedQuery = normalizeSearch(query);
   const filteredOptions = useMemo(
     () => normalizedQuery
-      ? options.filter((option) => normalizeSearch(option.searchLabel).includes(normalizedQuery))
+      ? options.filter((option) => optionMatches(option, normalizedQuery))
       : options,
-    [normalizedQuery, options],
+    [normalizedQuery, optionMatches, options],
   );
   const enabledFilteredOptions = useMemo(
     () => filteredOptions.filter((option) => !option.disabled),
@@ -478,8 +483,9 @@ export const SystemSelect = forwardRef<HTMLSelectElement, SystemSelectProps>(fun
                     value={query}
                     onChange={(event) => {
                       setQuery(event.target.value);
+                      const nextQuery = normalizeSearch(event.target.value);
                       const firstEnabled = options.find(
-                        (option) => !option.disabled && normalizeSearch(option.searchLabel).includes(normalizeSearch(event.target.value)),
+                        (option) => !option.disabled && optionMatches(option, nextQuery),
                       );
                       setActiveValue(firstEnabled?.value ?? '');
                     }}

@@ -6845,7 +6845,17 @@ export function TaskJournal({
               className="h-10 min-w-48 rounded-lg border border-slate-200 bg-white px-3 text-sm"
               aria-label="Календарь сотрудника или отдела"
               searchable
-              searchPlaceholder="Найти сотрудника или отдел"
+              searchPlaceholder="Имя, отдел или номер сотрудника"
+              matchesSearch={(option, query) => {
+                const label = normalizeDepartmentName(option.searchLabel).replace(/ё/g, 'е');
+                if (option.group !== 'Сотрудники') return label.includes(query);
+                const number = /^№?\s*(\d+)$/.exec(query)?.[1];
+                if (number) return option.value === number;
+                if (label.includes(query)) return true;
+                const department = normalizeDepartmentName(assigneeById.get(Number(option.value))?.department).replace(/ё/g, 'е');
+                const searchText = `${label} ${department}`;
+                return query.split(' ').every(part => searchText.includes(part));
+              }}
             >
               <option value="all">Все доступные календари</option>
               {calendarDepartmentUnresolved && requestedCalendarDepartment && !calendarDepartments.has(requestedCalendarDepartment) && (

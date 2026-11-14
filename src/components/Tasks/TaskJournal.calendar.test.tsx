@@ -551,8 +551,12 @@ describe('TaskJournal', () => {
       expect.objectContaining({ responsibleUserIds: [7, 8] }), { signal: expect.any(AbortSignal) });
 
     fireEvent.click(screen.getByRole('combobox', { name: /^Календарь сотрудника или отдела/ }));
-    const search = await screen.findByPlaceholderText('Найти сотрудника или отдел');
-    fireEvent.change(search, { target: { value: 'Анна (Юристы)' } });
+    const search = await screen.findByPlaceholderText('Имя, отдел или номер сотрудника');
+    fireEvent.change(search, { target: { value: 'Офис Администратор' } });
+    expect(screen.getByRole('option', { name: 'Администратор' })).toBeTruthy();
+    fireEvent.change(search, { target: { value: '№9' } });
+    expect(within(screen.getByRole('listbox', { name: 'Календарь сотрудника или отдела' })).getAllByRole('option'))
+      .toHaveLength(1);
     fireEvent.click(within(screen.getByRole('listbox', { name: 'Календарь сотрудника или отдела' })).getByRole('option', { name: 'Анна (Юристы)' }));
     expect(await screen.findByTestId('task-calendar-task-109')).toBeTruthy();
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
