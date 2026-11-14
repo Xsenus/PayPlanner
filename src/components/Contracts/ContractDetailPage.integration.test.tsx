@@ -2334,6 +2334,9 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByRole('button', { name: 'Закрыть остаток счёта' })).toHaveProperty('disabled', true);
     expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'Соглашение сторон');
     fireEvent.click(dialog.getByRole('button', { name: 'Остаток проверен' }));
+    expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    expect(dialog.getByRole('button', { name: 'Закрыть остаток счёта' })).toHaveProperty('disabled', true);
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить новый расчёт' }));
     fireEvent.click(dialog.getByRole('button', { name: 'Закрыть остаток счёта' }));
     expect(dialog.getByLabelText('Сумма к закрытию по счёту Д-41')).toHaveProperty('value', '40');
     expect(cancel).toHaveBeenCalledTimes(1);

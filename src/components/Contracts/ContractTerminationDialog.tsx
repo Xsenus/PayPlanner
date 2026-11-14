@@ -149,6 +149,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
       }
     } catch (error) {
       if (owner.isCurrent()) {
+        setSettlementVersionBeforeRefresh(previous => previous ?? (agreedAmount.trim() ? check?.settlementVersion ?? null : null));
         const conflict = isHttpErrorStatus(error, 409);
         const rejected = [400, 401, 403, 404, 422].some(status => isHttpErrorStatus(error, status));
         if (conflict || rejected) {
