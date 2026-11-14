@@ -2196,14 +2196,15 @@ describe('ContractDetailPage integration', () => {
     expect(terminate.mock.calls[1].slice(4)).toEqual(['Оплаты и возврат сверены. Итоговая сумма 900 ₽.', undefined]);
   });
 
-  it.each(['refresh', 'conflict'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
+  it.each(['refresh', 'conflict', 'failed refresh'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, outstanding: 0, ownershipConfirmed: true };
     const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
       invoiceCount: 1, hasStandalonePayments: false };
-    vi.mocked(apiService.getContractTerminationCheck)
-      .mockResolvedValueOnce({ ...check, settlementVersion: 'first', invoices: [{ ...invoice, paid: 1000 }] })
-      .mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [{ ...invoice, paid: 1200 }] });
+    const loadCheck = vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({ ...check, settlementVersion: 'first', invoices: [{ ...invoice, paid: 1000 }] });
+    if (mode === 'failed refresh') loadCheck.mockRejectedValueOnce(new Error('Счета временно недоступны.'));
+    loadCheck.mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [{ ...invoice, paid: 1200 }] });
     const terminate = vi.mocked(apiService.terminateContract);
     if (mode === 'conflict') terminate.mockRejectedValueOnce(new Error('Данные для расчёта изменились.'));
     terminate.mockResolvedValueOnce({ ...contractFixture, status: 'Terminated' } as Contract);
@@ -2215,7 +2216,16 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });
     fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'offset' } });
     const submit = dialog.getByRole('button', { name: 'Оформить расторжение' });
-    fireEvent.click(mode === 'refresh' ? dialog.getByRole('button', { name: 'Обновить счета и платежи' }) : submit);
+    fireEvent.click(mode === 'conflict' ? submit : dialog.getByRole('button', { name: 'Обновить счета и платежи' }));
+    if (mode === 'failed refresh') {
+      const retry = await dialog.findByRole('button', { name: 'Проверить счета ещё раз' });
+      const draft = dialog.getByLabelText('Согласованная итоговая сумма по договору');
+      expect(draft).toHaveProperty('value', '900');
+      expect(draft).toHaveProperty('readOnly', true);
+      expect(dialog.queryByText(/К зачёту 100/)).toBeNull();
+      expect(submit).toHaveProperty('disabled', true);
+      fireEvent.click(retry);
+    }
 
     const review = await dialog.findByRole('button', { name: 'Подтвердить новый расчёт' });
     expect(dialog.getByText(/К зачёту 300\s₽/)).toBeTruthy();

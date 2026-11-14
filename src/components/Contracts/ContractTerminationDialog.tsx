@@ -230,6 +230,14 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 <button type="button" className="font-medium text-indigo-700 underline" onClick={refreshCheck}>Проверить счета ещё раз</button>
               </div>
             ) : <p role="status" className="text-sm text-slate-600">Проверяем счета договора…</p>}
+            {!check && agreedAmount.trim() && (
+              <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
+                <label className="grid gap-1">Согласованная итоговая сумма по договору
+                  <input value={agreedAmount} readOnly className={inputClass} />
+                </label>
+                <p className="text-slate-600">Сумма сохранена в черновике. Расчёт появится после проверки счетов.</p>
+              </div>
+            )}
             {canCalculate && (
               <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
                 <p>По счетам уже оплачено <strong>{money(paidCents / 100)}</strong>.</p>
