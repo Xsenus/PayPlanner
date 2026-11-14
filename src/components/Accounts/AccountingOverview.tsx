@@ -894,7 +894,9 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
   onOpen?: (period: AccountingMoneyPeriod) => void;
 }) {
   const byCurrency = useMemo(() => {
-    const grouped = new Map<string, Map<string, { day: string; income: number; expense: number }>>();
+    const grouped = new Map<string, Map<string, {
+      income: number; expense: number; incomeConfirmed: boolean; expenseConfirmed: boolean;
+    }>>();
     for (const row of rows) {
       if (!row.currency || !/^[A-Z]{3}$/.test(row.currency)) continue;
       let days = grouped.get(row.currency);
@@ -903,9 +905,11 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
         grouped.set(row.currency, days);
       }
       const day = monthly ? `${row.date.slice(0, 7)}-01` : row.date.slice(0, 10);
-      const totals = days.get(day) ?? { day, income: 0, expense: 0 };
+      const totals = days.get(day) ?? { income: 0, expense: 0, incomeConfirmed: true, expenseConfirmed: true };
       totals.income += row.externalIncome ?? row.income;
       totals.expense += row.externalExpense ?? row.expense;
+      totals.incomeConfirmed &&= Number.isFinite(row.externalIncome);
+      totals.expenseConfirmed &&= Number.isFinite(row.externalExpense);
       days.set(day, totals);
     }
     return grouped;
@@ -917,22 +921,31 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
     ? Array.from({ length: 12 }, (_, index) => monthOffset(period.from, index))
     : Array.from(totals?.keys() ?? []).sort();
   const chart = dates.map(day => {
-    const { income, expense } = totals?.get(day) ?? { income: 0, expense: 0 };
-    return { day, income, expense, net: income - expense };
+    const amounts = totals?.get(day) ?? { income: 0, expense: 0, incomeConfirmed: false, expenseConfirmed: false };
+    return { day, ...amounts, net: amounts.income - amounts.expense };
   });
   const hasUnclassified = rows.some(row => !row.currency || !/^[A-Z]{3}$/.test(row.currency));
   const formatDate = (date: string) => monthly ? toRuDate(date).slice(3) : toRuDate(date);
-  const openDate = (day: string) => {
+  const openDate = (day: string, direction?: AccountingMoneyPeriod['direction']) => {
     if (!onOpen || !currency) return;
+    const filters = { turnoverCurrency: currency, ...(direction && { direction }) };
     if (!monthly) {
-      onOpen({ from: day, to: day, turnoverCurrency: currency });
+      onOpen({ from: day, to: day, ...filters });
       return;
     }
     const nextMonth = new Date(`${monthOffset(day, 1)}T00:00:00Z`);
     nextMonth.setUTCDate(0);
     const lastDay = nextMonth.toISOString().slice(0, 10);
-    onOpen({ from: day < period.from ? period.from : day, to: lastDay > period.to ? period.to : lastDay, turnoverCurrency: currency });
+    onOpen({ from: day < period.from ? period.from : day, to: lastDay > period.to ? period.to : lastDay, ...filters });
   };
+  const turnoverAmount = (day: string, value: number, direction: NonNullable<AccountingMoneyPeriod['direction']>, confirmed: boolean) =>
+    onOpen && confirmed && value !== 0 ? (
+      <button type="button" className="font-medium text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
+        aria-label={`${direction === 'Income' ? 'Поступления' : 'Расходы'} за ${formatDate(day)} · ${money(value, currency)}`}
+        onClick={() => openDate(day, direction)}>
+        {money(value, currency)}
+      </button>
+    ) : money(value, currency);
 
   return (
     <>
@@ -964,7 +977,7 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
           <details className="mt-2 text-sm">
             <summary className="cursor-pointer font-medium text-slate-700">{monthly ? 'Суммы по месяцам' : 'Суммы по дням'}</summary>
             <p className="mt-2 text-slate-600">С {toRuDate(period.from)} по {toRuDate(period.to)}</p>
-            {onOpen && <p className="mt-1 text-slate-600">Нажмите дату, чтобы открыть операции за этот период в выбранной валюте. Внутренние переводы исключены.</p>}
+            {onOpen && <p className="mt-1 text-slate-600">Нажмите дату для просмотра всех оборотов или сумму для просмотра поступлений либо расходов. Журнал откроется в выбранной валюте без внутренних переводов.</p>}
             <table className="mt-2 w-full text-right tabular-nums">
               <thead><tr><th className="text-left" scope="col">{monthly ? 'Месяц' : 'Дата'}</th><th scope="col">Поступления</th><th scope="col">Расходы</th><th scope="col">Чистый поток</th></tr></thead>
               <tbody>{chart.map(day => (
@@ -973,7 +986,9 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
                     {onOpen ? <button type="button" className="font-medium text-indigo-700 hover:underline"
                       onClick={() => openDate(day.day)}>{formatDate(day.day)}</button> : formatDate(day.day)}
                   </th>
-                  <td>{money(day.income, currency)}</td><td>{money(day.expense, currency)}</td><td>{money(day.net, currency)}</td>
+                  <td>{turnoverAmount(day.day, day.income, 'Income', day.incomeConfirmed)}</td>
+                  <td>{turnoverAmount(day.day, day.expense, 'Expense', day.expenseConfirmed)}</td>
+                  <td>{money(day.net, currency)}</td>
                 </tr>
               ))}</tbody>
             </table>
