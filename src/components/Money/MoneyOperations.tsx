@@ -2669,6 +2669,7 @@ function MoneyOperationModal({
                 {distribution && (
                   <section aria-label="Распределение по счетам" className="mt-3 space-y-2 rounded-lg border border-blue-100 bg-white p-3 text-sm">
                     <p>Выберите от 2 до {MAX_INVOICES_PER_DISTRIBUTION} счетов и укажите сумму для каждого.</p>
+                    <p className="text-slate-700">Сумма операции <strong className="tabular-nums">{formatMoney(form.amount)} ₽</strong></p>
                     {distributionRowsToReview.length > 1 && (
                       <button type="button" disabled={distributionRefreshing.size > 0}
                         onClick={() => { void Promise.all(distributionRowsToReview.map(refreshDistributionInvoice)); }}
@@ -2679,6 +2680,9 @@ function MoneyOperationModal({
                     {distribution.map((row, index) => {
                       const preview = distributionPreview[index];
                       const invoiceId = row.candidate.invoiceId;
+                      const invoiceName = distribution.some(item => item.candidate.invoiceId !== invoiceId
+                        && item.candidate.invoiceNumber === row.candidate.invoiceNumber)
+                        ? `${row.candidate.invoiceNumber} · ID ${invoiceId}` : row.candidate.invoiceNumber;
                       const available = operationCents === null ? 0n : operationCents - (distributedCents - (preview.cents ?? 0n));
                       const fillCents = preview.outstanding === null || available < preview.outstanding ? available : preview.outstanding;
                       const fillAmount = Number(fillCents) / 100;
@@ -2690,7 +2694,7 @@ function MoneyOperationModal({
                       if (row.needsReview) {
                         feedback = <div className="space-y-1">
                           <button type="button" onClick={() => void refreshDistributionInvoice(row)}
-                            aria-label={`Обновить остаток счёта ${row.candidate.invoiceNumber}`}
+                            aria-label={`Обновить остаток счёта ${invoiceName}`}
                             disabled={distributionRefreshing.has(invoiceId)}
                             className="rounded-lg border border-blue-200 px-2 py-1 text-blue-800 disabled:opacity-60">
                             {distributionRefreshing.has(invoiceId) ? 'Обновляем…' : 'Обновить остаток'}
@@ -2710,7 +2714,7 @@ function MoneyOperationModal({
                       return (
                         <div key={row.candidate.invoiceId} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 pt-2">
                           <label className="flex flex-col gap-1">
-                            Сумма для счёта {row.candidate.invoiceNumber}
+                            Сумма для счёта {invoiceName}
                             <input inputMode="decimal" value={row.amount} maxLength={22}
                               aria-invalid={preview.invalid || aboveOutstanding}
                               aria-describedby={descriptionId}
@@ -2719,17 +2723,21 @@ function MoneyOperationModal({
                               className="w-36 rounded-lg border border-slate-200 px-3 py-2" />
                           </label>
                           <div id={descriptionId} className="space-y-1 text-slate-600">
+                            <p>
+                              {row.candidate.clientName || row.candidate.counterpartyName || 'Контрагент не указан'}
+                              {row.candidate.invoiceDate && ` · Счёт от ${formatDate(row.candidate.invoiceDate)}`}
+                            </p>
                             <p>{row.needsReview ? 'Прежний остаток' : 'Остаток по счёту'} {formatMoney(row.candidate.outstandingAmount)} ₽</p>
                             {feedback}
                           </div>
-                          <button type="button" aria-label={`Заполнить сумму для счёта ${row.candidate.invoiceNumber}`}
+                          <button type="button" aria-label={`Заполнить сумму для счёта ${invoiceName}`}
                             disabled={!canFill}
                             onClick={() => setDistribution(rows => rows?.map(item => item.candidate.invoiceId === invoiceId
                               ? { ...item, amount: fillAmount.toFixed(2).replace('.', ',') } : item) ?? null)}
                             className="rounded-lg border border-blue-200 px-3 py-2 text-blue-800 disabled:opacity-60">
                             Заполнить сумму
                           </button>
-                          <button type="button" aria-label={`Убрать счёт ${row.candidate.invoiceNumber}`}
+                          <button type="button" aria-label={`Убрать счёт ${invoiceName}`}
                             disabled={distributionRefreshing.has(invoiceId)}
                             onClick={() => setDistribution(rows => rows?.filter(item => item.candidate.invoiceId !== row.candidate.invoiceId) ?? null)}
                             className="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-60">Убрать</button>
@@ -2873,6 +2881,7 @@ function MoneyOperationModal({
                           <span className="text-sm font-semibold text-slate-900">
                             Счёт {candidate.invoiceNumber}
                             {candidate.invoiceDate ? ` от ${formatDate(candidate.invoiceDate)}` : ''}
+                            {distributionActive && ` · ID ${candidate.invoiceId}`}
                           </span>
                           <span className="text-sm font-semibold text-blue-700">
                             Остаток {formatMoney(candidate.outstandingAmount)} ₽

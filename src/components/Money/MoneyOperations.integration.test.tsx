@@ -3101,6 +3101,39 @@ describe('MoneyOperations integration', () => {
     expect(distributeMoneyOperationInvoicesMock).not.toHaveBeenCalled();
   });
 
+  it('distinguishes invoices with the same number in a distribution after changing the candidate search', async () => {
+    const user = userEvent.setup();
+    operations = [createOperation({ id: 8, moneyAccountId: 101, direction: 'Income', amount: 100.15,
+      isAdvancePayment: false, updatedAt: '2026-04-20T08:00:00.1234567Z' })];
+    const candidates = [
+      { invoiceId: 33, paymentId: 330, invoiceNumber: 'А-33', invoiceDate: '2026-04-01', clientName: 'Первый контрагент',
+        amount: 50, paidAmount: 0, outstandingAmount: 50, score: 100 },
+      { invoiceId: 34, paymentId: 340, invoiceNumber: 'А-33', invoiceDate: '2026-04-02', counterpartyName: 'Второй контрагент',
+        amount: 75, paidAmount: 0, outstandingAmount: 75, score: 100 },
+    ];
+    getMoneyOperationInvoiceCandidatePageMock.mockImplementation(async (_id, search) => ({
+      items: search ? [] : candidates, search: search ?? null, cursor: null, hasMore: false,
+    }));
+    render(<MoneyOperations source="Bank" />);
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    await user.click(screen.getByRole('button', { name: 'Распределить по нескольким счетам' }));
+    await user.click(await screen.findByRole('button', { name: /Счёт А-33.*ID 33/ }));
+    await user.click(screen.getByRole('button', { name: /Счёт А-33.*ID 34/ }));
+    await user.type(screen.getByLabelText('Сумма для счёта А-33 · ID 34'), '40,15');
+
+    await user.type(screen.getByRole('searchbox', { name: 'Поиск счёта по номеру, договору или контрагенту' }), 'Другой счёт');
+    await user.click(screen.getByRole('button', { name: 'Найти счёт' }));
+    await screen.findByText(/По запросу счета не найдены/);
+    const distribution = within(screen.getByRole('region', { name: 'Распределение по счетам' }));
+    expect(distribution.getByText('Первый контрагент · Счёт от 01.04.2026')).toBeTruthy();
+    expect(distribution.getByText('Второй контрагент · Счёт от 02.04.2026')).toBeTruthy();
+    expect(distribution.getByText('100,15 ₽')).toBeTruthy();
+    await user.click(distribution.getByRole('button', { name: 'Убрать счёт А-33 · ID 33' }));
+    expect(distribution.queryByText(/Первый контрагент/)).toBeNull();
+    expect(distribution.getByLabelText('Сумма для счёта А-33')).toHaveProperty('value', '40,15');
+    expect(distributeMoneyOperationInvoicesMock).not.toHaveBeenCalled();
+  });
+
   it('distributes exact amounts and keeps them for reconfirmation when invoice balances change', async () => {
     const user = userEvent.setup();
     operations = [createOperation({
