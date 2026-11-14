@@ -36,7 +36,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import type { AccountingMoneyPeriod } from '../Accounts/AccountingOverview';
-import { useMoneyOperations } from '../../hooks/useMoneyOperations';
+import { useMoneyOperations, type MoneyOperationsFilters } from '../../hooks/useMoneyOperations';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useToast } from '../../hooks/useToast';
@@ -3006,15 +3006,23 @@ function MoneyOperationModal({
   );
 }
 
+export type MoneyJournalPosition = MoneyOperationsFilters & {
+  view: 'total' | 'cashflow';
+  showFilters: boolean;
+  showAdvancedSearch: boolean;
+};
+
 export function MoneyOperations({
   source,
   onOpenInvoice,
   overviewPeriod,
+  initialPosition,
   onBackToAccountingOverview,
 }: {
   source: MoneyTab;
-  onOpenInvoice?: (invoiceId: number, type?: 'Income' | 'Expense') => void;
+  onOpenInvoice?: (invoiceId: number, type?: 'Income' | 'Expense', position?: MoneyJournalPosition) => void;
   overviewPeriod?: AccountingMoneyPeriod;
+  initialPosition?: MoneyJournalPosition;
   onBackToAccountingOverview?: () => void;
 }) {
   const { user } = useAuth();
@@ -3028,29 +3036,31 @@ export function MoneyOperations({
   const canOpenLinkedAccounts = permissions.accounts?.canView === true;
   const canOpenLinkedClients = permissions.clients?.canView === true;
   const canViewAudit = permissions.audit?.canView === true;
-  const openLinkedInvoice = canOpenLinkedAccounts ? onOpenInvoice : undefined;
   const { setActiveTab } = useTabNavigation();
   const toast = useToast();
   const { confirm } = useDialog();
-  const [showFilters, setShowFilters] = useState(false);
-  const [showAdvancedSearch, setShowAdvancedSearch] = useState(false);
+  const [showFilters, setShowFilters] = useState(initialPosition?.showFilters ?? false);
+  const [showAdvancedSearch, setShowAdvancedSearch] = useState(initialPosition?.showAdvancedSearch ?? false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialPosition?.search ?? '');
   const [manualSearchTerm, setManualSearchTerm] = useState<string | null>(null);
-  const [expenseSlice, setExpenseSlice] = useState(overviewPeriod?.expenseSlice);
-  const [turnoverCurrency, setTurnoverCurrency] = useState(overviewPeriod?.turnoverCurrency);
+  const [expenseSlice, setExpenseSlice] = useState(initialPosition ? initialPosition.expenseSlice : overviewPeriod?.expenseSlice);
+  const [turnoverCurrency, setTurnoverCurrency] = useState(initialPosition ? initialPosition.turnoverCurrency : overviewPeriod?.turnoverCurrency);
   const turnoverFilterLabel = turnoverCurrency ? `Оборот без внутренних переводов · ${turnoverCurrency}` : null;
   const [directionFilter, setDirectionFilter] = useState<'all' | MoneyOperationDirection>(
-    expenseSlice ? 'Expense' : overviewPeriod?.direction ?? 'all',
+    initialPosition ? initialPosition.direction ?? 'all' : expenseSlice ? 'Expense' : overviewPeriod?.direction ?? 'all',
   );
-  const [accountingTypeFilter, setAccountingTypeFilter] = useState<'all' | MoneyOperationAccountingType>(overviewPeriod ? 'Fact' : 'all');
-  const [totalSourceFilter, setTotalSourceFilter] = useState<'all' | MoneyOperationSource>('all');
-  const overviewMoneyAccountId = overviewPeriod?.moneyAccountId;
-  const [moneyAccountId, setMoneyAccountId] = useState<number | ''>(overviewMoneyAccountId ?? '');
+  const [accountingTypeFilter, setAccountingTypeFilter] = useState<'all' | MoneyOperationAccountingType>(
+    initialPosition ? initialPosition.accountingType ?? 'all' : overviewPeriod ? 'Fact' : 'all',
+  );
+  const [totalSourceFilter, setTotalSourceFilter] = useState<'all' | MoneyOperationSource>(initialPosition?.source ?? 'all');
+  const [moneyAccountId, setMoneyAccountId] = useState<number | ''>(
+    (initialPosition ? initialPosition.moneyAccountId : overviewPeriod?.moneyAccountId) ?? '',
+  );
   const [moneyAccounts, setMoneyAccounts] = useState<MoneyAccount[]>([]);
   const [responsibles, setResponsibles] = useState<ActResponsible[]>([]);
-  const [accountName, setAccountName] = useState('');
-  const [categoryName, setCategoryName] = useState('');
+  const [accountName, setAccountName] = useState(initialPosition?.accountName ?? '');
+  const [categoryName, setCategoryName] = useState(initialPosition?.categoryName ?? '');
   const [categoryDictionaryOptions, setCategoryDictionaryOptions] = useState<MoneyOperationCategoryOption[]>([]);
   const [accountSummaries, setAccountSummaries] = useState<MoneyOperationAccountSummary[]>([]);
   const [dailyBalances, setDailyBalances] = useState<MoneyOperationDailyBalance[]>([]);
@@ -3062,7 +3072,7 @@ export function MoneyOperations({
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editingOperation, setEditingOperation] = useState<MoneyOperation | null>(null);
-  const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>(overviewPeriod ? 'cashflow' : 'total');
+  const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>(initialPosition?.view ?? (overviewPeriod ? 'cashflow' : 'total'));
   const [confirmDelete, setConfirmDelete] = useState<MoneyOperation | null>(null);
   const [transferPair, setTransferPair] = useState<{
     operation: MoneyOperation;
@@ -3076,7 +3086,7 @@ export function MoneyOperations({
   const [pendingUnallocatedAdvanceOperation, setPendingUnallocatedAdvanceOperation] = useState<MoneyOperation | null>(null);
   const [selectedOperationIds, setSelectedOperationIds] = useState<number[]>([]);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(initialPosition?.page ?? 1);
   const [cashOrdersRefreshKey, setCashOrdersRefreshKey] = useState(0);
   const [cashOrderModalOpen, setCashOrderModalOpen] = useState(false);
   const [selectedCashOrder, setSelectedCashOrder] = useState<CashOrder | null>(null);
@@ -3162,8 +3172,8 @@ export function MoneyOperations({
   }, []);
 
   const currentYear = new Date().getFullYear();
-  const [from, setFrom] = useState(overviewPeriod?.from ?? `${currentYear}-01-01`);
-  const [to, setTo] = useState(overviewPeriod?.to ?? `${currentYear}-12-31`);
+  const [from, setFrom] = useState(initialPosition?.from ?? overviewPeriod?.from ?? `${currentYear}-01-01`);
+  const [to, setTo] = useState(initialPosition?.to ?? overviewPeriod?.to ?? `${currentYear}-12-31`);
   const reconciliationScopeRef = useRef({ key: '' });
   const reconciliationScopeKey = JSON.stringify([user?.id, source, from, to, moneyAccountId, accountName, canViewFullMoneyBalance, canEditMoneyOperations]);
   if (reconciliationScopeRef.current.key !== reconciliationScopeKey) {
@@ -3220,7 +3230,7 @@ export function MoneyOperations({
 
   const apiSource = source === 'Total' ? (totalSourceFilter === 'all' ? undefined : totalSourceFilter) : source;
   const effectivePageSize = pageSize;
-  const { items, total, summary, loading, error, reload } = useMoneyOperations({
+  const journalFilters = {
     from,
     to,
     source: apiSource,
@@ -3234,7 +3244,17 @@ export function MoneyOperations({
     search: effectiveSearch,
     page,
     pageSize: effectivePageSize,
-  });
+  };
+  const { items, total, totalConfirmed, summary, loading, error, reload } = useMoneyOperations(journalFilters);
+  const openLinkedInvoice = canOpenLinkedAccounts && onOpenInvoice
+    ? (id: number, type?: 'Income' | 'Expense') => {
+      if (overviewPeriod) {
+        onOpenInvoice(id, type, { ...journalFilters, search, view: totalTab, showFilters, showAdvancedSearch });
+      } else {
+        onOpenInvoice(id, type);
+      }
+    }
+    : undefined;
   const bankImportReloadRef = useRef(reload);
   bankImportReloadRef.current = reload;
   const categoryOptions = useMemo(
@@ -3681,7 +3701,7 @@ export function MoneyOperations({
     }
 
     let cancelled = false;
-    if (overviewMoneyAccountId === undefined) {
+    if (!overviewPeriod) {
       setMoneyAccountId('');
       setAccountName('');
     }
@@ -3713,7 +3733,7 @@ export function MoneyOperations({
     return () => {
       cancelled = true;
     };
-  }, [canViewFullMoneyBalance, from, overviewMoneyAccountId, source, to]);
+  }, [canViewFullMoneyBalance, from, overviewPeriod, source, to]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4993,9 +5013,7 @@ export function MoneyOperations({
     }
   };
 
-  useEffect(() => {
-    setPage(1);
-  }, [
+  const pageFiltersKey = JSON.stringify([
     accountName,
     accountingTypeFilter,
     categoryName,
@@ -5010,12 +5028,18 @@ export function MoneyOperations({
     to,
     totalSourceFilter,
   ]);
+  const previousPageFilters = useRef(pageFiltersKey);
+  useEffect(() => {
+    if (previousPageFilters.current === pageFiltersKey) return;
+    previousPageFilters.current = pageFiltersKey;
+    setPage(1);
+  }, [pageFiltersKey]);
 
   useEffect(() => {
-    if (page > totalPages) {
+    if (totalConfirmed && page > totalPages) {
       setPage(totalPages);
     }
-  }, [page, source, totalPages]);
+  }, [page, totalConfirmed, totalPages]);
 
   const savePreparedMoneyOperation = async (prepared: MoneyOperationDraft) => {
     const importEditor = bankImportOperationEditorRef.current;

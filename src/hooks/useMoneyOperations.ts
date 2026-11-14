@@ -76,6 +76,7 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
       filters.turnoverCurrency,
     ],
   );
+  const [confirmedFilters, setConfirmedFilters] = useState<typeof stableFilters | null>(null);
 
   const load = useCallback(async () => {
     const requestId = requestIdRef.current + 1;
@@ -85,6 +86,7 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
     activeRequestControllerRef.current = controller;
     setLoading(true);
     setError(null);
+    setConfirmedFilters(null);
 
     try {
       const data = await apiService.getMoneyOperationsPaged(
@@ -98,6 +100,7 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
       setItems(data.items);
       setTotal(data.total);
       setSummary(data.summary ?? EMPTY_SUMMARY);
+      setConfirmedFilters(stableFilters);
     } catch (err) {
       if (requestId !== requestIdRef.current || controller.signal.aborted) {
         return;
@@ -131,6 +134,7 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
   return {
     items,
     total,
+    totalConfirmed: confirmedFilters === stableFilters,
     summary,
     loading,
     error,

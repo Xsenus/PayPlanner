@@ -24,6 +24,7 @@ import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPay
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { ActsJournalPosition } from './components/Acts/Acts';
 import type { AccountsJournalPosition } from './components/Accounts/Accounts';
+import type { MoneyJournalPosition } from './components/Money/MoneyOperations';
 import type { AccountingActPeriod, AccountingInvoicePeriod, AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
@@ -362,7 +363,7 @@ function AppContent() {
     scope: string; period: AccountingActPeriod; position?: ActsJournalPosition;
   } | null>(null);
   const [overviewMoneyJournal, setOverviewMoneyJournal] = useState<{
-    scope: string; tab: AccountingMoneyTab; period: AccountingMoneyPeriod;
+    scope: string; tab: AccountingMoneyTab; period: AccountingMoneyPeriod; position?: MoneyJournalPosition;
   } | null>(null);
   const [contractPaymentReturn, setContractPaymentReturn] = useState<Extract<PaymentReturnContext, { tab: 'contractDetail' }> | null>(null);
   const [contractPartiesReturn, setContractPartiesReturn] = useState<{ contractId: number; position: ContractPartiesPosition } | null>(null);
@@ -2100,14 +2101,22 @@ function AppContent() {
         if (!permissions.payments.canView) return renderNoAccess('Раздел денег недоступен для вашей роли.');
         const tab = activeTab;
         const sources = { moneyBank: 'Bank', moneyCash: 'Cash', moneyCards: 'Card', moneyEMoney: 'EMoney', moneyTotal: 'Total' } as const;
-        const period = overviewMoneyJournal?.scope === overviewScope && overviewMoneyJournal.tab === tab
-          ? overviewMoneyJournal.period : undefined;
+        const journal = overviewMoneyJournal?.scope === overviewScope && overviewMoneyJournal.tab === tab
+          ? overviewMoneyJournal : undefined;
+        const period = journal?.period;
         return <MoneyOperations
           key={period ? JSON.stringify([tab, period]) : undefined}
           source={sources[tab]}
           overviewPeriod={period}
+          initialPosition={journal?.position}
           onBackToAccountingOverview={period ? () => handleTabChange('accountingOverview') : undefined}
-          onOpenInvoice={(id, type) => openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab } })}
+          onOpenInvoice={(id, type, position) => {
+            if (!permissions.accounts.canView) return;
+            if (journal && position) {
+              setOverviewMoneyJournal(current => current === journal ? { ...current, position } : current);
+            }
+            openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab } });
+          }}
         />;
       }
 

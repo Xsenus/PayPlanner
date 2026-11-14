@@ -1710,6 +1710,21 @@ describe('MoneyOperations integration', () => {
     expect(getMoneyOperationsPagedMock.mock.lastCall?.[0]).toEqual(expect.objectContaining({ direction: 'Expense', accountingType: 'Fact' }));
   });
 
+  it('requests the saved page and filters on return without reinstating cleared overview filters', async () => {
+    const range = { from: '2026-06-04', to: '2026-06-20' };
+    getMoneyOperationsPagedMock.mockRejectedValueOnce(new Error('Журнал временно недоступен.'));
+    render(<MoneyOperations source="Bank"
+      overviewPeriod={{ from: '2026-06-01', to: '2026-06-30', moneyAccountId: 101, turnoverCurrency: 'USD' }}
+      initialPosition={{ ...range, view: 'cashflow', showFilters: true, showAdvancedSearch: false,
+        direction: 'Expense', categoryName: 'Аренда', search: 'Платёж', page: 3 }} />);
+
+    expect(await screen.findByText('Журнал временно недоступен.')).toBeTruthy();
+    expect(getMoneyOperationsPagedMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ...range, page: 3, source: 'Bank', direction: 'Expense', categoryName: 'Аренда', search: 'Платёж',
+      moneyAccountId: undefined, turnoverCurrency: undefined, accountingType: undefined,
+    }), expectAbortOptions());
+  });
+
   it('opens a balance breakdown by stable account ID and lets the user clear it', async () => {
     const user = userEvent.setup();
     const range = { from: '2026-06-01', to: '2026-06-30' };

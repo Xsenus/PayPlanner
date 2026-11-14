@@ -12,6 +12,7 @@ import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPay
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { ActsJournalPosition } from './components/Acts/Acts';
 import type { AccountsJournalPosition } from './components/Accounts/Accounts';
+import type { MoneyJournalPosition } from './components/Money/MoneyOperations';
 
 const caseNavigationTestState = vi.hoisted(() => ({
   current: null as { navigation: CaseDetailNavigation; apply: (navigation: CaseDetailNavigation) => void } | null,
@@ -366,11 +367,17 @@ vi.mock('./components/Contracts/ContractDetailPage', () => ({
 }));
 
 vi.mock('./components/Money/MoneyOperations', () => ({
-  MoneyOperations: ({ source, overviewPeriod, onBackToAccountingOverview }: {
+  MoneyOperations: ({ source, overviewPeriod, onBackToAccountingOverview, initialPosition, onOpenInvoice }: {
     source: string; overviewPeriod?: { from: string; to: string }; onBackToAccountingOverview?: () => void;
+    initialPosition?: MoneyJournalPosition; onOpenInvoice: (id: number, type: 'Income', position: MoneyJournalPosition) => void;
   }) => (
     <section data-testid="money-view">
       <span>{source} {overviewPeriod?.from} {overviewPeriod?.to}</span>
+      {initialPosition && <output data-testid="money-journal-position">{JSON.stringify(initialPosition)}</output>}
+      {overviewPeriod && <button type="button" onClick={() => onOpenInvoice(802, 'Income', {
+        from: '2026-06-04', to: '2026-06-20', page: 3, search: 'Платёж',
+        view: 'cashflow', showFilters: true, showAdvancedSearch: false,
+      })}>open invoice from money journal</button>}
       {onBackToAccountingOverview && <button type="button" onClick={onBackToAccountingOverview}>back from money journal</button>}
     </section>
   ),
@@ -1110,9 +1117,17 @@ describe('App calendar client navigation', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'open filtered cash journal' }));
     expect((await screen.findByTestId('money-view')).textContent).toContain('Cash 2026-06-01 2026-06-30');
     expect(screen.getByTestId('navigation').textContent).toBe('moneyCash');
+    fireEvent.click(screen.getByRole('button', { name: 'open invoice from money journal' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'back from invoice 802' }));
+    expect(JSON.parse((await screen.findByTestId('money-journal-position')).textContent ?? '')).toMatchObject({
+      from: '2026-06-04', to: '2026-06-20', page: 3, search: 'Платёж',
+    });
     fireEvent.click(screen.getByRole('button', { name: 'back from money journal' }));
     expect(await screen.findByRole('button', { name: 'open filtered cash journal' })).toBeTruthy();
     expect(screen.queryByTestId('money-view')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'open filtered cash journal' }));
+    expect(await screen.findByTestId('money-view')).toBeTruthy();
+    expect(screen.queryByTestId('money-journal-position')).toBeNull();
   });
 
   it('returns from an organization to the mounted contract and closes the organization on access loss', async () => {
