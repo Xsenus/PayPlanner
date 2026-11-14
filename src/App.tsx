@@ -23,6 +23,7 @@ import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { ActsJournalPosition } from './components/Acts/Acts';
+import type { AccountsJournalPosition } from './components/Accounts/Accounts';
 import type { AccountingActPeriod, AccountingInvoicePeriod, AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
@@ -101,7 +102,7 @@ type CasePaymentCreateDraft = {
 };
 type PaymentReturnContext = { tab: 'userDetail'; userId: number }
   | { tab: 'contractDetail'; contractId: number; position: ContractPaymentListPosition }
-  | { tab: 'accountingOverview' };
+  | { tab: 'accountingOverview' | 'accountsIncome' | 'accountsExpense' };
 type ClientReturnContext = {
   tab: Tab;
   contractId?: number | null;
@@ -355,7 +356,7 @@ function AppContent() {
   const [paymentReturnContext, setPaymentReturnContext] = useState<PaymentReturnContext | null>(null);
   const [accountingOverviewView, setAccountingOverviewView] = useState<{ scope: string; view: AccountingOverviewView } | null>(null);
   const [overviewInvoiceJournal, setOverviewInvoiceJournal] = useState<{
-    scope: string; type: 'Income' | 'Expense'; period: AccountingInvoicePeriod;
+    scope: string; type: 'Income' | 'Expense'; period: AccountingInvoicePeriod; position?: AccountsJournalPosition;
   } | null>(null);
   const [overviewActJournal, setOverviewActJournal] = useState<{
     scope: string; period: AccountingActPeriod; position?: ActsJournalPosition;
@@ -751,8 +752,8 @@ function AppContent() {
       setSelectedContractId(paymentReturnContext.contractId);
       setContractPaymentReturn(paymentReturnContext);
       setActiveTab('contractDetail');
-    } else if (paymentReturnContext?.tab === 'accountingOverview') {
-      setActiveTab('accountingOverview');
+    } else if (paymentReturnContext) {
+      setActiveTab(paymentReturnContext.tab);
     }
     setPaymentReturnContext(null);
   }, [paymentReturnContext]);
@@ -1369,6 +1370,11 @@ function AppContent() {
   const renderContent = () => {
     const overviewScope = JSON.stringify([user.id, user.role?.id, isAdminRole, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts]);
     const invoiceJournal = overviewInvoiceJournal?.scope === overviewScope ? overviewInvoiceJournal : null;
+    const rememberInvoiceJournalPosition = (position: AccountsJournalPosition) => {
+      if (invoiceJournal) {
+        setOverviewInvoiceJournal(current => current === invoiceJournal ? { ...current, position } : current);
+      }
+    };
     const actJournal = overviewActJournal?.scope === overviewScope ? overviewActJournal : null;
     const currentContractJournal = contractJournal?.scope === overviewScope ? contractJournal : undefined;
     switch (activeTab) {
@@ -1850,6 +1856,8 @@ function AppContent() {
               <Accounts
                 key={invoiceJournal?.type === 'Income' ? 'overview-income' : 'income'}
                 overviewPeriod={invoiceJournal?.type === 'Income' ? invoiceJournal.period : undefined}
+                initialPosition={invoiceJournal?.type === 'Income' ? invoiceJournal.position : undefined}
+                onLeaveOverviewJournal={rememberInvoiceJournalPosition}
                 onBackToAccountingOverview={invoiceJournal?.type === 'Income' ? () => handleTabChange('accountingOverview') : undefined}
                 routeInvoiceId={selectedInvoiceId}
                 onRouteInvoiceChange={handleRouteInvoiceChange}
@@ -1863,7 +1871,8 @@ function AppContent() {
                 }}
                 onOpenClient={(id) => handleOpenClient(id, undefined, { returnTo: { tab: 'accountsIncome' } })}
                 onOpenContract={(id) => openContractDetail(id, { returnTo: 'accountsIncome' })}
-                onOpenPayment={openPaymentPage}
+                onOpenPayment={(id, type) => openPaymentPage(id, type, invoiceJournal?.type === 'Income'
+                  ? { returnTo: { tab: 'accountsIncome' } } : undefined)}
                 onOpenActPage={(id, options) =>
                   openActDetail(id, { tab: 'accountsIncome', invoiceId: options?.invoiceId ?? null })
                 }
@@ -1886,6 +1895,8 @@ function AppContent() {
               <Accounts
                 key={invoiceJournal?.type === 'Expense' ? 'overview-expense' : 'expense'}
                 overviewPeriod={invoiceJournal?.type === 'Expense' ? invoiceJournal.period : undefined}
+                initialPosition={invoiceJournal?.type === 'Expense' ? invoiceJournal.position : undefined}
+                onLeaveOverviewJournal={rememberInvoiceJournalPosition}
                 onBackToAccountingOverview={invoiceJournal?.type === 'Expense' ? () => handleTabChange('accountingOverview') : undefined}
                 routeInvoiceId={selectedInvoiceId}
                 onRouteInvoiceChange={handleRouteInvoiceChange}
@@ -1898,7 +1909,8 @@ function AppContent() {
                 }}
                 onOpenClient={(id) => handleOpenClient(id, undefined, { returnTo: { tab: 'accountsExpense' } })}
                 onOpenContract={(id) => openContractDetail(id, { returnTo: 'accountsExpense' })}
-                onOpenPayment={openPaymentPage}
+                onOpenPayment={(id, type) => openPaymentPage(id, type, invoiceJournal?.type === 'Expense'
+                  ? { returnTo: { tab: 'accountsExpense' } } : undefined)}
                 onOpenActPage={(id, options) =>
                   openActDetail(id, { tab: 'accountsExpense', invoiceId: options?.invoiceId ?? null })
                 }

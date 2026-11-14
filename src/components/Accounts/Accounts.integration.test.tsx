@@ -887,6 +887,24 @@ describe('Accounts integration', () => {
     expect(screen.queryByText('Статус документа: На подписании')).toBeNull();
   });
 
+  it('restores a cleared document status and a modified period in a journal opened from accounting', () => {
+    getAccountsRegistryResultMock.mockReturnValue({
+      ...getAccountsRegistryResultMock(), total: 35,
+    });
+    render(<Accounts defaultType="Expense" lockType
+      overviewPeriod={{ from: '2026-06-01', to: '2026-06-30', workflowStatus: 'OnApproval' }}
+      initialPosition={{
+        period: { mode: 'custom', from: '2026-06-10', to: '2026-06-25' },
+        statusFilter: 'partial', typeFilter: 'Expense', selectedCounterparty: null, contractId: null,
+        clientRoleFilter: 'all', payablesOnly: false, search: 'Поставщик',
+        sortState: { key: 'number', direction: 'asc' }, page: 2, expandedAccounts: {},
+      }} />);
+    expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      from: '2026-06-10', to: '2026-06-25', workflowStatus: undefined,
+      status: 'partial', type: 'Expense', search: 'Поставщик', sortBy: 'number', sortDir: 'asc', page: 2,
+    }));
+  });
+
   it('keeps the saved journal page until the current result confirms it is out of range', () => {
     const key = 'pp.accounts.7.viewState.Expense.v1';
     window.sessionStorage.setItem(key, JSON.stringify({ page: 4, workflowStatusFilter: 'OnSigning' }));

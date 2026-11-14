@@ -85,6 +85,8 @@ interface AccountsProps {
   defaultType?: PaymentKind;
   lockType?: boolean;
   overviewPeriod?: { from: string; to: string; workflowStatus?: InvoiceWorkflowStatus };
+  initialPosition?: AccountsJournalPosition;
+  onLeaveOverviewJournal?: (position: AccountsJournalPosition) => void;
   onBackToAccountingOverview?: () => void;
   routeInvoiceId?: number | null;
   onRouteInvoiceChange?: (invoiceId: number | null) => void;
@@ -145,6 +147,7 @@ type AccountsViewState = {
   page: number;
   expandedAccounts: Record<string, boolean>;
 };
+export type AccountsJournalPosition = AccountsViewState & { period: PeriodFilter };
 
 type SummaryCard = {
   key: 'total' | 'overdue' | 'paid';
@@ -554,6 +557,8 @@ export function Accounts({
   lockType = false,
   routeInvoiceId,
   overviewPeriod,
+  initialPosition,
+  onLeaveOverviewJournal,
   onBackToAccountingOverview,
   onRouteInvoiceChange,
   onRouteInvoicePageBack,
@@ -601,16 +606,17 @@ export function Accounts({
     [defaultType, lockType, storagePrefix],
   );
   const savedViewState = useMemo(
-    () => overviewPeriod ? null : readSessionViewState<Partial<AccountsViewState> | null>(viewStateKey, null),
-    [overviewPeriod, viewStateKey],
+    () => overviewPeriod ? initialPosition : readSessionViewState<Partial<AccountsViewState> | null>(viewStateKey, null),
+    [initialPosition, overviewPeriod, viewStateKey],
   );
   const savedPeriod = useMemo(() => safeRead<unknown>(`${storagePrefix}.period`, null), [storagePrefix]);
   const [period, setPeriod] = useState<PeriodFilter>(() => overviewPeriod
-    ? { mode: 'custom', from: overviewPeriod.from, to: overviewPeriod.to } : normalizeAccountsPeriod(savedPeriod, defaultPeriod));
+    ? initialPosition?.period ?? { mode: 'custom', from: overviewPeriod.from, to: overviewPeriod.to }
+    : normalizeAccountsPeriod(savedPeriod, defaultPeriod));
   const periodRange = useMemo(() => resolvePeriod(period), [period]);
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>(() => savedViewState?.statusFilter ?? 'all');
   const [workflowStatusFilter, setWorkflowStatusFilter] = useState<InvoiceWorkflowStatus | undefined>(
-    () => overviewPeriod?.workflowStatus ?? savedViewState?.workflowStatusFilter,
+    () => initialPosition ? initialPosition.workflowStatusFilter : overviewPeriod?.workflowStatus ?? savedViewState?.workflowStatusFilter,
   );
   const [typeFilter, setTypeFilter] = useState<FilterType>(() => (
     lockType && defaultType ? defaultType : savedViewState?.typeFilter ?? defaultType ?? 'All'
@@ -872,34 +878,21 @@ export function Accounts({
     if (!overviewPeriod) safeWrite(`${storagePrefix}.period`, period);
   }, [overviewPeriod, period, storagePrefix]);
 
-  useEffect(() => {
-    if (overviewPeriod) return;
-    const counterparty = effectiveSelectedCounterparty
-      ? {
-        kind: effectiveSelectedCounterparty.kind,
-        id: effectiveSelectedCounterparty.id,
-        name: effectiveSelectedCounterparty.name,
-        subtitle: effectiveSelectedCounterparty.subtitle ?? null,
-      }
-      : null;
-
-    writeSessionViewState<AccountsViewState>(viewStateKey, {
-      statusFilter,
-      workflowStatusFilter,
-      typeFilter,
-      selectedCounterparty: counterparty,
-      contractId: effectiveSelectedContractId,
-      clientRoleFilter,
-      payablesOnly,
-      search,
-      sortState,
-      page,
-      expandedAccounts,
-    });
-  }, [
+  const journalView = useMemo<AccountsViewState>(() => ({
+    statusFilter,
+    workflowStatusFilter,
+    typeFilter,
+    selectedCounterparty: effectiveSelectedCounterparty,
+    contractId: effectiveSelectedContractId,
+    clientRoleFilter,
+    payablesOnly,
+    search,
+    sortState,
+    page,
+    expandedAccounts,
+  }), [
     clientRoleFilter,
     expandedAccounts,
-    overviewPeriod,
     page,
     payablesOnly,
     search,
@@ -908,9 +901,20 @@ export function Accounts({
     sortState,
     statusFilter,
     typeFilter,
-    viewStateKey,
     workflowStatusFilter,
   ]);
+  useEffect(() => {
+    if (!overviewPeriod) writeSessionViewState(viewStateKey, journalView);
+  }, [journalView, overviewPeriod, viewStateKey]);
+
+  const rememberOverviewJournal = () => {
+    if (overviewPeriod) onLeaveOverviewJournal?.({ ...journalView, period });
+  };
+
+  const createActFromJournal: AccountsProps['onCreateActPage'] = onCreateActPage && ((initialValues, options) => {
+    rememberOverviewJournal();
+    onCreateActPage(initialValues, options);
+  });
 
   useEffect(() => {
     if (totalConfirmed && page > totalPages) {
@@ -1490,6 +1494,7 @@ export function Accounts({
   }, [openEditPage, pageEditingInvoiceId, routeInvoiceId]);
 
   const openClientFromEditor = (clientId: number) => {
+    rememberOverviewJournal();
     onOpenClient?.(clientId);
   };
 
@@ -2417,8 +2422,8 @@ export function Accounts({
       status: 'Created',
     };
 
-    if (onCreateActPage) {
-      onCreateActPage(nextInitialValues, {
+    if (createActFromJournal) {
+      createActFromJournal(nextInitialValues, {
         invoiceId: null,
         invoiceSeed: row.invoice ?? null,
       });
@@ -2437,6 +2442,7 @@ export function Accounts({
     if (!canEditAct) return;
     setExpandedActListKey(null);
     if (onOpenActPage) {
+      rememberOverviewJournal();
       onOpenActPage(act.id, {
         invoiceId: null,
       });
@@ -2664,9 +2670,9 @@ export function Accounts({
           onClose={() => closeEditPage()}
           onBack={() => closeEditPage({ restoreClientContext: true })}
           onOpenClient={canViewClients ? openClientFromEditor : undefined}
-          onOpenContract={canViewContracts ? onOpenContract : undefined}
-          onOpenActPage={canViewActs ? onOpenActPage : undefined}
-          onOpenPayment={canViewPayments ? onOpenPayment : undefined}
+          onOpenContract={canViewContracts && onOpenContract ? id => { rememberOverviewJournal(); onOpenContract(id); } : undefined}
+          onOpenActPage={canViewActs && onOpenActPage ? (id, options) => { rememberOverviewJournal(); onOpenActPage(id, options); } : undefined}
+          onOpenPayment={canViewPayments && onOpenPayment ? (id, type) => { rememberOverviewJournal(); onOpenPayment(id, type); } : undefined}
           onSubmit={submitInvoice}
           submitting={submitting}
           errorMessage={modalError}
@@ -2690,8 +2696,8 @@ export function Accounts({
           onEditRelatedPayment={canEditPayment ? (payment) => openLinkedPaymentEditModal(payment, currentPageInvoice) : undefined}
           onDeleteRelatedPayment={canDeletePayment ? handleDeletePayment : undefined}
           onCreateActPage={
-            canCreateAct && onCreateActPage
-              ? (initialValues, options) => onCreateActPage(initialValues, {
+            canCreateAct && createActFromJournal
+              ? (initialValues, options) => createActFromJournal(initialValues, {
                 invoiceId: options?.invoiceId ?? currentPageInvoice.id,
                 invoiceSeed: options?.invoiceSeed ?? currentPageInvoice,
               })
@@ -3426,7 +3432,7 @@ export function Accounts({
                                         {clientId && canOpenClientFromAccounts ? (
                                           <button
                                             type="button"
-                                            onClick={(event) => { event.stopPropagation(); onOpenClient?.(clientId); }}
+                                            onClick={(event) => { event.stopPropagation(); openClientFromEditor(clientId); }}
                                             className="block w-full truncate text-left font-medium text-blue-700 transition-colors hover:text-blue-800 hover:underline"
                                             title={primaryName}
                                           >
@@ -3944,7 +3950,7 @@ export function Accounts({
           onClose={closeModal}
           onOpenClient={canViewClients ? openClientFromEditor : undefined}
           onOpenContract={canViewContracts ? onOpenContract : undefined}
-          onOpenActPage={canViewActs ? onOpenActPage : undefined}
+          onOpenActPage={canViewActs && onOpenActPage ? (id, options) => { rememberOverviewJournal(); onOpenActPage(id, options); } : undefined}
           onSubmit={submitInvoice}
           submitting={submitting}
           errorMessage={modalError}
@@ -3963,8 +3969,8 @@ export function Accounts({
           lockType={lockType}
           onRefreshRequested={refreshAccounts}
           onCreateActPage={
-            canCreateAct && onCreateActPage
-              ? (initialValues, options) => onCreateActPage(initialValues, {
+            canCreateAct && createActFromJournal
+              ? (initialValues, options) => createActFromJournal(initialValues, {
                 invoiceId: options?.invoiceId ?? selectedInvoice?.id ?? null,
                 invoiceSeed: options?.invoiceSeed ?? selectedInvoice ?? null,
               })

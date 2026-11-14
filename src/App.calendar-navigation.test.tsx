@@ -11,6 +11,7 @@ import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
 import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { ActsJournalPosition } from './components/Acts/Acts';
+import type { AccountsJournalPosition } from './components/Accounts/Accounts';
 
 const caseNavigationTestState = vi.hoisted(() => ({
   current: null as { navigation: CaseDetailNavigation; apply: (navigation: CaseDetailNavigation) => void } | null,
@@ -283,9 +284,12 @@ vi.mock('./components/Clients/Clients', () => ({
 }));
 
 vi.mock('./components/Accounts/Accounts', () => ({
-  Accounts: ({ routeInvoiceId, onOpenTaskBilling, initialCreateDraft, onRouteInvoicePageBack, overviewPeriod, onBackToAccountingOverview }: {
+  Accounts: ({ routeInvoiceId, onOpenTaskBilling, initialCreateDraft, onRouteInvoicePageBack, overviewPeriod, onBackToAccountingOverview,
+    initialPosition, onLeaveOverviewJournal, onOpenPayment }: {
     routeInvoiceId?: number | null; onOpenTaskBilling?: () => void; initialCreateDraft?: { draft: { billingTaskIds?: number[] } } | null;
     onRouteInvoicePageBack?: () => void; overviewPeriod?: { from: string; to: string; workflowStatus?: string }; onBackToAccountingOverview?: () => void;
+    initialPosition?: AccountsJournalPosition; onLeaveOverviewJournal?: (position: AccountsJournalPosition) => void;
+    onOpenPayment?: (id: number, type: 'Expense') => void;
   }) => (
     <>
     <section data-testid="accounts-view">invoice {routeInvoiceId ?? 'none'}
@@ -293,6 +297,16 @@ vi.mock('./components/Accounts/Accounts', () => ({
       {initialCreateDraft && <span>draft tasks {initialCreateDraft.draft.billingTaskIds?.join(',')}</span>}
       {overviewPeriod && <span data-testid="invoice-journal-period">{overviewPeriod.from} {overviewPeriod.to}</span>}
       {overviewPeriod?.workflowStatus && <span data-testid="invoice-journal-workflow">{overviewPeriod.workflowStatus}</span>}
+      {initialPosition && <output data-testid="invoice-journal-position">{JSON.stringify(initialPosition)}</output>}
+      {overviewPeriod && <button type="button" onClick={() => {
+        onLeaveOverviewJournal?.({
+          period: { mode: 'custom', from: '2026-06-10', to: '2026-06-25' },
+          statusFilter: 'partial', typeFilter: 'Expense', selectedCounterparty: null, contractId: null,
+          clientRoleFilter: 'all', payablesOnly: false, search: 'Счёт поставщика',
+          sortState: { key: 'number', direction: 'asc' }, page: 2, expandedAccounts: {},
+        });
+        onOpenPayment?.(208, 'Expense');
+      }}>open payment from invoice journal</button>}
       {onBackToAccountingOverview && <button onClick={onBackToAccountingOverview}>back to accounting overview</button>}
     </section>
     {routeInvoiceId && <button onClick={onRouteInvoicePageBack}>back from invoice {routeInvoiceId}</button>}
@@ -1019,9 +1033,19 @@ describe('App calendar client navigation', () => {
     expect((await screen.findByTestId('invoice-journal-period')).textContent).toBe('2026-06-01 2026-06-30');
     expect(screen.getByTestId('invoice-journal-workflow').textContent).toBe('OnApproval');
     expect(screen.getByTestId('navigation').textContent).toBe('accountsExpense');
+    fireEvent.click(screen.getByRole('button', { name: 'open payment from invoice journal' }));
+    expect((await screen.findByTestId('payments-view')).textContent).toContain('payment 208');
+    fireEvent.click(screen.getByRole('button', { name: 'finish employee payment' }));
+    expect(JSON.parse((await screen.findByTestId('invoice-journal-position')).textContent ?? '')).toMatchObject({
+      period: { mode: 'custom', from: '2026-06-10', to: '2026-06-25' },
+      statusFilter: 'partial', search: 'Счёт поставщика', page: 2,
+    });
     fireEvent.click(screen.getByRole('button', { name: 'back to accounting overview' }));
     expect(await screen.findByRole('button', { name: 'open filtered expense invoices' })).toBeTruthy();
     expect(screen.queryByTestId('invoice-journal-period')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'open filtered expense invoices' }));
+    expect(await screen.findByTestId('invoice-journal-workflow')).toBeTruthy();
+    expect(screen.queryByTestId('invoice-journal-position')).toBeNull();
   });
 
   it('restores the accounting period and expanded debtor page after opening a receivable invoice', async () => {
