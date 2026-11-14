@@ -218,6 +218,13 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const debtKeptOnInvoices = Math.min(outstandingCents, remainingDebt);
   const additionalDebt = Math.max(0, remainingDebt - outstandingCents);
   const hasPendingDebtClosure = difference !== null && debtToCancel > 0;
+  const availableClosureCents = canCancelInstallments && hasPendingDebtClosure
+    ? invoices.reduce((sum, invoice) => {
+      if (!invoice.installmentCancellationVersion) return sum;
+      const available = Math.round(Math.min(invoice.outstanding, closableInvoiceAmount(invoice)) * 100);
+      return Number.isSafeInteger(available) && available > 0 ? Math.min(debtToCancel, sum + available) : sum;
+    }, 0)
+    : 0;
   const cancellationCents = cancellation ? Math.round(cancellation.amount * 100) : 0;
   const cancellationLimit = difference === null ? cancellationCents : Math.min(cancellationCents, debtToCancel);
   const cancellationValue = cancellationAmount.trim().replace(',', '.');
@@ -299,6 +306,11 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                     {hasPendingDebtClosure && <>
                       <p>По соглашению подлежит отмене {money(debtToCancel / 100)} текущего долга.</p>
                       <p>После закрытия этой суммы к оплате по счетам останется {money(debtKeptOnInvoices / 100)}.</p>
+                      {availableClosureCents < debtToCancel && (
+                        <p className="text-amber-900">
+                          В этом окне можно закрыть {money(availableClosureCents / 100)}. Отдельно нужно сверить {money((debtToCancel - availableClosureCents) / 100)}.
+                        </p>
+                      )}
                     </>}
                     {additionalDebt > 0 && (
                       <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}. Эта сумма попадёт в соглашение, а счёт на неё можно выставить отдельно.</p>

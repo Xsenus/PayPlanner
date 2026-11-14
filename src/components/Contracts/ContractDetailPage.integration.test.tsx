@@ -2268,7 +2268,10 @@ describe('ContractDetailPage integration', () => {
     expect(closeInvoice).toHaveProperty('disabled', true);
     fireEvent.change(amount, { target: { value: '1200' } });
     expect(closeInvoice).toHaveProperty('disabled', true);
+    fireEvent.change(amount, { target: { value: '700' } });
+    expect(dialog.getByText('В этом окне можно закрыть 480 ₽. Отдельно нужно сверить 20 ₽.')).toBeTruthy();
     fireEvent.change(amount, { target: { value: '1100' } });
+    expect(dialog.queryByText(/Отдельно нужно сверить/)).toBeNull();
     const directRow = dialog.getByRole('rowheader', { name: 'Д-41' }).closest('tr')!;
     const installmentRow = dialog.getByRole('rowheader', { name: 'Д-42' }).closest('tr')!;
     expect(within(directRow).getByText('По соглашению можно закрыть до 100 ₽')).toBeTruthy();
