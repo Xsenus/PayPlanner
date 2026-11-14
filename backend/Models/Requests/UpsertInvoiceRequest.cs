@@ -11,7 +11,7 @@ public class UpsertInvoiceRequest
     [Range(1, int.MaxValue)]
     public int? SellerBranchId { get; set; }
 
-    [MaxLength(120)]
+    [MaxLength(Invoice.NumberMaxLength)]
     public string? Number { get; set; }
     public bool AssignNumberOnSave { get; set; }
     public Guid? CreateRequestId { get; set; }

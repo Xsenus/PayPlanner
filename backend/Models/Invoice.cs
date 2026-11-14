@@ -2,6 +2,8 @@ namespace PayPlanner.Api.Models;
 
 public class Invoice
 {
+    public const int NumberMaxLength = 120;
+
     public int Id { get; set; }
     public string Number { get; set; } = string.Empty;
     public DateTime Date { get; set; }

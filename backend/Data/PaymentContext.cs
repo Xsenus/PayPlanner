@@ -654,7 +654,7 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<Invoice>(entity =>
         {
             entity.HasKey(e => e.Id);
-            entity.Property(e => e.Number).HasMaxLength(120).IsRequired();
+            entity.Property(e => e.Number).HasMaxLength(Invoice.NumberMaxLength).IsRequired();
             entity.Property(e => e.Date).HasColumnType("date");
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
             entity.HasIndex(e => e.Number).HasDatabaseName("IX_Invoices_Number");

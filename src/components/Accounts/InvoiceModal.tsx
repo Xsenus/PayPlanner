@@ -2155,6 +2155,7 @@ export function InvoiceModal({
     open && mode === 'create' && form.date && !form.number.trim()
       ? { date: form.date, capture: captureEditorDraft }
       : null, [open, mode, form.date, form.number, captureEditorDraft]);
+  const confirmedInvoiceNumber = invoiceNumberHint?.request === invoiceNumberRequest ? invoiceNumberHint?.number : undefined;
   useEffect(() => {
     const request = invoiceNumberRequest;
     if (!request) return;
@@ -2164,7 +2165,7 @@ export function InvoiceModal({
     const { date } = request;
 
     void apiService.getNextInvoiceNumber(date, controller.signal).then(next => {
-      if (!controller.signal.aborted && owner.isCurrent() && next.year === Number(date.slice(0, 4)) && next.nextNumber)
+      if (!controller.signal.aborted && owner.isCurrent() && next.year === Number(date.slice(0, 4)))
         setInvoiceNumberHint({ request, number: next.nextNumber });
     }).catch(() => {
       // The final number is assigned on save even if the preview is unavailable.
@@ -4697,15 +4698,21 @@ export function InvoiceModal({
                                     type="text"
                                     value={form.number}
                                     onChange={handleChange('number')}
-                                    placeholder={invoiceNumberHint && invoiceNumberHint.request === invoiceNumberRequest
-                                      ? `Предварительно №${invoiceNumberHint.number}`
+                                    placeholder={confirmedInvoiceNumber
+                                      ? `Предварительно №${confirmedInvoiceNumber}`
                                       : undefined}
                                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
                                     required={mode === 'edit'}
                                     aria-describedby={mode === 'create' || movingInvoiceToAnotherYear ? invoiceNumberHelpId : undefined}
                                   />
                                 </label>
-                                {mode === 'create' && <p id={invoiceNumberHelpId} className="text-xs text-slate-500">Оставьте поле пустым, чтобы присвоить номер при сохранении.</p>}
+                                {mode === 'create' && (
+                                  <p id={invoiceNumberHelpId} className="text-xs text-slate-500">
+                                    {confirmedInvoiceNumber === ''
+                                      ? 'В годовой серии нет следующего номера. Укажите свободный номер вручную.'
+                                      : 'Оставьте поле пустым, чтобы присвоить номер при сохранении.'}
+                                  </p>
+                                )}
                                 {movingInvoiceToAnotherYear && <p id={invoiceNumberHelpId} className="text-xs text-slate-600">
                                   При сохранении CRM проверит, свободен ли этот номер в {invoiceDateYear} году.
                                 </p>}

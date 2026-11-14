@@ -1908,8 +1908,11 @@ public class InvoicesControllerCoverageTests
         Assert.Equal([clientCaseId], caseLinks);
     }
 
-    [Fact]
-    public async Task MigrateLegacyInvoiceLinks_UsesUserNumberingSettings_ForNumericConflicts()
+    [Theory]
+    [InlineData(2026, "first-free", "10", "11", "12")]
+    [InlineData(2027, "max-plus-one", "2147483648", "2147483649", "2147483650")]
+    public async Task MigrateLegacyInvoiceLinks_UsesUserNumberingSettings_ForNumericConflicts(
+        int year, string strategy, string occupiedNumber, string adjacentNumber, string expectedNumber)
     {
         await using var db = await CreateContextAsync();
         var userId = await CreateUserAsync(db, "Migration Numbering User", roleName: "admin");
@@ -1929,26 +1932,26 @@ public class InvoicesControllerCoverageTests
             {
                 UserId = userId,
                 Key = "invoices.numbering.strategy",
-                Value = "first-free",
+                Value = strategy,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
             });
 
-        await CreateInvoicePaymentAsync(db, "10", clientId, new DateTime(2026, 4, 1), 1_000m, PaymentStatus.Pending, PaymentType.Income);
+        await CreateInvoicePaymentAsync(db, occupiedNumber, clientId, new DateTime(year, 4, 1), 1_000m, PaymentStatus.Pending, PaymentType.Income);
         db.Invoices.Add(new Invoice
         {
-            Number = "11",
-            Date = new DateTime(2026, 4, 2),
+            Number = adjacentNumber,
+            Date = new DateTime(year, 4, 2),
         });
         db.Payments.Add(new Payment
         {
-            Account = "10",
-            AccountDate = new DateTime(2026, 4, 3),
+            Account = occupiedNumber,
+            AccountDate = new DateTime(year, 4, 3),
             Amount = 2_500m,
             ClientId = clientId,
             ClientCaseId = clientCaseId,
-            Date = new DateTime(2026, 4, 15),
-            PlannedDate = new DateTime(2026, 4, 15),
+            Date = new DateTime(year, 4, 15),
+            PlannedDate = new DateTime(year, 4, 15),
             Description = "Legacy numeric invoice",
             DocumentKind = DocumentKind.Payment,
             Status = PaymentStatus.Pending,
@@ -1967,7 +1970,7 @@ public class InvoicesControllerCoverageTests
         var migratedInvoice = await db.Invoices.AsNoTracking()
             .OrderByDescending(item => item.Id)
             .FirstAsync();
-        Assert.Equal("12", migratedInvoice.Number);
+        Assert.Equal(expectedNumber, migratedInvoice.Number);
     }
 
     [Fact]

@@ -1103,10 +1103,16 @@ describe('InvoiceModal integration', () => {
       await act(async () => december.resolve(preview(2026, '384')));
       expect(number.getAttribute('placeholder')).toBe('Предварительно №1');
 
+      numbering.mockResolvedValueOnce(preview(2027, ''));
+      fireEvent.change(date, { target: { value: '2027-01-03' } });
+      const manualNumberMessage = 'В годовой серии нет следующего номера. Укажите свободный номер вручную.';
+      expect(await screen.findByText(manualNumberMessage)).toBeTruthy();
+      expect(number.getAttribute('placeholder')).toBeNull();
       numbering.mockResolvedValueOnce(preview(2026, '385'));
       fireEvent.change(date, { target: { value: '2027-01-02' } });
       await act(async () => {});
       expect(number.getAttribute('placeholder')).toBeNull();
+      expect(screen.queryByText(manualNumberMessage)).toBeNull();
       fireEvent.change(number, { target: { value: 'РУЧНОЙ-1' } });
       fireEvent.change(date, { target: { value: '2026-12-31' } });
       expect(number).toHaveProperty('value', 'РУЧНОЙ-1');

@@ -1,6 +1,7 @@
 using System.Data;
 using System.Linq.Expressions;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Net;
 using System.IO;
@@ -34,6 +35,7 @@ public class InvoicesController : ControllerBase
 {
     private const string InvoiceNumberStartSettingKey = "invoices.numbering.startNumber";
     private const string InvoiceNumberStrategySettingKey = "invoices.numbering.strategy";
+    private static readonly BigInteger AnnualInvoiceNumberLimit = BigInteger.Pow(10, Invoice.NumberMaxLength) - 1;
     private const string InvoiceMaxClientCasesSettingKey = "invoices.rules.maxClientCasesPerInvoice";
     private const string InvoiceMaxActsSettingKey = "invoices.rules.maxActsPerInvoice";
     private const string InvoiceDocumentTemplatesSettingKey = "invoices.documentTemplates";
@@ -6949,7 +6951,25 @@ public class InvoicesController : ControllerBase
             : responsibleIds.Where(x => x > 0).ToHashSet();
     }
 
-    private async Task<int> GetNextInvoiceNumberAsync(DateTime targetDate, int startNumber, string allocationStrategy, CancellationToken ct)
+    private static BigInteger GetInvoiceNumberLimit(int year)
+        => year >= 2027 ? AnnualInvoiceNumberLimit : int.MaxValue;
+
+    private static bool TryReadInvoiceSequence(string number, int year, out BigInteger sequence)
+    {
+        var trimmed = number.AsSpan().Trim();
+        if (year < 2027)
+        {
+            var parsed = int.TryParse(trimmed, out var legacy);
+            sequence = legacy;
+            return parsed;
+        }
+
+        sequence = BigInteger.Zero;
+        return trimmed.Length <= Invoice.NumberMaxLength
+            && BigInteger.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out sequence);
+    }
+
+    private async Task<BigInteger> GetNextInvoiceNumberAsync(DateTime targetDate, int startNumber, string allocationStrategy, CancellationToken ct)
     {
         var numbers = await InvoiceNumberYear.InYear(BuildActiveInvoiceEntitiesQuery(), targetDate.Year)
             .Select(x => x.Number).ToListAsync(ct);
@@ -6957,30 +6977,26 @@ public class InvoicesController : ControllerBase
             numbers.AddRange(await InvoiceNumberYear.PendingWorkOrderNumbers(_db, targetDate.Year)
                 .Select(claim => claim.Number).ToListAsync(ct));
 
-        var usedNumbers = numbers
-            .Select(value => int.TryParse(value.Trim(), out var parsed) ? parsed : (int?)null)
-            .Where(value => value.HasValue)
-            .Select(value => value!.Value)
-            .Where(value => value >= startNumber)
-            .Distinct()
-            .OrderBy(value => value)
-            .ToList();
+        var usedNumbers = numbers.Select(value =>
+                TryReadInvoiceSequence(value, targetDate.Year, out var sequence) ? sequence : BigInteger.Zero)
+            .Where(value => value >= startNumber);
+        var limit = GetInvoiceNumberLimit(targetDate.Year);
 
         if (allocationStrategy == "first-free")
         {
-            var candidate = startNumber;
+            var candidate = new BigInteger(startNumber);
             var usedSet = usedNumbers.ToHashSet();
             while (usedSet.Contains(candidate))
             {
-                if (candidate == int.MaxValue) return 0;
+                if (candidate == limit) return BigInteger.Zero;
                 candidate++;
             }
 
             return candidate;
         }
 
-        var max = usedNumbers.Count > 0 ? usedNumbers.Max() : startNumber - 1;
-        return max == int.MaxValue ? 0 : Math.Max(startNumber, max + 1);
+        var max = usedNumbers.DefaultIfEmpty(new BigInteger(startNumber - 1)).Max();
+        return max == limit ? BigInteger.Zero : max + 1;
     }
 
     private async Task<(string Number, ActionResult? Error)> ResolveInvoiceNumberForSaveAsync(
@@ -7009,7 +7025,7 @@ public class InvoicesController : ControllerBase
         for (var i = 1; i <= 9999; i++)
         {
             var suffix = $"-IMP{i}";
-            var maxBaseLength = Math.Max(1, 120 - suffix.Length);
+            var maxBaseLength = Math.Max(1, Invoice.NumberMaxLength - suffix.Length);
             var truncatedBase = number.Length > maxBaseLength
                 ? number[..maxBaseLength]
                 : number;
@@ -7143,7 +7159,7 @@ public class InvoicesController : ControllerBase
             return normalized;
         }
 
-        if (int.TryParse(normalized, out _))
+        if (TryReadInvoiceSequence(normalized, invoiceDate.Year, out _))
         {
             return await GetNextAvailableMigrationInvoiceNumberAsync(invoiceDate, startNumber, allocationStrategy, reservedInvoiceNumbers, ct);
         }
@@ -7151,7 +7167,7 @@ public class InvoicesController : ControllerBase
         for (var i = 1; i <= 9999; i++)
         {
             var suffix = $"-IMP{i}";
-            var maxBaseLength = Math.Max(1, 120 - suffix.Length);
+            var maxBaseLength = Math.Max(1, Invoice.NumberMaxLength - suffix.Length);
             var truncatedBase = normalized.Length > maxBaseLength
                 ? normalized[..maxBaseLength]
                 : normalized;
@@ -7180,14 +7196,15 @@ public class InvoicesController : ControllerBase
         var next = await GetNextInvoiceNumberAsync(invoiceDate, startNumber, allocationStrategy, ct);
         if (next == 0)
             throw new InvalidOperationException("Нет свободного номера счёта для переноса.");
-        while (reservedInvoiceNumbers.Contains(BuildReservedInvoiceNumberKey(next.ToString(), invoiceDate)))
+        var limit = GetInvoiceNumberLimit(invoiceDate.Year);
+        while (reservedInvoiceNumbers.Contains(BuildReservedInvoiceNumberKey(next.ToString(CultureInfo.InvariantCulture), invoiceDate)))
         {
-            if (next == int.MaxValue)
+            if (next == limit)
                 throw new InvalidOperationException("Нет свободного номера счёта для переноса.");
             next++;
         }
 
-        return next.ToString();
+        return next.ToString(CultureInfo.InvariantCulture);
     }
 
     private static string BuildReservedInvoiceNumberKey(string number, DateTime invoiceDate)

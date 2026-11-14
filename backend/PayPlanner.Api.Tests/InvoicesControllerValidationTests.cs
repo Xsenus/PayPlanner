@@ -173,6 +173,58 @@ public class InvoicesControllerValidationTests
     }
 
     [Theory]
+    [InlineData("max-plus-one")]
+    [InlineData("first-free")]
+    public async Task Create_ContinuesTheAnnualInvoiceSeriesPastInt32(string allocationStrategy)
+    {
+        await using var db = await CreateContextAsync();
+        var clientId = await CreateClientAsync(db, "Клиент");
+        var actorId = await CreateUserAsync(db, "Бухгалтер", roleName: "admin");
+        var date = new DateTime(2027, 1, 1);
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var settings = await controller.UpsertNumberingSettings(new InvoiceNumberingSettingsRequest
+        {
+            StartNumber = int.MaxValue, AllocationStrategy = allocationStrategy,
+        }, default);
+        Assert.IsType<OkObjectResult>(settings.Result);
+        await CreateActiveInvoiceAsync(db, "2147483647", date, clientId);
+        await CreateActiveInvoiceAsync(db, "2147483648", date, clientId);
+
+        var preview = Assert.IsType<OkObjectResult>((await controller.GetNextNumber(date.AddMonths(1), default)).Result);
+        Assert.Equal("2147483649", GetAnonymousProperty<string>(preview.Value, "nextNumber"));
+        var request = CreateRequest("", clientId, date.AddMonths(1));
+        request.AssignNumberOnSave = true;
+        var result = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        Assert.Equal("2147483649", Assert.IsType<InvoiceDto>(result.Value).Number);
+        var nextYear = Assert.IsType<OkObjectResult>((await controller.GetNextNumber(date.AddYears(1), default)).Result);
+        Assert.Equal("2147483647", GetAnonymousProperty<string>(nextYear.Value, "nextNumber"));
+    }
+
+    [Fact]
+    public async Task Create_OffersManualNumberWhenTheAnnualInvoiceSeriesIsExhausted()
+    {
+        await using var db = await CreateContextAsync();
+        var clientId = await CreateClientAsync(db, "Клиент");
+        var actorId = await CreateUserAsync(db, "Бухгалтер", roleName: "admin");
+        var date = new DateTime(2027, 1, 1);
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        await CreateActiveInvoiceAsync(db, new string('9', Invoice.NumberMaxLength), date, clientId);
+
+        var preview = Assert.IsType<OkObjectResult>((await controller.GetNextNumber(date, default)).Result);
+        Assert.Equal(string.Empty, GetAnonymousProperty<string>(preview.Value, "nextNumber"));
+        var request = CreateRequest("", clientId, date);
+        request.AssignNumberOnSave = true;
+        var failure = Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+        Assert.Contains("Укажите свободный номер вручную", Assert.IsType<string>(failure.Value));
+        Assert.Equal(1, await db.Invoices.CountAsync());
+
+        request.AssignNumberOnSave = false;
+        request.Number = "ВНЕ-СЕРИИ-1";
+        var result = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        Assert.Equal(request.Number, Assert.IsType<InvoiceDto>(result.Value).Number);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Create_PostgreSqlConcurrentRequestsCanUseAnAnnualNumberOnlyOnce(bool assignOnSave)
