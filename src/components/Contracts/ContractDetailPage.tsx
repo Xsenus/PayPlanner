@@ -1580,6 +1580,9 @@ export function ContractDetailPage({
                       <dl className="mt-1 space-y-1 text-sm">
                         <div className="flex justify-between gap-2"><dt>{paidLabel}</dt><dd>{formatAmount(totals.paid)} ₽</dd></div>
                         <div className="flex justify-between gap-2"><dt>{remainderLabel}</dt><dd>{formatAmount(totals.outstanding)} ₽</dd></div>
+                        {totals.outstandingInvoiceCount !== undefined && (
+                          <div className="flex justify-between gap-2"><dt>Счетов с остатком</dt><dd>{totals.outstandingInvoiceCount}</dd></div>
+                        )}
                         {totals.lastPaymentDate && (
                           <div className="flex justify-between gap-2">
                             <dt>{type === 'Income' ? 'Последнее поступление' : 'Последняя оплата'}</dt>

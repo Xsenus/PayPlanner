@@ -507,7 +507,10 @@ public class InvoicesController : ControllerBase
                         .MaxBy(item => (item.SettlementLastPaymentDate, item.Id));
                     return new InvoiceSettlementSummaryDto(
                         group.Sum(item => item.PaidAmount), group.Sum(item => item.OutstandingAmount), group.Count(),
-                        latest?.SettlementLastPaymentDate, latest?.Id, latest?.Number);
+                        latest?.SettlementLastPaymentDate, latest?.Id, latest?.Number)
+                    {
+                        OutstandingInvoiceCount = group.Count(item => item.OutstandingAmount > 0m),
+                    };
                 })
             : null;
         var summary = new InvoiceSummaryDto

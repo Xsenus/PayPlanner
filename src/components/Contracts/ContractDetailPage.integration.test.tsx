@@ -1048,7 +1048,7 @@ describe('ContractDetailPage integration', () => {
   it('reuses scoped financial summaries in analytics and opens the relevant contract documents', async () => {
     const invoiceSummary = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockClear().mockResolvedValue({
-      ...invoiceSummary, expenseSettlement: { count: 2, paid: 50, outstanding: 75 },
+      ...invoiceSummary, expenseSettlement: { count: 2, paid: 50, outstanding: 75, outstandingInvoiceCount: 1 },
     });
     vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
       { type: 'Income', paid: 120, lastPaymentDate: '2026-11-07' },
@@ -1064,6 +1064,7 @@ describe('ContractDetailPage integration', () => {
     const analytics = within(screen.getByRole('region', { name: 'Аналитика договора' }));
     expect(tab.getAttribute('aria-current')).toBe('true');
     expect((await analytics.findByText('Осталось оплатить')).nextElementSibling?.textContent).toBe('75 ₽');
+    expect(analytics.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('1');
     expect((await analytics.findByText('Получено вне счетов')).nextElementSibling?.textContent).toBe('120 ₽');
     expect((await analytics.findByText('Подписаны')).nextElementSibling?.textContent).toBe('2 шт. · 250 ₽');
     expect(analytics.getByText('Расторгнуты').nextElementSibling?.textContent).toBe('1 шт. · 80 ₽');

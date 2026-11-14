@@ -4476,6 +4476,7 @@ export interface InvoiceSettlementSummary {
   paid: number;
   outstanding: number;
   count: number;
+  outstandingInvoiceCount?: number;
   lastPaymentDate?: string | null;
   lastPaymentInvoiceId?: number | null;
   lastPaymentInvoiceNumber?: string | null;
