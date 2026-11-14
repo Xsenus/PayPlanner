@@ -4215,6 +4215,7 @@ export class ApiService {
     recipientUserId?: number; taskId?: number; status?: string; sentFrom?: string; sentBefore?: string; signal?: AbortSignal;
     createdFrom?: string; createdBefore?: string;
     cancelledFrom?: string; cancelledBefore?: string;
+    skip?: number;
   } = {}) {
     const query = new URLSearchParams({ take: String(Math.max(1, Math.min(100, take))) });
     if (filters.recipientUserId !== undefined) query.set('recipientUserId', String(filters.recipientUserId));
@@ -4226,6 +4227,7 @@ export class ApiService {
     if (filters.createdBefore) query.set('createdBefore', filters.createdBefore);
     if (filters.cancelledFrom) query.set('cancelledFrom', filters.cancelledFrom);
     if (filters.cancelledBefore) query.set('cancelledBefore', filters.cancelledBefore);
+    if (filters.skip !== undefined) query.set('skip', String(filters.skip));
     return this.request<MaxOutboxMessageDto[]>(`/max/messages?${query}`, { signal: filters.signal, cache: 'no-store' });
   }
 

@@ -176,9 +176,9 @@ describe('журнал доставки', () => {
       expect(screen.getAllByText('Ежедневное напоминание о просрочке')).toHaveLength(2);
       expect(screen.getAllByText(/^Отправлено \d/)).toHaveLength(5);
       expect(screen.getAllByText(/^Отправлено \d.*:\d{2}:\d{2}$/)).toHaveLength(5);
-      expect(screen.getAllByText('По этому напоминанию в выдаче 2 · отправлено 2')).toHaveLength(2);
+      expect(screen.getAllByText('По этому напоминанию на странице 2 · отправлено 2')).toHaveLength(2);
       expect(screen.getByText('Напоминание в срок').parentElement?.textContent).not.toContain('По этому напоминанию');
-      expect(getMessages).toHaveBeenLastCalledWith(20, {
+      expect(getMessages).toHaveBeenLastCalledWith(21, {
         recipientUserId: 4, taskId: 71, status: 'sent', signal: expect.any(AbortSignal),
         sentFrom: new Date(2026, 10, 13).toISOString(), sentBefore: new Date(2026, 10, 14).toISOString(),
       });
@@ -205,7 +205,7 @@ describe('журнал доставки', () => {
       expect(screen.getByText(/^Отменено .*06:03:12$/)).toBeTruthy();
       expect(screen.getByText(/^Создано .*06:00:00$/)).toBeTruthy();
       expect(screen.queryByText(/^Отправлено \d/)).toBeNull();
-      expect(getMessages).toHaveBeenLastCalledWith(20, {
+      expect(getMessages).toHaveBeenLastCalledWith(21, {
         recipientUserId: 4, taskId: 71, status: 'cancelled', signal: expect.any(AbortSignal),
         createdFrom: new Date(2026, 10, 13).toISOString(), createdBefore: new Date(2026, 10, 14).toISOString(),
       });
@@ -221,7 +221,7 @@ describe('журнал доставки', () => {
       getMessages.mockResolvedValueOnce([older]);
       fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
       expect(await screen.findByText(/^Создано .*23:00:00$/)).toBeTruthy();
-      expect(getMessages).toHaveBeenLastCalledWith(20, {
+      expect(getMessages).toHaveBeenLastCalledWith(21, {
         recipientUserId: 4, taskId: 71, status: 'cancelled', signal: expect.any(AbortSignal),
         cancelledFrom: new Date(2026, 10, 13).toISOString(), cancelledBefore: new Date(2026, 10, 14).toISOString(),
       });
@@ -229,6 +229,28 @@ describe('журнал доставки', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
       expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
       expect(screen.queryByText(/^Создано .*23:00:00$/)).toBeNull();
+
+      const cancelledFilters = {
+        recipientUserId: 4, taskId: 71, status: 'cancelled', signal: expect.any(AbortSignal),
+        cancelledFrom: new Date(2026, 10, 13).toISOString(), cancelledBefore: new Date(2026, 10, 14).toISOString(),
+      };
+      const firstPage = Array.from({ length: 21 }, (_, index) => ({ ...cancelled, publicId: `page-${index}` }));
+      getMessages.mockResolvedValueOnce(firstPage);
+      fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+      expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(20);
+
+      getMessages.mockResolvedValueOnce([{ ...older, publicId: 'page-20' }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
+      expect(await screen.findByText(/^Создано .*23:00:00$/)).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, { ...cancelledFilters, skip: 20 });
+      expect(screen.getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
+      expect(screen.getByText('Страница 2')).toBeTruthy();
+
+      getMessages.mockResolvedValueOnce(firstPage.slice(0, 20));
+      fireEvent.click(screen.getByRole('button', { name: 'Предыдущая страница' }));
+      expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(20);
+      expect(getMessages).toHaveBeenLastCalledWith(21, cancelledFilters);
+      expect(screen.queryByRole('button', { name: 'Следующая страница' })).toBeNull();
     } finally {
       getMessages.mockRestore();
     }
