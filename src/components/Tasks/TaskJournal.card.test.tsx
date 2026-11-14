@@ -14,13 +14,19 @@ describe('TaskJournal', () => {
     apiMock.getTaskJournalItem.mockImplementation(async (id: number) => id === 102 ? nextTask : createTask());
     apiMock.getTaskJournalComments.mockResolvedValueOnce([{
       id: 502, taskJournalItemId: 101, authorUserId: null, authorName: 'Система',
-      kind: 'system', text: 'Изменился исполнитель задачи.', createdAt: todayAt(10),
+      kind: 'system', text: 'Изменился исполнитель задачи.', createdAt: '2026-11-13T10:03:12',
     }]);
     try {
       await renderJournal([createTask(), nextTask], {
         settings: { taskCardWindowMode: mode }, withRoute: true, initialTaskId: 101, nextRouteTaskId: 102,
       });
-      expect(await screen.findByText('Изменился исполнитель задачи.')).toBeTruthy();
+      const change = await screen.findByText('Изменился исполнитель задачи.');
+      const timestamp = change.closest('article')?.querySelector('time');
+      expect(timestamp?.dateTime).toBe('2026-11-13T10:03:12.000Z');
+      expect(timestamp?.textContent).toBe(new Intl.DateTimeFormat('ru-RU', {
+        day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+      }).format(new Date('2026-11-13T10:03:12Z')));
+      expect(screen.getByText('Время указано по часовому поясу браузера, как в журнале MAX.')).toBeTruthy();
       if (mode === 'modern') expect(screen.getByRole('tab', { name: 'Активность 1' }).getAttribute('aria-selected')).toBe('true');
       else expect(screen.getByRole('heading', { name: 'Комментарии и история' })).toBeTruthy();
 

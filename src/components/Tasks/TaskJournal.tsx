@@ -115,8 +115,10 @@ import { formatCurrencySmart } from '../../utils/formatters';
 import {
   formatDateHeadingInTimeZone,
   formatDateTimeInTimeZone,
+  formatDateTimeWithSecondsInTimeZone,
   fromTimeZoneDateTimeInput,
   getZonedParts,
+  parseInstant,
   toTimeZoneDateKey,
   toTimeZoneDateTimeInput,
 } from '../../utils/timeZoneDate';
@@ -929,6 +931,12 @@ function fromLocalDateInputValue(value: string) {
 
 function formatDateTime(value: string) {
   return formatDateTimeInTimeZone(value, activeTaskJournalTimeZoneId);
+}
+
+function TaskHistoryTimestamp({ value, timeZoneId, className }: { value: string; timeZoneId?: string; className: string }) {
+  const instant = parseInstant(value);
+  if (!Number.isFinite(instant.getTime())) return null;
+  return <time dateTime={instant.toISOString()} className={className}>{formatDateTimeWithSecondsInTimeZone(instant, timeZoneId)}</time>;
 }
 
 function getDeadlineChangeRequestStatusLabel(status: string) {
@@ -12537,6 +12545,7 @@ function TaskModal({
   const [legacyChatOpen, setLegacyChatOpen] = useState(openChatInitially);
   const initialChatPanel = useRef<HTMLDivElement>(null);
   const activityPanel = useRef<HTMLElement>(null);
+  const historyTimeZone = openActivityInitially ? undefined : userTimeZoneId;
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [cardLayoutMode, setCardLayoutMode] = useState<TaskCardLayoutMode>(() => readTaskCardLayoutMode(currentUserId));
   const [quickPanel, setQuickPanel] = useState<'assignee' | 'observer' | null>(null);
@@ -14789,11 +14798,12 @@ function TaskModal({
                       <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">Изменений пока нет.</div>
                     ) : (
                       <div className="max-h-[300px] space-y-2 overflow-y-auto pr-1">
+                        {openActivityInitially && <p className="text-xs text-slate-500">Время указано по часовому поясу браузера, как в журнале MAX.</p>}
                         {activityComments.map((comment) => (
                           <article key={comment.id} className="rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600">
                             <div className="font-semibold">{comment.authorName}</div>
                             <div className="mt-1 whitespace-pre-wrap">{comment.text}</div>
-                            <div className="mt-1 text-[11px] text-slate-400">{formatDateTime(comment.createdAt)}</div>
+                            <TaskHistoryTimestamp value={comment.createdAt} timeZoneId={historyTimeZone} className="mt-1 block text-[11px] text-slate-500" />
                           </article>
                         ))}
                       </div>
@@ -16233,6 +16243,7 @@ function TaskModal({
                   Комментарии и история
                 </h3>
                 <p className="mt-1 text-sm text-slate-500">Комментарии пользователей и системные изменения по задаче.</p>
+                {openActivityInitially && <p className="mt-1 text-xs text-slate-500">Время указано по часовому поясу браузера, как в журнале MAX.</p>}
               </div>
               {taskId ? (
                 <span className="rounded-full bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-500 ring-1 ring-slate-200">
@@ -16346,7 +16357,9 @@ function TaskModal({
                                 </span>
                               ) : null}
                             </div>
-                            <div className="text-xs text-slate-400">{formatDateTime(comment.createdAt)}</div>
+                            {isSystem || openActivityInitially
+                              ? <TaskHistoryTimestamp value={comment.createdAt} timeZoneId={historyTimeZone} className="block text-xs text-slate-500" />
+                              : <div className="text-xs text-slate-400">{formatDateTime(comment.createdAt)}</div>}
                           </div>
                         </div>
                         <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{comment.text}</p>
