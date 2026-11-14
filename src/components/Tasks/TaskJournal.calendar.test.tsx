@@ -1413,6 +1413,8 @@ describe('TaskJournal', () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
       { id: 8, name: 'Юрист', email: 'lawyer@example.com', departmentId: 2, department: 'Юристы' },
+      { id: 9, name: 'Сотрудник без задач', email: 'office@example.com', departmentId: 1, department: 'Офис' },
+      { id: 10, name: 'Помощник', email: 'assistant@example.com', departmentId: 1, department: 'Офис' },
     ];
     const secondary = { userId: 8, role: 'assignee' as const, displayName: 'Юрист', approvalStatus: 'pending' as const };
     await renderJournal([
@@ -1422,14 +1424,18 @@ describe('TaskJournal', () => {
         dueAt: todayAt(11), plannedDurationMinutes: 60, participants: [secondary, { ...secondary, userId: 7, displayName: 'Администратор' }] }),
       createTask({ id: 103, title: 'Старая задача с текстовым именем', assigneeUserId: null, assigneeName: '8',
         dueAt: todayAt(12), plannedDurationMinutes: 60, participants: [] }),
+      createTask({ id: 104, title: 'Задача с номером соисполнителя', assigneeUserId: 7, assigneeName: 'Администратор',
+        dueAt: todayAt(13), plannedDurationMinutes: 60, participants: [{ ...secondary, userId: 10, displayName: '' }] }),
     ], { initialView: 'timeline', assignees, waitForTitle: null });
     const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
     await within(selector).findByText('Офис (отдел)');
-    expect(await screen.findByText(/Администратор: активных 2/)).toBeTruthy();
+    expect(await screen.findByText(/Администратор: активных 3/)).toBeTruthy();
     expect(screen.getByText(/Юрист: активных 2/)).toBeTruthy();
     expect(screen.getByTestId('task-timeline-task-103')).toBeTruthy();
     fireEvent.change(selector, { target: { value: 'department:1' } });
-    expect(await screen.findByText(/Администратор: активных 2/)).toBeTruthy();
+    expect(await screen.findByText(/Администратор: активных 3/)).toBeTruthy();
+    expect(screen.getByText(/Сотрудник без задач: активных 0/)).toBeTruthy();
+    expect(screen.getByText(/Помощник: активных 1/)).toBeTruthy();
     expect(screen.queryByText(/Юрист: активных/)).toBeNull();
     expect(screen.getByTestId('task-timeline-task-101')).toBeTruthy();
     fireEvent.change(selector, { target: { value: '8' } });
@@ -1438,6 +1444,10 @@ describe('TaskJournal', () => {
     expect(screen.getByTestId('task-timeline-task-101')).toBeTruthy();
     expect(screen.getByTestId('task-timeline-task-102')).toBeTruthy();
     expect(screen.queryByTestId('task-timeline-task-103')).toBeNull();
+    expect(screen.queryByText(/Сотрудник без задач: активных/)).toBeNull();
+    fireEvent.change(selector, { target: { value: '9' } });
+    expect(await screen.findByText(/Сотрудник без задач: активных 0/)).toBeTruthy();
+    expect(screen.queryByText(/Помощник: активных/)).toBeNull();
   });
 
   it('reveals remaining employee workloads on demand', async () => {

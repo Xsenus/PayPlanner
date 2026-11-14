@@ -4521,6 +4521,10 @@ export function TaskJournal({
   const selectedCalendarAssigneeIds = useMemo(() => taskCalendarAssigneeIds
     ? new Set(taskCalendarAssigneeIds) : null, [taskCalendarAssigneeIds]);
   const workloadAssigneeIds = selectedCalendarAssigneeIds ?? visibleTaskCalendarUserIds;
+  const workloadCalendarMembers = useMemo(() => taskCalendarAssigneeIds?.flatMap(id => {
+    const member = assigneeById.get(id);
+    return member ? [{ id, name: member.name }] : [];
+  }), [assigneeById, taskCalendarAssigneeIds]);
   const taskCalendarExportRange = calendarLayout
     ? calendarVisibleRange(calendarAnchorDate, viewMode === 'timeline' ? 'timeline' : periodMode, effectiveTaskJournalTimeZoneId)
     : null;
@@ -8019,6 +8023,7 @@ export function TaskJournal({
               loading={waitingForCalendarTasks}
               assigneeFilter={effectiveAssigneeFilter}
               workloadAssigneeIds={workloadAssigneeIds}
+              workloadCalendarMembers={workloadCalendarMembers}
               onPrevious={() => shiftTimelineWeek(-1)}
               onNext={() => shiftTimelineWeek(1)}
               onToday={resetCalendarPeriod}
@@ -10404,6 +10409,7 @@ function TaskTimelineCalendar({
   loading,
   assigneeFilter,
   workloadAssigneeIds,
+  workloadCalendarMembers,
   onPrevious,
   onNext,
   onToday,
@@ -10428,6 +10434,7 @@ function TaskTimelineCalendar({
   loading: boolean;
   assigneeFilter: string;
   workloadAssigneeIds: ReadonlySet<number> | null;
+  workloadCalendarMembers?: { id: number; name: string }[];
   onPrevious: () => void;
   onNext: () => void;
   onToday: () => void;
@@ -10479,10 +10486,15 @@ function TaskTimelineCalendar({
 
   const weekWorkload = useMemo(() => {
     const byAssignee = new Map<string, { key: string; userId: number | null; name: string; count: number; duration: number; done: number }>();
+    for (const { id, name } of workloadCalendarMembers ?? []) {
+      const key = `user:${id}`;
+      byAssignee.set(key, { key, userId: id, name, count: 0, duration: 0, done: 0 });
+    }
+    const selectedMemberKeys = new Set(byAssignee.keys());
     weekTasks.forEach((task) => {
-      const participants = getTaskParticipants(task, 'assignee').filter((participant) => getParticipantDisplayName(participant).trim());
+      const participants = getTaskParticipants(task, 'assignee').filter((participant) => participant.userId || getParticipantDisplayName(participant).trim());
       const assignees = participants.map((participant) => ({
-        userId: participant.userId || null, name: getParticipantDisplayName(participant).trim(),
+        userId: participant.userId || null, name: getParticipantDisplayName(participant).trim() || `Сотрудник №${participant.userId}`,
       }));
       if (task.assigneeUserId || assignees.length === 0) {
         assignees.push({ userId: task.assigneeUserId || null, name: task.assigneeName?.trim() || 'Без исполнителя' });
@@ -10506,7 +10518,7 @@ function TaskTimelineCalendar({
     });
 
     const values = Array.from(byAssignee.values())
-      .filter((item) => item.count > 0 || item.done > 0)
+      .filter((item) => item.count > 0 || item.done > 0 || selectedMemberKeys.has(item.key))
       .sort((a, b) => b.duration - a.duration || b.count - a.count || a.name.localeCompare(b.name, 'ru'));
     const nameCounts = new Map<string, number>();
     values.forEach((item) => {
@@ -10514,7 +10526,7 @@ function TaskTimelineCalendar({
       nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
     });
     return values.map((item) => ({ ...item, duplicateName: (nameCounts.get(item.name.toLocaleLowerCase('ru')) ?? 0) > 1 }));
-  }, [weekTasks, workloadAssigneeIds]);
+  }, [weekTasks, workloadAssigneeIds, workloadCalendarMembers]);
 
   const timelineDayLayouts = useMemo(() => {
     const map = new Map<string, { placements: ReturnType<typeof buildTimelineTaskPlacements>; minWidth: number; laneCount: number }>();
