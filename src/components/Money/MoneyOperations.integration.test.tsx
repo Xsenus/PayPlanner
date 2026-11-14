@@ -3241,6 +3241,46 @@ describe('MoneyOperations integration', () => {
     expect(updateMoneyOperationMock).not.toHaveBeenCalled();
   }, 15000);
 
+  it.each([true, false])('checks saved shares without a second write after a lost distribution response (%s)', async matches => {
+    const user = userEvent.setup();
+    operations = [createOperation({
+      id: 8, moneyAccountId: 101, direction: 'Income', amount: 100.15, isAdvancePayment: false,
+      updatedAt: '2026-04-20T08:00:00.1234567Z',
+    })];
+    getMoneyOperationInvoiceCandidatesMock.mockResolvedValue([
+      { invoiceId: 33, paymentId: 330, invoiceNumber: 'А-33', amount: 50, paidAmount: 0, outstandingAmount: 50 },
+      { invoiceId: 34, paymentId: 340, invoiceNumber: 'А-34', amount: 75, paidAmount: 0, outstandingAmount: 75 },
+    ]);
+    distributeMoneyOperationInvoicesMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const allocation = { currency: 'RUB', plannedDate: '2026-04-20', createdAtUtc: '2026-04-20T08:00:00Z' };
+    getMoneyOperationInvoiceAllocationsMock.mockResolvedValueOnce({
+      invoiceId: 33, items: [
+        { ...allocation, invoiceId: 33, paymentId: 330, amount: 20 },
+        { ...allocation, invoiceId: 33, paymentId: 331, amount: 20.05 },
+        { ...allocation, invoiceId: 34, paymentId: 340, amount: matches ? 60.10 : 60.11 },
+      ],
+    });
+    render(<MoneyOperations source="Bank" />);
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    await user.click(screen.getByRole('button', { name: 'Распределить по нескольким счетам' }));
+    await user.click(await screen.findByRole('button', { name: /Счёт А-33/ }));
+    await user.click(screen.getByRole('button', { name: /Счёт А-34/ }));
+    await user.type(screen.getByLabelText('Сумма для счёта А-33'), '40,05');
+    await user.type(screen.getByLabelText('Сумма для счёта А-34'), '60,10');
+    await user.click(screen.getByRole('button', { name: 'Подтвердить распределение' }));
+
+    if (matches) {
+      await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Операция распределена по счетам.', 'Деньги'));
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Подтвердить распределение' })).toBeNull());
+    } else {
+      await screen.findByText('Не удалось подтвердить результат. Повторите запрос с теми же счетами и суммами.');
+      expect(screen.getByLabelText('Сумма для счёта А-34')).toHaveProperty('value', '60,10');
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+    }
+    expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(1);
+    expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledExactlyOnceWith(8, expect.any(AbortSignal));
+  }, 15000);
+
   it('keeps a stale draft open and reloads the journal for the next edit', async () => {
     const user = userEvent.setup();
     const opened = createOperation({ id: 8, moneyAccountId: 101, amount: 100, updatedAt: '2026-04-20T08:00:00.1234567Z' });

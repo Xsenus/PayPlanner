@@ -1827,6 +1827,27 @@ type MoneyOperationDraft = MoneyOperation & {
 };
 const MAX_INVOICES_PER_DISTRIBUTION = 20;
 
+async function confirmSavedDistribution(operationId: number, shares: InvoiceDistributionShare[]) {
+  const request = new AbortController();
+  const timeout = window.setTimeout(() => request.abort(), 8000);
+  try {
+    const history = await apiService.getMoneyOperationInvoiceAllocations(operationId, request.signal);
+    if (request.signal.aborted || history?.invoiceId !== Math.min(...shares.map(share => share.invoiceId))
+      || (history.overpayment ?? 0) !== 0 || !Array.isArray(history.items)) return false;
+    const totals = new Map<number, bigint>();
+    for (const item of history.items) {
+      const cents = exactMoneyCents(item.amount);
+      if (!item.invoiceId || item.currency !== 'RUB' || cents === null || cents <= 0n) return false;
+      totals.set(item.invoiceId, (totals.get(item.invoiceId) ?? 0n) + cents);
+    }
+    return totals.size === shares.length && shares.every(share => totals.get(share.invoiceId) === exactMoneyCents(share.amount));
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 function BankImportReconciliationResult({ operation, onClose }: { operation: MoneyOperation; onClose: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -5094,13 +5115,23 @@ export function MoneyOperations({
         if (!isCurrentImportEditor()) return;
         toast.success('Распределение отменено. Операцию можно сверить заново.', 'Деньги');
       } else if (editingOperation && prepared.invoiceDistribution) {
-        const result = await apiService.distributeMoneyOperationInvoices(editingOperation.id, {
-          expectedUpdatedAt: editingOperation.updatedAt ?? null,
-          shares: prepared.invoiceDistribution,
-        });
-        if (result?.operationId !== editingOperation.id || !Array.isArray(result.shares)
-          || result.shares.length !== prepared.invoiceDistribution.length
-          || !prepared.invoiceDistribution.every(share => result.shares.some(saved => saved?.invoiceId === share.invoiceId && saved.amount === share.amount))) {
+        const operationId = editingOperation.id;
+        const shares = prepared.invoiceDistribution;
+        let confirmed = false;
+        try {
+          const result = await apiService.distributeMoneyOperationInvoices(operationId, {
+            expectedUpdatedAt: editingOperation.updatedAt ?? null,
+            shares,
+          });
+          confirmed = result?.operationId === operationId && Array.isArray(result.shares)
+            && result.shares.length === shares.length
+            && shares.every(share => result.shares.some(saved => saved?.invoiceId === share.invoiceId && saved.amount === share.amount));
+        } catch (error) {
+          const status = error instanceof Error ? /^HTTP\s+(\d+)\b/i.exec(error.message)?.[1] : undefined;
+          if (status && Number(status) < 500 && status !== '408') throw error;
+        }
+        if (!isCurrentImportEditor()) return;
+        if (!confirmed && !await confirmSavedDistribution(operationId, shares)) {
           throw new Error('Не удалось подтвердить результат. Повторите запрос с теми же счетами и суммами.');
         }
         if (!isCurrentImportEditor()) return;
