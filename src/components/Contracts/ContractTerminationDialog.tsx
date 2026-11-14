@@ -75,6 +75,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [offsetAmount, setOffsetAmount] = useState('');
   const [settlementBeforeRefresh, setSettlementBeforeRefresh] = useState<{
     version: string; paidCents: number; outstandingCents: number;
+    invoices: Map<number, Pick<TerminationInvoice, 'paid' | 'outstanding'>>;
   } | null>(null);
   const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
   const [checkError, setCheckError] = useState('');
@@ -244,10 +245,22 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
   const settlementNeedsReview = difference !== null && settlementBeforeRefresh !== null
     && check?.settlementVersion !== settlementBeforeRefresh.version;
+  const changedInvoices = settlementNeedsReview && settlementBeforeRefresh
+    ? invoices.flatMap(invoice => {
+      const previous = settlementBeforeRefresh.invoices.get(invoice.id);
+      return !previous || previous.paid !== invoice.paid || previous.outstanding !== invoice.outstanding
+        ? [{ invoice, previous }] : [];
+    }) : [];
+  const removedInvoiceCount = settlementNeedsReview && settlementBeforeRefresh
+    ? settlementBeforeRefresh.invoices.size - invoices.filter(invoice => settlementBeforeRefresh.invoices.has(invoice.id)).length
+    : 0;
   function rememberSettlement() {
     const version = check?.settlementVersion;
     if (!version || !agreedAmount.trim() || !Number.isSafeInteger(paidCents) || !Number.isSafeInteger(outstandingCents)) return;
-    setSettlementBeforeRefresh(previous => previous ?? { version, paidCents, outstandingCents });
+    setSettlementBeforeRefresh(previous => previous ?? {
+      version, paidCents, outstandingCents,
+      invoices: new Map(invoices.map(({ id, paid, outstanding }) => [id, { paid, outstanding }])),
+    });
   }
   const requiresFinancialTerms = Boolean(previousAgreedAmount || check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
     || (check?.hasUnpaidInvoices && difference === null));
@@ -353,6 +366,30 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                         <dt>Долг сейчас</dt><dd>{money(outstandingCents / 100)}</dd>
                       </dl>
                     )}
+                    {changedInvoices.length > 0 && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left tabular-nums">
+                          <caption className="pb-1 text-left font-semibold">Изменения по счетам</caption>
+                          <thead><tr>
+                            <th scope="col" className="p-1">Счёт</th>
+                            <th scope="col" className="p-1">Оплата до обновления</th>
+                            <th scope="col" className="p-1">Оплата сейчас</th>
+                            <th scope="col" className="p-1">Остаток до обновления</th>
+                            <th scope="col" className="p-1">Остаток сейчас</th>
+                          </tr></thead>
+                          <tbody>{changedInvoices.map(({ invoice, previous }) => (
+                            <tr key={invoice.id} className="border-t border-amber-200">
+                              <th scope="row" className="p-1 font-medium">{invoice.number || `№ ${invoice.id}`}</th>
+                              <td className="p-1">{previous ? money(previous.paid) : '—'}</td>
+                              <td className="p-1">{money(invoice.paid)}</td>
+                              <td className="p-1">{previous ? money(previous.outstanding) : '—'}</td>
+                              <td className="p-1">{money(invoice.outstanding)}</td>
+                            </tr>
+                          ))}</tbody>
+                        </table>
+                      </div>
+                    )}
+                    {removedInvoiceCount > 0 && <p>Счетов, которых больше нет в расчёте: {removedInvoiceCount}.</p>}
                     <button type="button" className="font-semibold underline" onClick={() => {
                       setSettlementBeforeRefresh(null);
                       setSubmitError('');

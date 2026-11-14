@@ -2631,7 +2631,7 @@ describe('ContractDetailPage integration', () => {
     expect(terminate.mock.calls[1].slice(4)).toEqual(['Оплаты и возврат сверены. Итоговая сумма 900 ₽.', undefined]);
   });
 
-  it.each(['refresh', 'conflict', 'failed refresh'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
+  it.each(['refresh', 'conflict', 'failed refresh', 'invoice replaced'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, outstanding: 0, ownershipConfirmed: true };
     const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
@@ -2639,7 +2639,10 @@ describe('ContractDetailPage integration', () => {
     const loadCheck = vi.mocked(apiService.getContractTerminationCheck)
       .mockResolvedValueOnce({ ...check, settlementVersion: 'first', invoices: [{ ...invoice, paid: 1000 }] });
     if (mode === 'failed refresh') loadCheck.mockRejectedValueOnce(new Error('Счета временно недоступны.'));
-    loadCheck.mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [{ ...invoice, paid: 1200 }] });
+    const replaced = mode === 'invoice replaced';
+    loadCheck.mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [replaced
+      ? { ...invoice, id: 42, number: 'Д-42', paid: 1000 }
+      : { ...invoice, paid: 1200 }] });
     const terminate = vi.mocked(apiService.terminateContract);
     if (mode === 'conflict') terminate.mockRejectedValueOnce(new Error('Данные для расчёта изменились.'));
     terminate.mockResolvedValueOnce({ ...contractFixture, status: 'Terminated' } as Contract);
@@ -2663,9 +2666,18 @@ describe('ContractDetailPage integration', () => {
     }
 
     const review = await dialog.findByRole('button', { name: 'Подтвердить новый расчёт' });
-    expect(dialog.getByText(/К зачёту 300\s₽/)).toBeTruthy();
-    expect(dialog.getByText('Оплачено до обновления').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('1000₽');
-    expect(dialog.getByText('Оплачено сейчас').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('1200₽');
+    const changes = within(dialog.getByRole('table', { name: 'Изменения по счетам' }));
+    const changedRow = within(changes.getByRole('row', { name: replaced ? /Д-42/ : /Д-41/ }));
+    expect(changedRow.getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, '')))
+      .toEqual(replaced ? ['—', '1000₽', '—', '0₽'] : ['1000₽', '1200₽', '0₽', '0₽']);
+    if (replaced) {
+      expect(dialog.getByText('Счетов, которых больше нет в расчёте: 1.')).toBeTruthy();
+      expect(dialog.queryByText('Оплачено до обновления')).toBeNull();
+    } else {
+      expect(dialog.getByText(/К зачёту 300\s₽/)).toBeTruthy();
+      expect(dialog.getByText('Оплачено до обновления').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('1000₽');
+      expect(dialog.getByText('Оплачено сейчас').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('1200₽');
+    }
     expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'По соглашению сторон');
     expect(submit).toHaveProperty('disabled', true);
     fireEvent.submit(submit.closest('form')!);
@@ -2675,8 +2687,9 @@ describe('ContractDetailPage integration', () => {
 
     fireEvent.click(review);
     expect(dialog.queryByText('Оплачено до обновления')).toBeNull();
+    expect(dialog.queryByRole('table', { name: 'Изменения по счетам' })).toBeNull();
     fireEvent.click(submit);
     await waitFor(() => expect(terminate).toHaveBeenCalledTimes(previousCalls + 1));
-    expect(terminate.mock.calls[previousCalls][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: 300 });
+    expect(terminate.mock.calls[previousCalls][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: replaced ? 100 : 300 });
   });
 });
