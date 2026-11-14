@@ -221,12 +221,18 @@ describe('AccountingOverview', () => {
           currency: 'USD', date: '2026-11-11', isAdvancePayment: false, createdAt: '2026-11-11', categoryName: 'Аренда' },
         { id: 13, source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 500,
           date: '2026-11-10', isAdvancePayment: false, createdAt: '2026-11-10' },
+        { id: 12, source: 'Bank', direction: 'Transfer', accountingType: 'Fact', amount: 400,
+          currency: 'RUB', date: '2026-11-09', isAdvancePayment: false, createdAt: '2026-11-09',
+          moneyAccountName: 'Основной счёт' },
+        { id: -19, source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 300,
+          currency: 'RUB', date: '2026-11-08', isAdvancePayment: false, createdAt: '2026-11-08',
+          purpose: 'Из банковской выписки', isInternalTransfer: true, isReadonly: true, relatedPaymentId: 19 },
       ],
-      total: 3, page: 1, pageSize: 5,
+      total: 5, page: 1, pageSize: 5,
       summary: { startBalance: null, endBalance: null, income: null, expense: null, currencyStatus: 'mixed', incomeCount: 2, expenseCount: 1, bySource: [] },
     });
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
-    render(<AccountingOverview {...props} canViewMoney />);
+    render(<AccountingOverview {...props} canViewMoney onOpenPayment={vi.fn()} />);
 
     const income = within((await screen.findByText('Оплата по договору')).closest('li')!);
     expect(income.getByText('12.11.2026')).toBeTruthy();
@@ -234,6 +240,13 @@ describe('AccountingOverview', () => {
     expect(income.getByText(/^\+900 ₽$/)).toBeTruthy();
     const expense = within(screen.getByText('Аренда').closest('li')!);
     expect(expense.getByText(/^−80 \$$/)).toBeTruthy();
+    const transfer = within(screen.getByRole('button', { name: 'Внутренний перевод' }).closest('li')!);
+    expect(transfer.getByText(/Основной счёт/)).toBeTruthy();
+    expect(transfer.getByText(/^400 ₽$/)).toBeTruthy();
+    const imported = within(screen.getByText('Из банковской выписки').closest('li')!);
+    expect(imported.getByText(/Внутренний перевод/)).toBeTruthy();
+    expect(imported.getByText(/^300 ₽$/)).toBeTruthy();
+    expect(imported.queryByRole('button')).toBeNull();
     expect(screen.getByText('Валюта не указана')).toBeTruthy();
     expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
     expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledWith(

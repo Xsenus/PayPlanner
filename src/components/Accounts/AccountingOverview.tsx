@@ -40,6 +40,7 @@ export type AccountingOverviewView = {
   taxRegister?: TaxRegisterView;
 };
 const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
+const internalTransferLabel = 'Внутренний перевод';
 type OverviewProps = {
   canViewMoney: boolean;
   canViewAccounts: boolean;
@@ -531,7 +532,7 @@ function RecentOperationDetail({ id, onClose, onOpenInvoice }: {
           : 'error' in result ? <p role="alert" className="mt-3 text-sm text-red-700">{result.error}</p>
             : <div className="mt-3">
                 <Metrics rows={[
-                  ['Операция', result.data.isInternalTransfer || result.data.direction === 'Transfer' ? 'Внутренний перевод'
+                  ['Операция', result.data.isInternalTransfer || result.data.direction === 'Transfer' ? internalTransferLabel
                     : result.data.direction === 'Income' ? 'Поступление' : 'Списание'],
                   ['Сумма', money(result.data.amount, result.data.currency?.trim().toUpperCase())],
                   ['Дата операции', toRuDate(result.data.date)],
@@ -567,11 +568,14 @@ function RecentOperations({ rows, onOpenOperation, onOpenPayment }: {
       {rows.map(row => {
         const currency = row.currency?.trim().toUpperCase();
         const incoming = row.direction === 'Income';
+        const internalTransfer = row.isInternalTransfer || row.direction === 'Transfer';
         const amount = money(row.amount, currency);
-        const title = row.purpose?.trim() || row.categoryName?.trim() || (incoming ? 'Поступление' : 'Расход');
+        const title = row.purpose?.trim()
+          || (internalTransfer ? internalTransferLabel : row.categoryName?.trim() || (incoming ? 'Поступление' : 'Расход'));
+        const account = row.moneyAccountName?.trim() || row.moneyAccount?.name?.trim() || row.accountName?.trim();
         const paymentId = row.relatedPaymentId;
         const open = row.id > 0 && !row.isReadonly ? () => onOpenOperation(row.id)
-          : onOpenPayment && paymentId && paymentId > 0 && row.direction !== 'Transfer'
+          : onOpenPayment && paymentId && paymentId > 0 && !internalTransfer
             ? () => onOpenPayment(paymentId, incoming ? 'Income' : 'Expense') : undefined;
         return (
           <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
@@ -580,12 +584,13 @@ function RecentOperations({ rows, onOpenOperation, onOpenPayment }: {
                 : <p className="break-words font-medium text-slate-900">{title}</p>}
               <p className="break-words text-xs text-slate-600">
                 <time dateTime={row.date.slice(0, 10)}>{toRuDate(row.date)}</time>
-                {row.counterpartyName && ` · ${row.counterpartyName}`}
+                {internalTransfer && title !== internalTransferLabel && ` · ${internalTransferLabel}`}
+                {internalTransfer ? account && ` · ${account}` : row.counterpartyName && ` · ${row.counterpartyName}`}
               </p>
             </div>
             {amount === '—' ? <span className="text-xs text-slate-600">Валюта не указана</span> : (
-              <span className={`whitespace-nowrap font-medium tabular-nums ${incoming ? 'text-emerald-800' : 'text-slate-900'}`}>
-                {incoming ? '+' : '−'}{amount}
+              <span className={`whitespace-nowrap font-medium tabular-nums ${incoming && !internalTransfer ? 'text-emerald-800' : 'text-slate-900'}`}>
+                {internalTransfer ? '' : incoming ? '+' : '−'}{amount}
               </span>
             )}
           </li>
