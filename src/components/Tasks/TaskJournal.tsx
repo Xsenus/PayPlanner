@@ -1,4 +1,5 @@
 import { TaskBillingAnalysisPanel } from './TaskBillingAnalysisPanel';
+import { CASE_DETAIL_TAB_QUERY_PARAM } from '../../appRouting';
 import { TaskBillingReconciliation, type BillingReconciliationOwner, type ReconciliationQueueFilters, type ReconciliationReceipt, type ReconciliationCase, type ReconciliationContract } from './TaskBillingReconciliation';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { subscribeOnPermissionsChange } from '../../services/permissionsService';
@@ -10173,7 +10174,14 @@ function CaseCalendarEventsPanel({
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="truncate text-sm font-semibold">{event.title}</div>
-                  <div className="mt-1 truncate text-xs opacity-80">{event.caseTitle}</div>
+                  {Number.isSafeInteger(event.clientCaseId) && event.clientCaseId > 0 ? (
+                    <a href={`/cases/${event.clientCaseId}${event.kind === 'court' ? `?${CASE_DETAIL_TAB_QUERY_PARAM}=court` : ''}`}
+                      target="_blank" rel="noopener noreferrer"
+                      className="mt-1 block truncate text-xs font-medium underline underline-offset-2"
+                      aria-label={`Открыть дело «${event.caseTitle}» в новой вкладке`}>
+                      {event.caseTitle}
+                    </a>
+                  ) : <div className="mt-1 truncate text-xs opacity-80">{event.caseTitle}</div>}
                 </div>
                 <span className="shrink-0 rounded-full bg-white/80 px-2 py-1 text-xs font-semibold text-slate-700">
                   {formatCaseCalendarEventDate(event, timeZoneId)}

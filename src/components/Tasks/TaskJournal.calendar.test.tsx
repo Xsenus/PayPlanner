@@ -695,7 +695,11 @@ describe('TaskJournal', () => {
     const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
     await within(selector).findByText('Офис (отдел)');
     await screen.findByText('На выбранный период сроков и судебных событий нет.');
-    request.mockImplementationOnce(() => old).mockRejectedValueOnce(new Error('Ошибка сети')).mockResolvedValueOnce([event]);
+    request.mockImplementationOnce(() => old).mockRejectedValueOnce(new Error('Ошибка сети')).mockResolvedValueOnce([
+      event,
+      { ...event, id: 'case-deadline:3', kind: 'case-deadline', title: 'Срок по другому делу', clientCaseId: 101, caseTitle: 'Другое дело' },
+      { ...event, id: 'case-deadline:4', kind: 'case-deadline', title: 'Срок без привязки', clientCaseId: 0, caseTitle: 'Без дела' },
+    ]);
     fireEvent.change(selector, { target: { value: 'department:1' } });
     const oldSignal = request.mock.lastCall?.[1]?.signal;
     fireEvent.change(selector, { target: { value: '8' } });
@@ -710,6 +714,12 @@ describe('TaskJournal', () => {
     expect(screen.queryByText('Заседание отдела')).toBeNull();
     fireEvent.click(retry);
     expect(await screen.findByText('Заседание юриста')).toBeTruthy();
+    const courtCase = events.getByRole('link', { name: 'Открыть дело «Дело юриста» в новой вкладке' });
+    expect(courtCase.getAttribute('href')).toBe('/cases/100?ppCaseTab=court');
+    expect(courtCase.getAttribute('target')).toBe('_blank');
+    expect(events.getByRole('link', { name: 'Открыть дело «Другое дело» в новой вкладке' }).getAttribute('href')).toBe('/cases/101');
+    expect(events.queryByRole('link', { name: /Без дела/ })).toBeNull();
+    expect(selector).toHaveProperty('value', '8');
     expect(request).toHaveBeenLastCalledWith(failedParams, { signal: expect.any(AbortSignal) });
     expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(failedParams, { signal: expect.any(AbortSignal) });
     expect((events.getByRole('button', { name: 'ICS' }) as HTMLButtonElement).disabled).toBe(false);
