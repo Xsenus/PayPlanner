@@ -1,5 +1,5 @@
 import { setupTaskJournalTests, apiMock, authState, dialogMock, permissionsState, toastMock, todayAt, createTask, renderJournal, openFirstTaskForEdit } from './TaskJournal.test-support';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 describe('TaskJournal', () => {
@@ -81,13 +81,15 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(copy.hasAttribute('disabled')).toBe(false));
     expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).not.toHaveBeenCalled();
 
-    apiMock.getCaseDiskFolder.mockResolvedValueOnce({ linked: true, version: 'old-binding' })
-      .mockResolvedValueOnce({ linked: true, version: 'new-binding' });
+    apiMock.getCaseDiskFolder.mockResolvedValueOnce({ linked: true, version: 'old-binding', path: 'Клиенты/Прежняя папка' })
+      .mockResolvedValueOnce({ linked: true, version: 'new-binding', path: 'Клиенты/Текущая папка' });
     apiMock.uploadTaskFileToBoundCaseDiskFolder.mockRejectedValueOnce(new Error('HTTP 412 Precondition Failed'));
     dialogMock.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     fireEvent.click(copy);
     await waitFor(() => expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
       title: 'Скопировать файл в обновлённую папку дела?',
+      description: expect.stringContaining('Клиенты/Текущая папка'),
+      signal: expect.any(AbortSignal),
     })));
     await waitFor(() => expect(copy.hasAttribute('disabled')).toBe(false));
     expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).toHaveBeenCalledExactlyOnceWith(100, 101, 600, 'old-binding');
@@ -108,7 +110,7 @@ describe('TaskJournal', () => {
     apiMock.uploadTaskFileToBoundCaseDiskFolder.mockRejectedValueOnce(new Error('HTTP 412 Precondition Failed'));
     fireEvent.click(copy);
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Файл скопирован в папку дела.', 'Я.Диск'));
-    expect(apiMock.getCaseDiskFolder).toHaveBeenLastCalledWith(100);
+    expect(apiMock.getCaseDiskFolder).toHaveBeenLastCalledWith(100, expect.any(AbortSignal));
     expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
       description: expect.stringContaining('БАНКРОТСТВО'),
     }));
@@ -117,6 +119,25 @@ describe('TaskJournal', () => {
       [100, 101, 600, 'new-binding'],
     ]);
     expect(apiMock.uploadTaskJournalFileToYandexDisk).not.toHaveBeenCalled();
+  });
+
+  it('cancels the disk confirmation when the task card closes', async () => {
+    apiMock.getTaskJournalFiles.mockResolvedValueOnce([{
+      id: 600, taskJournalItemId: 101, documentKey: 'file', version: 1, originalFileName: 'report.pdf',
+      contentType: 'application/pdf', sizeBytes: 10, uploadedByName: 'Автор', uploadedAt: todayAt(10), isLatestVersion: true,
+    }]);
+    let settleConfirmation!: (value: boolean) => void;
+    dialogMock.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { settleConfirmation = resolve; }));
+    const view = await renderJournal([createTask()]);
+    await openFirstTaskForEdit();
+    fireEvent.click(await screen.findByRole('button', { name: /Скопировать в папку дела на Яндекс.Диске/ }));
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalled());
+    const [, signal] = apiMock.getCaseDiskFolder.mock.lastCall!;
+    expect(signal.aborted).toBe(false);
+    view.unmount();
+    expect(signal.aborted).toBe(true);
+    await act(async () => { settleConfirmation(true); });
+    expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).not.toHaveBeenCalled();
   });
 
   it('shows task files and uploads a new version', async () => {
@@ -207,5 +228,13 @@ describe('TaskJournal', () => {
     expect(screen.queryByRole('button', { name: 'Отправить файл на Я.Диск' })).toBeNull();
     expect(Boolean(within(taskCard).queryByRole('button', { name: /^Скопировать в папку дела на Яндекс.Диске/u }))).toBe(taskCanExport);
     expect(apiMock.uploadTaskJournalFileToYandexDisk).not.toHaveBeenCalled();
+    if (taskCanExport) {
+      apiMock.getCaseDiskFolder.mockResolvedValueOnce({ linked: true, version: 'staff-binding', path: 'Закрытый путь' });
+      fireEvent.click(within(taskCard).getByRole('button', { name: /^Скопировать в папку дела на Яндекс.Диске/u }));
+      await waitFor(() => expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).toHaveBeenCalledExactlyOnceWith(100, 101, 600, 'staff-binding'));
+      expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+        description: expect.not.stringContaining('Закрытый путь'),
+      }));
+    }
   });
 });
