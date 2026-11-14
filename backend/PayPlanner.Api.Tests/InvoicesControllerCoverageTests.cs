@@ -67,9 +67,12 @@ public class InvoicesControllerCoverageTests
     }
 
     [Theory]
-    [InlineData("Europe/Moscow", 13, 300)]
-    [InlineData("Asia/Novosibirsk", 14, 500)]
-    public async Task GetReceivables_UsesProfileDateForOutstandingInstallments(string timeZone, int localDay, int overdue)
+    [InlineData("Europe/Moscow", 13, false, 600, 300)]
+    [InlineData("Asia/Novosibirsk", 14, false, 600, 500)]
+    [InlineData("Europe/Moscow", 13, true, 450, 150)]
+    [InlineData("Asia/Novosibirsk", 14, true, 450, 350)]
+    public async Task GetReceivables_UsesProfileDateForOutstandingInstallments(
+        string timeZone, int localDay, bool limitOverdueInstallment, int outstanding, int overdue)
     {
         await using var db = await CreateContextAsync();
         var clock = new FixedReceivablesClock(new DateTimeOffset(2026, 11, 13, 20, 0, 0, TimeSpan.Zero));
@@ -86,19 +89,30 @@ public class InvoicesControllerCoverageTests
             PaymentStatus.Processing, PaymentType.Income);
         var invoice = await db.Payments.SingleAsync(payment => payment.Id == paymentId);
         db.Payments.AddRange(
-            Installment(12, 400m, 100m, PaymentStatus.Processing),
+            Installment(12, limitOverdueInstallment ? 250m : 400m, 100m, PaymentStatus.Processing),
             Installment(13, 200m, 0m, PaymentStatus.Pending),
             Installment(14, 100m, 0m, PaymentStatus.Pending),
             Installment(11, 200m, 0m, PaymentStatus.Cancelled));
+        if (limitOverdueInstallment)
+        {
+            var cancelledRemainder = Installment(12, 150m, 0m, PaymentStatus.Cancelled);
+            cancelledRemainder.SystemNotes += $"\n{InvoiceManagedPaymentRules.CancelledInstallmentRemainderMarker}";
+            db.Payments.Add(cancelledRemainder);
+        }
         await db.SaveChangesAsync();
 
         var controller = CreateController(db, isAdmin: true, userId: userId, timeProvider: clock);
         var response = await controller.GetReceivables(default);
         var report = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
         Assert.Equal(new DateOnly(2026, 11, localDay), report.AsOfDate);
-        Assert.Equal(600m, report.TotalOutstanding);
+        Assert.Equal((decimal)outstanding, report.TotalOutstanding);
         Assert.Equal((decimal)overdue, report.OverdueOutstanding);
-        Assert.Equal((decimal)overdue, Assert.Single(Assert.Single(report.Debtors).Invoices).OverdueOutstanding);
+        var debt = Assert.Single(Assert.Single(report.Debtors).Invoices);
+        Assert.Equal((decimal)overdue, debt.OverdueOutstanding);
+        var cardResponse = await controller.GetById(paymentId, default);
+        var card = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(cardResponse.Result).Value);
+        Assert.Equal(report.TotalOutstanding, debt.OutstandingAmount);
+        Assert.Equal(debt.OutstandingAmount, card.OutstandingAmount);
 
         Payment Installment(int day, decimal amount, decimal paid, PaymentStatus status) => new()
         {
@@ -113,6 +127,54 @@ public class InvoicesControllerCoverageTests
             Status = status,
             SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
         };
+    }
+
+    [Fact]
+    public async Task GetReceivablesAndSummary_IncludeAllTimesOnTheLastInvoiceDate()
+    {
+        await using var db = await CreateContextAsync();
+        var today = new DateTime(2026, 11, 13);
+        var clock = new FixedReceivablesClock(new DateTimeOffset(2026, 11, 13, 12, 0, 0, TimeSpan.Zero));
+        var userId = await CreateUserAsync(db, "Receivables Admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Клиент со счетами на сегодня");
+        db.UserSettings.Add(new UserSetting
+        {
+            UserId = userId,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = "UTC",
+        });
+        var currentId = await CreateInvoicePaymentAsync(db, "DAY-CURRENT", clientId, today.AddHours(18), 100m,
+            PaymentStatus.Pending, PaymentType.Income);
+        await CreateInvoicePaymentAsync(db, "DAY-TOMORROW", clientId, today.AddDays(1), 400m,
+            PaymentStatus.Pending, PaymentType.Income);
+        var legacy = new Payment
+        {
+            Account = "DAY-LEGACY",
+            AccountDate = today.AddHours(20),
+            Amount = 200m,
+            ClientId = clientId,
+            Date = today.AddDays(-1),
+            PlannedDate = today,
+            DocumentKind = DocumentKind.Invoice,
+            Status = PaymentStatus.Pending,
+            Type = PaymentType.Income,
+        };
+        db.Payments.Add(legacy);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = CreateController(db, isAdmin: true, userId: userId, timeProvider: clock);
+        var receivables = await controller.GetReceivables(default);
+        var report = Assert.IsType<InvoiceReceivablesDto>(Assert.IsType<OkObjectResult>(receivables.Result).Value);
+        Assert.Equal(DateOnly.FromDateTime(today), report.AsOfDate);
+        Assert.Equal(300m, report.TotalOutstanding);
+        Assert.Equal(0m, report.OverdueOutstanding);
+        Assert.Equal(new[] { currentId, legacy.Id }, Assert.Single(report.Debtors).Invoices.Select(invoice => invoice.Id).OrderBy(id => id));
+
+        var summary = await controller.GetSummary(today, today, null, clientId, type: PaymentType.Income);
+        var totals = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(summary.Result).Value);
+        Assert.Equal(2, totals.Total.Count);
+        Assert.Equal(300m, totals.Total.Amount);
     }
 
     [Fact]

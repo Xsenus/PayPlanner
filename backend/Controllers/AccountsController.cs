@@ -1096,10 +1096,10 @@ public class AccountsController : ControllerBase
             query = query.Where(payment => (payment.Invoice != null ? payment.Invoice.Date : (payment.AccountDate ?? payment.Date)) >= fromDate);
         }
 
-        if (to.HasValue)
+        if (to is { } endDate && endDate.Date < DateTime.MaxValue.Date)
         {
-            var toDate = to.Value.Date;
-            query = query.Where(payment => (payment.Invoice != null ? payment.Invoice.Date : (payment.AccountDate ?? payment.Date)) <= toDate);
+            var nextDate = endDate.Date.AddDays(1);
+            query = query.Where(payment => (payment.Invoice != null ? payment.Invoice.Date : (payment.AccountDate ?? payment.Date)) < nextDate);
         }
 
         if (!string.IsNullOrWhiteSpace(search))

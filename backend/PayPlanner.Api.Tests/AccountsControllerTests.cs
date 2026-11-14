@@ -101,6 +101,29 @@ public class AccountsControllerTests
     }
 
     [Fact]
+    public async Task GetRegistry_IncludesAllTimesOnTheLastInvoiceDateInRowsAndTotals()
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2026, 8, 15);
+        await CreateInvoiceDocumentAsync(db, "DAY-CURRENT", date.AddHours(18), 100m);
+        await CreateInvoiceDocumentAsync(db, "DAY-TOMORROW", date.AddDays(1), 400m);
+        var legacy = CreatePayment(date.AddDays(-1), 200m, "Счёт без отдельной карточки");
+        legacy.Account = "DAY-LEGACY";
+        legacy.AccountDate = date.AddHours(20);
+        legacy.DocumentKind = DocumentKind.Invoice;
+        db.Payments.Add(legacy);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new AccountsController(db);
+        var result = await controller.GetRegistry(date, date, null, null, PaymentType.Income, "number", "asc");
+        var response = Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(2, response.Total);
+        Assert.Equal(300m, response.Summary.Total.Amount);
+        Assert.Equal(new[] { "DAY-CURRENT", "DAY-LEGACY" }, response.Items.Select(row => row.AccountNumber));
+    }
+
+    [Fact]
     public async Task GetRegistry_FiltersByDocumentWorkflowBeforeSummaryAndPaging()
     {
         await using var db = await CreateContextAsync();
