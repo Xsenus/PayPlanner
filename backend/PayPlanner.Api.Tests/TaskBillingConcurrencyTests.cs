@@ -129,6 +129,48 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
     }
 
     [Theory]
+    [InlineData("replayNumberedAct", false)]
+    [InlineData("changeNumberedAct", true)]
+    public async Task ConcurrentActCreatesWithTheSameKeyWaitBeforeLockingTheSameClient(string secondOperation, bool changed)
+    {
+        await using var fixture = await Fixture.CreateAsync(modelTemplate: modelTemplate);
+        if (fixture is null) return;
+
+        var (first, second) = await fixture.RaceAsync("replayNumberedAct", secondOperation, expectRowLock: true);
+        var created = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(first).Value);
+        Assert.Equal("1", created.Number);
+        if (changed)
+        {
+            var conflict = Assert.IsType<ConflictObjectResult>(second);
+            Assert.Contains("уже создал акт", Assert.IsType<string>(conflict.Value));
+        }
+        else
+        {
+            var replay = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>(second).Value);
+            Assert.Equal(created.Id, replay.Id);
+            Assert.Equal(created.Number, replay.Number);
+        }
+
+        await using var db = fixture.Open();
+        Assert.Equal(created.Id, (await db.Acts.SingleAsync()).Id);
+        Assert.Equal(created.Id, (await db.ActCreateReceipts.SingleAsync()).ActId);
+    }
+
+    [Fact]
+    public async Task ConcurrentAutomaticActsForDifferentClientsContinueTheSameYear()
+    {
+        await using var fixture = await Fixture.CreateAsync(modelTemplate: modelTemplate);
+        if (fixture is null) return;
+
+        var (first, second) = await fixture.RaceAsync("replayNumberedAct", "numberActSecondClient", expectRowLock: true);
+        Assert.Equal("1", Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(first).Value).Number);
+        Assert.Equal("2", Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(second).Value).Number);
+        await using var db = fixture.Open();
+        Assert.Equal(2, await db.Acts.CountAsync());
+        Assert.Equal(2, await db.ActCreateReceipts.CountAsync());
+    }
+
+    [Theory]
     [InlineData("deleteInvoice", true)]
     [InlineData("moveInvoice", true)]
     [InlineData("deleteInvoice", false)]
@@ -401,6 +443,9 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
                 "numberContractSecondClient" => await CreateNumberedContractAsync(db, context, OtherClientId, new DateTime(2027, 1, 1)),
                 "numberContractSecondClientNextDay" => await CreateNumberedContractAsync(db, context, OtherClientId, new DateTime(2027, 1, 2)),
                 "replayNumberedContract" => await CreateNumberedContractAsync(db, context, OriginalClientId, new DateTime(2027, 1, 1), contractCreateRequestId),
+                "replayNumberedAct" => await CreateNumberedActAsync(db, context, OriginalClientId, new DateTime(2027, 1, 1), actCreateRequestId, null),
+                "changeNumberedAct" => await CreateNumberedActAsync(db, context, OriginalClientId, new DateTime(2027, 1, 1), actCreateRequestId, "Изменённый акт"),
+                "numberActSecondClient" => await CreateNumberedActAsync(db, context, OtherClientId, new DateTime(2027, 2, 1), Guid.NewGuid(), null),
                 "moveInvoice" => (await invoices.Update(InvoiceId, InvoiceRequest(true, false), CancellationToken.None)).Result!,
                 "deleteInvoice" => await invoices.Delete(InvoiceId, CancellationToken.None),
                 _ => throw new ArgumentOutOfRangeException(nameof(operation)),
@@ -408,6 +453,21 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
         }
 
         private readonly Guid contractCreateRequestId = Guid.NewGuid();
+        private readonly Guid actCreateRequestId = Guid.NewGuid();
+
+        private static async Task<IActionResult> CreateNumberedActAsync(PaymentContext db, ControllerContext context, int clientId,
+            DateTime date, Guid requestId, string? title)
+        {
+            var controller = new ActsController(db, new NoRequiredFields()) { ControllerContext = context };
+            return (await controller.Create(new UpsertActRequest
+            {
+                CreateRequestId = requestId,
+                Date = date,
+                ClientId = clientId,
+                Title = title,
+                LineItems = [new ActLineItemRequest { SourceKey = "manual:concurrency", Name = "Услуги", Quantity = 1m, Price = 100m }],
+            }, CancellationToken.None)).Result!;
+        }
 
         private static async Task<IActionResult> CreateNumberedContractAsync(PaymentContext db, ControllerContext context, int clientId, DateTime date, Guid? requestId = null)
         {

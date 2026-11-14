@@ -111,6 +111,12 @@ public class ActsControllerTests
         Assert.IsType<NotFoundResult>((await controller.GetCreationResult(requestId, default)).Result);
         Assert.Equal(next.Id, (await db.Acts.SingleAsync()).Id);
         Assert.Equal(2, await db.ActCreateReceipts.CountAsync());
+
+        request.CreateRequestId = Guid.NewGuid();
+        request.Number = saved.Number;
+        Assert.IsType<ConflictObjectResult>((await controller.Create(request, default)).Result);
+        request.Date = new DateTime(2028, 1, 1);
+        Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
     }
 
     [Fact]

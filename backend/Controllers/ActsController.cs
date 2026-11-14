@@ -1172,16 +1172,29 @@ public class ActsController : ControllerBase
 
         return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
+            if (requestId is { } lockedRequestId && actorId is { } lockedActorId && payloadIdentity is not null)
+            {
+                // The same attempt must wait here before competing for the source rows, which use NOWAIT.
+                if (_db.Database.IsNpgsql())
+                {
+                    var attemptKey = FormattableString.Invariant($"{lockedActorId}:{lockedRequestId:N}");
+                    await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831040, hashtext({attemptKey}))", ct);
+                }
+                if (await ReplayActCreateAsync(lockedActorId, lockedRequestId, payloadIdentity, ct) is { } committed)
+                {
+                    if (await RequireActsPermissionAsync(permission => permission.CanCreate, ct) is { } revoked)
+                        return revoked;
+                    return committed;
+                }
+            }
+
             await lease.AcquireActAsync(null, null, request, ct);
             if (await RequireActsPermissionAsync(permission => permission.CanCreate, ct) is { } changedPermission)
                 return changedPermission;
 
             var claims = new GeneratedFinancialClaims(_db);
-            if (annualNumbering || requestId.HasValue)
+            if (annualNumbering)
                 await claims.LockNumberScopeAsync(GeneratedFinancialDocumentKind.Act, ct);
-            if (requestId is { } lockedRequestId && actorId is { } lockedActorId && payloadIdentity is not null
-                && await ReplayActCreateAsync(lockedActorId, lockedRequestId, payloadIdentity, ct) is { } committed)
-                return committed;
 
             var sources = await ResolveAvailableActSourcesAsync(request, null, ct);
             if (sources.Error is not null) return sources.Error;
