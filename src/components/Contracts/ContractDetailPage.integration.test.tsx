@@ -2684,8 +2684,12 @@ describe('ContractDetailPage integration', () => {
     if (replaced) {
       expect(dialog.getByText('Счетов, которых больше нет в расчёте: 1.')).toBeTruthy();
       expect(dialog.queryByText('Оплачено до обновления')).toBeNull();
+      expect(dialog.queryByRole('table', { name: 'Изменения по соглашению' })).toBeNull();
     } else {
       expect(dialog.getByText(/К зачёту 300\s₽/)).toBeTruthy();
+      const outcome = within(dialog.getByRole('table', { name: 'Изменения по соглашению' }));
+      expect(within(outcome.getByRole('row', { name: /^Зачёт/ })).getAllByRole('cell')
+        .map(cell => cell.textContent?.replace(/\s/g, ''))).toEqual(['100₽', '300₽']);
       expect(dialog.getByText('Оплачено до обновления').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('1000₽');
       expect(dialog.getByText('Оплачено сейчас').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('1200₽');
     }
@@ -2697,6 +2701,7 @@ describe('ContractDetailPage integration', () => {
     if (previousCalls) expect(terminate.mock.calls[0][5]).toEqual({ agreedAmount: 900, settlementVersion: 'first', overpaymentToOffset: 100 });
 
     fireEvent.click(review);
+    expect(dialog.queryByRole('table', { name: 'Изменения по соглашению' })).toBeNull();
     expect(dialog.queryByText('Оплачено до обновления')).toBeNull();
     expect(dialog.queryByRole('table', { name: 'Изменения по счетам' })).toBeNull();
     fireEvent.click(submit);

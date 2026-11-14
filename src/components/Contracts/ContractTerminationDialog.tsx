@@ -75,6 +75,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [offsetAmount, setOffsetAmount] = useState('');
   const [settlementBeforeRefresh, setSettlementBeforeRefresh] = useState<{
     version: string; paidCents: number; outstandingCents: number;
+    outcome: { additionalPayment: number; refund: number; offset: number } | null;
     invoices: Map<number, Pick<TerminationInvoice, 'paid' | 'outstanding'>>;
   } | null>(null);
   const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
@@ -222,6 +223,11 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const offsetCents = overpaymentMode === 'offset' ? overpaymentCents : overpaymentMode === 'split' ? splitOffsetCents : 0;
   const invalidOffset = overpaymentCents > 0 && overpaymentMode === 'split'
     && (!Number.isSafeInteger(offsetCents) || offsetCents <= 0 || offsetCents >= overpaymentCents);
+  const settlementOutcome = difference === null || invalidOffset ? null : {
+    additionalPayment: Math.max(0, difference),
+    refund: overpaymentCents > 0 ? overpaymentCents - offsetCents : 0,
+    offset: overpaymentCents > 0 ? offsetCents : 0,
+  };
   const remainingDebt = Math.max(0, difference ?? 0);
   const debtToCancel = Math.max(0, outstandingCents - remainingDebt);
   const debtKeptOnInvoices = Math.min(outstandingCents, remainingDebt);
@@ -245,6 +251,14 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
   const settlementNeedsReview = difference !== null && settlementBeforeRefresh !== null
     && check?.settlementVersion !== settlementBeforeRefresh.version;
+  const previousOutcome = settlementBeforeRefresh?.outcome;
+  const changedSettlementAmounts = previousOutcome && settlementOutcome
+    ? ([
+      ['Доплата', previousOutcome.additionalPayment, settlementOutcome.additionalPayment],
+      ['Возврат', previousOutcome.refund, settlementOutcome.refund],
+      ['Зачёт', previousOutcome.offset, settlementOutcome.offset],
+    ] as const).filter(([, previous, current]) => previous !== current)
+    : [];
   const changedInvoices = settlementNeedsReview && settlementBeforeRefresh
     ? invoices.flatMap(invoice => {
       const previous = settlementBeforeRefresh.invoices.get(invoice.id);
@@ -258,7 +272,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     const version = check?.settlementVersion;
     if (!version || !agreedAmount.trim() || !Number.isSafeInteger(paidCents) || !Number.isSafeInteger(outstandingCents)) return;
     setSettlementBeforeRefresh(previous => previous ?? {
-      version, paidCents, outstandingCents,
+      version, paidCents, outstandingCents, outcome: settlementOutcome,
       invoices: new Map(invoices.map(({ id, paid, outstanding }) => [id, { paid, outstanding }])),
     });
   }
@@ -366,6 +380,23 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                         <dt>Долг сейчас</dt><dd>{money(outstandingCents / 100)}</dd>
                       </dl>
                     )}
+                    {changedSettlementAmounts.length > 0 && (
+                      <table className="w-full text-left tabular-nums">
+                        <caption className="pb-1 text-left font-semibold">Изменения по соглашению</caption>
+                        <thead><tr>
+                          <th scope="col" className="p-1">Сумма</th>
+                          <th scope="col" className="p-1">До обновления</th>
+                          <th scope="col" className="p-1">Сейчас</th>
+                        </tr></thead>
+                        <tbody>{changedSettlementAmounts.map(([label, previous, current]) => (
+                          <tr key={label} className="border-t border-amber-200">
+                            <th scope="row" className="p-1 font-medium">{label}</th>
+                            <td className="p-1">{money(previous / 100)}</td>
+                            <td className="p-1">{money(current / 100)}</td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    )}
                     {changedInvoices.length > 0 && (
                       <div className="overflow-x-auto">
                         <table className="w-full text-left tabular-nums">
@@ -390,7 +421,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       </div>
                     )}
                     {removedInvoiceCount > 0 && <p>Счетов, которых больше нет в расчёте: {removedInvoiceCount}.</p>}
-                    <button type="button" className="font-semibold underline" onClick={() => {
+                    <button type="button" className="font-semibold underline disabled:opacity-50" disabled={invalidOffset} onClick={() => {
                       setSettlementBeforeRefresh(null);
                       setSubmitError('');
                     }}>Подтвердить новый расчёт</button>
