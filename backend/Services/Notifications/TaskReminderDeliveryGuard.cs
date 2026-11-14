@@ -53,22 +53,38 @@ internal static class TaskReminderDeliveryGuard
         catch (JsonException) { return false; }
     }
 
-    internal static Task<bool> CanSendAsync(PaymentContext context, UserNotification notification, CancellationToken ct)
+    internal static async Task<bool> CanSendWebPushAsync(PaymentContext context, UserNotification notification,
+        DateTime nowUtc, CancellationToken ct)
     {
         if (notification.Type != UserNotificationTypes.TaskReminder)
-            return Task.FromResult(true);
+            return true;
 
         if (notification.ObjectType == "task" && notification.ObjectId.HasValue
             && notification.TaskJournalItemId.HasValue && notification.ObjectId != notification.TaskJournalItemId)
-            return Task.FromResult(false);
+            return false;
 
         // Older inbox entries may have only the generic task reference.
         var taskId = notification.TaskJournalItemId
             ?? (notification.ObjectType == "task" ? notification.ObjectId : null);
-        return taskId is > 0
-            ? context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(notification.RecipientUserId)
-                .AnyAsync(task => task.Id == taskId, ct)
-            : Task.FromResult(false);
+        if (taskId is not > 0) return false;
+
+        var assignedTask = context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(notification.RecipientUserId)
+            .Where(task => task.Id == taskId);
+        var parts = notification.EventKey.Split(':', 6);
+        if (parts.Length < 3 || parts[0] != "task" || parts[2] != "reminder"
+            || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var sourceTaskId)
+            || sourceTaskId != taskId)
+            return false;
+
+        // Old entries have no schedule fields to compare.
+        if (parts.Length == 3) return await assignedTask.AnyAsync(ct);
+        if (parts.Length != 5) return false;
+
+        var task = await assignedTask.Select(item => new { item.DueAt, item.RemindersJson, item.ChannelsJson })
+            .SingleOrDefaultAsync(ct);
+        return task is not null && ContainsSetting(task.ChannelsJson, NotificationChannels.InApp)
+            && ContainsSetting(task.RemindersJson, parts[3])
+            && await MatchesCurrentScheduleAsync(context, notification.RecipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct);
     }
 
     internal static IQueryable<TaskJournalItem> ForCurrentAssignee(

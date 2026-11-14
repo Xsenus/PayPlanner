@@ -33,6 +33,7 @@ public class WebPushNotificationService : IWebPushNotificationService
     private readonly PaymentContext _context;
     private readonly IConfiguration _configuration;
     private readonly ILogger<WebPushNotificationService> _logger;
+    private readonly TimeProvider _timeProvider;
 
     private sealed record VapidConfig(bool Enabled, string PublicKey, string PrivateKey, string Subject)
     {
@@ -45,11 +46,13 @@ public class WebPushNotificationService : IWebPushNotificationService
     public WebPushNotificationService(
         PaymentContext context,
         IConfiguration configuration,
-        ILogger<WebPushNotificationService> logger)
+        ILogger<WebPushNotificationService> logger,
+        TimeProvider? timeProvider = null)
     {
         _context = context;
         _configuration = configuration;
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public WebPushPublicKeyStatus GetPublicKeyStatus()
@@ -139,10 +142,11 @@ public class WebPushNotificationService : IWebPushNotificationService
                 continue;
             }
 
-            if (!await TaskReminderDeliveryGuard.CanSendAsync(_context, notification, cancellationToken))
+            if (!await TaskReminderDeliveryGuard.CanSendWebPushAsync(_context, notification,
+                _timeProvider.GetUtcNow().UtcDateTime, cancellationToken))
             {
                 delivery.Status = NotificationDeliveryStatus.Skipped;
-                delivery.Error = "Напоминание больше не относится к активной задаче получателя.";
+                delivery.Error = "Напоминание больше не актуально для получателя.";
                 continue;
             }
 
@@ -274,10 +278,11 @@ public class WebPushNotificationService : IWebPushNotificationService
         _context.NotificationDeliveries.Add(retry);
         await _context.SaveChangesAsync(cancellationToken);
 
-        if (!await TaskReminderDeliveryGuard.CanSendAsync(_context, notification, cancellationToken))
+        if (!await TaskReminderDeliveryGuard.CanSendWebPushAsync(_context, notification,
+            _timeProvider.GetUtcNow().UtcDateTime, cancellationToken))
         {
             retry.Status = NotificationDeliveryStatus.Skipped;
-            retry.Error = "Напоминание больше не относится к активной задаче получателя.";
+            retry.Error = "Напоминание больше не актуально для получателя.";
             await _context.SaveChangesAsync(cancellationToken);
             return retry;
         }

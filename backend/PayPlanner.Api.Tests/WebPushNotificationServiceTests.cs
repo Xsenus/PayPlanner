@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Notifications;
 using Xunit;
 
@@ -335,32 +336,60 @@ public class WebPushNotificationServiceTests
     }
 
     [Theory]
-    [InlineData("done", true, false, false)]
-    [InlineData("cancelled", true, false, false)]
-    [InlineData("new", false, false, false)]
-    [InlineData("new", true, true, false)]
-    [InlineData("done", true, false, true)]
-    [InlineData("new", false, false, true)]
-    [InlineData("new", true, true, true)]
-    public async Task TaskReminder_WebPushChecksCurrentTask(string status, bool assigned, bool shouldSend, bool retry)
+    [InlineData("done", true, "current", false, false)]
+    [InlineData("cancelled", true, "current", false, false)]
+    [InlineData("new", false, "current", false, false)]
+    [InlineData("new", true, "current", true, false)]
+    [InlineData("done", true, "current", false, true)]
+    [InlineData("new", false, "current", false, true)]
+    [InlineData("new", true, "current", true, true)]
+    [InlineData("new", true, "legacy", true, true)]
+    [InlineData("new", true, "changed-deadline", false, false)]
+    [InlineData("new", true, "expired-window", false, true)]
+    [InlineData("new", true, "disabled-channel", false, false)]
+    [InlineData("new", true, "removed-reminder", false, true)]
+    [InlineData("new", true, "wrong-task", false, true)]
+    [InlineData("new", true, "current-local-day", true, true)]
+    [InlineData("new", true, "previous-local-day", false, true)]
+    public async Task TaskReminder_WebPushChecksCurrentTask(string status, bool assigned, string schedule, bool shouldSend, bool retry)
     {
         await using var db = await CreateContextAsync();
         var user = await CreateUserWithSubscriptionAsync(db, "reminder-push@example.com");
         var subscription = await db.UserPushSubscriptions.SingleAsync();
+        var dueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
+        var dailyOverdue = schedule is "current-local-day" or "previous-local-day";
+        if (dailyOverdue)
+        {
+            db.UserSettings.Add(new UserSetting
+            {
+                UserId = user.Id,
+                Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+                Value = "Asia/Novosibirsk",
+            });
+        }
         var task = new TaskJournalItem
         {
             Title = "Тестовое напоминание",
             ObjectName = "Тестовый объект",
             Status = "new",
             AssigneeUserId = user.Id,
-            DueAt = DateTime.UtcNow,
+            DueAt = dueAt,
+            RemindersJson = dailyOverdue ? """["dailyOverdue"]""" : """["before15m"]""",
+            ChannelsJson = """["inApp"]""",
         };
         db.TaskJournalItems.Add(task);
         await db.SaveChangesAsync();
         var notification = CreateNotification(user.Id, new UserNotification
         {
             Type = UserNotificationTypes.TaskReminder,
-            EventKey = $"task:{task.Id}:reminder",
+            EventKey = schedule switch
+            {
+                "legacy" => $"task:{task.Id}:reminder",
+                "wrong-task" => $"task:{task.Id + 1}:reminder:before15m:20260604100000",
+                "current-local-day" => $"task:{task.Id}:reminder:dailyOverdue:20260605",
+                "previous-local-day" => $"task:{task.Id}:reminder:dailyOverdue:20260604",
+                _ => $"task:{task.Id}:reminder:before15m:20260604100000",
+            },
             Title = "Напоминание",
             ObjectType = "task",
             ObjectId = task.Id,
@@ -384,8 +413,12 @@ public class WebPushNotificationServiceTests
 
         task.Status = status;
         task.AssigneeUserId = assigned ? user.Id : null;
+        if (schedule == "changed-deadline") task.DueAt = dueAt.AddMinutes(1);
+        if (schedule == "disabled-channel") task.ChannelsJson = """["email"]""";
+        if (schedule == "removed-reminder") task.RemindersJson = "[]";
         await db.SaveChangesAsync();
-        var service = new SuccessfulWebPushNotificationService(db, notification.EventKey);
+        var now = dailyOverdue ? dueAt.AddHours(8) : schedule == "expired-window" ? dueAt : dueAt.AddMinutes(-5);
+        var service = new SuccessfulWebPushNotificationService(db, notification.EventKey, new FixedTimeProvider(now));
 
         if (retry)
             await service.RetryDeliveryAsync(original.Id);
@@ -394,6 +427,7 @@ public class WebPushNotificationServiceTests
 
         Assert.Equal(shouldSend ? NotificationDeliveryStatus.Sent : NotificationDeliveryStatus.Skipped,
             (await db.NotificationDeliveries.SingleAsync(delivery => delivery.Id != original.Id)).Status);
+        Assert.Equal(shouldSend ? 1 : 0, service.TransportCalls);
     }
 
     [Fact]
@@ -670,12 +704,17 @@ public class WebPushNotificationServiceTests
         }
     }
 
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
     private sealed class SuccessfulWebPushNotificationService : WebPushNotificationService
     {
         private readonly PaymentContext _db;
         private readonly string _eventKeyPrefix;
 
-        public SuccessfulWebPushNotificationService(PaymentContext db, string eventKeyPrefix)
+        public SuccessfulWebPushNotificationService(PaymentContext db, string eventKeyPrefix, TimeProvider? timeProvider = null)
             : base(
                 db,
                 new ConfigurationBuilder()
@@ -687,13 +726,15 @@ public class WebPushNotificationServiceTests
                         ["WebPush:Subject"] = "mailto:test@example.com",
                     })
                     .Build(),
-                NullLogger<WebPushNotificationService>.Instance)
+                NullLogger<WebPushNotificationService>.Instance,
+                timeProvider)
         {
             _db = db;
             _eventKeyPrefix = eventKeyPrefix;
         }
 
         public bool PendingRetryWasPersistedBeforeSend { get; private set; }
+        public int TransportCalls { get; private set; }
 
         protected override async Task SendSubscriptionAsync(
             UserPushSubscription subscription,
@@ -703,6 +744,7 @@ public class WebPushNotificationServiceTests
             string privateKey,
             CancellationToken cancellationToken)
         {
+            TransportCalls++;
             PendingRetryWasPersistedBeforeSend = await _db.NotificationDeliveries
                 .AsNoTracking()
                 .AnyAsync(item =>
