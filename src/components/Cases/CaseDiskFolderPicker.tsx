@@ -11,8 +11,12 @@ type Props = {
   onSelect: (path: string) => void;
 };
 
+const trimFolderPath = (value: string) => value.trim().replace(/^\/+|\/+$/g, '');
+
 export function CaseDiskFolderPicker({ caseId, connectionId, initialPath, capture, onSelect }: Props) {
-  const [location, setLocation] = useState(() => ({ path: initialPath.trim().replace(/^\/+|\/+$/g, ''), offsets: [0] }));
+  const [location, setLocation] = useState(() => ({ path: trimFolderPath(initialPath), offsets: [0] }));
+  const [pathInput, setPathInput] = useState(() => trimFolderPath(initialPath));
+  const [pathError, setPathError] = useState('');
   const parentOffsets = useRef(new Map<string, number[]>());
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{ page: CaseDiskFolderChoices } | { error: string } | null>(null);
@@ -34,7 +38,21 @@ export function CaseDiskFolderPicker({ caseId, connectionId, initialPath, captur
 
   function browse(nextPath: string, nextOffsets = [0]) {
     setResult(null);
+    setPathInput(nextPath);
+    setPathError('');
     setLocation({ path: nextPath, offsets: nextOffsets });
+    setRetry(value => value + 1);
+  }
+
+  function openEnteredPath() {
+    const nextPath = trimFolderPath(pathInput);
+    if (nextPath.length > 1000 || /[\\:\p{Cc}]/u.test(nextPath)
+      || (nextPath && nextPath.split('/').some(part => !part || part !== part.trim() || part === '.' || part === '..'))) {
+      setPathError('Укажите путь внутри подключения, например Клиенты/Папка дела.');
+      return;
+    }
+    if (nextPath !== path) parentOffsets.current.clear();
+    browse(nextPath);
   }
 
   const segments = path ? path.split('/') : [];
@@ -72,6 +90,21 @@ export function CaseDiskFolderPicker({ caseId, connectionId, initialPath, captur
         {path && page && <button type="button" className="rounded-md border px-2 py-1"
           onClick={() => onSelect(path)}>Выбрать эту папку</button>}
       </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="grid min-w-0 flex-1 gap-1">
+          Открыть папку по пути
+          <input className="min-w-0 rounded-md border border-slate-300 px-2 py-1" value={pathInput}
+            maxLength={1000} placeholder="Клиенты/Папка дела" aria-invalid={Boolean(pathError)}
+            onChange={event => { setPathInput(event.target.value); setPathError(''); }}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              openEnteredPath();
+            }} />
+        </label>
+        <button type="button" className="rounded-md border px-2 py-1" onClick={openEnteredPath}>Перейти к папке</button>
+      </div>
+      {pathError && <p role="alert" className="text-red-700">{pathError}</p>}
       {!result && <p role="status">Загружаем папки…</p>}
       {result && 'error' in result && <div>
         <p role="alert" className="text-red-700">{result.error}</p>

@@ -107,6 +107,43 @@ it('lets an administrator browse pages, select an existing folder and bind it ex
   ]);
 });
 
+it('lets an administrator check a new path after a folder moves before saving the binding', async () => {
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({
+    linked: true, connectionId: 'work', path: 'Клиент/Старая папка', version: '"old"',
+  });
+  vi.mocked(apiService.getYandexDiskConnections).mockResolvedValue({
+    connections: [{ id: 'work', name: 'Рабочий', isEnabled: true, isConfigured: true, requiresReconnect: false, rootPath: '/' }],
+  });
+  vi.mocked(apiService.listCaseDiskFolder).mockResolvedValue({ items: [], nextOffset: null, pageSize: 100 });
+  const choices = vi.mocked(apiService.listCaseDiskFolderChoices);
+  choices.mockRejectedValueOnce(new ApiHttpFailure(404, 'Папка недоступна.'))
+    .mockResolvedValueOnce({ folders: [], nextOffset: null });
+  const bind = vi.mocked(apiService.setCaseDiskFolder);
+  bind.mockResolvedValue({ linked: true, connectionId: 'work', path: 'Клиент/Новая папка', version: '"new"' });
+
+  render(<StaffDiskFolder administrator />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Выбрать папку' }));
+  await screen.findByText('Папка недоступна.');
+  expect(screen.queryByRole('button', { name: 'Выбрать эту папку' })).toBeNull();
+  const path = screen.getByLabelText('Открыть папку по пути');
+  fireEvent.change(path, { target: { value: 'Клиент/../Другая папка' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Перейти к папке' }));
+  expect(path.getAttribute('aria-invalid')).toBe('true');
+  expect(choices).toHaveBeenCalledOnce();
+  fireEvent.change(path, { target: { value: '/Клиент/Новая папка/' } });
+  fireEvent.keyDown(path, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Выбрать эту папку' }));
+  expect(choices.mock.calls.map(call => call.slice(0, 4))).toEqual([
+    [42, 'work', 'Клиент/Старая папка', 0], [42, 'work', 'Клиент/Новая папка', 0],
+  ]);
+  expect(screen.getByLabelText('Путь внутри подключения')).toHaveProperty('value', 'Клиент/Новая папка');
+  expect(bind).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
+  expect(await screen.findByText('Папка привязана к делу.')).toBeTruthy();
+  expect(bind).toHaveBeenCalledExactlyOnceWith(42, 'work', 'Клиент/Новая папка', '"old"');
+});
+
 it('requires a fresh binding after a conflict and never resends the stale update', async () => {
   const read = vi.mocked(apiService.getCaseDiskFolder);
   read.mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Старая', version: '"old"' })
