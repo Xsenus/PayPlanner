@@ -40,7 +40,8 @@ export function CaseDiskFolder({
   const [relativePath, setRelativePath] = useState('');
   const [offset, setOffset] = useState(0);
   const [listingRevision, setListingRevision] = useState(0);
-  const [documentId, setDocumentId] = useState('');
+  const [copySelection, setCopySelection] = useState<{ documentId: string; version: string } | null>(null);
+  const documentId = copySelection?.version === binding?.version ? copySelection?.documentId ?? '' : '';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -106,6 +107,7 @@ export function CaseDiskFolder({
       if (!current()) return;
       const message = extractDisplayErrorMessage(failure, 'Не удалось открыть папку дела.');
       if (failure instanceof ApiHttpFailure && failure.status === 412) {
+        setCopySelection(null);
         onBindingStatus({ kind: 'unavailable', message });
       } else {
         setListingResult({ request: listingRequest, listing: { kind: 'unavailable', message } });
@@ -142,6 +144,7 @@ export function CaseDiskFolder({
       if (operation.isCurrent()) {
         const message = extractDisplayErrorMessage(failure, 'Не удалось выполнить действие.');
         if (failure instanceof ApiHttpFailure && failure.status === 412) {
+          setCopySelection(null);
           onBindingStatus({ kind: 'unavailable', message });
         } else {
           setError(message);
@@ -262,7 +265,11 @@ export function CaseDiskFolder({
           </div>}
           {canEdit && binding.version && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
             <label className="grid min-w-0 max-w-full gap-1">Документ из карточки дела
-              <select value={documentId} disabled={busy} onChange={event => setDocumentId(event.target.value)}
+              <select value={documentId} disabled={busy} onChange={event => {
+                const version = binding.version;
+                const documentId = event.target.value;
+                setCopySelection(version && documentId ? { documentId, version } : null);
+              }}
                 className="max-w-full rounded-md border border-slate-300 px-2 py-1.5">
                 <option value="">Выберите документ</option>
                 {documents.map(document => <option key={document.id} value={document.id}>{document.originalFileName} · версия {document.version}</option>)}
@@ -275,6 +282,7 @@ export function CaseDiskFolder({
                 const result = await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version);
                 if (!current()) return;
                 if (!result.success) throw new Error('Яндекс.Диск не подтвердил отправку документа.');
+                setCopySelection(null);
                 onCopied?.(Number(documentId));
                 navigate('');
                 setMessage('Документ сохранён в папке дела.');

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import { CaseDiskFolder, type CaseDiskBindingStatus } from './CaseDiskFolder';
+import type { ClientCaseDocument } from '../../types';
 
 vi.mock('../../services/api', () => ({
   ApiHttpFailure: class extends Error {
@@ -15,6 +16,7 @@ vi.mock('../../services/api', () => ({
     downloadCaseDiskFile: vi.fn(),
     listCaseDiskFolderChoices: vi.fn(),
     setCaseDiskFolder: vi.fn(),
+    uploadCaseDocumentToBoundDiskFolder: vi.fn(),
   },
 }));
 
@@ -27,9 +29,11 @@ const owner = {
 
 beforeEach(() => vi.resetAllMocks());
 
-function StaffDiskFolder({ revision = 0, administrator = false }: { revision?: number; administrator?: boolean }) {
+function StaffDiskFolder({ revision = 0, administrator = false, documents = [] }: {
+  revision?: number; administrator?: boolean; documents?: ClientCaseDocument[];
+}) {
   const [status, setStatus] = useState<CaseDiskBindingStatus>({ kind: 'loading' });
-  return <CaseDiskFolder caseId={42} canConfigure={administrator} canEdit={false} documents={[]}
+  return <CaseDiskFolder caseId={42} canConfigure={administrator} canEdit={documents.length > 0} documents={documents}
     owner={owner} revision={revision}
     bindingStatus={status} onBindingStatus={setStatus} />;
 }
@@ -158,4 +162,38 @@ it('hides old files after a rejected download and lists the new folder only afte
   expect(await screen.findByText('Новый.pdf')).toBeTruthy();
   expect(list).toHaveBeenLastCalledWith(42, '', 0, '"new"', expect.any(AbortSignal));
   expect(download.mock.calls).toEqual([[42, 'Старый.pdf', '"old"']]);
+});
+
+it('requires the employee to reselect a document before copying it to a changed folder', async () => {
+  vi.mocked(apiService.getCaseDiskFolder)
+    .mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"old"' })
+    .mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"new"' });
+  vi.mocked(apiService.listCaseDiskFolder).mockResolvedValue({ items: [], nextOffset: null, pageSize: 100 });
+  const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+  copy.mockRejectedValueOnce(new ApiHttpFailure(412, 'Настройки папки уже изменились.'))
+    .mockResolvedValueOnce({ success: true, path: 'Решение.pdf' });
+  const document: ClientCaseDocument = {
+    id: 17, clientCaseId: 42, documentKey: 'decision', version: 1, documentType: 'decision', status: 'ready',
+    originalFileName: 'Решение.pdf', contentType: 'application/pdf', sizeBytes: 321,
+    uploadedByName: 'Сотрудник', uploadedAt: '2026-11-13T08:00:00Z', isLatestVersion: true,
+  };
+  render(<StaffDiskFolder documents={[document]} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  const selectName = 'Документ из карточки дела';
+  const copyName = 'Сохранить в папку дела';
+  fireEvent.change(await screen.findByLabelText(selectName), { target: { value: '17' } });
+  fireEvent.click(screen.getByRole('button', { name: copyName }));
+  await screen.findByText('Настройки папки уже изменились.');
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку привязки' }));
+
+  const updatedSelect = await screen.findByLabelText(selectName);
+  expect(updatedSelect).toHaveProperty('value', '');
+  expect(screen.getByRole('button', { name: copyName })).toHaveProperty('disabled', true);
+  expect(copy.mock.calls).toEqual([[42, 17, '"old"']]);
+  fireEvent.change(updatedSelect, { target: { value: '17' } });
+  fireEvent.click(screen.getByRole('button', { name: copyName }));
+  expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
+  expect(copy.mock.calls).toEqual([[42, 17, '"old"'], [42, 17, '"new"']]);
+  expect(updatedSelect).toHaveProperty('value', '');
 });
