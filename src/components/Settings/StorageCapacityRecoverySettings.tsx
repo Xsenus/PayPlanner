@@ -55,6 +55,7 @@ const S3_PLAN_MESSAGES: Readonly<Record<string, string>> = {
   verified: 'Копия уже подтверждена. Перепроверьте порцию, чтобы обновить отчёт.',
 };
 const S3_COPY_BATCH_SIZE = 20;
+const S3_UNCONFIRMED_REQUEST = 'Результат запроса не подтверждён. Перепроверьте эту порцию.';
 type S3QueueFilter = 'all' | keyof typeof S3_QUEUE_STATE_LABELS;
 type S3StopFilter = 'all' | keyof typeof S3_STOP_REASON_LABELS;
 type CoverageRow = NonNullable<S3CoveragePage['unconfirmedVersions']>[number];
@@ -93,7 +94,7 @@ function CaseDocumentS3Coverage() {
   const [copyIssues, setCopyIssues] = useState<Record<number, string>>({});
   const [batchResult, setBatchResult] = useState<{ page: number; text: string }>();
   const [copyPageIndex, setCopyPageIndex] = useState<number>();
-  const [unconfirmedRetryIds, setUnconfirmedRetryIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [unconfirmedCopyIds, setUnconfirmedCopyIds] = useState<ReadonlySet<number>>(() => new Set());
   const started = pages.length > 0;
   const lastPage = pages.at(-1);
   const result = pages.reduce((total, page) => ({
@@ -108,7 +109,8 @@ function CaseDocumentS3Coverage() {
   const position = filteredPages.indexOf(pageIndex);
   const currentPage = pages[pageIndex];
   const visibleRows = (currentPage?.unconfirmedVersions ?? []).filter(row => matchesCoverageFilter(row, queueFilter, stopFilter));
-  const selectableRows = currentPage?.canPlanLegacyS3Copy ? visibleRows.filter(row => row.queueState === 'notQueued') : [];
+  const selectableRows = currentPage?.canPlanLegacyS3Copy
+    ? visibleRows.filter(row => row.queueState === 'notQueued' && !unconfirmedCopyIds.has(row.id)) : [];
   const selectedRows = selectableRows.filter(row => selectedCopyIds.includes(row.id));
   const batchSize = Math.min(S3_COPY_BATCH_SIZE, selectableRows.length);
   useEffect(() => () => request.current?.abort(), []);
@@ -148,7 +150,7 @@ function CaseDocumentS3Coverage() {
         setPages(previous => previous.map((item, index) => index === refreshIndex ? page : item));
         if (refreshIndex === pageIndex) setSelectedCopyIds([]);
         const refreshedIds = new Set(pageToRefresh.unconfirmedVersions?.map(row => row.id));
-        setUnconfirmedRetryIds(previous => new Set([...previous].filter(id => !refreshedIds.has(id))));
+        setUnconfirmedCopyIds(previous => new Set([...previous].filter(id => !refreshedIds.has(id))));
         setCopyIssues(previous => Object.fromEntries(
           Object.entries(previous).filter(([id]) => !refreshedIds.has(Number(id))),
         ));
@@ -158,7 +160,7 @@ function CaseDocumentS3Coverage() {
       setPages(previous => restart ? [page] : [...previous, page]);
       if (restart) {
         setCopyPageIndex(undefined);
-        setUnconfirmedRetryIds(new Set());
+        setUnconfirmedCopyIds(new Set());
         setSelectedCopyIds([]);
         setCopyIssues({});
         setBatchResult(undefined);
@@ -188,16 +190,23 @@ function CaseDocumentS3Coverage() {
     setSelectedCopyIds(previous => previous.filter(id => !ids.has(id)));
   };
 
+  const markCopyRequestsUnconfirmed = (ids: ReadonlySet<number>) => {
+    if (ids.size === 0) return;
+    setCopyPageIndex(pageIndex);
+    setUnconfirmedCopyIds(previous => new Set([...previous, ...ids]));
+    setSelectedCopyIds(previous => previous.filter(id => !ids.has(id)));
+  };
+
   const queueCopy = async (row: CoverageRow) => {
     const { id, version, retryOperationId } = row;
     const retry = row.queueState === 'stopped' && !!retryOperationId;
-    if (request.current || unconfirmedRetryIds.has(id)
+    if (request.current || unconfirmedCopyIds.has(id)
       || (!retry && !(row.queueState === 'notQueued' && currentPage?.canPlanLegacyS3Copy))) return;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
     setError(null);
-    let retrySent = false;
+    let queueRequestSent = false;
     try {
       const runId = retry ? null : crypto.randomUUID();
       let preview: string | null = null;
@@ -243,11 +252,12 @@ function CaseDocumentS3Coverage() {
       });
       if (!approved || controller.signal.aborted) return;
       if (retry && retryOperationId) {
-        retrySent = true;
+        queueRequestSent = true;
         const receipt = await apiService.retryCaseDocumentS3Copy(id, retryOperationId, controller.signal);
         if (controller.signal.aborted) return;
         if (receipt.documentId !== id || receipt.operationId !== retryOperationId || receipt.status !== 'pending') throw new Error();
       } else if (runId && preview) {
+        queueRequestSent = true;
         const receipt = await readS3CopyPlan(id, runId, preview, controller.signal);
         if (controller.signal.aborted) return;
         if (receipt.status !== 'pending') {
@@ -261,10 +271,7 @@ function CaseDocumentS3Coverage() {
     } catch (cause) {
       if (!controller.signal.aborted) {
         setError(extractDisplayErrorMessage(cause, 'Не удалось подтвердить копирование. Перепроверьте порцию.'));
-        if (retrySent) {
-          setCopyPageIndex(pageIndex);
-          setUnconfirmedRetryIds(previous => new Set([...previous, id]));
-        }
+        if (queueRequestSent) markCopyRequestsUnconfirmed(new Set([id]));
       }
     } finally {
       request.current = null;
@@ -280,6 +287,7 @@ function CaseDocumentS3Coverage() {
     const registrations = new Map<number, string>();
     const copies = new Map<number, string>();
     const queued = new Set<number>();
+    const unconfirmed = new Set<number>();
     const issues: Record<number, string> = {};
     let registered = 0;
     request.current = controller;
@@ -361,7 +369,7 @@ function CaseDocumentS3Coverage() {
             if (receipt.status === 'pending') queued.add(id);
             else issues[id] = S3_PLAN_MESSAGES[receipt.status] ?? 'Не удалось подтвердить постановку в очередь.';
           } catch {
-            issues[id] = 'Не удалось подтвердить постановку в очередь. Перепроверьте порцию.';
+            unconfirmed.add(id);
           }
         }
       }
@@ -371,10 +379,11 @@ function CaseDocumentS3Coverage() {
       request.current = null;
       if (!signal.aborted) {
         markQueued(queued);
+        markCopyRequestsUnconfirmed(unconfirmed);
         setCopyIssues(previous => ({
           ...previous, ...Object.fromEntries(selectedRows.map(({ id }) => [id, issues[id] ?? ''])),
         }));
-        showBatchStatus(`Зарегистрировано: ${registered} · в очереди: ${queued.size} · требуют внимания: ${Object.keys(issues).length}`);
+        showBatchStatus(`Зарегистрировано: ${registered} · в очереди: ${queued.size} · требуют внимания: ${Object.keys(issues).length + unconfirmed.size}`);
         setLoading(false);
       }
     }
@@ -443,12 +452,13 @@ function CaseDocumentS3Coverage() {
           <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto">
             {visibleRows.map(row => {
               const { id, clientCaseId, version, queueState, stopReason, retryOperationId } = row;
+              const requestUnconfirmed = unconfirmedCopyIds.has(id);
               return (
                 <li key={id} className="flex flex-wrap items-baseline gap-x-2">
                   {queueState === 'notQueued' && currentPage?.canPlanLegacyS3Copy &&
                     <input type="checkbox" aria-label={`Выбрать документ №${id} для копирования`}
                       checked={selectedCopyIds.includes(id)}
-                      disabled={loading || (selectedRows.length >= S3_COPY_BATCH_SIZE && !selectedCopyIds.includes(id))}
+                      disabled={loading || requestUnconfirmed || (selectedRows.length >= S3_COPY_BATCH_SIZE && !selectedCopyIds.includes(id))}
                       onChange={event => {
                         const checked = event.target.checked;
                         setSelectedCopyIds(previous => checked ? [...previous, id] : previous.filter(selected => selected !== id));
@@ -456,15 +466,15 @@ function CaseDocumentS3Coverage() {
                   <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents&${CASE_DOCUMENT_QUERY_PARAM}=${id}`}
                     target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">Документ №{id} · версия {version}</a>
                   <span>Дело №{clientCaseId}</span>
-                  {queueState && <span>{S3_QUEUE_STATE_LABELS[queueState]}</span>}
-                  {queueState === 'stopped' && <span>{S3_STOP_REASON_LABELS[stopReason ?? 'requiresReview']}</span>}
-                  {unconfirmedRetryIds.has(id) && <span className="basis-full text-amber-900">Результат запроса не подтверждён. Перепроверьте эту порцию.</span>}
-                  {queueState === 'stopped' && retryOperationId && <button type="button" disabled={loading || unconfirmedRetryIds.has(id)} onClick={() => void queueCopy(row)}
+                  {queueState && !requestUnconfirmed && <span>{S3_QUEUE_STATE_LABELS[queueState]}</span>}
+                  {queueState === 'stopped' && !requestUnconfirmed && <span>{S3_STOP_REASON_LABELS[stopReason ?? 'requiresReview']}</span>}
+                  {requestUnconfirmed && <span className="basis-full text-amber-900">{S3_UNCONFIRMED_REQUEST}</span>}
+                  {queueState === 'stopped' && retryOperationId && <button type="button" disabled={loading || requestUnconfirmed} onClick={() => void queueCopy(row)}
                     aria-label={`Повторить копирование документа №${id} в S3`} className="font-medium text-blue-700 underline disabled:opacity-50">
                     Повторить копирование
                   </button>}
                   {queueState === 'notQueued' && currentPage?.canPlanLegacyS3Copy &&
-                    <button type="button" disabled={loading} onClick={() => void queueCopy(row)}
+                    <button type="button" disabled={loading || requestUnconfirmed} onClick={() => void queueCopy(row)}
                       aria-label={`Подготовить копирование документа №${id} в S3`}
                       className="font-medium text-blue-700 underline disabled:opacity-50">
                       Подготовить копирование

@@ -499,6 +499,44 @@ describe('StorageCapacityRecoverySettings', () => {
     mocks.queueLegacyCopy.mockReset();
   });
 
+  it('excludes only unconfirmed submissions from the next batch until their page is rechecked', async () => {
+    const preview = 'a'.repeat(64);
+    const rows = [17, 18, 19].map(id => ({ id, clientCaseId: 9, version: 1, queueState: 'notQueued' }));
+    const page = { inspected: 3, verified: 0, unconfirmed: 3, nextAfterId: null, throughId: 19, canPlanLegacyS3Copy: true };
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
+    mocks.getCoverage.mockResolvedValueOnce({ ...page, unconfirmedVersions: rows })
+      .mockResolvedValueOnce({ ...page, unconfirmedVersions: rows.map(row => row.id === 19 ? row : { ...row, queueState: 'pending' }) });
+    mocks.queueLegacyCopy.mockImplementation(async (documentId: number, runId: string, fingerprint: string | null) => {
+      if (fingerprint && documentId === 18) throw new TypeError('Failed to fetch');
+      return { documentId, runId, preview, status: fingerprint ? documentId === 19 ? 'capacityUnavailable' : 'pending' : 'planned' };
+    });
+    mocks.confirm.mockResolvedValueOnce(true);
+
+    render(<StorageCapacityRecoverySettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить наличие копий' }));
+    fireEvent.click(await screen.findByText(/Версии без подтверждения в этой порции/));
+    fireEvent.change(screen.getByLabelText('Состояние очереди в проверенных порциях'), { target: { value: 'notQueued' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать все доступные' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Подготовить выбранные копии (3)' }));
+
+    expect(await screen.findByText('Зарегистрировано: 0 · в очереди: 1 · требуют внимания: 2')).toBeTruthy();
+    expect(screen.getByText('Результат запроса не подтверждён. Перепроверьте эту порцию.')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Выбрать документ №18 для копирования' })).toMatchObject({ disabled: true, checked: false });
+    expect(screen.getByRole('button', { name: 'Подготовить копирование документа №18 в S3' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('checkbox', { name: 'Выбрать документ №19 для копирования' })).toMatchObject({ disabled: false, checked: true });
+    expect(screen.getByRole('button', { name: 'Подготовить выбранные копии (1)' })).toHaveProperty('disabled', false);
+    expect(screen.queryByText('Документ №17 · версия 1')).toBeNull();
+    expect(mocks.queueLegacyCopy.mock.calls.filter(call => call[2]).map(call => call[0])).toEqual([17, 18, 19]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Перепроверить эту порцию' }));
+    await waitFor(() => expect(screen.queryByText('Документ №18 · версия 1')).toBeNull());
+    expect(screen.getByText('Документ №19 · версия 1')).toBeTruthy();
+    expect(screen.getByText(/с подтверждённой копией 0.*без подтверждения 3/)).toBeTruthy();
+    expect(mocks.getCoverage).toHaveBeenLastCalledWith(0, expect.any(AbortSignal), undefined, 19);
+    expect(mocks.queueLegacyCopy).toHaveBeenCalledTimes(6);
+    mocks.queueLegacyCopy.mockReset();
+  });
+
   it('keeps a document out of the queue when the confirmed plan is refused', async () => {
     mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
     mocks.getCoverage.mockResolvedValueOnce({ inspected: 1, verified: 0, unconfirmed: 1, nextAfterId: null, throughId: 18,
