@@ -159,6 +159,19 @@ function quickMatchPosition(invoiceId: number, positions?: { item: InvoiceLineIt
     item.unit, item.price, item.vatRate ?? null]);
 }
 
+function indexInvoiceWork(invoice: Invoice | null) {
+  const index = new Map<string, { item: InvoiceLineItem; position: number }[]>();
+  invoice?.lineItems?.forEach((item, offset) => {
+    const name = normalizeWorkName(item.name);
+    if (!name) return;
+    const entry = { item, position: offset + 1 };
+    const positions = index.get(name);
+    if (positions) positions.push(entry);
+    else index.set(name, [entry]);
+  });
+  return index;
+}
+
 function confirmLinkedTaskPage(
   response: Awaited<ReturnType<typeof apiService.getTaskJournalItems>>,
   invoiceId: number,
@@ -496,17 +509,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit && !linkCheckIncomplete;
   const pageTasks = tasks?.items ?? [];
-  const invoiceWorkPositions = new Map<string, { item: InvoiceLineItem; position: number }[]>();
-  if (invoiceReady) {
-    (invoice.lineItems ?? []).forEach((item, index) => {
-      const name = normalizeWorkName(item.name);
-      if (!name) return;
-      const entry = { item, position: index + 1 };
-      const positions = invoiceWorkPositions.get(name);
-      if (positions) positions.push(entry);
-      else invoiceWorkPositions.set(name, [entry]);
-    });
-  }
+  const invoiceWorkPositions = indexInvoiceWork(invoiceReady ? invoice : null);
   const positionsByTask = new Map<number, { item: InvoiceLineItem; position: number }[]>();
   const taskWorkIds = new Map<string, Set<number>>();
   if (invoiceWorkPositions.size) {
@@ -1103,6 +1106,30 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       const quickTasks = selected.filter(task => quickSelections.current.has(task.id));
       let currentLinkedNames = namesAlreadyLinked;
       if (quickTasks.length > 0) {
+        let freshInvoice: Invoice;
+        try {
+          freshInvoice = await apiService.getInvoice(invoice.id, { signal: confirmation.signal });
+        } catch (error) {
+          if (!confirmation.signal.aborted && active.current) {
+            setWriteError(extractDisplayErrorMessage(error, 'Не удалось проверить состав счёта. Обновите задачи и счёт.'));
+          }
+          return;
+        }
+        if (confirmation.signal.aborted || !active.current) return;
+        if (freshInvoice.id !== invoice.id || !hasOwner(freshInvoice) || !isActiveIncomeInvoice(freshInvoice)) {
+          setWriteError('Счёт изменился или недоступен. Обновите задачи и счёт.');
+          return;
+        }
+        const freshPositions = indexInvoiceWork(freshInvoice);
+        const changedPosition = quickTasks.some(task => {
+          const name = normalizeWorkName(task.title);
+          return quickMatchPosition(invoice.id, invoiceWorkPositions.get(name))
+            !== quickMatchPosition(invoice.id, freshPositions.get(name));
+        });
+        if (freshInvoice.billingReconciliationUpdatedAt !== invoice.billingReconciliationUpdatedAt || changedPosition) {
+          setWriteError('Счёт изменился. Обновите задачи и счёт перед подтверждением привязки.');
+          return;
+        }
         try {
           currentLinkedNames = await readLinkedWorkNames(invoice.id, new Set(invoiceWorkPositions.keys()), confirmation.signal);
         } catch {

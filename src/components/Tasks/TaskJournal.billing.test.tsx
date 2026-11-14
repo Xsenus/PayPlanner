@@ -1845,7 +1845,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it.each(['linked duplicate', 'changed price'])('removes only an obsolete quick selection after an invoice conflict (%s)', async change => {
+  it.each(['linked duplicate', 'changed price', 'changed before confirmation'])('removes only an obsolete quick selection after an invoice conflict (%s)', async change => {
     const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
     const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
     const tasks = [automatic, manual];
@@ -1856,11 +1856,15 @@ describe('TaskJournal', () => {
       })),
     };
     const current = { ...invoice, description: 'Новый состав счёта', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z',
-      lineItems: change === 'changed price' ? [{ ...invoice.lineItems[0], price: 400 }, invoice.lineItems[1]] : invoice.lineItems,
+      lineItems: change === 'linked duplicate' ? invoice.lineItems : [{ ...invoice.lineItems[0], price: 400 }, invoice.lineItems[1]],
     };
     apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
-    apiMock.getInvoice.mockResolvedValueOnce(invoice).mockResolvedValue(current);
-    apiMock.bulkLinkTaskBillingInvoice.mockRejectedValueOnce(new ApiHttpFailure(409, 'Счёт изменился.'));
+    apiMock.getInvoice.mockResolvedValueOnce(invoice);
+    if (change !== 'changed before confirmation') {
+      apiMock.getInvoice.mockResolvedValueOnce(invoice);
+      apiMock.bulkLinkTaskBillingInvoice.mockRejectedValueOnce(new ApiHttpFailure(409, 'Счёт изменился.'));
+    }
+    apiMock.getInvoice.mockResolvedValue(current);
     await renderJournal(tasks, { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Отправка документов' }));
@@ -1874,6 +1878,10 @@ describe('TaskJournal', () => {
     const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
     fireEvent.click(link);
     const refresh = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
+    const attempted = change === 'changed before confirmation' ? 0 : 1;
+    expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(attempted);
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(attempted);
     if (change === 'linked duplicate') {
       tasks.push(createTask({ ...automatic, id: 800, title: ' ПОДГОТОВКА  заявления ',
         billingStatus: 'invoiced', billingInvoiceId: invoice.id }));
@@ -1892,19 +1900,19 @@ describe('TaskJournal', () => {
       : /Подготовка заявления.*Изменился счёт или его позиция/)).toBeTruthy();
     expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
     expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
-    expect(dialogMock.confirm).toHaveBeenCalledOnce();
-    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledOnce();
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(attempted);
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(attempted);
 
     fireEvent.click(dialog.getByRole('checkbox', { name: /№700/ }));
     dialogMock.confirm.mockResolvedValueOnce(false);
     fireEvent.click(link);
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledTimes(attempted + 1));
     const review = render(dialogMock.confirm.mock.lastCall?.[0].content);
     expect(review.getByText(change === 'linked duplicate'
       ? /Совпадение по названию с позицией №1.*проверьте работу вручную/
       : 'Совпадение по названию с позицией №1')).toBeTruthy();
     review.unmount();
-    expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
-    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledOnce();
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(attempted);
   });
 
   it('keeps selected work across pages of one contract and links only the reviewed versions', async () => {
