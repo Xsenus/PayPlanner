@@ -1132,6 +1132,34 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData(UserNotificationTypes.TaskAssigned)]
+    [InlineData(UserNotificationTypes.TaskComment)]
+    [InlineData(UserNotificationTypes.TaskCompleted)]
+    [InlineData(UserNotificationTypes.TaskCancelled)]
+    [InlineData(UserNotificationTypes.TaskScheduleConflict)]
+    public async Task LegacyTaskNotificationWithoutATaskReferenceNeverReachesMax(string type)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await AddMaxTaskAsync(fixture);
+        var request = fixture.Request() with
+        {
+            EventKey = "legacy-task-event",
+            NotificationType = type,
+            ActionUrl = "https://crm.example.test/",
+        };
+        var queued = await fixture.Outbox.QueueAsync(request, default);
+        fixture.SetPayload(queued, MaxMessageTemplateCatalog.RenderNotification(type));
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        Assert.Empty(api.Messages);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal("task-source-unresolved", queued.LastErrorCode);
+    }
+
+    [Theory]
     [InlineData("initial", "author", "new", true)]
     [InlineData("initial", "observer", "new", true)]
     [InlineData("initial", "unrelated", "new", false)]

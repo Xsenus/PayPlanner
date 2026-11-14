@@ -839,31 +839,24 @@ public sealed class MaxOutboxProcessor(
                             await CancelAsync(message, "task-completion-link-invalid", ct);
                             continue;
                         }
-                        if (expectedTaskId.HasValue || actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true)
+                        if (!hasTaskLink)
                         {
-                            if (!hasTaskLink)
-                            {
-                                await CancelAsync(message, "task-link-invalid", ct);
-                                continue;
-                            }
-                            var taskId = expectedTaskId ?? linkedTaskId;
-                            var current = await ReadCurrentTaskNotificationAsync(taskId, message.RecipientUserId!.Value,
-                                notificationType, sourceEventKey, source, ct);
-                            if (current.CancellationCode is { } cancellationCode)
-                            {
-                                await CancelAsync(message, cancellationCode, ct);
-                                continue;
-                            }
-                            validatedTaskId = taskId;
-                            text = MaxTaskNotificationPresentation.Render(current.Title!, notificationType, actionUrl!, taskId, sourceEventKey,
-                                source?.TaskId == taskId ? source?.ChangeMetadata : null, current.Reminder);
+                            var hasTaskReference = expectedTaskId.HasValue
+                                || actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true;
+                            await CancelAsync(message, hasTaskReference ? "task-link-invalid" : "task-source-unresolved", ct);
+                            continue;
                         }
-                        else if (frontend is not null)
+                        var taskId = expectedTaskId ?? linkedTaskId;
+                        var current = await ReadCurrentTaskNotificationAsync(taskId, message.RecipientUserId!.Value,
+                            notificationType, sourceEventKey, source, ct);
+                        if (current.CancellationCode is { } cancellationCode)
                         {
-                            // Старые записи не содержат ID задачи. Оставляем нейтральный
-                            // шаблон и доверенный вход в CRM без поиска по всей истории.
-                            actionUrl = frontend;
+                            await CancelAsync(message, cancellationCode, ct);
+                            continue;
                         }
+                        validatedTaskId = taskId;
+                        text = MaxTaskNotificationPresentation.Render(current.Title!, notificationType, actionUrl!, taskId, sourceEventKey,
+                            source?.TaskId == taskId ? source?.ChangeMetadata : null, current.Reminder);
                     }
                 }
                 if (CaseCourtLegacyKey.IsCandidate(sourceEventKey)

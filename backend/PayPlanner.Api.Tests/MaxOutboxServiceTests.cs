@@ -572,7 +572,7 @@ public sealed partial class MaxOutboxServiceTests
         await fixture.Outbox.QueueAsync(fixture.Request(), CancellationToken.None);
         Assert.Equal(1, await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None));
 
-        var request = fixture.Request() with { EventKey = "quota:quiet-hours", NotificationType = UserNotificationTypes.TaskCompleted };
+        var request = fixture.Request() with { EventKey = "quota:quiet-hours", NotificationType = UserNotificationTypes.PaymentChanged };
         var deferred = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
         Assert.Equal(DateTimeOffset.Parse(expectedUtc).UtcDateTime, deferred.NextAttemptAt);
         Assert.Equal(deferred.Id, (await fixture.Outbox.QueueAsync(request, CancellationToken.None)).Id);

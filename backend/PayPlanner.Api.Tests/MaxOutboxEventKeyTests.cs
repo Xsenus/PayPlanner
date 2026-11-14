@@ -22,11 +22,11 @@ public sealed partial class MaxOutboxServiceTests
     public async Task EventKeyLengthDoesNotBypassCurrentPreferences(int length, bool legacy, string restriction)
     {
         await using var fixture = await Fixture.CreateAsync();
-        var request = fixture.Request() with { EventKey = new string('я', length), NotificationType = UserNotificationTypes.TaskCompleted };
+        var request = fixture.Request() with { EventKey = new string('я', length), NotificationType = UserNotificationTypes.PaymentChanged };
         var queued = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
-        AddSourceNotification(fixture, request.EventKey);
+        AddSourceNotification(fixture, request.EventKey, UserNotificationTypes.PaymentChanged);
         if (legacy) fixture.SetPayload(queued, MaxMessageTemplateCatalog.RenderNotification(request.NotificationType!));
-        await SetRestrictionAsync(fixture, restriction);
+        await SetRestrictionAsync(fixture, restriction, UserNotificationTypes.PaymentChanged);
         await fixture.Db.SaveChangesAsync();
         var api = new RecordingApiClient();
 
@@ -37,7 +37,7 @@ public sealed partial class MaxOutboxServiceTests
         if (restriction is "allow" or "personal-override")
         {
             Assert.Equal(MaxOutboxStatuses.Sent, queued.Status);
-            Assert.Equal(MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.TaskCompleted), Assert.Single(api.Messages).Text);
+            Assert.Equal(MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.PaymentChanged), Assert.Single(api.Messages).Text);
             Assert.Equal(0, await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None));
         }
         else
@@ -80,17 +80,17 @@ public sealed partial class MaxOutboxServiceTests
         var request = fixture.Request() with
         {
             EventKey = new string('x', 200),
-            NotificationType = UserNotificationTypes.TaskCompleted,
+            NotificationType = UserNotificationTypes.PaymentChanged,
         };
         var queued = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
-        if (legacy) fixture.SetPayload(queued, MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.TaskCompleted));
+        if (legacy) fixture.SetPayload(queued, MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.PaymentChanged));
         await fixture.Db.SaveChangesAsync();
         await fixture.Processor(new RecordingApiClient(transientFailure: true)).ProcessBatchAsync(CancellationToken.None);
         Assert.Equal(MaxOutboxStatuses.Failed, queued.Status);
-        Assert.NotEqual(MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.TaskCompleted), fixture.ReadPayload(queued));
+        Assert.NotEqual(MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.PaymentChanged), fixture.ReadPayload(queued));
         Assert.Equal(queued.Id, (await fixture.Outbox.QueueAsync(request, CancellationToken.None)).Id);
         Assert.Equal(1, await fixture.Db.MaxOutboxMessages.CountAsync());
-        await SetRestrictionAsync(fixture, "channel");
+        await SetRestrictionAsync(fixture, "channel", UserNotificationTypes.PaymentChanged);
         Assert.True(await fixture.Outbox.RetryAsync(queued.PublicId, fixture.UserId, "Тест", CancellationToken.None));
         var api = new RecordingApiClient();
 
@@ -186,17 +186,17 @@ public sealed partial class MaxOutboxServiceTests
     public async Task LegacyShortKeyUsesSourceTypeAfterTemplateLabelChanged()
     {
         await using var fixture = await Fixture.CreateAsync();
-        var request = fixture.Request() with { NotificationType = UserNotificationTypes.TaskCompleted };
+        var request = fixture.Request() with { NotificationType = UserNotificationTypes.PaymentChanged };
         var queued = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
         fixture.SetPayload(queued, "Старое название безопасного уведомления");
-        AddSourceNotification(fixture, request.EventKey);
+        AddSourceNotification(fixture, request.EventKey, UserNotificationTypes.PaymentChanged);
         await fixture.Db.SaveChangesAsync();
         var api = new RecordingApiClient();
 
         await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None);
 
         Assert.Equal(MaxOutboxStatuses.Sent, queued.Status);
-        Assert.Equal(MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.TaskCompleted), Assert.Single(api.Messages).Text);
+        Assert.Equal(MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.PaymentChanged), Assert.Single(api.Messages).Text);
     }
 
     [Fact]
@@ -237,14 +237,14 @@ public sealed partial class MaxOutboxServiceTests
             LinkTokenHash = Guid.NewGuid().ToString("N"),
         });
         await fixture.Db.SaveChangesAsync();
-        var request = fixture.Request() with { EventKey = new string('x', 200), NotificationType = UserNotificationTypes.TaskCompleted };
+        var request = fixture.Request() with { EventKey = new string('x', 200), NotificationType = UserNotificationTypes.PaymentChanged };
         var first = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
         var second = await fixture.Outbox.QueueAsync(request with { RecipientUserId = other.Id }, CancellationToken.None);
         fixture.Db.UserSettings.Add(new UserSetting
         {
             UserId = fixture.UserId,
             Key = UserNotificationPreferenceSettings.SettingKey,
-            Value = UserNotificationPreferenceSettings.Serialize(new UserNotificationPreferenceSnapshot([UserNotificationTypes.TaskCompleted], new Dictionary<string, IReadOnlyList<string>>())),
+            Value = UserNotificationPreferenceSettings.Serialize(new UserNotificationPreferenceSnapshot([UserNotificationTypes.PaymentChanged], new Dictionary<string, IReadOnlyList<string>>())),
         });
         await fixture.Db.SaveChangesAsync();
         var api = new RecordingApiClient();
@@ -323,25 +323,26 @@ public sealed partial class MaxOutboxServiceTests
         for (var batch = 0; batch < (types.Length + 19) / 20; batch++)
             await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None);
 
-        var guardedTypes = new[] { UserNotificationTypes.CaseCourtEvent, UserNotificationTypes.CourtHearing, UserNotificationTypes.CourtStatusChanged,
+        var guardedCourtTypes = new[] { UserNotificationTypes.CaseCourtEvent, UserNotificationTypes.CourtHearing, UserNotificationTypes.CourtStatusChanged,
             UserNotificationTypes.CourtDecisionRecorded, UserNotificationTypes.CourtDecisionPublished,
-            UserNotificationTypes.CaseProceduralDeadline, UserNotificationTypes.TaskReminder,
-            UserNotificationTypes.TaskApprovalRequested, UserNotificationTypes.TaskApprovalOverdue };
-        var guardedCount = types.Count(type => guardedTypes.Contains(type.Key));
+            UserNotificationTypes.CaseProceduralDeadline };
+        bool RequiresContext(string type) => guardedCourtTypes.Contains(type)
+            || UserNotificationDomains.Resolve(type) == UserNotificationDomains.Task;
+        var guardedCount = types.Count(type => RequiresContext(type.Key));
         Assert.Equal(types.Length, await fixture.Db.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Sent
             || item.Status == MaxOutboxStatuses.Cancelled
                 && (item.LastErrorCode == "court-source-unresolved" || item.LastErrorCode == "task-reminder-link-invalid"
-                    || item.LastErrorCode == "task-link-invalid")));
+                    || item.LastErrorCode == "task-link-invalid" || item.LastErrorCode == "task-source-unresolved")));
         Assert.Equal(1, await fixture.Db.MaxOutboxMessages.CountAsync(item =>
             item.Status == MaxOutboxStatuses.Cancelled && item.LastErrorCode == "task-reminder-link-invalid"));
         Assert.Equal(guardedCount, await fixture.Db.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Cancelled));
         Assert.Equal(types.Length - guardedCount, await fixture.Db.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Sent));
-        Assert.Equal(types.Where(type => !guardedTypes.Contains(type.Key)).Select(type => MaxMessageTemplateCatalog.RenderNotification(type.Key))
+        Assert.Equal(types.Where(type => !RequiresContext(type.Key)).Select(type => MaxMessageTemplateCatalog.RenderNotification(type.Key))
             .OrderBy(text => text, StringComparer.Ordinal), api.Messages.Select(message => message.Text).OrderBy(text => text, StringComparer.Ordinal));
         Assert.Equal(0, await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None));
     }
 
-    private static void AddSourceNotification(Fixture fixture, string eventKey, string type = UserNotificationTypes.TaskCompleted)
+    private static void AddSourceNotification(Fixture fixture, string eventKey, string type)
         => fixture.Db.UserNotifications.Add(new UserNotification
         {
             RecipientUserId = fixture.UserId,
@@ -351,13 +352,13 @@ public sealed partial class MaxOutboxServiceTests
             ObjectType = "system",
         });
 
-    private static async Task SetRestrictionAsync(Fixture fixture, string restriction)
+    private static async Task SetRestrictionAsync(Fixture fixture, string restriction, string type = UserNotificationTypes.TaskCompleted)
     {
         var preferences = new UserNotificationPreferenceSnapshot(
-            restriction == "type" ? [UserNotificationTypes.TaskCompleted] : [],
+            restriction == "type" ? [type] : [],
             restriction == "type"
                 ? new Dictionary<string, IReadOnlyList<string>>()
-                : new Dictionary<string, IReadOnlyList<string>> { [UserNotificationTypes.TaskCompleted] = [NotificationChannels.Max] });
+                : new Dictionary<string, IReadOnlyList<string>> { [type] = [NotificationChannels.Max] });
         if (restriction is "role" or "personal-override")
         {
             var roleId = (await fixture.Db.Users.SingleAsync()).RoleId;

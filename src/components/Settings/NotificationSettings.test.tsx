@@ -118,6 +118,7 @@ describe('журнал доставки', () => {
       ['cancelled', 'task-approval-decision-no-longer-current'],
       ['cancelled', 'task-deadline-request-no-longer-current'],
       ['cancelled', 'task-deadline-decision-no-longer-current'],
+      ['cancelled', 'task-source-unresolved'],
       ['failed', 'delivery-outcome-unknown'],
       ['failed', 'provider-timeout'],
       ['cancelled', 'future-reason'],
@@ -168,6 +169,9 @@ describe('журнал доставки', () => {
         .getAttribute('title')).toBe('task-deadline-request-no-longer-current');
       expect(screen.getByText('Решение по переносу срока устарело, получатель больше не участвует или задача недоступна.', { selector: 'span' })
         .getAttribute('title')).toBe('task-deadline-decision-no-longer-current');
+      const sourceReason = 'Не удалось подтвердить задачу или событие уведомления.';
+      expect(screen.getByText(sourceReason, { selector: 'span' }).getAttribute('title')).toBe('task-source-unresolved');
+      expect(screen.getByText(sourceReason, { selector: 'option' })).toHaveProperty('value', 'task-source-unresolved');
       expect(screen.getByText('future-reason')).toBeTruthy();
       expect(screen.getAllByText('MAX не подтвердил доставку')).toHaveLength(2);
       expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();

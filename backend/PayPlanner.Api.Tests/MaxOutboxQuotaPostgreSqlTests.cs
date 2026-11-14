@@ -121,7 +121,7 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
         firstDb.MaxRecipientLinks.Add(link);
         await firstDb.SaveChangesAsync();
         var request = new MaxQueueRequest(user.Id, MaxMessengerScenarios.Notifications, "pg:quota:1", string.Empty,
-            "Открыть CRM", "https://crm.example.test/", UserNotificationTypes.TaskCompleted);
+            "Открыть CRM", "https://crm.example.test/", UserNotificationTypes.PaymentChanged);
         await new MaxOutboxService(firstDb, settings, protection, clock).QueueAsync(request, CancellationToken.None);
         var api = new BlockingMaxApi();
         var firstWorker = new MaxOutboxProcessor(firstDb, settings, api, protection, clock, NullLogger<MaxOutboxProcessor>.Instance);
