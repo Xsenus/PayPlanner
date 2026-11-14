@@ -832,7 +832,7 @@ public sealed class MaxOutboxProcessor(
                                 continue;
                             }
                             validatedTaskId = taskId;
-                            text = MaxTaskNotificationPresentation.Render(current.Title!, notificationType, actionUrl!,
+                            text = MaxTaskNotificationPresentation.Render(current.Title!, notificationType, actionUrl!, taskId, sourceEventKey,
                                 source?.TaskId == taskId ? source?.ChangeMetadata : null, current.Reminder);
                         }
                         else if (frontend is not null)
@@ -891,7 +891,7 @@ public sealed class MaxOutboxProcessor(
                             await CancelAsync(message, cancellationCode, ct);
                             continue;
                         }
-                        text = MaxTaskNotificationPresentation.Render(current.Title!, notificationType!, actionUrl!,
+                        text = MaxTaskNotificationPresentation.Render(current.Title!, notificationType!, actionUrl!, currentTaskId, sourceEventKey,
                             source?.TaskId == currentTaskId ? source?.ChangeMetadata : null, current.Reminder);
                         if (text.Length > MaxApiClient.MaxTextLength)
                         {
@@ -1018,9 +1018,9 @@ public sealed class MaxOutboxProcessor(
         };
         var cancellationCode = notificationType switch
         {
-            UserNotificationTypes.TaskChanged when eventKey.StartsWith(TaskDueAtPrefix(taskId), StringComparison.Ordinal)
+            UserNotificationTypes.TaskChanged when eventKey.StartsWith(MaxTaskNotificationPresentation.DueAtPrefix(taskId), StringComparison.Ordinal)
                 => "task-due-at-no-longer-current",
-            UserNotificationTypes.TaskChanged when eventKey.StartsWith(TaskReassignedFromPrefix(taskId), StringComparison.Ordinal)
+            UserNotificationTypes.TaskChanged when eventKey.StartsWith(MaxTaskNotificationPresentation.ReassignedFromPrefix(taskId), StringComparison.Ordinal)
                 => "task-removal-no-longer-current",
             _ => TaskDeliveryCancellationCode(notificationType),
         };
@@ -1067,7 +1067,7 @@ public sealed class MaxOutboxProcessor(
         if (eventKey.StartsWith("task:", StringComparison.Ordinal)
             && eventKey.Contains(":reassigned-to:", StringComparison.Ordinal))
         {
-            var expectedPrefix = FormattableString.Invariant($"task:{taskId}:reassigned-to:{recipientId}:");
+            var expectedPrefix = FormattableString.Invariant($"{MaxTaskNotificationPresentation.ReassignedToPrefix(taskId)}{recipientId}:");
             if (!eventKey.StartsWith(expectedPrefix, StringComparison.Ordinal)) return Task.FromResult<string?>(null);
             tasks = tasks.ForCurrentAssignee(recipientId);
         }
@@ -1085,7 +1085,7 @@ public sealed class MaxOutboxProcessor(
         var tasks = visibleTasks.Where(task => task.Id == taskId);
         if (notificationType == UserNotificationTypes.TaskChanged)
         {
-            var reassignmentPrefix = TaskReassignedFromPrefix(taskId);
+            var reassignmentPrefix = MaxTaskNotificationPresentation.ReassignedFromPrefix(taskId);
             if (eventKey.StartsWith(reassignmentPrefix, StringComparison.Ordinal))
             {
                 var formerAssigneePrefix = FormattableString.Invariant($"{reassignmentPrefix}{recipientId}:");
@@ -1098,7 +1098,7 @@ public sealed class MaxOutboxProcessor(
             else if (!IsExplicitTaskChangeRecipient(changeMetadata))
                 tasks = ForTaskParticipants(tasks, recipientId);
 
-            var dueAtPrefix = TaskDueAtPrefix(taskId);
+            var dueAtPrefix = MaxTaskNotificationPresentation.DueAtPrefix(taskId);
             if (eventKey.StartsWith(dueAtPrefix, StringComparison.Ordinal))
             {
                 var stampAndActor = eventKey.AsSpan(dueAtPrefix.Length);
@@ -1187,10 +1187,6 @@ public sealed class MaxOutboxProcessor(
     private static IQueryable<TaskJournalItem> ForTaskParticipants(IQueryable<TaskJournalItem> tasks, int recipientId)
         => tasks.Where(task => task.AuthorUserId == recipientId || task.AssigneeUserId == recipientId
             || task.Participants.Any(participant => participant.UserId == recipientId));
-
-    private static string TaskDueAtPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:due-at:");
-
-    private static string TaskReassignedFromPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:reassigned-from:");
 
     private static bool IsExplicitTaskChangeRecipient(string? metadata)
     {

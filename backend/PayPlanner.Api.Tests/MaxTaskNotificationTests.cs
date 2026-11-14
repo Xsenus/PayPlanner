@@ -730,6 +730,9 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
         var cancellationCode = isRemoval ? "task-removal-no-longer-current" : "task-discussion-no-longer-current";
         Assert.Equal(shouldSend ? null : cancellationCode, queued.LastErrorCode);
+        if (isRemoval && shouldSend)
+            Assert.Equal($"Задача: {task.Title}\nЗадача снята с вас\nhttps://crm.example.test/tasks/{task.Id}",
+                Assert.Single(api.Messages).Text);
     }
 
     [Theory]
@@ -760,6 +763,9 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
         Assert.Equal(shouldSend ? null : "task-due-at-no-longer-current", queued.LastErrorCode);
+        if (shouldSend)
+            Assert.Equal($"Задача: {task.Title}\nИзменён срок задачи\nhttps://crm.example.test/tasks/{task.Id}",
+                Assert.Single(api.Messages).Text);
     }
 
     [Theory]
@@ -859,6 +865,12 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
         Assert.Equal(shouldSend ? null : "task-assignment-no-longer-current", queued.LastErrorCode);
+        if (shouldSend)
+        {
+            var label = assignment == "initial" ? UserNotificationTypes.Find(UserNotificationTypes.TaskAssigned)!.Label
+                : "Задача назначена вам";
+            Assert.Equal($"Задача: {task.Title}\n{label}\nhttps://crm.example.test/tasks/{task.Id}", Assert.Single(api.Messages).Text);
+        }
     }
 
     [Theory]

@@ -38,7 +38,13 @@ internal static class MaxTaskNotificationPresentation
             && taskId > 0 && uri.AbsoluteUri == TaskUri(frontend, taskId).AbsoluteUri;
     }
 
-    internal static string Render(string title, string notificationType, Uri uri, string? changeMetadata = null,
+    internal static string DueAtPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:due-at:");
+
+    internal static string ReassignedFromPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:reassigned-from:");
+
+    internal static string ReassignedToPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:reassigned-to:");
+
+    internal static string Render(string title, string notificationType, Uri uri, int taskId, string eventKey, string? changeMetadata = null,
         string? reminder = null)
     {
         var clean = new StringBuilder();
@@ -76,10 +82,21 @@ internal static class MaxTaskNotificationPresentation
                 _ => change,
             };
         }
-        if (notificationType == UserNotificationTypes.TaskChanged && changeMetadata is not null)
+        else if (notificationType == UserNotificationTypes.TaskAssigned && eventKey.StartsWith(ReassignedToPrefix(taskId), StringComparison.Ordinal))
         {
-            var fields = ReadPublicChangeFields(changeMetadata);
-            if (fields.Count > 0) change = $"Изменения: {string.Join(", ", fields)}";
+            change = "Задача назначена вам";
+        }
+        else if (notificationType == UserNotificationTypes.TaskChanged)
+        {
+            if (eventKey.StartsWith(ReassignedFromPrefix(taskId), StringComparison.Ordinal))
+                change = "Задача снята с вас";
+            else if (eventKey.StartsWith(DueAtPrefix(taskId), StringComparison.Ordinal))
+                change = "Изменён срок задачи";
+            else if (changeMetadata is not null)
+            {
+                var fields = ReadPublicChangeFields(changeMetadata);
+                if (fields.Count > 0) change = $"Изменения: {string.Join(", ", fields)}";
+            }
         }
         return $"Задача: {normalized}\n{change}\n{uri.AbsoluteUri}";
     }
