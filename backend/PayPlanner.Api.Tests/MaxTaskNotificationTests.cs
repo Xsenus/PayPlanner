@@ -238,6 +238,54 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Null(message.SentAt);
     }
 
+    [Theory]
+    [InlineData(UserNotificationTypes.TaskAssigned, "closed", "task-assignment-no-longer-current")]
+    [InlineData(UserNotificationTypes.TaskAssigned, "unassigned", "task-assignment-no-longer-current")]
+    [InlineData(UserNotificationTypes.TaskAssigned, "renamed", null)]
+    [InlineData(UserNotificationTypes.TaskCompleted, "reopened", "task-completion-no-longer-current")]
+    [InlineData(UserNotificationTypes.TaskCompleted, "max-unlinked", "recipient-unlinked")]
+    public async Task TaskNotification_RechecksCurrentEventAfterDeliveryLeaseWrite(
+        string notificationType, string changeKind, string? expectedCancellation)
+    {
+        var change = new ChangeTaskAfterDeliveryLease(changeKind);
+        await using var fixture = await Fixture.CreateAsync(interceptor: change);
+        var task = await AddMaxTaskAsync(fixture);
+        if (notificationType == UserNotificationTypes.TaskCompleted)
+        {
+            task.Status = "done";
+            task.AuthorUserId = fixture.UserId;
+            await fixture.Db.SaveChangesAsync();
+        }
+
+        var request = TaskRequest(fixture, task, notificationType) with
+        {
+            EventKey = notificationType == UserNotificationTypes.TaskCompleted
+                ? $"task:{task.Id}:completed"
+                : $"task:{task.Id}:reassigned-to:{fixture.UserId}:current",
+        };
+        var message = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
+        change.TaskId = task.Id;
+        change.UserId = fixture.UserId;
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        Assert.True(change.Triggered);
+        if (expectedCancellation is not null)
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
+            Assert.Equal(expectedCancellation, message.LastErrorCode);
+            Assert.Null(message.SentAt);
+            return;
+        }
+
+        var sent = Assert.Single(api.Messages);
+        Assert.Contains("Актуальное название", sent.Text);
+        Assert.DoesNotContain(task.Title, sent.Text);
+        Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
+    }
+
     private sealed class ChangeTaskAfterDeliveryLease(string changeKind) : DbCommandInterceptor
     {
         public int TaskId { get; set; }
@@ -258,6 +306,8 @@ public sealed partial class MaxOutboxServiceTests
                 var (sql, targetId) = changeKind switch
                 {
                     "closed" => ("""UPDATE "TaskJournalItems" SET "Status" = 'done' WHERE "Id" = @id""", TaskId),
+                    "reopened" => ("""UPDATE "TaskJournalItems" SET "Status" = 'new' WHERE "Id" = @id""", TaskId),
+                    "renamed" => ("""UPDATE "TaskJournalItems" SET "Title" = 'Актуальное название' WHERE "Id" = @id""", TaskId),
                     "unassigned" => ("""UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""", TaskId),
                     "access-revoked" => ("""UPDATE "RolePermissions" SET "CanView" = 0 WHERE "RoleId" = (SELECT "RoleId" FROM "Users" WHERE "Id" = @id) AND "Section" = 'tasks'""", UserId),
                     "max-unlinked" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'opted-out' WHERE "UserId" = @id""", UserId),

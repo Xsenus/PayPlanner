@@ -739,7 +739,7 @@ public sealed class MaxOutboxProcessor(
             var taskDeliveryStarted = false;
             try
             {
-                int? reminderTaskId = null;
+                int? validatedTaskId = null;
                 if (lastSendByRecipient.TryGetValue(recipientId, out var lastSend))
                 {
                     var remaining = TimeSpan.FromMilliseconds(500) - (timeProvider.GetUtcNow().UtcDateTime - lastSend);
@@ -814,55 +814,16 @@ public sealed class MaxOutboxProcessor(
                                 continue;
                             }
                             var taskId = expectedTaskId ?? linkedTaskId;
-                            var tasks = await ReadVisibleTasksAsync(message.RecipientUserId!.Value, ct);
-                            string? title = null;
-                            string? reminder = null;
-                            if (tasks is not null)
+                            var current = await ReadCurrentTaskNotificationAsync(taskId, message.RecipientUserId!.Value,
+                                notificationType, sourceEventKey, source, ct);
+                            if (current.CancellationCode is { } cancellationCode)
                             {
-                                if (notificationType == UserNotificationTypes.TaskReminder)
-                                {
-                                    var current = await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db,
-                                        tasks, taskId, message.RecipientUserId.Value, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct);
-                                    if (current.CancellationCode is { } cancellationCode)
-                                    {
-                                        await CancelAsync(message, cancellationCode, ct);
-                                        continue;
-                                    }
-                                    title = current.Title;
-                                    reminder = current.Reminder;
-                                    reminderTaskId = taskId;
-                                }
-                                else title = notificationType switch
-                                {
-                                    UserNotificationTypes.TaskCompleted => await ReadCurrentCompletionTitleAsync(tasks, taskId,
-                                        message.RecipientUserId.Value, sourceEventKey, ct),
-                                    UserNotificationTypes.TaskAssigned => await ReadCurrentAssignmentTitleAsync(tasks, taskId,
-                                        message.RecipientUserId.Value, sourceEventKey, ct),
-                                    UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment =>
-                                        await ReadCurrentDiscussionTitleAsync(tasks, taskId, message.RecipientUserId.Value,
-                                            notificationType, sourceEventKey, source?.TaskId == taskId ? source?.ChangeMetadata : null, ct),
-                                    UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue =>
-                                        await ReadCurrentApprovalTitleAsync(tasks, taskId, message.RecipientUserId.Value,
-                                            notificationType, sourceEventKey, source?.TaskId == taskId ? source?.ChangeMetadata : null,
-                                            timeProvider.GetUtcNow().UtcDateTime, ct),
-                                    _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
-                                };
-                            }
-                            if (title is null)
-                            {
-                                await CancelAsync(message, notificationType switch
-                                {
-                                    UserNotificationTypes.TaskCompleted => "task-completion-no-longer-current",
-                                    UserNotificationTypes.TaskAssigned => "task-assignment-no-longer-current",
-                                    UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment => "task-discussion-no-longer-current",
-                                    UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue =>
-                                        "task-approval-no-longer-current",
-                                    _ => "task-access-revoked",
-                                }, ct);
+                                await CancelAsync(message, cancellationCode, ct);
                                 continue;
                             }
-                            text = MaxTaskNotificationPresentation.Render(title, notificationType, actionUrl!,
-                                source?.TaskId == taskId ? source?.ChangeMetadata : null, reminder);
+                            validatedTaskId = taskId;
+                            text = MaxTaskNotificationPresentation.Render(current.Title!, notificationType, actionUrl!,
+                                source?.TaskId == taskId ? source?.ChangeMetadata : null, current.Reminder);
                         }
                         else if (frontend is not null)
                         {
@@ -909,7 +870,7 @@ public sealed class MaxOutboxProcessor(
                     var errorCode = entry.Property(item => item.LastErrorCode);
                     errorCode.OriginalValue = errorCode.CurrentValue = MaxOutboxService.UnknownDeliveryError;
                     errorCode.IsModified = false;
-                    if (reminderTaskId is int currentTaskId)
+                    if (validatedTaskId is int currentTaskId)
                     {
                         // The lease write can wait behind another transaction. Recheck the task
                         // and rebuild its text after the write, immediately before calling MAX.
@@ -918,15 +879,8 @@ public sealed class MaxOutboxProcessor(
                             await CancelAsync(message, lateRecipientCancellation, ct);
                             continue;
                         }
-                        var reminderTasks = await ReadVisibleTasksAsync(message.RecipientUserId!.Value, ct);
-                        if (reminderTasks is null)
-                        {
-                            await CancelAsync(message, "task-access-revoked", ct);
-                            continue;
-                        }
-                        var current = await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db,
-                            reminderTasks, currentTaskId, message.RecipientUserId.Value, sourceEventKey,
-                            timeProvider.GetUtcNow().UtcDateTime, ct);
+                        var current = await ReadCurrentTaskNotificationAsync(currentTaskId, message.RecipientUserId!.Value,
+                            notificationType!, sourceEventKey, source, ct);
                         if (current.CancellationCode is { } cancellationCode)
                         {
                             await CancelAsync(message, cancellationCode, ct);
@@ -996,6 +950,46 @@ public sealed class MaxOutboxProcessor(
             && UserNotificationPreferenceSettings.IsChannelEnabled(preference, notificationType, NotificationChannels.Max)
             ? null : "recipient-preference-disabled";
     }
+
+    private async Task<(string? Title, string? Reminder, string? CancellationCode)> ReadCurrentTaskNotificationAsync(
+        int taskId, int recipientId, string notificationType, string eventKey, NotificationSource? source, CancellationToken ct)
+    {
+        var tasks = await ReadVisibleTasksAsync(recipientId, ct);
+        if (tasks is null)
+        {
+            // Keep the existing event-specific cancellation codes for notifications other than reminders.
+            return (null, null, TaskDeliveryCancellationCode(notificationType));
+        }
+
+        if (notificationType == UserNotificationTypes.TaskReminder)
+        {
+            return await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db, tasks, taskId, recipientId,
+                eventKey, timeProvider.GetUtcNow().UtcDateTime, ct);
+        }
+
+        var metadata = source?.TaskId == taskId ? source?.ChangeMetadata : null;
+        var title = notificationType switch
+        {
+            UserNotificationTypes.TaskCompleted => await ReadCurrentCompletionTitleAsync(tasks, taskId, recipientId, eventKey, ct),
+            UserNotificationTypes.TaskAssigned => await ReadCurrentAssignmentTitleAsync(tasks, taskId, recipientId, eventKey, ct),
+            UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment =>
+                await ReadCurrentDiscussionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata, ct),
+            UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue =>
+                await ReadCurrentApprovalTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata,
+                    timeProvider.GetUtcNow().UtcDateTime, ct),
+            _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
+        };
+        return (title, null, title is null ? TaskDeliveryCancellationCode(notificationType) : null);
+    }
+
+    private static string TaskDeliveryCancellationCode(string notificationType) => notificationType switch
+    {
+        UserNotificationTypes.TaskCompleted => "task-completion-no-longer-current",
+        UserNotificationTypes.TaskAssigned => "task-assignment-no-longer-current",
+        UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment => "task-discussion-no-longer-current",
+        UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue => "task-approval-no-longer-current",
+        _ => "task-access-revoked",
+    };
 
     private async Task<IQueryable<TaskJournalItem>?> ReadVisibleTasksAsync(int userId, CancellationToken ct)
     {
