@@ -4878,16 +4878,19 @@ describe('MoneyOperations integration', () => {
       openOperation,
       within(dialog).getByRole('button', { name: 'Сверить перевод по строке 2' }),
       within(dialog).getByRole('button', { name: 'Сверить со счётом строку 2' }),
-      rollback,
     ];
     for (const action of operationActions) {
       await user.tab();
       expect(document.activeElement).toBe(action);
     }
     await user.tab();
+    expect(document.activeElement).toBe(rollback);
+    await user.tab();
     expect(document.activeElement).toBe(close);
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(rollback);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(operationActions.at(-1));
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'statement.csv' })).toBeNull();
     expect(document.activeElement).toBe(opener);

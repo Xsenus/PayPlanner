@@ -18,10 +18,18 @@ function isInsideClosedDetails(element: HTMLElement): boolean {
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(focusableSelector)).filter(
-    (element) => !element.hasAttribute('disabled') && element.getAttribute('tabindex') !== '-1'
-      && element.getAttribute('aria-hidden') !== 'true' && !isInsideClosedDetails(element),
-  );
+  return Array.from(container.querySelectorAll<HTMLElement>(focusableSelector))
+    .filter((element) => !element.hasAttribute('disabled') && element.getAttribute('tabindex') !== '-1'
+      && element.getAttribute('aria-hidden') !== 'true' && !isInsideClosedDetails(element))
+    .sort((left, right) => {
+      // Match sequential keyboard navigation even if the selector engine groups matches by selector.
+      const leftPriority = left.tabIndex > 0 ? left.tabIndex : Infinity;
+      const rightPriority = right.tabIndex > 0 ? right.tabIndex : Infinity;
+      if (leftPriority !== rightPriority) return leftPriority - rightPriority;
+      const position = left.compareDocumentPosition(right);
+      if (position & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      return position & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
+    });
 }
 
 export function useModalFocusTrap(
