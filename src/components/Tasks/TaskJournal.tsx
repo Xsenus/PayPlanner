@@ -6847,6 +6847,13 @@ export function TaskJournal({
                 </optgroup>
               )}
             </SystemSelect>
+            {canViewEmployeeTaskCalendars && canReadTaskAssignees && !offlineCalendarSnapshot && !assigneeSnapshot.error && (
+              <button type="button" className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-xs disabled:opacity-50"
+                disabled={assigneeSnapshot.loading} onClick={() => void assigneeSnapshot.refresh()}>
+                <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${assigneeSnapshot.loading ? 'animate-spin' : ''}`} />
+                Обновить список календарей
+              </button>
+            )}
           </div>
         )}
         {calendarLayout && !canViewTaskCalendar ? (

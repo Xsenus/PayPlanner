@@ -587,6 +587,42 @@ describe('TaskJournal', () => {
       expect.objectContaining({ responsibleUserId: 8 }), { signal: expect.any(AbortSignal) }));
   });
 
+  it('keeps the selected department and refreshes its members before showing calendar tasks and case events', async () => {
+    const admin = { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' };
+    const colleague = { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' };
+    const assignees = [admin, colleague];
+    const rows = assignees.map(assignee => createTask({
+      id: 100 + assignee.id, title: assignee.name, assigneeUserId: assignee.id,
+      assigneeName: assignee.name, dueAt: todayAt(11), participants: [],
+    }));
+    await renderJournal(rows, { initialView: 'calendar', assignees, waitForTitle: null });
+    const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(selector).findByText('Офис (отдел)');
+    fireEvent.change(selector, { target: { value: 'department:1' } });
+    expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserIds: [7, 8] }), expect.anything()));
+    const reads = apiMock.getCaseCalendarEvents.mock.calls.length;
+
+    let resolveRoster!: (items: typeof assignees) => void;
+    apiMock.getTaskJournalAssignees.mockImplementationOnce(() => new Promise(resolve => { resolveRoster = resolve; }));
+    const refresh = screen.getByRole('button', { name: 'Обновить список календарей' });
+    fireEvent.click(refresh);
+    expect(refresh).toHaveProperty('disabled', true);
+    expect(screen.getByText('Проверяем доступ к выбранному календарю…')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledTimes(reads);
+
+    await act(async () => resolveRoster([admin, { ...colleague, departmentId: 2, department: 'Юристы' }]));
+    expect(selector).toHaveProperty('value', 'department:1');
+    expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    expect(within(selector).getByText('Юристы (отдел)')).toBeTruthy();
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserId: 7 }), expect.anything());
+    expect(refresh).toHaveProperty('disabled', false);
+  });
+
   it('retries court events for the selected calendar and ignores the previous department response', async () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
