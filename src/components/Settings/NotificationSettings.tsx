@@ -2764,7 +2764,14 @@ export function MaxDiagnosticsPanel({
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-700">
             <span role="status">{deliveryHistory.label} · задача №{deliveryHistory.taskId} · {deliveryHistory.recipientUserId === undefined
               ? 'все получатели' : `сотрудник №${deliveryHistory.recipientUserId}`}. Все даты и статусы.</span>
-            {deliveryHistory.recipientUserId !== undefined && (
+            {deliveryHistory.reminderEventKey && deliveryHistory.recipientUserId !== undefined && (
+              <button type="button" className="font-semibold underline" onClick={() => {
+                setDeliveries([]);
+                setDeliveryPage(0);
+                setDeliveryHistory({ ...deliveryHistory, recipientUserId: undefined });
+              }}>Все получатели напоминания</button>
+            )}
+            {(deliveryHistory.recipientUserId !== undefined || deliveryHistory.reminderEventKey !== undefined) && (
               <button type="button" className="font-semibold underline" onClick={() => {
                 setDeliveries([]);
                 setDeliveryPage(0);
@@ -2833,12 +2840,12 @@ export function MaxDiagnosticsPanel({
                     По этому напоминанию {item.reminderCounts ? 'по фильтрам' : 'на странице'} {counts.total} · отправлено {counts.sent}
                   </span>
                 )}
-                {!deliveryHistory && item.reminderCounts && reminderLabel && taskId != null && recipientUserId != null && (
+                {!deliveryHistory && reminderLabel && taskId != null && (
                   <button type="button" className="font-semibold text-violet-700 underline"
                     onClick={() => {
                       setDeliveries([]);
                       setDeliveryPage(0);
-                      setDeliveryHistory({ reminderEventKey: item.eventKey, taskId, recipientUserId, label: reminderLabel, returnPage: deliveryPage });
+                      setDeliveryHistory({ reminderEventKey: item.eventKey, taskId, recipientUserId: recipientUserId ?? undefined, label: reminderLabel, returnPage: deliveryPage });
                     }}>Все записи напоминания</button>
                 )}
                 {!deliveryHistory && taskId != null && (

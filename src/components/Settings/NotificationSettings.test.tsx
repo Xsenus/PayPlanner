@@ -294,6 +294,15 @@ describe('журнал доставки', () => {
       expect(getMessages).toHaveBeenLastCalledWith(21, {
         recipientUserId: 4, taskId: 71, reminderEventKey: sent.eventKey, signal: expect.any(AbortSignal),
       });
+      getMessages.mockResolvedValueOnce([older, { ...sent, publicId: 'other-recipient-same-reminder', recipientUserId: 5 }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Все получатели напоминания' }));
+      expect(await screen.findByText('Сотрудник №5')).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, {
+        taskId: 71, reminderEventKey: sent.eventKey, signal: expect.any(AbortSignal),
+      });
+      getMessages.mockResolvedValueOnce([{ ...sent, eventKey: 'task:71:reminder:dailyOverdue:20261114' }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
       getMessages.mockResolvedValueOnce([{ ...older, publicId: 'page-20', reminderCounts: { total: 21, sent: 0 } }]);
       fireEvent.click(screen.getByRole('button', { name: 'Вернуться к результатам поиска' }));
       expect(await screen.findByText(/^Создано .*23:00:00$/)).toBeTruthy();

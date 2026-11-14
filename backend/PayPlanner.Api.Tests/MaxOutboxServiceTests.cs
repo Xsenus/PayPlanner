@@ -147,7 +147,7 @@ public sealed partial class MaxOutboxServiceTests
         var latest = AddHistoricalRow(original.EventKey, 7, fixture.UserId, from.AddMinutes(2));
         AddHistoricalRow("task:7:reminder:atDue:20261113110000", 7, fixture.UserId, from.AddMinutes(1));
         AddHistoricalRow(original.EventKey, 8, fixture.UserId, from.AddMinutes(3));
-        AddHistoricalRow(original.EventKey, 7, null, from.AddMinutes(4));
+        var recipientUnknown = AddHistoricalRow(original.EventKey, 7, null, from.AddMinutes(4));
         AddHistoricalRow(original.EventKey, 7, fixture.UserId, from.AddDays(1));
         var cancelled = AddHistoricalRow(original.EventKey, 7, fixture.UserId, from.AddMinutes(5));
         cancelled.Status = MaxOutboxStatuses.Cancelled;
@@ -181,7 +181,12 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(4, historyRows.Length);
         Assert.Contains(historyRows, row => row.GetProperty("PublicId").GetGuid() == cancelled.PublicId);
         Assert.All(historyRows, row => Assert.Equal(original.EventKey, row.GetProperty("EventKey").GetString()));
-        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(taskId: 7, reminderEventKey: original.EventKey));
+        var allRecipients = Assert.IsType<OkObjectResult>(await controller.GetMessages(taskId: 7, reminderEventKey: original.EventKey));
+        var allRecipientRows = JsonSerializer.SerializeToElement(allRecipients.Value).EnumerateArray().ToArray();
+        Assert.Equal(5, allRecipientRows.Length);
+        Assert.Contains(allRecipientRows, row => row.GetProperty("PublicId").GetGuid() == recipientUnknown.PublicId);
+        Assert.All(allRecipientRows, row => Assert.Equal(original.EventKey, row.GetProperty("EventKey").GetString()));
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(reminderEventKey: original.EventKey));
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(recipientUserId: fixture.UserId, taskId: 8, reminderEventKey: original.EventKey));
     }
 

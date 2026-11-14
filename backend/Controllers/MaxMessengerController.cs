@@ -85,9 +85,9 @@ public sealed class MaxMessengerController(
             if (providerMessageId.Length is 0 or > 256)
                 return BadRequest(new { message = "Укажите ID сообщения MAX длиной до 256 символов." });
         }
-        if (reminderEventKey is not null && (recipientUserId is null || taskId is null
+        if (reminderEventKey is not null && (taskId is null
             || reminderEventKey.Length > 64 || ScheduledReminderTaskId(reminderEventKey, taskId) is null))
-            return BadRequest(new { message = "Укажите сотрудника, задачу и точный ключ напоминания MAX." });
+            return BadRequest(new { message = "Укажите задачу и точный ключ напоминания MAX." });
 
         if (sentFrom.HasValue && sentBefore.HasValue && sentFrom.Value >= sentBefore.Value)
             return BadRequest(new { message = "Проверьте период отправки MAX." });
