@@ -225,6 +225,15 @@ function InvoiceLineQuantity({ item }: { item: InvoiceLineItem }) {
   </span>;
 }
 
+function taskChangedSinceSelection(previous: TaskJournalItem, current: TaskJournalItem) {
+  return previous.updatedAt !== current.updatedAt || previous.clientCaseId !== current.clientCaseId
+    || previous.billingContractId !== current.billingContractId || previous.billingContractNumber !== current.billingContractNumber
+    || previous.title !== current.title || previous.result !== current.result || previous.status !== current.status
+    || previous.createdAt !== current.createdAt || previous.clientCaseTitle !== current.clientCaseTitle
+    || previous.objectName !== current.objectName || previous.billingMode !== current.billingMode
+    || previous.clientBillingClassification !== current.clientBillingClassification;
+}
+
 export type BillingReconciliationOwner = {
   clientId?: number | null;
   legalEntityId?: number | null;
@@ -1026,6 +1035,36 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setTasks(null);
     setTaskListRetry(value => value + 1);
   };
+  const readSelectedWork = async (signal: AbortSignal) => {
+    const refreshed = new Map<number, TaskJournalItem>();
+    for (let index = 0; index < selected.length; index += taskRefreshBatchSize) {
+      const taskIds = selected.slice(index, index + taskRefreshBatchSize).map(task => task.id);
+      const requested = new Set(taskIds);
+      const page = await apiService.getTaskJournalItems({
+        ...queueFilters, clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
+        billingStatus: 'unbilled', status: 'all', billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
+        taskIds, page: 1, pageSize: taskIds.length,
+      }, { signal });
+      signal.throwIfAborted();
+      if (page.page !== 1 || page.pageSize !== taskIds.length || page.total !== page.items.length
+        || !page.items.every(task => requested.delete(task.id) && hasOwner(task)
+          && task.billingStatus === 'unbilled' && (!contractFilter || task.billingContractId === contractFilter.id)
+          && (taskCaseId === undefined || task.clientCaseId === taskCaseId))) {
+        throw new Error('Получен неполный или неожиданный список выбранных задач.');
+      }
+      for (const task of page.items) {
+        if (task.status !== 'cancelled' && task.billingInvoiceId == null && task.clientCaseId
+          && task.billingMode !== 'Fixed' && (task.clientBillingClassification ?? 'billable') === 'billable') {
+          refreshed.set(task.id, task);
+        }
+      }
+    }
+    return selected.flatMap(task => {
+      const fresh = refreshed.get(task.id);
+      return fresh ? [fresh] : [];
+    });
+  };
+
   const prepareDraft = async () => {
     if (saving.current || bulk.busy || !canCreate || !tasks || !hasCases || billingActionsDisabled) return;
     const controller = new AbortController();
@@ -1035,39 +1074,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setDraftError('');
     setRefreshNotice('');
     try {
-      const refreshed = new Map<number, TaskJournalItem>();
-      for (let index = 0; index < selected.length; index += taskRefreshBatchSize) {
-        const taskIds = selected.slice(index, index + taskRefreshBatchSize).map(task => task.id);
-        const requested = new Set(taskIds);
-        const page = await apiService.getTaskJournalItems({
-          ...queueFilters, clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
-          billingStatus: 'unbilled', status: 'all', billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
-          taskIds, page: 1, pageSize: taskIds.length,
-        }, { signal: controller.signal });
-        if (controller.signal.aborted || !active.current) return;
-        if (page.total !== page.items.length || !page.items.every(task => requested.delete(task.id) && hasOwner(task)
-          && task.billingStatus === 'unbilled' && (!contractFilter || task.billingContractId === contractFilter.id)
-          && (taskCaseId === undefined || task.clientCaseId === taskCaseId))) {
-          throw new Error('Получен неполный или неожиданный список выбранных задач.');
-        }
-        for (const task of page.items) {
-          if (task.status !== 'cancelled' && task.billingInvoiceId == null && task.clientCaseId
-            && task.billingMode !== 'Fixed' && (task.clientBillingClassification ?? 'billable') === 'billable') {
-            refreshed.set(task.id, task);
-          }
-        }
-      }
-      const current = selected.flatMap(task => {
-        const fresh = refreshed.get(task.id);
-        return fresh ? [fresh] : [];
-      });
+      const current = await readSelectedWork(controller.signal);
+      if (controller.signal.aborted || !active.current) return;
       const removed = selected.length - current.length;
       const updated = current.some(task => {
         const previous = selection.get(task.id);
-        return !previous || previous.updatedAt !== task.updatedAt || previous.clientCaseId !== task.clientCaseId
-          || previous.billingContractId !== task.billingContractId || previous.title !== task.title
-          || previous.result !== task.result || previous.status !== task.status || previous.createdAt !== task.createdAt
-          || previous.clientCaseTitle !== task.clientCaseTitle || previous.objectName !== task.objectName;
+        return !previous || taskChangedSinceSelection(previous, task);
       });
       if (removed > 0 || updated) {
         setSelection(new Map(current.map(task => [task.id, task])));
@@ -1120,6 +1132,34 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
       if (freshInvoice.billingReconciliationUpdatedAt !== invoice.billingReconciliationUpdatedAt) {
         setWriteError('Счёт изменился. Обновите задачи и счёт перед подтверждением привязки.');
+        return;
+      }
+      let freshTasks: TaskJournalItem[];
+      try {
+        freshTasks = await readSelectedWork(confirmation.signal);
+      } catch (error) {
+        if (!confirmation.signal.aborted && active.current) {
+          setWriteError(extractDisplayErrorMessage(error, 'Не удалось проверить выбранные задачи. Обновите задачи и счёт.'));
+        }
+        return;
+      }
+      if (confirmation.signal.aborted || !active.current) return;
+      const refreshed = new Map(freshTasks.map(task => [task.id, task]));
+      const changed = selected.filter(task => {
+        const fresh = refreshed.get(task.id);
+        return !fresh || taskChangedSinceSelection(task, fresh) || Boolean(linkBlockReason(fresh));
+      });
+      if (changed.length > 0) {
+        for (const task of changed) {
+          if (quickSelections.current.delete(task.id)) refreshed.delete(task.id);
+        }
+        setSelection(refreshed);
+        setTasks(null);
+        setTaskListRetry(value => value + 1);
+        const removed = selected.length - refreshed.size;
+        setRefreshNotice(removed > 0
+          ? `Выбранные задачи изменились. Снято отметок: ${removed}. Проверьте обновлённый список перед привязкой.`
+          : 'Выбранные задачи изменились. Проверьте обновлённый список и снова нажмите «Привязать к счёту».');
         return;
       }
 
@@ -1212,6 +1252,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       });
       pendingLinkConfirmation.current = null;
       if (!accepted || confirmation.signal.aborted || !active.current) return;
+      setRefreshNotice('');
       setResult(null);
       setLinkCheckResult(null);
       setLinkCheckDetailsCollapsed(false);
