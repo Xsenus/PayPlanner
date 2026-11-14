@@ -290,6 +290,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [taskCaseFilter, setTaskCaseFilter] = useState<ReconciliationCase | null>(initialCase ?? null);
   const [invoiceCaseFilter, setInvoiceCaseFilter] = useState<ReconciliationCase | null>(initialCase ?? null);
   const taskCaseId = taskCaseFilter?.id;
+  const hasTaskFilters = Boolean(taskSearch || contractFilter || taskCaseFilter);
   const [showAllOwnerInvoices, setShowAllOwnerInvoices] = useState(false);
   const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
@@ -703,6 +704,17 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     if (selection.size) setSelectionToRefresh([...selection.keys()]);
     setTaskSearch(query);
   };
+  const showAllOwnerTasks = () => {
+    if (taskActionsDisabled || saving.current || bulk.busy || pendingLinkCheck.current || !hasTaskFilters) return;
+    changeTaskPage(1);
+    if (selection.size) setSelectionToRefresh([...selection.keys()]);
+    if (contractFilter && !showAllOwnerInvoices) changeInvoicePage(1);
+    setContractFilter(null);
+    setShowAllOwnerInvoices(false);
+    setTaskCaseFilter(null);
+    setTaskSearch('');
+    setTaskSearchInput('');
+  };
   const applyInvoiceFilters = (search: string) => {
     if (saving.current || bulk.busy || invalidInvoicePeriod) return;
     const filters = { ...invoiceFilterInput, search: search.trim() };
@@ -908,8 +920,19 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                 onClick={refreshTaskList}>Повторить загрузку задач</button>
             </div> : null}
             {!tasks && !taskError ? <p role="status" className="text-sm">Загружаем задачи…</p> : null}
-            {tasks?.items.length === 0 ? <p className="text-sm">{taskSearch && tasks.total === 0
-              ? 'По этому запросу задач без счёта не найдено.' : 'На этой странице задач без счёта нет.'}</p> : null}
+            {tasks?.items.length === 0 && (
+              <div className="space-y-1 text-sm">
+                <p role="status">{tasks.total > 0 ? 'На этой странице задач без счёта нет.'
+                  : taskSearch ? 'По этому запросу задач без счёта не найдено.'
+                    : hasTaskFilters ? 'По текущему отбору задач без счёта нет.'
+                      : 'У этого контрагента нет доступных платных задач без счёта.'}</p>
+                {tasks.total === 0 && hasTaskFilters && (
+                  <button type="button" className="font-medium underline disabled:opacity-50"
+                    disabled={taskActionsDisabled || bulk.busy || Boolean(pendingLinkCheck.current)}
+                    onClick={showAllOwnerTasks}>Показать все задачи без счёта</button>
+                )}
+              </div>
+            )}
             {matchingPageTasks.length > 0 ? (
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"

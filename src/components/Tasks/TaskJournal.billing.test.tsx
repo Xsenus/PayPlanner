@@ -989,6 +989,45 @@ describe('TaskJournal', () => {
     expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
   });
 
+  it('returns from an empty filtered queue to all unbilled tasks of the same counterparty', async () => {
+    const first = createTask({ id: 341, title: 'Работа по первому делу', clientCaseId: 101,
+      clientCaseTitle: 'Первое дело', billingStatus: 'unbilled', billingContractId: 501, billingContractNumber: 'А-501' });
+    const second = createTask({ ...first, id: 342, title: 'Следующая работа', clientCaseId: 102, billingContractId: 502 });
+    const other = createTask({ ...first, id: 343, title: 'Другой клиент', clientId: 11 });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([first, second, other], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '3 задачи без счёта у 2 клиентов' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа по первому делу' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверить договор' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    const caseButton = await dialog.findByRole('button', { name: /Сверить задачи и счета по делу: Первое дело/ });
+    await waitFor(() => expect(caseButton).toHaveProperty('disabled', false));
+    fireEvent.click(caseButton);
+    const find = dialog.getByRole('button', { name: 'Найти задачи клиента' });
+    await waitFor(() => expect(find).toHaveProperty('disabled', false));
+    const search = dialog.getByRole('searchbox', { name: 'Поиск задач клиента' });
+    fireEvent.change(search, { target: { value: 'Ничего подходящего' } });
+    fireEvent.click(find);
+    expect(await dialog.findByText('По этому запросу задач без счёта не найдено.')).toBeTruthy();
+    const showAll = dialog.getByRole('button', { name: 'Показать все задачи без счёта' });
+    await waitFor(() => expect(showAll).toHaveProperty('disabled', false));
+    fireEvent.click(showAll);
+
+    expect(await dialog.findByRole('checkbox', { name: /Следующая работа/ })).toHaveProperty('checked', false);
+    await waitFor(() => expect(dialog.getByRole('checkbox', { name: /Работа по первому делу/ })).toHaveProperty('checked', true));
+    expect(search).toHaveProperty('value', '');
+    expect(dialog.queryByText(other.title)).toBeNull();
+    expect(dialog.getByText('Счета по делу «Первое дело»')).toBeTruthy();
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: first.clientId, billingStatus: 'unbilled', page: 1,
+      clientCaseId: undefined, billingContractId: undefined, search: undefined,
+    }), expect.anything());
+    expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      clientId: first.clientId, caseId: 101, contractId: undefined, page: 1,
+    }), expect.anything());
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
   it('opens a case directly from marked journal tasks only when they share that case', async () => {
     const first = createTask({ id: 341, title: 'Работа по первому делу', clientCaseId: 101, clientCaseTitle: 'Первое дело', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа по второму делу', clientCaseId: 102, clientCaseTitle: 'Второе дело' });
@@ -1190,6 +1229,10 @@ describe('TaskJournal', () => {
     expect(confirmedLink.getAttribute('href')).toBe('/tasks/342');
     expect(confirmedLink.getAttribute('target')).toBe('_blank');
     const recoveredNotice = confirmedLink.closest('[role="status"]')!;
+    if (allLinked) {
+      expect(await dialog.findByText('У этого контрагента нет доступных платных задач без счёта.')).toBeTruthy();
+      expect(dialog.queryByRole('button', { name: 'Показать все задачи без счёта' })).toBeNull();
+    }
     expect(ownerPicker.disabled).toBe(false);
     expect(recoveredNotice.textContent).toContain(`№${second.id}`);
     expect(recoveredNotice.textContent?.includes(`№${first.id}`)).toBe(allLinked);
