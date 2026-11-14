@@ -35,7 +35,7 @@ type LinkCheckResult = {
   linkedIds: number[];
   confirmedAtSave?: boolean;
   remainingIds: number[];
-  elsewhereIds: number[];
+  otherInvoiceTasks: Map<number, number[]>;
   outsideSelectionIds: number[];
   changedBilling: { id: number; status: ChangedBillingStatus }[];
   unconfirmedIds: number[];
@@ -63,6 +63,49 @@ function CheckedTaskLinks({ ids }: { ids: number[] }) {
         aria-label={`Открыть задачу №${id} в новой вкладке`} className="font-medium text-blue-700 underline">№{id}</a>
     </span>
   ));
+}
+
+function OtherInvoiceLink({ invoiceId, clientId, legalEntityId }: {
+  invoiceId: number; clientId?: number | null; legalEntityId?: number | null;
+}) {
+  const [invoiceNumber, setInvoiceNumber] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const checkInvoice = async () => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const invoice = await apiService.getInvoice(invoiceId, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (invoice.id !== invoiceId || invoice.type !== 'Income' || (invoice.clientId ?? null) !== (clientId ?? null)
+        || (invoice.legalEntityId ?? null) !== (legalEntityId ?? null)) {
+        setFailed(true);
+        return;
+      }
+      setInvoiceNumber(invoice.number?.trim() || String(invoice.id));
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  };
+  return invoiceNumber ? (
+    <ReconciliationInvoiceLink invoiceId={invoiceId}>{`Открыть счёт №${invoiceNumber}`}</ReconciliationInvoiceLink>
+  ) : (
+    <>
+      {failed && <span>Не удалось подтвердить доступ к счёту. </span>}
+      <button type="button" className="font-medium text-indigo-700 underline disabled:opacity-50"
+        disabled={loading} onClick={() => void checkInvoice()}>
+        {loading ? 'Проверяем доступ к счёту…' : failed ? 'Повторить проверку счёта' : 'Проверить доступ к счёту'}
+      </button>
+    </>
+  );
 }
 
 const paymentStatusLabels: Record<PaymentStatus, string> = {
@@ -668,7 +711,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           }
         }
         const remainingIds = attempt.taskIds.filter(id => refreshed.has(id));
-        const elsewhereIds: number[] = [];
+        const otherInvoiceTasks: LinkCheckResult['otherInvoiceTasks'] = new Map();
         const outsideSelectionIds: number[] = [];
         const changedBilling: LinkCheckResult['changedBilling'] = [];
         if (unconfirmed.size > 0) {
@@ -687,7 +730,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                 if (task.billingInvoiceId === attempt.invoiceId) {
                   linkedIds.push(task.id);
                 } else if (task.billingInvoiceId != null) {
-                  elsewhereIds.push(task.id);
+                  const invoiceTasks = otherInvoiceTasks.get(task.billingInvoiceId) ?? [];
+                  invoiceTasks.push(task.id);
+                  otherInvoiceTasks.set(task.billingInvoiceId, invoiceTasks);
                 } else if (task.billingStatus === 'unbilled') {
                   outsideSelectionIds.push(task.id);
                 } else if (task.billingStatus === 'internal' || task.billingStatus === 'fixed' || task.billingStatus === 'legacy') {
@@ -706,7 +751,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         setLinkCheckResult({
           attempt: unconfirmed.size ? attempt : undefined,
           invoiceId: attempt.invoiceId, invoiceNumber: attempt.invoiceNumber,
-          linkedIds, remainingIds, elsewhereIds, outsideSelectionIds, changedBilling, unconfirmedIds: [...unconfirmed],
+          linkedIds, remainingIds, otherInvoiceTasks, outsideSelectionIds, changedBilling, unconfirmedIds: [...unconfirmed],
         });
         if (linkedIds.length > 0) notifyChanged.current(linkedIds);
         pendingLinkCheck.current = null;
@@ -1094,7 +1139,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       pendingLinkCheck.current = null;
       setLinkCheckResult({
         invoiceId: invoice.id, invoiceNumber: invoice.number, linkedIds: selected.map(task => task.id), confirmedAtSave: true,
-        remainingIds: [], elsewhereIds: [], outsideSelectionIds: [], changedBilling: [], unconfirmedIds: [],
+        remainingIds: [], otherInvoiceTasks: new Map(), outsideSelectionIds: [], changedBilling: [], unconfirmedIds: [],
       });
       reloadRows(linked.map(task => task.id));
     } catch (error) {
@@ -1549,9 +1594,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                   <p>Остались без счёта: <CheckedTaskLinks ids={linkCheckResult.remainingIds} />.</p>
                 </div>
               )}
-              {linkCheckResult.elsewhereIds.length > 0 && (
-                <p>Уже включены в другой счёт задачи: <CheckedTaskLinks ids={linkCheckResult.elsewhereIds} />.</p>
-              )}
+              {Array.from(linkCheckResult.otherInvoiceTasks, ([id, taskIds]) => (
+                <div key={`${reload}:${id}`}>
+                  <p>Уже включены в другой счёт задачи: <CheckedTaskLinks ids={taskIds} />.</p>
+                  <OtherInvoiceLink invoiceId={id} clientId={clientId} legalEntityId={legalEntityId} />
+                </div>
+              ))}
               {linkCheckResult.outsideSelectionIds.length > 0 && (
                 <p>Задачи без счёта вне проверенного отбора: <CheckedTaskLinks ids={linkCheckResult.outsideSelectionIds} />.</p>
               )}

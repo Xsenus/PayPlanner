@@ -1583,8 +1583,25 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
     if (outcome === 'mixed') {
       const summary = dialog.getByRole('region', { name: 'Итог последней проверки привязки' });
+      const readInvoice = apiMock.getInvoice.getMockImplementation()!;
+      apiMock.getInvoice.mockImplementation((id, options) => id === 988
+        ? Promise.resolve({ ...current, id: 988, number: 'ДРУГОЙ-988', clientId: 9999 })
+        : readInvoice(id, options));
+      expect(within(summary).queryByRole('link', { name: 'Открыть счёт №ДРУГОЙ-988' })).toBeNull();
+      fireEvent.click(within(summary).getByRole('button', { name: 'Проверить доступ к счёту' }));
+      expect(await within(summary).findByText('Не удалось подтвердить доступ к счёту.')).toBeTruthy();
+      expect(within(summary).queryByRole('link', { name: 'Открыть счёт №ДРУГОЙ-988' })).toBeNull();
+      apiMock.getInvoice.mockImplementation((id, options) => id === 988
+        ? Promise.resolve({ ...current, id: 988, number: 'ДРУГОЙ-988' })
+        : readInvoice(id, options));
+      fireEvent.click(within(summary).getByRole('button', { name: 'Повторить проверку счёта' }));
+      const otherInvoice = await within(summary).findByRole('link', { name: 'Открыть счёт №ДРУГОЙ-988' });
+      expect(otherInvoice.getAttribute('href')).toBe('/invoices/988');
+      expect(otherInvoice.getAttribute('target')).toBe('_blank');
+      expect(apiMock.getInvoice).toHaveBeenLastCalledWith(988, { signal: expect.any(AbortSignal) });
       fireEvent.click(dialog.getByRole('button', { name: 'Обновить' }));
       expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
+      expect(within(summary).queryByRole('link', { name: 'Открыть счёт №ДРУГОЙ-988' })).toBeNull();
       expect(within(summary).getByRole('link', { name: 'Открыть задачу №343 в новой вкладке' })).toBeTruthy();
       await waitFor(() => expect(link.disabled).toBe(false));
       expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
