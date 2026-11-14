@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiHttpFailure, apiService } from '../../services/api';
@@ -198,6 +198,43 @@ it('requires the employee to reselect a document before copying it to a changed 
   expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
   expect(copy.mock.calls).toEqual([[42, 17, '"old"'], [42, 17, '"new"']]);
   expect(updatedSelect).toHaveProperty('value', '');
+});
+
+it('returns directly to any parent folder and clears the selected copy when navigating', async () => {
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  list.mockImplementation(async (_caseId, path) => {
+    const folder = { '': 'Суд', 'Суд': 'Первая инстанция', 'Суд/Первая инстанция': '2026' }[path as '' | 'Суд' | 'Суд/Первая инстанция'];
+    return { items: folder ? [{ name: folder, isDirectory: true, size: null, modified: null }] : [], nextOffset: null, pageSize: 100 };
+  });
+  const document: ClientCaseDocument = {
+    id: 17, clientCaseId: 42, documentKey: 'decision', version: 1, documentType: 'decision', status: 'ready',
+    originalFileName: 'Решение.pdf', contentType: 'application/pdf', sizeBytes: 321,
+    uploadedByName: 'Сотрудник', uploadedAt: '2026-11-13T08:00:00Z', isLatestVersion: true,
+  };
+  render(<StaffDiskFolder documents={[document]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  for (const folder of ['Суд', 'Первая инстанция', '2026']) {
+    const row = (await screen.findByText(folder, { selector: 'li > span' })).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Открыть' }));
+  }
+  await screen.findByText('На этой странице нет файлов и папок.');
+  const path = within(screen.getByRole('navigation', { name: 'Путь к папке на Яндекс.Диске' }));
+  expect(path.getByText('2026').getAttribute('aria-current')).toBe('location');
+  expect(path.queryByRole('button', { name: '2026' })).toBeNull();
+  const selection = screen.getByLabelText('Документ из карточки дела');
+  fireEvent.change(selection, { target: { value: '17' } });
+  expect(selection).toHaveProperty('value', '17');
+
+  fireEvent.click(path.getByRole('button', { name: 'Суд' }));
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  expect(selection).toHaveProperty('value', '');
+  expect(path.getByText('Суд').getAttribute('aria-current')).toBe('location');
+
+  fireEvent.click(path.getByRole('button', { name: 'Папка дела' }));
+  expect(list).toHaveBeenLastCalledWith(42, '', 0, '"bound"', expect.any(AbortSignal));
+  expect(path.getByText('Папка дела').getAttribute('aria-current')).toBe('location');
+  expect(apiService.uploadCaseDocumentToBoundDiskFolder).not.toHaveBeenCalled();
 });
 
 it('copies into the open subfolder and keeps that folder open', async () => {

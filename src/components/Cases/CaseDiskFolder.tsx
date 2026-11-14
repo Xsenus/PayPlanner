@@ -38,6 +38,7 @@ export function CaseDiskFolder({
   const [folderPath, setFolderPath] = useState('');
   const [choosingFolder, setChoosingFolder] = useState(false);
   const [relativePath, setRelativePath] = useState('');
+  const pathSegments = relativePath ? relativePath.split('/') : [];
   const [offset, setOffset] = useState(0);
   const [listingRevision, setListingRevision] = useState(0);
   const [copySelection, setCopySelection] = useState<{ documentId: string; version: string } | null>(null);
@@ -236,8 +237,29 @@ export function CaseDiskFolder({
         {binding?.linked && !binding.version && <p>Обновите страницу, чтобы открыть файлы папки.</p>}
         {binding?.linked && binding.version && <>
           <div className="flex flex-wrap items-center gap-3">
-            <span className="break-all text-slate-600">{relativePath || 'Папка дела'}</span>
-            {relativePath && <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => navigate(relativePath.split('/').slice(0, -1).join('/'))}>На уровень выше</button>}
+            <nav aria-label="Путь к папке на Яндекс.Диске">
+              <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 break-all text-slate-600">
+                <li>
+                  {pathSegments.length > 0
+                    ? <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
+                        onClick={() => navigate('')}>Папка дела</button>
+                    : <span aria-current="location">Папка дела</span>}
+                </li>
+                {pathSegments.map((segment, index) => {
+                  const path = pathSegments.slice(0, index + 1).join('/');
+                  return (
+                    <li key={path} className="flex items-center gap-2">
+                      <span aria-hidden="true">/</span>
+                      {path === relativePath
+                        ? <span aria-current="location">{segment}</span>
+                        : <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
+                            onClick={() => navigate(path)}>{segment}</button>}
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
+            {relativePath && <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => navigate(pathSegments.slice(0, -1).join('/'))}>На уровень выше</button>}
             <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => navigate(relativePath, offset)}>
               {listing?.kind === 'unavailable' ? 'Повторить загрузку списка' : 'Обновить список'}
             </button>
