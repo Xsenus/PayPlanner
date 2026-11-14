@@ -365,19 +365,37 @@ describe('TaskJournal', () => {
 
     await openFirstTaskForEdit();
 
-    fireEvent.change(screen.getByTestId('task-editor-status-select'), { target: { value: 'done' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    const description = screen.getByDisplayValue('Описание задачи');
+    fireEvent.change(description, { target: { value: 'Изменённое описание задачи' } });
+    const status = screen.getByTestId('task-editor-status-select');
+    const save = screen.getByRole('button', { name: 'Сохранить' });
+    fireEvent.change(status, { target: { value: 'done' } });
+    save.focus();
+    fireEvent.click(save);
 
     expect(await screen.findByRole('heading', { name: 'Добавить результат по задаче' })).toBeTruthy();
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
 
     const prompt = screen.getByRole('dialog', { name: 'Добавить результат по задаче' });
     const result = within(prompt).getByLabelText('Результат (обязательно)');
+    const finish = within(prompt).getByRole('button', { name: 'Завершить задачу' });
+    expect(document.activeElement).toBe(result);
+    expect(save.closest('[inert]')).not.toBeNull();
+    fireEvent.change(result, { target: { value: '   ' } });
+    expect(finish).toHaveProperty('disabled', true);
+    fireEvent.click(finish);
+    fireEvent.click(save);
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(result);
     fireEvent.keyDown(result, { key: 'Escape' });
-    expect(screen.getByTestId('task-editor-status-select')).toHaveProperty('value', 'done');
+    expect(status).toHaveProperty('value', 'approved');
+    expect(description).toHaveProperty('value', 'Изменённое описание задачи');
+    expect(save.closest('[inert]')).toBeNull();
+    expect(document.activeElement).toBe(save);
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    fireEvent.change(status, { target: { value: 'done' } });
+    fireEvent.click(save);
     fireEvent.change(await screen.findByLabelText('Результат (обязательно)'), {
       target: { value: 'Задача закрыта после проверки документов.' },
     });
@@ -387,6 +405,7 @@ describe('TaskJournal', () => {
     expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
       status: 'done',
       result: 'Задача закрыта после проверки документов.',
+      description: 'Изменённое описание задачи',
     }));
   });
 

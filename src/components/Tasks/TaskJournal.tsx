@@ -12227,6 +12227,13 @@ function TaskModal({
   const [approvalResultPromptResult, setApprovalResultPromptResult] = useState('');
   const [approvalResultPromptError, setApprovalResultPromptError] = useState<string | null>(null);
   const [approvalResultPromptSaving, setApprovalResultPromptSaving] = useState(false);
+  const approvalResultTrigger = useRef<HTMLElement | null>(null);
+  const restoreApprovalResultFocus = useRef(false);
+  useEffect(() => {
+    if (approvalResultPrompt || !restoreApprovalResultFocus.current) return;
+    restoreApprovalResultFocus.current = false;
+    approvalResultTrigger.current?.focus();
+  }, [approvalResultPrompt]);
   const [tagText, setTagText] = useState(() => form.tags.join(', '));
   const [comments, setComments] = useState<TaskJournalComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -12602,6 +12609,7 @@ function TaskModal({
   };
 
   const saveWithStatus = async (status: TaskJournalStatus) => {
+    if (approvalResultPrompt || taskSavingRef.current) return;
     const task = state?.task;
     let nextForm = withChangeComment({ ...form, status });
     if ((status === 'onApproval' || status === 'overdueApproval') && !nextForm.approvalDueAt) {
@@ -12660,6 +12668,7 @@ function TaskModal({
     && !nextForm.result.trim();
 
   const openApprovalResultPrompt = (nextForm: TaskForm, taskId?: number) => {
+    approvalResultTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setResultError(null);
     setApprovalResultPrompt({ form: nextForm, taskId });
     setApprovalResultPromptResult(nextForm.result.trim());
@@ -12667,7 +12676,13 @@ function TaskModal({
   };
 
   const closeApprovalResultPrompt = () => {
-    if (approvalResultPromptSaving) return;
+    if (!approvalResultPrompt || taskSavingRef.current) return;
+    const pendingStatus = approvalResultPrompt.form.status;
+    const originalStatus = state?.task?.status ?? state?.defaults?.status ?? 'new';
+    setForm((current) => current.status === pendingStatus && current.status !== originalStatus
+      ? { ...current, status: originalStatus }
+      : current);
+    restoreApprovalResultFocus.current = true;
     setApprovalResultPrompt(null);
     setApprovalResultPromptResult('');
     setApprovalResultPromptError(null);
@@ -12730,6 +12745,7 @@ function TaskModal({
   };
 
   const handleSaveForm = async () => {
+    if (approvalResultPrompt || taskSavingRef.current) return;
     let nextForm = withChangeComment();
     const removedAllApproversFromActiveApproval = Boolean(
       state?.task
@@ -12815,6 +12831,7 @@ function TaskModal({
   };
 
   const handleCompletionAction = async () => {
+    if (approvalResultPrompt || taskSavingRef.current) return;
     const task = state?.task;
     if (task && isTaskAwaitingApproval(task)) {
       if (taskSettings.approvalQuickActionMode === 'completionButton' && currentApprovalParticipant) {
@@ -13808,6 +13825,8 @@ function TaskModal({
       onClose={closeApprovalResultPrompt}
     />
   ) : null;
+  // React 18 forwards the string attribute to the browser.
+  const approvalResultBackground = approvalResultPrompt ? { inert: '' } : {};
 
   const deadlineChangeRequestsSection = taskId && (deadlineChangeRequestsLoading || deadlineChangeRequests.length > 0) ? (
     <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-3" data-testid="task-deadline-change-requests">
@@ -13990,7 +14009,7 @@ function TaskModal({
     return (
       <div className={shellClassName} data-testid="task-modern-card-window">
         {weekScheduleDialog}
-        <div className={panelClassName}>
+        <div className={panelClassName} {...approvalResultBackground}>
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-slate-500">
               <span className="truncate font-semibold text-slate-700">{form.objectName || 'Выберите проект'}</span>
@@ -14974,7 +14993,7 @@ function TaskModal({
   return (
     <div className={shellClassName} data-testid={isModernChrome ? 'task-modern-card-window' : 'task-legacy-card-window'}>
       {weekScheduleDialog}
-      <div className={panelClassName}>
+      <div className={panelClassName} {...approvalResultBackground}>
         <div className={headerClassName}>
           <div className="min-w-0">
             {isPage ? (
