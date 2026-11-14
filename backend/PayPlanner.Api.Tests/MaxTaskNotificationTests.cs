@@ -170,6 +170,56 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData(MaxOutboxStatuses.Queued)]
+    [InlineData(MaxOutboxStatuses.Sent)]
+    [InlineData(MaxOutboxStatuses.Failed)]
+    public async Task TaskReminder_ProcessorSuppressesAnAlreadyQueuedDuplicate(string previousStatus)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        task.DueAt = fixture.Now;
+        task.ChannelsJson = """["inApp"]""";
+        task.RemindersJson = """["atDue"]""";
+        await fixture.Db.SaveChangesAsync();
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskReminder);
+        var first = await fixture.Outbox.QueueAsync(request, default);
+        first.Status = previousStatus;
+        if (previousStatus == MaxOutboxStatuses.Sent) first.SentAt = fixture.Now;
+        if (previousStatus == MaxOutboxStatuses.Failed)
+        {
+            first.LastErrorCode = MaxOutboxService.UnknownDeliveryError;
+            first.AttemptCount = first.MaxAttempts;
+        }
+        // An old user-link or frontend identity could give the same reminder a different queue key.
+        var duplicate = new MaxOutboxMessage
+        {
+            EventKey = first.EventKey,
+            TaskId = task.Id,
+            Scenario = first.Scenario,
+            RecipientLinkId = first.RecipientLinkId,
+            RecipientUserId = fixture.UserId,
+            ProtectedText = first.ProtectedText,
+            ProtectedActionUrl = first.ProtectedActionUrl,
+            IdempotencyKey = Guid.NewGuid().ToString("N"),
+            CreatedAt = fixture.Now,
+            UpdatedAt = fixture.Now,
+            NextAttemptAt = fixture.Now,
+        };
+        fixture.Db.MaxOutboxMessages.Add(duplicate);
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        await fixture.Db.Entry(duplicate).ReloadAsync();
+
+        Assert.Equal(previousStatus == MaxOutboxStatuses.Queued ? 1 : 0, api.Messages.Count);
+        Assert.Equal(previousStatus == MaxOutboxStatuses.Failed ? MaxOutboxStatuses.Failed : MaxOutboxStatuses.Sent, first.Status);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, duplicate.Status);
+        Assert.Equal(MaxOutboxService.DuplicateTaskReminder, duplicate.LastErrorCode);
+        Assert.Null(duplicate.SentAt);
+    }
+
+    [Theory]
     [InlineData("before15m", 5, "Напоминание за 15 минут")]
     [InlineData("before1h", 40, "Напоминание за час")]
     [InlineData("atDue", 0, "Напоминание в срок")]

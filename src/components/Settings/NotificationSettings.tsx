@@ -2941,6 +2941,7 @@ function formatDeliveryDate(value?: string | null, includeSeconds = false) {
 
 const maxDeliveryCancellationCodes = [
   'task-reminder-task-closed',
+  'task-reminder-duplicate',
   'task-reminder-recipient-not-assigned',
   'task-reminder-settings-changed',
   'task-reminder-outside-current-schedule',
@@ -2957,6 +2958,8 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'Напоминание больше не актуально или задача недоступна получателю.';
     case 'task-reminder-task-closed':
       return 'Задача завершена или отменена.';
+    case 'task-reminder-duplicate':
+      return 'По этому напоминанию уже есть отправка или попытка с неизвестным результатом.';
     case 'task-reminder-recipient-not-assigned':
       return 'Получатель больше не указан исполнителем задачи.';
     case 'task-reminder-settings-changed':

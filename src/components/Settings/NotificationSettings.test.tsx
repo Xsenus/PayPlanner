@@ -106,6 +106,7 @@ describe('журнал доставки', () => {
     const getMessages = vi.spyOn(apiService, 'getMaxOutboxMessages').mockResolvedValue([
       ['cancelled', 'task-assignment-no-longer-current'],
       ['cancelled', 'task-reminder-task-closed'],
+      ['cancelled', 'task-reminder-duplicate'],
       ['cancelled', 'task-reminder-recipient-not-assigned'],
       ['cancelled', 'task-reminder-settings-changed'],
       ['cancelled', 'task-reminder-outside-current-schedule'],
@@ -140,6 +141,8 @@ describe('журнал доставки', () => {
       const reason = await screen.findByText('Назначение устарело, задача закрыта или получатель потерял доступ.');
       expect(reason.getAttribute('title')).toBe('task-assignment-no-longer-current');
       expect(screen.getByText('Задача завершена или отменена.', { selector: 'span' }).getAttribute('title')).toBe('task-reminder-task-closed');
+      expect(screen.getByText('По этому напоминанию уже есть отправка или попытка с неизвестным результатом.', { selector: 'span' })
+        .getAttribute('title')).toBe('task-reminder-duplicate');
       expect(screen.getByText('Получатель больше не указан исполнителем задачи.', { selector: 'span' })).toBeTruthy();
       expect(screen.getByText('Этот вид напоминания или уведомления в CRM выключены в задаче.', { selector: 'span' })).toBeTruthy();
       expect(screen.getByText('Напоминание не соответствует текущему сроку или времени отправки.', { selector: 'span' })).toBeTruthy();
