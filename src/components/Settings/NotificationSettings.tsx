@@ -2694,7 +2694,6 @@ export function MaxDiagnosticsPanel({
             <div className="mt-1 text-xs text-gray-500">Тексты скрыты; повтор доступен только для временной ошибки с оставшимися попытками.</div>
           </div>
           <button type="button" onClick={() => {
-            setDeliveryPage(0);
             setDeliveryRefresh(value => value + 1);
           }} disabled={deliveriesLoading} className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs font-semibold text-gray-700 disabled:opacity-60">
             <RefreshCw className={`h-3.5 w-3.5 ${deliveriesLoading ? 'animate-spin' : ''}`} /> Обновить
@@ -2894,7 +2893,9 @@ export function MaxDiagnosticsPanel({
           {deliveriesLoading && <p role="status" className="text-xs text-gray-500">Загружаем доставки MAX…</p>}
           {deliveriesFailed && <p role="status" className="text-xs text-rose-600">Не удалось обновить журнал MAX.</p>}
           {!deliveriesLoading && !deliveriesFailed && deliveries.length === 0
-            ? <div className="py-2 text-xs text-gray-500">Доставки не найдены.</div> : null}
+            ? <div className="py-2 text-xs text-gray-500">{deliveryPage > 0
+              ? 'На этой странице больше нет доставок. Вернитесь на предыдущую страницу.'
+              : 'Доставки не найдены.'}</div> : null}
           {(deliveryPage > 0 || hasMoreDeliveries) && (
             <nav aria-label="Страницы журнала MAX" className="flex flex-wrap items-center gap-2 text-xs text-gray-700">
               <button type="button" disabled={deliveryPage === 0 || deliveriesLoading}

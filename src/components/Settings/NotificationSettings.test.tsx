@@ -342,6 +342,15 @@ describe('журнал доставки', () => {
       await screen.findByText('Сотрудник №5');
       expect(screen.getByText('Страница 2')).toBeTruthy();
       expect(getMessages).toHaveBeenLastCalledWith(21, { ...allRecipientsFilters, skip: 20 });
+      getMessages.mockResolvedValueOnce([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      expect(await screen.findByText(/На этой странице больше нет доставок/)).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, { ...allRecipientsFilters, skip: 20 });
+      expect(screen.getByRole('button', { name: 'Предыдущая страница' })).toHaveProperty('disabled', false);
+      getMessages.mockResolvedValueOnce([anotherRecipient]);
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      await screen.findByText('Сотрудник №5');
+      expect(getMessages).toHaveBeenLastCalledWith(21, { ...allRecipientsFilters, skip: 20 });
       getMessages.mockResolvedValueOnce([{ ...anotherRecipient, eventKey: 'task:72:reminder:atDue:20261114090000', taskId: 72 }]);
       fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
       expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
