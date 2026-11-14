@@ -190,7 +190,7 @@ describe('журнал доставки', () => {
       const taskLinks = screen.getAllByRole('link', { name: 'Открыть задачу №71 в новой вкладке' });
       expect(taskLinks).toHaveLength(6);
       for (const link of taskLinks) {
-        expect(link.getAttribute('href')).toBe('/tasks/71');
+        expect(link.getAttribute('href')).toBe('/tasks/71#task-activity-71');
         expect(link.getAttribute('target')).toBe('_blank');
         expect(link.getAttribute('rel')).toBe('noopener noreferrer');
       }
@@ -300,7 +300,7 @@ describe('журнал доставки', () => {
       expect(screen.getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
       expect(screen.getByText('Страница 2')).toBeTruthy();
       expect(screen.getByText('По этому напоминанию по фильтрам 21 · отправлено 0')).toBeTruthy();
-      expect(screen.getByRole('link', { name: 'Открыть задачу №71 в новой вкладке' }).getAttribute('href')).toBe('/tasks/71');
+      expect(screen.getByRole('link', { name: 'Открыть задачу №71 в новой вкладке' }).getAttribute('href')).toBe('/tasks/71#task-activity-71');
 
       getMessages.mockResolvedValueOnce([older, sent]);
       fireEvent.click(screen.getByRole('button', { name: 'Все записи напоминания' }));

@@ -1156,6 +1156,8 @@ function AppContent() {
       if (url.hash === '#completed-task-calendar' || url.hash === '#case-final-report') url.hash = '';
     }
 
+    if (url.hash.startsWith('#task-activity-')
+      && (activeTab !== 'tasks' || selectedTaskId === null || url.hash !== `#task-activity-${selectedTaskId}`)) url.hash = '';
     window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
   }, [
     activeTab,

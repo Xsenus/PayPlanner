@@ -7,13 +7,40 @@ import { TaskJournal } from './TaskJournal';
 describe('TaskJournal', () => {
   setupTaskJournalTests();
 
+  it.each(['legacy', 'modern'] as const)('opens the history from the MAX journal in the %s task card', async mode => {
+    const previousUrl = window.location.href;
+    window.history.replaceState({}, '', '/tasks/101#task-activity-101');
+    const nextTask = createTask({ id: 102, title: 'Следующая задача' });
+    apiMock.getTaskJournalItem.mockImplementation(async (id: number) => id === 102 ? nextTask : createTask());
+    apiMock.getTaskJournalComments.mockResolvedValueOnce([{
+      id: 502, taskJournalItemId: 101, authorUserId: null, authorName: 'Система',
+      kind: 'system', text: 'Изменился исполнитель задачи.', createdAt: todayAt(10),
+    }]);
+    try {
+      await renderJournal([createTask(), nextTask], {
+        settings: { taskCardWindowMode: mode }, withRoute: true, initialTaskId: 101, nextRouteTaskId: 102,
+      });
+      expect(await screen.findByText('Изменился исполнитель задачи.')).toBeTruthy();
+      if (mode === 'modern') expect(screen.getByRole('tab', { name: 'Активность 1' }).getAttribute('aria-selected')).toBe('true');
+      else expect(screen.getByRole('heading', { name: 'Комментарии и история' })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Перейти в другую задачу' }));
+      expect(await screen.findByDisplayValue('Следующая задача')).toBeTruthy();
+      if (mode === 'modern') expect(screen.getByRole('tab', { name: /^Комментарии/ }).getAttribute('aria-selected')).toBe('true');
+    } finally {
+      window.history.replaceState({}, '', previousUrl);
+    }
+  });
+
   it.each(['legacy', 'modern'] as const)('opens the chat on arrival in the %s card without opening the next task chat', async (mode) => {
-    await renderJournal([createTask(), createTask({ id: 102, title: 'Следующая задача' })], {
+    const nextTask = createTask({ id: 102, title: 'Следующая задача' });
+    apiMock.getTaskJournalItem.mockImplementation(async (id: number) => id === 102 ? nextTask : createTask());
+    await renderJournal([createTask(), nextTask], {
       settings: { taskCardWindowMode: mode }, withRoute: true, initialChatTaskId: 101, nextRouteTaskId: 102,
     });
     expect((await screen.findByTestId('task-chat-panel')).textContent).toBe('Чат задачи 101');
     fireEvent.click(screen.getByRole('button', { name: 'Перейти в другую задачу' }));
-    expect(await screen.findByText('Следующая задача', { exact: true })).toBeTruthy();
+    expect(await screen.findByDisplayValue('Следующая задача')).toBeTruthy();
     expect(screen.queryByTestId('task-chat-panel')).toBeNull();
   });
 

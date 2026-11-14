@@ -6838,6 +6838,7 @@ export function TaskJournal({
             key={`page-${routeTaskState.task!.id}-${routeTaskState.mode}-${currentUserId}`}
             presentation="page"
             openChatInitially={openRouteTaskChat}
+            openActivityInitially={!openRouteTaskChat && window.location.hash === `#task-activity-${routeTaskState.task!.id}`}
             state={routeTaskState}
             calendarView={shouldUseCalendarVisibility}
             assignees={assignees}
@@ -12239,6 +12240,7 @@ function TaskBillingCreateWizard({
 type TaskModalProps = {
   presentation?: 'modal' | 'page';
   openChatInitially?: boolean;
+  openActivityInitially?: boolean;
   chrome?: TaskCardChrome;
   calendarView?: boolean;
   externalUploadStatusRevision?: number;
@@ -12334,6 +12336,7 @@ function ModernTaskModal(props: TaskModalProps) {
 function TaskModal({
   presentation = 'modal',
   openChatInitially = false,
+  openActivityInitially = false,
   chrome = 'legacy',
   calendarView = false,
   externalUploadStatusRevision = 0,
@@ -12529,9 +12532,11 @@ function TaskModal({
   const [uploadingDocumentKey, setUploadingDocumentKey] = useState<string | null>(null);
   const [uploadStatusRevision, setUploadStatusRevision] = useState(0);
   const [sendingYandexFileId, setSendingYandexFileId] = useState<number | null>(null);
-  const [activeDetailsTab, setActiveDetailsTab] = useState<'comments' | 'chat' | 'files' | 'timer' | 'activity'>(openChatInitially ? 'chat' : 'comments');
+  const initialDetailsTab = openChatInitially ? 'chat' : openActivityInitially ? 'activity' : 'comments';
+  const [activeDetailsTab, setActiveDetailsTab] = useState<'comments' | 'chat' | 'files' | 'timer' | 'activity'>(initialDetailsTab);
   const [legacyChatOpen, setLegacyChatOpen] = useState(openChatInitially);
   const initialChatPanel = useRef<HTMLDivElement>(null);
+  const activityPanel = useRef<HTMLElement>(null);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [cardLayoutMode, setCardLayoutMode] = useState<TaskCardLayoutMode>(() => readTaskCardLayoutMode(currentUserId));
   const [quickPanel, setQuickPanel] = useState<'assignee' | 'observer' | null>(null);
@@ -12632,13 +12637,16 @@ function TaskModal({
   );
 
   useEffect(() => {
-    setActiveDetailsTab(openChatInitially ? 'chat' : 'comments');
+    setActiveDetailsTab(initialDetailsTab);
     setLegacyChatOpen(openChatInitially);
     setExecutorWorkflowGuideOpen(true);
-  }, [openChatInitially, taskId]);
+  }, [initialDetailsTab, openChatInitially, taskId]);
   useEffect(() => {
     if (taskId && openChatInitially) initialChatPanel.current?.scrollIntoView?.({ block: 'nearest' });
   }, [openChatInitially, taskId]);
+  useEffect(() => {
+    if (taskId && openActivityInitially) activityPanel.current?.scrollIntoView?.({ block: 'start' });
+  }, [openActivityInitially, taskId]);
   const caseReadOwner = useDocumentDeliveryOwner(JSON.stringify([caseReferenceScope, currentUserId, taskId,
     form.isInternal, form.clientId, form.legalEntityId, canViewCases]));
   const { cases: clientCases, loading: casesLoading, error: casesError, refresh: refreshCases } = useClientCases(form.clientId ?? undefined, {
@@ -14578,7 +14586,7 @@ function TaskModal({
 
               {taskId && canUploadFiles ? <TaskUploadStatusPanel key={taskId} taskId={taskId} revision={uploadStatusRevision + externalUploadStatusRevision} onPublished={refreshPublishedUploads} /> : null}
 
-              <section className="rounded-xl border border-blue-200 bg-white shadow-sm">
+              <section ref={activityPanel} className="rounded-xl border border-blue-200 bg-white shadow-sm">
                 <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 px-3 py-2 text-sm" role="tablist" aria-label="Материалы задачи">
                   <button type="button" role="tab" aria-selected={activeDetailsTab === 'comments'} onClick={() => setActiveDetailsTab('comments')} className={`rounded-lg px-3 py-1.5 font-semibold transition ${activeDetailsTab === 'comments' ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'}`}>
                     Комментарии {userComments.length}
@@ -16217,7 +16225,7 @@ function TaskModal({
             )}
           </section>
 
-          <section className="mt-5 rounded-2xl border border-slate-200 bg-white p-4">
+          <section ref={activityPanel} className="mt-5 rounded-2xl border border-slate-200 bg-white p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">

@@ -2826,7 +2826,7 @@ export function MaxDiagnosticsPanel({
               <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
                 <span className="font-semibold text-gray-800">{reminderLabel || item.taskEventLabel || item.scenario}</span>
                 {taskId != null && (
-                  <a href={`/tasks/${taskId}`} target="_blank" rel="noopener noreferrer"
+                  <a href={`/tasks/${taskId}#task-activity-${taskId}`} target="_blank" rel="noopener noreferrer"
                     className="font-semibold text-violet-700 underline"
                     aria-label={`Открыть задачу №${taskId} в новой вкладке`}>
                     Задача №{taskId}
