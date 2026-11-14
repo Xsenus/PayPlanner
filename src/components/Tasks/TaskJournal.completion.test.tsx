@@ -333,7 +333,7 @@ describe('TaskJournal', () => {
       ],
       waitForTitle: null,
     });
-    fireEvent.click(screen.getByTestId('task-quick-filter-all'));
+    fireEvent.change(screen.getByLabelText('Показывать задачи'), { target: { value: 'all' } });
     fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'all' } });
     await screen.findAllByText('Тестовая задача');
 
@@ -359,7 +359,7 @@ describe('TaskJournal', () => {
 
   it.each(['legacy', 'modern'] as const)('requires a result when a task is saved as done manually in the %s editor', async (taskCardWindowMode) => {
     await renderJournal([createTask({ status: 'approved', result: '' })], { waitForTitle: null, settings: { taskCardWindowMode } });
-    fireEvent.click(screen.getByTestId('task-quick-filter-all'));
+    fireEvent.change(screen.getByLabelText('Показывать задачи'), { target: { value: 'all' } });
     fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'all' } });
     await screen.findAllByText('Тестовая задача');
 

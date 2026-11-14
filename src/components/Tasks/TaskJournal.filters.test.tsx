@@ -157,7 +157,7 @@ describe('TaskJournal', () => {
     apiMock.getTaskJournalItems.mockReset();
     apiMock.getTaskJournalItems.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
     apiMock.getTaskJournalItems.mockResolvedValue({ items: [createTask({ id: 102, title: 'Задача нового сотрудника' })], total: 1, page: 1, pageSize: 50 });
-    fireEvent.click(screen.getByTestId('task-quick-filter-assignedToMe'));
+    fireEvent.change(screen.getByLabelText('Показывать задачи'), { target: { value: 'assignedToMe' } });
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1));
     authState.user = { ...authState.user, id: 8 };
     view.rerender(<TaskJournal />);
@@ -184,9 +184,10 @@ describe('TaskJournal', () => {
 
     expect(screen.getByText('Тестовая задача')).toBeTruthy();
     expect(screen.getByText('Чужая задача')).toBeTruthy();
-    expect(screen.getByTestId('task-quick-filter-all').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('combobox', { name: 'Показывать задачи. Выбрано: Все' })).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('task-quick-filter-assignedToMe'));
+    fireEvent.click(screen.getByRole('combobox', { name: /^Показывать задачи\./ }));
+    fireEvent.click(screen.getByRole('option', { name: /^Поручено мне/ }));
 
     await waitFor(() => expect(screen.queryByText('Чужая задача')).toBeNull());
     await waitFor(() => {
@@ -202,7 +203,7 @@ describe('TaskJournal', () => {
       createTask({ id: 102, title: 'Назначенная задача' }),
     ]);
 
-    fireEvent.click(screen.getByTestId('task-quick-filter-untriaged'));
+    fireEvent.change(screen.getByLabelText('Показывать задачи'), { target: { value: 'untriaged' } });
 
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({ untriaged: true }), expect.anything()));
     expect(await screen.findByText('Разобрать срочную задачу')).toBeTruthy();
@@ -218,7 +219,7 @@ describe('TaskJournal', () => {
     expect(await screen.findByRole('heading', { name: 'Неразобранные' })).toBeTruthy();
     expect(await screen.findByText('Нужно распределить')).toBeTruthy();
     expect(screen.queryByText('Уже назначена')).toBeNull();
-    expect(screen.queryByTestId('task-quick-filter-row')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /^Показывать задачи\./ })).toBeNull();
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({ untriaged: true }), expect.anything());
     expect(window.localStorage.getItem('pp.task_journal.filters.v1.user:7')).toBeNull();
   });
@@ -683,7 +684,7 @@ describe('TaskJournal', () => {
       waitForTitle: null,
     });
 
-    fireEvent.click(screen.getByTestId('task-quick-filter-all'));
+    fireEvent.change(screen.getByLabelText('Показывать задачи'), { target: { value: 'all' } });
     fireEvent.click(screen.getByTestId('task-period-all'));
 
     await waitFor(() => expect(screen.getByText('Старая открытая задача')).toBeTruthy());
@@ -795,7 +796,7 @@ describe('TaskJournal', () => {
   it('keeps task filter and view controls constrained on mobile widths', async () => {
     await renderJournal();
 
-    expect(screen.getByTestId('task-quick-filter-row').className).toContain('max-w-full');
+    expect(screen.getByRole('combobox', { name: /^Показывать задачи\./ }).className).toContain('max-w-full');
     expect(screen.getByTestId('task-view-controls').className).toContain('max-w-full');
     expect(screen.getByTestId('task-period-control').className).toContain('overflow-x-auto');
     expect(screen.getByTestId('task-view-mode-control').className).toContain('overflow-x-auto');
@@ -925,7 +926,7 @@ describe('TaskJournal', () => {
       }),
     ]);
 
-    fireEvent.click(screen.getByTestId('task-quick-filter-authoredByMe'));
+    fireEvent.change(screen.getByLabelText('Показывать задачи'), { target: { value: 'authoredByMe' } });
 
     expect(await screen.findByText('Поставленная мной задача')).toBeTruthy();
     await waitFor(() => expect(screen.queryByText('Тестовая задача')).toBeNull());
@@ -953,23 +954,24 @@ describe('TaskJournal', () => {
       }),
     ]);
 
-    const observerButton = screen.getByTestId('task-quick-filter-observer');
-    expect(observerButton.getAttribute('title')).toContain('не принимаете решение');
-    fireEvent.click(observerButton);
+    fireEvent.click(screen.getByRole('combobox', { name: /^Показывать задачи\./ }));
+    const observerOption = screen.getByRole('option', { name: /^Я наблюдатель/ });
+    expect(observerOption.textContent).toContain('не принимаете решение');
+    fireEvent.click(observerOption);
     expect(await screen.findByText('Задача наблюдателя')).toBeTruthy();
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
       expect.objectContaining({ participantRole: 'observer' }),
       expect.anything(),
     ));
 
-    fireEvent.click(screen.getByTestId('task-quick-filter-approver'));
+    fireEvent.change(screen.getByLabelText('Показывать задачи'), { target: { value: 'approver' } });
     expect(await screen.findByText('Задача согласующего')).toBeTruthy();
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
       expect.objectContaining({ participantRole: 'approver' }),
       expect.anything(),
     ));
 
-    fireEvent.click(screen.getByTestId('task-quick-filter-underControl'));
+    fireEvent.change(screen.getByLabelText('Показывать задачи'), { target: { value: 'underControl' } });
     expect(await screen.findByText('Задача на контроле')).toBeTruthy();
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
       expect.objectContaining({ underControl: true }),

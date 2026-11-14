@@ -523,7 +523,7 @@ describe('TaskJournal', () => {
     await waitFor(() => {
       expect(screen.queryByText('Чужая просроченная задача')).toBeNull();
       expect(screen.queryByText('Моя будущая задача')).toBeNull();
-      expect(screen.getByTestId('task-quick-filter-assignedToMe').getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('combobox', { name: 'Показывать задачи. Выбрано: Поручено мне' })).toBeTruthy();
       expect((screen.getByLabelText('Статус') as HTMLSelectElement).value).toBe('overdue');
     });
   });
