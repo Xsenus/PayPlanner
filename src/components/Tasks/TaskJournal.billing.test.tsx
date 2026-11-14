@@ -532,6 +532,13 @@ describe('TaskJournal', () => {
       return [tasks[0]];
     });
     await renderJournal(tasks, { billingAnalysisMode: true });
+    const readSummary = apiMock.getTaskJournalSummary.getMockImplementation()!;
+    let releaseSummary = () => {};
+    const summaryGate = new Promise<void>(resolve => { releaseSummary = resolve; });
+    apiMock.getTaskJournalSummary.mockImplementation(async (...args) => {
+      if (tasks[0].billingStatus === 'invoiced') await summaryGate;
+      return readSummary(...args);
+    });
     const picker = await screen.findByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
     fireEvent.change(picker, { target: { value: 'Иванов' } });
     fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович · 1' }));
@@ -545,6 +552,11 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Привязать к счёту' }));
 
     expect(await dialog.findByRole('region', { name: 'Итог последней привязки' })).toBeTruthy();
+    expect(await dialog.findByText('У этого контрагента нет доступных платных задач без счёта.')).toBeTruthy();
+    expect(screen.getByText('Обновляем очередь контрагентов…')).toBeTruthy();
+    expect(dialog.queryByRole('button', { name: /Следующий контрагент/ })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Контрагенты с задачами без счёта' })).toBeNull();
+    await act(async () => releaseSummary());
     const nextButton = await dialog.findByRole('button', { name: 'Следующий контрагент: ООО Ромашка · 1' });
     await screen.findByRole('button', { name: '1 задача без счёта у 1 клиента' });
     await waitFor(() => expect(nextButton).toHaveProperty('disabled', false));
@@ -557,7 +569,8 @@ describe('TaskJournal', () => {
     expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
 
     fireEvent.click(nextDialog.getByRole('button', { name: 'Закрыть' }));
-    fireEvent.change(picker, { target: { value: 'Иванов' } });
+    const refreshedPicker = screen.getByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
+    fireEvent.change(refreshedPicker, { target: { value: 'Иванов' } });
     expect(screen.queryByRole('option', { name: /Иванов Иван Иванович/ })).toBeNull();
   });
 

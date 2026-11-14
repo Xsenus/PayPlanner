@@ -2661,6 +2661,7 @@ export function TaskJournal({
   }
   const [taskListTotal, setTaskListTotal] = useState(0);
   const [taskListSummary, setTaskListSummary] = useState<TaskJournalListSummary | null>(null);
+  const [billingQueueRefreshPending, setBillingQueueRefreshPending] = useState(false);
   const [caseCalendarExporting, setCaseCalendarExporting] = useState(false);
   const caseCalendarExportRequest = useRef<AbortController | null>(null);
   const taskCalendarExportRequest = useRef<AbortController | null>(null);
@@ -3590,6 +3591,7 @@ export function TaskJournal({
         taskListLoadedRef.current = true;
         setTaskListTotal(response.total);
         setTaskListSummary(summary);
+        setBillingQueueRefreshPending(false);
         setOfflineCalendarSnapshot(null);
       } else {
         const taskItems = await loadAllTaskJournalItems(
@@ -3610,6 +3612,7 @@ export function TaskJournal({
         taskListLoadedRef.current = true;
         setTaskListTotal(taskItems.length);
         setTaskListSummary(null);
+        setBillingQueueRefreshPending(false);
         setOfflineCalendarSnapshot(null);
       }
     } catch (error) {
@@ -3627,6 +3630,7 @@ export function TaskJournal({
         setApprovalDecisionPrompt(null);
         setTaskListTotal(0);
         setTaskListSummary(null);
+        setBillingQueueRefreshPending(false);
         setOfflineCalendarSnapshot(null);
         setCalendarLoadError(viewMode !== 'list');
         taskListLoadedRef.current = false;
@@ -5122,6 +5126,7 @@ export function TaskJournal({
   );
   const hasInvoiceOnlySelection = selectedTasksForInvoice.some((task) => !editableTaskIds.has(task.id));
   const onTaskBillingChanged = (ids: number[]) => {
+    if (billingAnalysisMode && viewMode === 'list') setBillingQueueRefreshPending(true);
     const changed = new Set(ids);
     setSelectedTaskIds((previous) => new Set([...previous].filter((id) => !changed.has(id))));
     emitTaskChange(ids);
@@ -5190,8 +5195,9 @@ export function TaskJournal({
   const reconciliationOwnerKey = billingReconciliation?.owner.clientId
     ? `client:${billingReconciliation.owner.clientId}`
     : `legal:${billingReconciliation?.owner.legalEntityId}`;
-  const nextUnbilledOwner = billingReconciliation?.scope === reconciliationScope
-    && !contextFilter?.clientId && !contextFilter?.legalEntityId && !loading && !taskListLoadError
+  const canChooseUnbilledOwner = canReadReconciliation && !contextFilter?.clientId && !contextFilter?.legalEntityId;
+  const unbilledQueueReady = canChooseUnbilledOwner && !loading && !taskListLoadError && !billingQueueRefreshPending;
+  const nextUnbilledOwner = billingReconciliation?.scope === reconciliationScope && unbilledQueueReady
     ? unbilledOwnerOptions.find(option => option.value !== reconciliationOwnerKey)
     : undefined;
   const reconciliationOwnerFromOption = (value: string): BillingReconciliationOwner | null => {
@@ -7485,10 +7491,10 @@ export function TaskJournal({
             canCreateInvoice={Boolean(onCreateInvoiceDraft)}
             canReconcile={canReconcile}
             showReconciliation={canReadReconciliation}
-            unbilledOwnerOptions={canReadReconciliation && !contextFilter?.clientId && !contextFilter?.legalEntityId ? unbilledOwnerOptions : []}
+            unbilledOwnerOptions={unbilledQueueReady ? unbilledOwnerOptions : []}
+            refreshingUnbilledQueue={canChooseUnbilledOwner && billingQueueRefreshPending && !taskListLoadError}
             onReconcileUnbilledOwner={value => {
-              if (!canReadReconciliation || contextFilter?.clientId || contextFilter?.legalEntityId
-                || !unbilledOwnerOptions.some(option => option.value === value)) return;
+              if (!unbilledQueueReady || !unbilledOwnerOptions.some(option => option.value === value)) return;
               const owner = reconciliationOwnerFromOption(value);
               if (owner) setBillingReconciliation({ owner, initialIds: [], scope: reconciliationScope });
             }}

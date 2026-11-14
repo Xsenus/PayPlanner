@@ -9,7 +9,7 @@ const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'зада
 const clientNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'клиент', few: 'клиента' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, unbilledOwnerOptions, onReconcileUnbilledOwner, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase, onReconcileContract }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, unbilledOwnerOptions, refreshingUnbilledQueue, onReconcileUnbilledOwner, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase, onReconcileContract }: {
   billingAnalysis: BillingAnalysis;
   billingFilter: BillingFilter;
   canFilterWithoutClient: boolean;
@@ -20,6 +20,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
   canReconcile: boolean;
   showReconciliation: boolean;
   unbilledOwnerOptions: LookupSelectOption[];
+  refreshingUnbilledQueue: boolean;
   onReconcileUnbilledOwner: (value: string) => void;
   onBillingFilterClick: (filter: NonNullable<BillingFilter>) => void;
   onCreateInvoice: () => void;
@@ -77,6 +78,9 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
                 </div>
               </div>
             </div>
+            {refreshingUnbilledQueue && (
+              <p role="status" className="text-sm text-rose-800">Обновляем очередь контрагентов…</p>
+            )}
             {unbilledOwnerOptions.length > 0 && (
               <div className="w-full max-w-md">
                 <LookupSelect presentation="inline-search" label="Контрагенты с задачами без счёта"
