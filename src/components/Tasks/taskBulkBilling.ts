@@ -4,6 +4,13 @@ import type { TaskBillingBulkItemResult, TaskBillingBulkReason, TaskBillingBulkR
 export type BillingTarget = 'billable' | 'internal';
 export type BillingSnapshot = { scopeKey: string; scopeLabel: string; tasks: TaskJournalItem[] };
 
+export const BILLING_PREVIEW_GROUPS = [
+  ['eligible', 'Предварительно подходят'],
+  ['protected', 'На проверку счёта или выплаты'],
+  ['other', 'Пропуск по условиям'],
+] as const;
+export type BillingPreviewGroup = typeof BILLING_PREVIEW_GROUPS[number][0];
+
 export const BILLING_REASONS: Record<TaskBillingBulkReason, string> = {
   notAvailable: 'Задача недоступна.', forbidden: 'Недостаточно прав на изменение задачи.',
   invoiced: 'Есть связанный счёт. Исправление выполняется в финансовом разделе.',
@@ -47,6 +54,17 @@ export function billingPayload(tasks: TaskJournalItem[], target: BillingTarget, 
 export function billingPreview(task: TaskJournalItem, target: BillingTarget, includeCompleted: boolean, contractMode: ContractTaskBillingMode = 'retainContractTasks'): string {
   const reason = getBillingPreviewReason(task, target, includeCompleted, contractMode);
   return reason ? BILLING_REASONS[reason] : 'Предварительно подходит; окончательное решение принимает сервер.';
+}
+
+export function groupBillingPreview(tasks: TaskJournalItem[], target: BillingTarget, includeCompleted: boolean,
+  contractMode: ContractTaskBillingMode): Record<BillingPreviewGroup, TaskJournalItem[]> {
+  const groups: Record<BillingPreviewGroup, TaskJournalItem[]> = { eligible: [], protected: [], other: [] };
+  for (const task of tasks) {
+    const reason = getBillingPreviewReason(task, target, includeCompleted, contractMode);
+    const group = reason === null ? 'eligible' : reason === 'invoiced' || reason === 'contractorPaymentProtected' ? 'protected' : 'other';
+    groups[group].push(task);
+  }
+  return groups;
 }
 
 export function getBillingPreviewReason(task: TaskJournalItem, target: BillingTarget, includeCompleted: boolean, contractMode: ContractTaskBillingMode): TaskBillingBulkReason | null {

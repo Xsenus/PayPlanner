@@ -79,6 +79,10 @@ describe('shared safe bulk billing dialog', () => {
     submit();
     await waitFor(() => expect(mocks.applied).toHaveBeenCalledOnce());
     expect(mocks.bulk.mock.calls[0][0].ids).toEqual([1, 2, 3, 4, 5]);
+    expect(mocks.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Изменить учёт выбранных задач (5)?',
+      description: expect.stringContaining('Предварительно подходят: 3. На проверку счёта или выплаты: 2. Пропуск по условиям: 0.'),
+    }));
     expect(screen.queryByRole('region', { name: 'Предварительная оценка смены учёта' })).toBeNull();
   });
 
@@ -97,6 +101,10 @@ describe('shared safe bulk billing dialog', () => {
     submit();
     await waitFor(() => expect(mocks.applied).toHaveBeenCalledOnce());
     expect(mocks.bulk.mock.calls[0][0].ids).toEqual([1, 4]);
+    expect(mocks.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Изменить учёт выбранных задач (2)?',
+      description: expect.stringContaining('Предварительно подходят: 2. На проверку счёта или выплаты: 0. Пропуск по условиям: 0.'),
+    }));
   });
 
   it('explicitly narrows the operation to the visible contract rows before confirming', async () => {

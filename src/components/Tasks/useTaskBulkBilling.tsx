@@ -4,7 +4,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { type TaskBillingBulkItemResult, type TaskBillingBulkResult, type TaskJournalItem } from '../../utils/taskJournalStore';
 import { TaskBulkBillingDialog } from './TaskBulkBillingDialog';
-import { billingPayload, checkedBillingResult, freezeBillingSelection, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
+import { BILLING_PREVIEW_GROUPS, billingPayload, checkedBillingResult, freezeBillingSelection, groupBillingPreview, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 type Params = {
   tasks: TaskJournalItem[];
@@ -163,16 +163,22 @@ export function useTaskBulkBilling(params: Params) {
     const fixedTarget = internalOnly ? 'internal' : target;
     const fixedCompleted = includeCompleted; const fixedAllowContracts = allowContracts;
     const completedNote = fixedCompleted ? 'Завершённые задачи включены.' : 'Завершённые задачи будут пропущены.';
-    const contractNote = fixedAllowContracts ? 'У договорных задач изменится дальнейший учёт. Договор и его сумма сохранятся.' : 'Договорные задачи будут пропущены.';
-    const internalDescription = [
-      'Сервер проверит права, версии задач, счета и выплаты перед сохранением.',
+    const contractNote = fixedAllowContracts
+      ? 'У договорных задач меняется только дальнейший учёт, договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.'
+      : 'Договорные задачи будут пропущены.';
+    const preview = groupBillingPreview(fixed, fixedTarget, fixedCompleted, fixedAllowContracts ? policy!.mode : 'retainContractTasks');
+    const previewText = BILLING_PREVIEW_GROUPS.map(([key, label]) => `${label}: ${preview[key].length}.`).join(' ');
+    const description = [
+      `Новый тип учёта: ${fixedTarget === 'billable' ? 'платная' : 'неоплачиваемая / внутренняя'}.`,
+      previewText,
       fixed.some(task => task.status === 'done') ? completedNote : '',
-      fixed.some(task => task.billingContractId != null || task.billingMode) ? contractNote : '',
+      fixedAllowContracts || fixed.some(task => task.billingContractId != null || task.billingMode) ? contractNote : '',
+      'Сервер проверит права, версии задач, счета и выплаты перед сохранением.',
     ].filter(Boolean).join(' ');
     try {
       if (!await confirm({
         title: internalOnly ? `Отметить выбранные задачи как внутренние (${fixed.length})?` : `Изменить учёт выбранных задач (${fixed.length})?`,
-        description: internalOnly ? internalDescription : `Тип: ${fixedTarget === 'billable' ? 'платная' : 'неоплачиваемая / внутренняя'}. ${fixedCompleted ? 'Завершённые включены явно.' : 'Завершённые исключены.'} ${fixedAllowContracts ? 'Договорные задачи включены явно: меняется только дальнейший учёт; договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Договорные задачи исключены.'} Сервер проверит права, версии, счета и выплаты каждой строки.`,
+        description,
         confirmLabel: internalOnly ? 'Отметить как внутренние' : 'Изменить учёт',
       })) return;
       if (!currentScope() || revision !== authorityRef.current.revision) return;

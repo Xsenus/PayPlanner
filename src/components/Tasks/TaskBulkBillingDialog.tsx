@@ -3,14 +3,7 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import type { ContractTaskBillingMode } from '../../services/api';
 import type { TaskBillingBulkItemResult, TaskBillingBulkReason } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
-import { BILLING_REASONS, billingPreview, billingSummary, getBillingPreviewReason, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
-
-const PREVIEW_GROUPS = [
-  ['eligible', 'Предварительно подходят'],
-  ['protected', 'На проверку счёта или выплаты'],
-  ['other', 'Пропуск по условиям'],
-] as const;
-type PreviewGroup = typeof PREVIEW_GROUPS[number][0];
+import { BILLING_PREVIEW_GROUPS, BILLING_REASONS, billingPreview, billingSummary, getBillingPreviewReason, groupBillingPreview, type BillingPreviewGroup, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, candidateIds, refreshedTaskIds, excludedRetryIds, onRetrySelection, onNarrowRetry, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
@@ -31,7 +24,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const [showOnlyUnresolved, setShowOnlyUnresolved] = useState(false);
   const [showOnlyCandidates, setShowOnlyCandidates] = useState(false);
   const [resultFilter, setResultFilter] = useState<TaskBillingBulkReason | ''>('');
-  const [previewFilter, setPreviewFilter] = useState<{ snapshot: BillingSnapshot; group: PreviewGroup } | null>(null);
+  const [previewFilter, setPreviewFilter] = useState<{ snapshot: BillingSnapshot; group: BillingPreviewGroup } | null>(null);
   const [contractFilter, setContractFilter] = useState<{ snapshot: BillingSnapshot; key: string } | null>(null);
   const byId = new Map(outcomes.map((item) => [item.id, item]));
   const tasks = snapshot?.tasks ?? [];
@@ -54,15 +47,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const hasCompletedTasks = Boolean(snapshot?.tasks.some(task => task.status === 'done'));
   const hasContractTasks = Boolean(snapshot?.tasks.some(task => task.billingContractId != null || task.billingMode));
   const showPreview = !attempted && scopeCurrent && snapshot !== null;
-  const previewGroups: Record<PreviewGroup, typeof tasks> = { eligible: [], protected: [], other: [] };
-  if (showPreview) {
-    for (const task of tasks) {
-      const reason = getBillingPreviewReason(task, target, includeCompleted, previewContractMode);
-      if (reason === null) previewGroups.eligible.push(task);
-      else if (reason === 'invoiced' || reason === 'contractorPaymentProtected') previewGroups.protected.push(task);
-      else previewGroups.other.push(task);
-    }
-  }
+  const previewGroups = groupBillingPreview(showPreview ? tasks : [], target, includeCompleted, previewContractMode);
   const eligibleCount = previewGroups.eligible.length;
   const eligibleWithCompleted = showPreview && hasCompletedTasks && !includeCompleted
     ? tasks.filter(task => task.status === 'done' && getBillingPreviewReason(task, target, true, previewContractMode) === null).length
@@ -143,7 +128,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {showPreview ? (
           <section aria-label="Предварительная оценка смены учёта" className="rounded border border-slate-200 bg-slate-50 p-2 text-sm">
             <dl className="grid gap-1 sm:grid-cols-3">
-              {PREVIEW_GROUPS.map(([group, label]) => (
+              {BILLING_PREVIEW_GROUPS.map(([group, label]) => (
                 <div key={group}>
                   <dt>{label}</dt>
                   <dd>
