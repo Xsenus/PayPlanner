@@ -1692,6 +1692,8 @@ function CaseDetailScreen({
   const [participantsLoading, setParticipantsLoading] = useState(false);
   const [documentsLoading, setDocumentsLoading] = useState(false);
   const [documentsLoadError, setDocumentsLoadError] = useState(false);
+  const [refreshingS3Copy, setRefreshingS3Copy] = useState(false);
+  const s3CopyRefreshRequested = useRef<string | null>(null);
   const [documentListFilters, setDocumentListFilters] = useState<DocumentListFilters>({
     searchTerm: '', typeFilter: 'all', statusFilter: 'all', backupFilter: 'all', latestOnly: false, dateSortDirection: 'desc',
   });
@@ -2462,6 +2464,8 @@ function CaseDetailScreen({
   }, [captureParticipantDirectory, participantDirectoryEnabled, participantDirectoryScope, participantDirectoryPage, participantSourceType, participantSearch, debouncedParticipantSearch]);
 
   useEffect(() => {
+    const refreshCopy = activeTab === 'documents' && s3CopyRefreshRequested.current === documentReadOwner.scope;
+    s3CopyRefreshRequested.current = null;
     if (activeTab !== 'documents'
       && activeTab !== 'court'
       && !(activeTab === 'workOrder' && externalApprovalAvailable)) return;
@@ -2470,7 +2474,8 @@ function CaseDetailScreen({
     if (!owner) return;
     const readController = new AbortController();
     const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
-    setDocumentsLoading(true);
+    setDocumentsLoading(!refreshCopy);
+    setRefreshingS3Copy(refreshCopy);
     setDocumentsLoadError(false);
     apiService.getCaseDocuments(caseId, readController.signal)
       .then((items) => {
@@ -2483,13 +2488,16 @@ function CaseDetailScreen({
         }
       })
       .finally(() => {
-        if (isReadCurrent()) setDocumentsLoading(false);
+        if (isReadCurrent()) {
+          setDocumentsLoading(false);
+          setRefreshingS3Copy(false);
+        }
       });
 
     return () => {
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, documentReloadToken, externalApprovalAvailable, reloadToken, headerReloadToken]);
+  }, [captureScreen, activeTab, caseId, documentReadOwner.scope, documentReloadToken, externalApprovalAvailable, reloadToken, headerReloadToken]);
 
   useEffect(() => {
     if (!editPageOpen || activeTab === 'documents' || activeTab === 'court'
@@ -3333,6 +3341,7 @@ function CaseDetailScreen({
               return { scope: documentReadOwner.scope, versions };
             });
           }
+          s3CopyRefreshRequested.current = documentReadOwner.scope;
           setDocumentReloadToken(value => value + 1);
         }
       }
@@ -5703,6 +5712,7 @@ function CaseDetailScreen({
               {canManageDocuments ? <CaseDocumentUploadStatusPanel key={caseItem.id} caseId={caseItem.id} revision={uploadRevision}
                 actionOwner={childCaseOwner}
                 onPublished={(signal) => refreshPublishedDocuments(signal, captureScreen())} /> : null}
+              {refreshingS3Copy && <p role="status" className="text-sm text-slate-600">Обновляем сведения о копии в S3…</p>}
               {documentsLoading ? (
                 <LoadingBlock label="Загрузка документов дела..." />
               ) : documentsLoadError ? (
@@ -5717,6 +5727,7 @@ function CaseDetailScreen({
                   key={`documents-${caseItem.id}`}
                   documents={documents}
                   s3ReadFailures={currentS3ReadFailures}
+                  refreshingS3Copy={refreshingS3Copy}
                   filters={documentListFilters}
                   onFilterChange={changes => setDocumentListFilters(previous => ({ ...previous, ...changes }))}
                   onRefresh={() => setDocumentReloadToken(value => value + 1)}
@@ -5735,7 +5746,7 @@ function CaseDetailScreen({
                   canSendToYandexDisk={canSendToYandexDisk}
                   actionOwner={childCaseOwner}
                   reading={documentReadOwner.busy}
-                  mutating={pageBusy}
+                  mutating={pageBusy || refreshingS3Copy}
                   onPreview={(caseDocument) => void previewDocument(caseDocument)}
                   onDownload={(caseDocument, fromS3) => void downloadDocument(caseDocument, fromS3)}
                   onSendToYandexDisk={(caseDocument) => void sendDocumentToYandexDisk(caseDocument)}
@@ -9593,6 +9604,7 @@ type DocumentListFilters = {
 function DocumentList({
   documents,
   s3ReadFailures,
+  refreshingS3Copy,
   filters,
   onFilterChange,
   onRefresh,
@@ -9621,6 +9633,7 @@ function DocumentList({
 }: {
   documents: ClientCaseDocument[];
   s3ReadFailures?: ReadonlyMap<number, string>;
+  refreshingS3Copy: boolean;
   filters: DocumentListFilters;
   onFilterChange: (changes: Partial<DocumentListFilters>) => void;
   onRefresh: () => void;
@@ -9812,6 +9825,7 @@ function DocumentList({
                   key={document.id}
                   document={document}
                   s3ReadFailed={!!document.s3CopyVerifiedAt && s3ReadFailures?.get(document.id) === document.s3CopyVerifiedAt}
+                  refreshingS3Copy={refreshingS3Copy}
                   uploadedAtTimestamp={timestamp}
                   versionSummary={versionSummaries.get(documentVersionGroupKey(document))}
                   downloading={downloadingDocumentId === document.id}
@@ -10040,6 +10054,7 @@ function DocumentBackupStatus({ verifiedAt, readFailed }: { verifiedAt?: string 
 function DocumentCard({
   document,
   s3ReadFailed,
+  refreshingS3Copy,
   versionSummary,
   downloading,
   previewing,
@@ -10063,6 +10078,7 @@ function DocumentCard({
 }: {
   document: ClientCaseDocument;
   s3ReadFailed?: boolean;
+  refreshingS3Copy: boolean;
   versionSummary?: DocumentVersionSummary;
   downloading: boolean;
   previewing: boolean;
@@ -10190,7 +10206,7 @@ function DocumentCard({
           {downloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Скачать
         </button>
         {getDocumentUploadTimestamp(document.s3CopyVerifiedAt) !== null && (
-          <button type="button" onClick={() => onDownload(document, true)} disabled={reading || downloading || deleting}
+          <button type="button" onClick={() => onDownload(document, true)} disabled={refreshingS3Copy || reading || downloading || deleting}
             aria-label={`Скачать копию из S3 для документа ${document.originalFileName}`}
             className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
             <Download className="h-4 w-4" aria-hidden="true" /> Скачать из S3

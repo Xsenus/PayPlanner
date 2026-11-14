@@ -2271,12 +2271,22 @@ describe('CaseDetailPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
     await openDocumentDetails('Решение.pdf');
     const action = screen.getByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' });
+    const original = screen.getByRole('button', { name: 'Скачать документ Решение.pdf' });
     const reads = documents.mock.calls.length;
-    documents.mockResolvedValueOnce([{ ...document, s3CopyVerifiedAt: stillListed ? document.s3CopyVerifiedAt : null }]);
+    let finishRefresh!: (items: typeof document[]) => void;
+    documents.mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }));
     vi.mocked(apiService.downloadCaseDocument).mockRejectedValueOnce(new ApiHttpFailure(503, 'Копия из S3 недоступна.'));
     fireEvent.click(action);
     expect(await screen.findByText('Копия из S3 недоступна.')).toBeTruthy();
     await waitFor(() => expect(documents).toHaveBeenCalledTimes(reads + 1));
+    expect(screen.getByText('Обновляем сведения о копии в S3…')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Скачать документ Решение.pdf' })).toBe(original);
+    expect(original).toHaveProperty('disabled', false);
+    expect(action).toHaveProperty('disabled', true);
+    await act(async () => {
+      finishRefresh([{ ...document, s3CopyVerifiedAt: stillListed ? document.s3CopyVerifiedAt : null }]);
+    });
+    expect(screen.queryByText('Обновляем сведения о копии в S3…')).toBeNull();
     await screen.findByRole('button', { name: 'Открыть предпросмотр документа Решение.pdf' });
     expect(screen.queryByText('Копия в S3 проверена')).toBeNull();
     const row = within(screen.getByRole('row', { name: 'Документ Решение.pdf' }));
