@@ -555,6 +555,20 @@ export function ActModal({
 
   const isEdit = mode === 'edit';
   const automaticallyNumbered = !isEdit && form.date >= '2027-01-01';
+  const numberHintYear = open && automaticallyNumbered && !form.number.trim() ? form.date.slice(0, 4) : null;
+  const [numberHint, setNumberHint] = useState<{ scope: string; year: string; number: string } | null>(null);
+  const suggestedNumber = numberHint?.scope === editorScope && numberHint.year === numberHintYear ? numberHint.number : null;
+  useEffect(() => {
+    setNumberHint(null);
+    if (!numberHintYear) return;
+    const controller = new AbortController();
+    void apiService.getNextActNumber(`${numberHintYear}-01-01`, controller.signal).then(result => {
+      if (!controller.signal.aborted && result.year === Number(numberHintYear) && result.nextNumber) {
+        setNumberHint({ scope: editorScope, year: numberHintYear, number: result.nextNumber });
+      }
+    }).catch(() => { /* Saving can allocate a number without a preview. */ });
+    return () => controller.abort();
+  }, [editorScope, numberHintYear]);
   const isPageMode = presentation === 'page';
   const actUnavailable = actReadState.scope === editorScope && actReadState.kind === 'unavailable';
   const actReadBlocked = isEdit && (actReadState.scope !== editorScope || actReadState.kind !== 'ready');
@@ -1650,6 +1664,7 @@ export function ActModal({
                   </span>
                   <input
                     type="text"
+                    aria-label={t('actNumber') ?? 'Номер акта'}
                     value={actNumber}
                     onChange={handleChange('number')}
                     className={`rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 ${
@@ -1660,6 +1675,11 @@ export function ActModal({
                     required={!automaticallyNumbered}
                     placeholder={automaticallyNumbered ? 'Будет присвоен при сохранении' : undefined}
                   />
+                  {suggestedNumber && (
+                    <span className="text-xs text-slate-600">
+                      Следующий номер серии {numberHintYear} года — {suggestedNumber}. Окончательный номер присвоится при сохранении.
+                    </span>
+                  )}
                   {movesToAnotherAnnualSeries && (
                     <span className="text-xs text-slate-600">
                       При сохранении CRM проверит, свободен ли этот номер в {form.date.slice(0, 4)} году.

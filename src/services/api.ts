@@ -3763,6 +3763,12 @@ export class ApiService {
     return this.request<Act>(`/acts/${id}`);
   }
 
+  async getNextActNumber(date: string, signal?: AbortSignal) {
+    return this.request<{ year: number; nextNumber: string }>(`/acts/next-number${buildQuery({ date })}`, {
+      signal, cache: 'no-store',
+    });
+  }
+
   async getActDocumentTemplateSettings() {
     return this.request<InvoiceDocumentTemplateSettingsDto>('/acts/document-template-settings');
   }

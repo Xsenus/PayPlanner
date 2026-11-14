@@ -1097,6 +1097,24 @@ public class ActsController : ControllerBase
         return Ok(items);
     }
 
+    [HttpGet("next-number")]
+    public async Task<ActionResult<object>> GetNextNumber([FromQuery] DateTime? date, CancellationToken ct)
+    {
+        if (await RequireActsPermissionAsync(permission => permission.CanCreate, ct) is { } forbidden)
+        {
+            return forbidden;
+        }
+
+        if (date is not { } targetDate || !GeneratedFinancialClaims.UsesAnnualActNumbers(targetDate))
+        {
+            return BadRequest("Укажите дату акта начиная с 1 января 2027 года.");
+        }
+
+        var nextNumber = await new GeneratedFinancialClaims(_db).PreviewAnnualActNumberAsync(targetDate, ct);
+        if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
+        return Ok(new { year = targetDate.Year, nextNumber });
+    }
+
     [HttpPost]
     public async Task<ActionResult<ActDto>> Create([FromBody] UpsertActRequest request, CancellationToken ct)
     {

@@ -9,6 +9,7 @@ import type { Act, ActInput, ActResponsible, Client, Invoice } from '../../types
 
 const {
   getActMock,
+  getNextActNumberMock,
   getInvoiceMock,
   getInvoicesMock,
   getClientsMock,
@@ -19,6 +20,9 @@ const {
   modalAuthState,
 } = vi.hoisted(() => ({
   getActMock: vi.fn(),
+  getNextActNumberMock: vi.fn<(date: string, signal?: AbortSignal) => Promise<{ year: number; nextNumber: string }>>(
+    async date => ({ year: Number(date.slice(0, 4)), nextNumber: '1' }),
+  ),
   getInvoiceMock: vi.fn(),
   getInvoicesMock: vi.fn(),
   getClientsMock: vi.fn(),
@@ -79,6 +83,7 @@ vi.mock('../../hooks/useLegalEntities', () => ({
 vi.mock('../../services/api', () => ({
   apiService: {
     getAct: getActMock,
+    getNextActNumber: getNextActNumberMock,
     getClients: getClientsMock,
     getClientsV2: getClientsV2Mock,
     getInvoice: getInvoiceMock,
@@ -729,6 +734,26 @@ describe('ActModal integration', () => {
       date: '2027-01-01', number: manual ? 'INV-881' : '', invoiceId: 881, invoiceNumber: 'INV-881',
     });
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('suggestedLegacyNumber');
+  });
+
+  it('previews the selected annual act series and ignores a late preview from the previous year', async () => {
+    let resolveOld!: (value: { year: number; nextNumber: string }) => void;
+    getNextActNumberMock.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve; }));
+    const { container } = render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()} submitting={false}
+      clients={[createClient(7, 'Иван Иванов')]} responsibles={[]} lookupsLoading={false}
+      initialValues={{ date: '2027-12-31' }} presentation="page" />);
+    await waitFor(() => expect(getNextActNumberMock).toHaveBeenCalledWith('2027-01-01', expect.any(AbortSignal)));
+    const oldSignal = getNextActNumberMock.mock.calls[0][1];
+    fireEvent.change(container.querySelector('input[type="date"]')!, { target: { value: '2028-01-01' } });
+    expect(oldSignal?.aborted).toBe(true);
+    expect(await screen.findByText(/Следующий номер серии 2028 года — 1/)).toBeTruthy();
+    await act(async () => { resolveOld({ year: 2027, nextNumber: '99' }); });
+    expect(screen.queryByText(/Следующий номер серии 2027 года/)).toBeNull();
+    const number = screen.getByLabelText('Номер акта');
+    expect(number).toHaveProperty('value', '');
+    fireEvent.change(number, { target: { value: 'Ручной-7' } });
+    expect(screen.queryByText(/Следующий номер серии/)).toBeNull();
+    expect(number).toHaveProperty('value', 'Ручной-7');
   });
 
   it.each(['invoice', 'manual'])('submits exact cents for two rated lines in %s mode', async (mode) => {

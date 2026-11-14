@@ -63,6 +63,11 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
     internal async Task<string> NextAnnualActNumberAsync(DateTime date, CancellationToken ct)
     {
         RequireTransaction();
+        return await PreviewAnnualActNumberAsync(date, ct);
+    }
+
+    internal async Task<string> PreviewAnnualActNumberAsync(DateTime date, CancellationToken ct)
+    {
         var numbers = await AnnualActs(date).Select(act => act.Number)
             .Concat(NumberClaims(GeneratedFinancialDocumentKind.Act, date).Select(claim => claim.Number)).ToListAsync(ct);
         var used = numbers.Select(number => int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : 0)

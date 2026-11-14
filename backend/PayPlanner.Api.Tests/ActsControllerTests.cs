@@ -37,6 +37,11 @@ public class ActsControllerTests
         db.Acts.Add(new Act { Number = "58", Date = new DateTime(2026, 12, 31), ClientId = client.Id });
         await db.SaveChangesAsync();
         var controller = new ActsController(db, new NoopFormRequirementsService());
+        var preview = Assert.IsType<OkObjectResult>((await controller.GetNextNumber(new DateTime(2027, 1, 1), default)).Result);
+        using var previewJson = JsonDocument.Parse(JsonSerializer.Serialize(preview.Value));
+        Assert.Equal(2027, previewJson.RootElement.GetProperty("year").GetInt32());
+        Assert.Equal("1", previewJson.RootElement.GetProperty("nextNumber").GetString());
+        Assert.IsType<BadRequestObjectResult>((await controller.GetNextNumber(new DateTime(2026, 12, 31), default)).Result);
         var request = new UpsertActRequest
         {
             Date = new DateTime(2027, 1, 1),
