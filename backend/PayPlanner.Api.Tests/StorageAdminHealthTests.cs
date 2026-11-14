@@ -15,11 +15,15 @@ namespace PayPlanner.Api.Tests;
 public sealed class StorageAdminHealthTests
 {
     [Theory]
-    [InlineData(true, false, "connectionMissing")]
-    [InlineData(true, true, "capacityUnsupported")]
-    [InlineData(false, true, null)]
+    [InlineData(true, true, true, 2, false, "s3Selected", "connectionMissing")]
+    [InlineData(true, true, true, 2, true, "s3Selected", "capacityUnsupported")]
+    [InlineData(false, true, true, 2, true, "managedWritesDisabled", null)]
+    [InlineData(true, true, false, 1, true, "s3NotSelected", null)]
+    [InlineData(true, true, true, 3, true, "invalidPolicy", null)]
+    [InlineData(true, false, true, 2, true, "capacityChecksDisabled", null)]
     public async Task HealthReportsCaseDocumentS3AdmissionIssueWithoutProbingStorage(
-        bool caseWritesEnabled, bool connectionConfigured, string? expected)
+        bool caseWritesEnabled, bool capacityChecksEnabled, bool writesS3, int requiredCopies,
+        bool connectionConfigured, string expectedPolicy, string? expectedIssue)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -29,9 +33,12 @@ public sealed class StorageAdminHealthTests
         var settings = new StorageOrchestrationOptions
         {
             Enabled = true,
-            UploadCapacityChecksEnabled = true,
+            UploadCapacityChecksEnabled = capacityChecksEnabled,
             ProductWriteEnabledClasses = caseWritesEnabled ? ["case-document"] : [],
-            Policies = new() { ["case-document"] = new() { RequiredCopies = 2, WriteProviders = ["local", "s3"] } },
+            Policies = new()
+            {
+                ["case-document"] = new() { RequiredCopies = requiredCopies, WriteProviders = writesS3 ? ["local", "s3"] : ["local"] },
+            },
         };
         if (connectionConfigured) settings.ProviderConnections["s3"] = "owned-fixture";
         var options = new SyntheticFixedOptions<StorageOrchestrationOptions>(settings);
@@ -39,8 +46,9 @@ public sealed class StorageAdminHealthTests
             new HealthSnapshot("healthy"), null!, null!, null!, null!, db, null!, options);
         var response = Assert.IsType<OkObjectResult>((await controller.GetHealth(default)).Result);
         using var body = JsonDocument.Parse(JsonSerializer.Serialize(response.Value));
-        Assert.Equal(expected, body.RootElement.GetProperty("caseDocumentS3AdmissionIssue").GetString());
-        Assert.Equal(expected is null ? "healthy" : "degraded", body.RootElement.GetProperty("status").GetString());
+        Assert.Equal(expectedPolicy, body.RootElement.GetProperty("caseDocumentS3Policy").GetString());
+        Assert.Equal(expectedIssue, body.RootElement.GetProperty("caseDocumentS3AdmissionIssue").GetString());
+        Assert.Equal(expectedIssue is null ? "healthy" : "degraded", body.RootElement.GetProperty("status").GetString());
     }
 
     [Fact]

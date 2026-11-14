@@ -25,6 +25,14 @@ const STATUS_LABELS: Record<string, string> = {
   changedAuthority: 'Подтверждение резерва изменилось — маркер сохранён',
 };
 
+const CASE_S3_POLICY_LABELS = {
+  managedWritesDisabled: 'Запись новых документов дела по политике хранилища выключена. Новые копии в S3 по этой политике не создаются.',
+  invalidPolicy: 'Политика хранения документов дела настроена с ошибкой. Проверьте число копий и доступные хранилища.',
+  s3NotSelected: 'В политике хранения документов дела S3 не выбран для записи новых копий.',
+  capacityChecksDisabled: 'В политике выбран S3, но проверка свободного места для загрузки документов дела выключена.',
+  s3Selected: 'В политике хранения документов дела выбран S3 для записи новых копий.',
+} satisfies Record<NonNullable<StorageCapacityHealthDto['caseDocumentS3Policy']>, string>;
+
 async function reconcileReport(releasedMarkers: boolean, params: { apply?: boolean; afterKey?: string | null; limit: number }): Promise<StorageStageRecoveryReportDto> {
   if (!releasedMarkers) return apiService.reconcileStorageStages(params);
   const report = await apiService.reconcileStorageStageMarkers(params);
@@ -127,6 +135,9 @@ export function StorageCapacityRecoverySettings({ releasedMarkers = false }: { r
           </button>
         </div>
         {healthFailed && <p role="status" className="mt-3 text-sm text-amber-900">Не удалось проверить состояние очереди S3 и резервы места. Нажмите «Обновить».</p>}
+        {health?.caseDocumentS3Policy && !health.caseDocumentS3AdmissionIssue && (
+          <p className="mt-3 text-sm text-slate-700">{CASE_S3_POLICY_LABELS[health.caseDocumentS3Policy]}</p>
+        )}
         {health?.caseDocumentS3AdmissionIssue && (
           <p role="status" className="mt-3 text-sm text-amber-900">
             {health.caseDocumentS3AdmissionIssue === 'connectionMissing'

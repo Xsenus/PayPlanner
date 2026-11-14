@@ -268,8 +268,8 @@ public sealed class StorageAdminController(
             })
             .SingleOrDefaultAsync(cancellationToken);
         var providerSnapshots = providerHealth.Snapshot(providers.Providers.Select(item => item.Key));
-        var caseDocumentS3AdmissionIssue = GetCaseDocumentS3AdmissionIssue();
         var settings = storageOptions?.CurrentValue;
+        var (caseDocumentS3Policy, caseDocumentS3AdmissionIssue) = ReadCaseDocumentS3Policy(settings);
         var caseDocumentS3Queue = settings?.Enabled == true
             ? await ReadCaseDocumentS3QueueAsync(settings.WorkerEnabled, cancellationToken)
             : null;
@@ -292,6 +292,7 @@ public sealed class StorageAdminController(
             pendingStageCapacityReservations = capacityDebt?.stageCount ?? 0,
             oldestStageCapacityReservationAt = capacityDebt?.oldestStage,
             providers = providerSnapshots,
+            caseDocumentS3Policy,
             caseDocumentS3AdmissionIssue,
             caseDocumentS3Queue,
         });
@@ -318,19 +319,19 @@ public sealed class StorageAdminController(
             pending is null ? null : CalendarTimeZoneHelper.NormalizeUtcInstant(pending.Oldest), workerEnabled);
     }
 
-    private string? GetCaseDocumentS3AdmissionIssue()
+    private (string? Policy, string? AdmissionIssue) ReadCaseDocumentS3Policy(StorageOrchestrationOptions? settings)
     {
-        var settings = storageOptions?.CurrentValue;
-        if (settings is null || !settings.Enabled || !settings.UploadCapacityChecksEnabled
-            || !settings.ProductWriteEnabledClasses.Contains("case-document", StringComparer.Ordinal))
-            return null;
+        if (settings is null) return (null, null);
+        if (!settings.Enabled || !settings.ProductWriteEnabledClasses.Contains("case-document", StringComparer.Ordinal))
+            return ("managedWritesDisabled", null);
 
         var policy = policies.Evaluate("case-document");
-        if (!policy.IsValid || !policy.WriteProviders.Contains("s3", StringComparer.OrdinalIgnoreCase))
-            return null;
+        if (!policy.IsValid) return ("invalidPolicy", null);
+        if (!policy.WriteProviders.Contains("s3", StringComparer.OrdinalIgnoreCase)) return ("s3NotSelected", null);
+        if (!settings.UploadCapacityChecksEnabled) return ("capacityChecksDisabled", null);
         if (string.IsNullOrWhiteSpace(settings.ProviderConnections.GetValueOrDefault("s3")))
-            return "connectionMissing";
+            return ("s3Selected", "connectionMissing");
         return providers.TryGet("s3", out var provider) && provider is IStorageCapacityProvider
-            ? null : "capacityUnsupported";
+            ? ("s3Selected", null) : ("s3Selected", "capacityUnsupported");
     }
 }

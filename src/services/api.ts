@@ -1634,6 +1634,7 @@ export interface DatabaseStatusDto {
 export interface StorageCapacityHealthDto {
   status: 'healthy' | 'degraded';
   caseDocumentS3AdmissionIssue?: 'connectionMissing' | 'capacityUnsupported' | null;
+  caseDocumentS3Policy?: 'managedWritesDisabled' | 'invalidPolicy' | 's3NotSelected' | 'capacityChecksDisabled' | 's3Selected' | null;
   caseDocumentS3Queue?: { pending: number; deadLetter: number; oldestPendingAt?: string | null; workerEnabled?: boolean } | null;
   pendingCapacityReservations: number;
   oldestCapacityReservationAt?: string | null;

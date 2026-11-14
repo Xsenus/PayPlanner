@@ -155,6 +155,21 @@ describe('StorageCapacityRecoverySettings', () => {
     await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('Восстановлено резервов: 1.', 'Хранилище'));
   });
 
+  it.each([
+    ['managedWritesDisabled', /Запись новых документов дела по политике хранилища выключена/],
+    ['invalidPolicy', /Политика хранения документов дела настроена с ошибкой/],
+    ['s3NotSelected', /S3 не выбран для записи новых копий/],
+    ['capacityChecksDisabled', /проверка свободного места для загрузки документов дела выключена/],
+    ['s3Selected', /выбран S3 для записи новых копий/],
+  ])('shows the policy for new S3 copies independently of an empty queue (%s)', async (policy, message) => {
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Policy: policy,
+      pendingCapacityReservations: 0, pendingStageCapacityReservations: 0,
+      caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
+    render(<StorageCapacityRecoverySettings />);
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByText(/Ожидают или обрабатываются/).textContent).toMatch(/: 0$/);
+  });
+
   it('shows and refreshes the S3 queue independently of the reservation totals', async () => {
     mocks.getHealth
       .mockResolvedValueOnce({ status: 'degraded', pendingCapacityReservations: 7, pendingStageCapacityReservations: 2,
