@@ -2031,6 +2031,7 @@ public class ActsController : ControllerBase
             .AsNoTracking()
             .Where(item => item.Act.InvoiceId == invoice.Id
                 && item.Act.Status != ActStatus.Terminated
+                && item.Act.CreationMode != ActCreationMode.Manual
                 && (currentAct == null || item.ActId != currentAct.Id))
             .GroupBy(item => item.SourceKey)
             .Select(group => new

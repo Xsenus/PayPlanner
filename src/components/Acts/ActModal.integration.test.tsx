@@ -304,6 +304,10 @@ describe('ActModal integration', () => {
         id: 81, number: 'OLD-ACT', date: '2026-04-01', amount: 10000,
         status: 'Signed', isHistoricalNumberMatch: true,
         lineItems: [{ sourceKey: 'db:101', quantity: 2 }],
+      }, {
+        id: 82, number: 'MANUAL-ACT', date: '2026-04-02', amount: 10000,
+        status: 'Signed', creationMode: 'Manual',
+        lineItems: [{ sourceKey: 'db:101', quantity: 2 }],
       }],
     } as unknown as Invoice;
     const onOpenInvoice = vi.fn();
@@ -903,16 +907,20 @@ describe('ActModal integration', () => {
     })));
   });
 
-  it('finds older exact invoice matches by counterparty and links only the record the user selects', async () => {
+  it.each([false, true])('links an older exact match and preserves the act with manual rows: %s', async (hasManualRows) => {
+    const manualLines = hasManualRows ? [{
+      sourceKey: 'manual:962', name: 'Консультация из исходного акта', quantity: 2, unit: 'час', price: 600, vatRate: '20',
+    }] : [];
     const historicalAct: Act = {
       id: 962, number: 'ACT-962', date: '2026-04-20', amount: 1200,
-      creationMode: 'Manual', status: 'Created', clientId: 7, invoiceNumber: ' 24 ',
+      status: 'Created', clientId: 7, invoiceNumber: ' 24 ', lineItems: manualLines,
       createdAt: '2026-04-20T00:00:00Z',
     };
     const invoice: Invoice = {
-      id: 601, number: '24', date: '2025-01-21', amount: 1200, type: 'Income',
+      id: 601, number: '24', date: '2025-01-21', amount: 5000, type: 'Income',
       status: 'Completed', isPaid: true, clientId: 7, clientName: 'Иван Иванов',
       description: 'Подготовка иска', createdAt: '2025-01-21T00:00:00Z',
+      lineItems: [{ id: 6011, sourceKey: 'db:6011', name: 'Работа из счёта', quantity: 1, unit: 'час', price: 5000 }],
     };
     const otherYear = { ...invoice, id: 602, date: '2026-01-21', description: 'Участие в заседании' };
     const wrongOwner = { ...invoice, id: 603, clientId: 9 };
@@ -942,10 +950,15 @@ describe('ActModal integration', () => {
     expect(list.queryByRole('button', { name: /ID 603|№240/ })).toBeNull();
     fireEvent.click(list.getByRole('button', { name: /2025-01-21.*Подготовка иска.*ID 601/ }));
     await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(601));
+    if (hasManualRows) {
+      expect(screen.getByLabelText('Название позиции акта')).toHaveProperty('value', manualLines[0].name);
+    }
+    expect(screen.queryByText('Работа из счёта')).toBeNull();
     expect(onSubmit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-      invoiceId: 601, invoiceNumber: '24', clientId: 7, amount: 1200,
+      invoiceId: 601, invoiceNumber: '24', clientId: 7, amount: 1200, creationMode: 'Manual',
+      lineItems: manualLines,
     })));
   });
 

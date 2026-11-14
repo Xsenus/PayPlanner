@@ -3379,6 +3379,63 @@ public class ActsControllerTests
     }
 
     [Fact]
+    public async Task Update_LinksHistoricalManualActWithoutConsumingInvoicePositions()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var date = new DateTime(2026, 4, 22);
+        var invoice = await CreateInvoiceAsync(db, "INV-HISTORICAL", date, client.Id,
+            [new InvoiceLineItem { Name = "Работа из счёта", Quantity = 2m, Unit = "час", Price = 1_500m }]);
+        var invoiceLineId = await db.InvoiceLineItems.Where(line => line.PaymentId == invoice.Id)
+            .Select(line => line.Id).SingleAsync();
+        var sourceKey = $"db:{invoiceLineId}";
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var request = new UpsertActRequest
+        {
+            Number = "ACT-HISTORICAL",
+            Date = date,
+            InvoiceNumber = "INV-HISTORICAL",
+            ClientId = client.Id,
+            Status = ActStatus.Created,
+            CreationMode = ActCreationMode.Manual,
+            Amount = 1_200m,
+            LineItems =
+            [
+                new ActLineItemRequest
+                {
+                    SourceKey = sourceKey, Name = "Историческая консультация",
+                    Quantity = 2m, Unit = "час", Price = 600m, VatRate = "20",
+                },
+            ],
+        };
+        var created = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+
+        request.InvoiceId = invoice.Id;
+        var linked = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>((await controller.Update(created.Id, request, default)).Result).Value);
+        Assert.Equal(invoice.Id, linked.InvoiceId);
+        Assert.Equal(ActCreationMode.Manual, linked.CreationMode);
+        Assert.Equal(1_200m, linked.Amount);
+        var retained = Assert.Single(linked.LineItems);
+        Assert.Equal("Историческая консультация", retained.Name);
+        Assert.Equal("20", retained.VatRate);
+        Assert.Null(retained.InvoiceLineItemId);
+
+        var newAct = await controller.Create(new UpsertActRequest
+        {
+            Number = "ACT-FROM-POSITIONS",
+            Date = date,
+            InvoiceId = invoice.Id,
+            ClientId = client.Id,
+            Status = ActStatus.Created,
+            CreationMode = ActCreationMode.Partial,
+            LineItems = [new ActLineItemRequest { SourceKey = sourceKey, Quantity = 2m }],
+        }, default);
+        var fromInvoice = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(newAct.Result).Value);
+        Assert.Equal(3_000m, fromInvoice.Amount);
+        Assert.Equal(invoiceLineId, Assert.Single(fromInvoice.LineItems).InvoiceLineItemId);
+    }
+
+    [Fact]
     public async Task Create_PartialModeWithInvoiceSelection_UsesSelectedLineItems()
     {
         await using var db = await CreateContextAsync();

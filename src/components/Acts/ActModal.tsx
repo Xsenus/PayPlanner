@@ -479,7 +479,7 @@ function normalizeActToForm(
     title: act.title ?? '',
     date: toDateInputValue(act.date) || todayYMDInTimeZone(timeZoneId),
     amount: act.amount !== undefined && act.amount !== null ? String(act.amount) : '',
-    creationMode: act.creationMode === 'Manual' ? 'Manual' : 'Partial',
+    creationMode: !act.invoiceId || act.creationMode === 'Manual' ? 'Manual' : 'Partial',
     invoiceNumber: act.invoiceNumber ?? '',
     invoiceId: act.invoiceId ? String(act.invoiceId) : '',
     counterpartyInn: act.counterpartyInn ?? '',
@@ -961,7 +961,7 @@ export function ActModal({
     const usedByOtherActs = new Map<string, number>();
 
     (effectiveInvoiceDetails?.acts ?? []).forEach((invoiceAct) => {
-      if (invoiceAct.isHistoricalNumberMatch || invoiceAct.status === 'Terminated') {
+      if (invoiceAct.isHistoricalNumberMatch || invoiceAct.creationMode === 'Manual' || invoiceAct.status === 'Terminated') {
         return;
       }
 
@@ -1094,15 +1094,17 @@ export function ActModal({
     const currentManualItemsKey = (currentAct?.lineItems ?? [])
       .map((item) => [
         item.sourceKey ?? '',
+        item.invoiceLineItemId ?? '',
         item.name ?? '',
         item.quantity ?? '',
         item.unit ?? '',
         item.price ?? '',
+        item.vatRate ?? '',
       ].join(':'))
       .join('|');
 
-    return `${open ? 1 : 0}:${currentAct?.id ?? 0}:${currentAct?.creationMode ?? ''}:${currentManualItemsKey}`;
-  }, [currentAct?.creationMode, currentAct?.id, currentAct?.lineItems, open]);
+    return `${open ? 1 : 0}:${currentAct?.id ?? 0}:${currentAct?.invoiceId ?? 0}:${currentAct?.creationMode ?? ''}:${currentManualItemsKey}`;
+  }, [currentAct?.creationMode, currentAct?.id, currentAct?.invoiceId, currentAct?.lineItems, open]);
 
   useEffect(() => {
     if (!open) {
@@ -1116,8 +1118,11 @@ export function ActModal({
 
     manualLineItemsSeedRef.current = manualLineItemsSeedKey;
 
-    if (currentAct?.lineItems?.length && (!linkedInvoiceId || !hasInvoiceLineItems || currentAct.creationMode === 'Manual')) {
-      setManualLineItems(normalizeManualActLineItems(currentAct.lineItems));
+    if (currentAct?.lineItems?.length) {
+      const manualRows = !currentAct.invoiceId || currentAct.creationMode === 'Manual'
+        ? currentAct.lineItems
+        : currentAct.lineItems.filter(item => !item.invoiceLineItemId);
+      setManualLineItems(normalizeManualActLineItems(manualRows));
       return;
     }
 
@@ -1127,7 +1132,7 @@ export function ActModal({
     }
 
     setManualLineItems([]);
-  }, [currentAct, hasInvoiceLineItems, isEdit, linkedInvoiceId, manualLineItemsSeedKey, open]);
+  }, [currentAct, isEdit, manualLineItemsSeedKey, open]);
 
   const selectedClient = useMemo(
     () => clients.find((client) => String(client.id) === String(form.clientId)) ?? null,
@@ -1255,8 +1260,7 @@ export function ActModal({
     () => sumLineAmounts(preparedManualLineItems.map((item) => item.lineAmount), roundManualLineAmounts),
     [preparedManualLineItems, roundManualLineAmounts],
   );
-  const canEditManualLineItems = linkedInvoiceId === null || !hasInvoiceLineItems;
-  const isUsingManualLineItems = canEditManualLineItems && form.creationMode === 'Manual' && manualLineItemsWithContent.length > 0;
+  const isUsingManualLineItems = !isUsingInvoiceItems && manualLineItemsWithContent.length > 0;
 
   useEffect(() => {
     if (!open || !isUsingManualLineItems) {
@@ -1373,6 +1377,7 @@ export function ActModal({
   };
 
   const handleInvoiceSelect = (value: string) => {
+    if (value === form.invoiceId) return;
     selectionSeedRef.current = null;
     setSelectedLineQuantities({});
     setLineItemPickerOpen(false);
@@ -1398,7 +1403,7 @@ export function ActModal({
       legalEntityId: counterpartyOwner.legalEntityId ? String(counterpartyOwner.legalEntityId) : counterpartyOwner.clientId ? '' : previous.legalEntityId,
       invoiceId: value,
       invoiceNumber: selectedInvoice?.number ?? previous.invoiceNumber,
-      creationMode: 'Partial',
+      creationMode: isEdit ? previous.creationMode : 'Partial',
     }));
   };
 
@@ -1483,12 +1488,11 @@ export function ActModal({
       return;
     }
 
-    const linkedToInvoice = Boolean(linkedInvoiceId);
     let amount = 0;
     let creationMode: ActCreationMode = form.creationMode;
     let lineItems: NonNullable<ActInput['lineItems']> = [];
 
-    if (linkedToInvoice && hasInvoiceLineItems && form.creationMode !== 'Manual') {
+    if (isUsingInvoiceItems) {
       lineItems = selectedLineItems.map((item) => ({
         sourceKey: item.sourceKey,
         quantity: item.selectedQuantity,
@@ -1508,7 +1512,72 @@ export function ActModal({
       amount = computedAmount;
     } else {
       creationMode = 'Manual';
-      if (!canEditManualLineItems) {
+      const manualPayload = preparedManualLineItems.reduce<{
+        error: string | null;
+        items: NonNullable<ActInput['lineItems']>;
+      }>((accumulator, item, index) => {
+        if (accumulator.error || !item.hasContent) {
+          return accumulator;
+        }
+
+        if (!item.normalizedName) {
+          return {
+            error: `Заполните название позиции акта в строке ${index + 1}`,
+            items: accumulator.items,
+          };
+        }
+
+        if (item.parsedQuantity === null || item.parsedQuantity <= 0) {
+          return {
+            error: `Укажите корректное количество для позиции "${item.normalizedName}"`,
+            items: accumulator.items,
+          };
+        }
+
+        if (item.parsedPrice === null || item.parsedPrice < 0) {
+          return {
+            error: `Укажите корректную цену для позиции "${item.normalizedName}"`,
+            items: accumulator.items,
+          };
+        }
+
+        if (!hasStorableLineItemPrecision(item.parsedQuantity, item.parsedPrice)) {
+          return { error: lineItemPrecisionError, items: accumulator.items };
+        }
+
+        return {
+          error: null,
+          items: [
+            ...accumulator.items,
+            {
+              sourceKey: item.sourceKey,
+              name: item.normalizedName,
+              quantity: item.parsedQuantity,
+              unit: item.normalizedUnit,
+              price: item.parsedPrice,
+              vatRate: item.vatRate ? item.vatRate : null,
+            },
+          ],
+        };
+      }, { error: null, items: [] });
+
+      if (manualPayload.error) {
+        setLocalError(manualPayload.error);
+        return;
+      }
+
+      lineItems = manualPayload.items;
+
+      if (lineItems.length > 0) {
+        const roundLines = lineItems.some((line) => Boolean(line.vatRate));
+        amount = sumLineAmounts(
+          lineItems.map((item) => {
+            const value = Number(item.quantity ?? 0) * Number(item.price ?? 0);
+            return roundLines ? roundedLineTotal(Number(item.quantity ?? 0), Number(item.price ?? 0)) : value;
+          }),
+          roundLines,
+        );
+      } else {
         const parsedAmount = parseDecimalInput(form.amount);
         if (parsedAmount === null) {
           setLocalError('Введите корректную сумму');
@@ -1516,82 +1585,6 @@ export function ActModal({
         }
 
         amount = parsedAmount;
-        lineItems = [];
-      } else {
-        const manualPayload = preparedManualLineItems.reduce<{
-          error: string | null;
-          items: NonNullable<ActInput['lineItems']>;
-        }>((accumulator, item, index) => {
-          if (accumulator.error || !item.hasContent) {
-            return accumulator;
-          }
-
-          if (!item.normalizedName) {
-            return {
-              error: `Заполните название позиции акта в строке ${index + 1}`,
-              items: accumulator.items,
-            };
-          }
-
-          if (item.parsedQuantity === null || item.parsedQuantity <= 0) {
-            return {
-              error: `Укажите корректное количество для позиции "${item.normalizedName}"`,
-              items: accumulator.items,
-            };
-          }
-
-          if (item.parsedPrice === null || item.parsedPrice < 0) {
-            return {
-              error: `Укажите корректную цену для позиции "${item.normalizedName}"`,
-              items: accumulator.items,
-            };
-          }
-
-          if (!hasStorableLineItemPrecision(item.parsedQuantity, item.parsedPrice)) {
-            return { error: lineItemPrecisionError, items: accumulator.items };
-          }
-
-          return {
-            error: null,
-            items: [
-              ...accumulator.items,
-              {
-                sourceKey: item.sourceKey,
-                name: item.normalizedName,
-                quantity: item.parsedQuantity,
-                unit: item.normalizedUnit,
-                price: item.parsedPrice,
-                vatRate: item.vatRate ? item.vatRate : null,
-              },
-            ],
-          };
-        }, { error: null, items: [] });
-
-        if (manualPayload.error) {
-          setLocalError(manualPayload.error);
-          return;
-        }
-
-        lineItems = manualPayload.items;
-
-        if (lineItems.length > 0) {
-          const roundLines = lineItems.some((line) => Boolean(line.vatRate));
-          amount = sumLineAmounts(
-            lineItems.map((item) => {
-              const value = Number(item.quantity ?? 0) * Number(item.price ?? 0);
-              return roundLines ? roundedLineTotal(Number(item.quantity ?? 0), Number(item.price ?? 0)) : value;
-            }),
-            roundLines,
-          );
-        } else {
-          const parsedAmount = parseDecimalInput(form.amount);
-          if (parsedAmount === null) {
-            setLocalError('Введите корректную сумму');
-            return;
-          }
-
-          amount = parsedAmount;
-        }
       }
     }
 
@@ -2064,15 +2057,13 @@ export function ActModal({
               </label>
             </section>
 
-            {canEditManualLineItems ? (
+            {!isUsingInvoiceItems ? (
               <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div>
                     <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Позиции акта</h3>
                     <p className="mt-1 text-sm text-slate-500">
-                      {linkedInvoiceId
-                        ? 'У выбранного счета нет позиций, поэтому строки акта можно заполнить вручную.'
-                        : 'Добавьте позиции акта, чтобы сумма считалась автоматически. Если строки не нужны, сумму можно оставить ручной.'}
+                      Добавьте позиции акта, чтобы сумма считалась автоматически. Если строки не нужны, сумму можно указать вручную.
                     </p>
                   </div>
 
@@ -2207,7 +2198,7 @@ export function ActModal({
                   </>
                 )}
               </section>
-            ) : hasInvoiceLineItems ? (
+            ) : (
               <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div>
@@ -2217,191 +2208,170 @@ export function ActModal({
                     </p>
                   </div>
 
-                  {form.creationMode !== 'Manual' ? (
-                    <div className="relative flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setLineItemPickerOpen((previous) => !previous)}
-                        disabled={unselectedInvoiceLineItems.length === 0}
-                        aria-expanded={lineItemPickerOpen}
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-400"
-                      >
-                        + Добавить
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSelectAllLineItems}
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
-                      >
-                        Выбрать все
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleClearAllLineItems}
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
-                      >
-                        Очистить
-                      </button>
-
-                      {lineItemPickerOpen && unselectedInvoiceLineItems.length > 0 ? (
-                        <div className="absolute right-0 top-full z-10 mt-2 w-full min-w-[20rem] rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl sm:w-[24rem]">
-                          <div className="px-2 pb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                            Доступные позиции
-                          </div>
-                          <div className="max-h-72 space-y-2 overflow-y-auto">
-                            {unselectedInvoiceLineItems.map((item) => (
-                              <button
-                                key={item.sourceKey}
-                                type="button"
-                                onClick={() => handleAddInvoiceLineItem(item.sourceKey)}
-                                className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-3 text-left transition hover:border-indigo-200 hover:bg-indigo-50/40"
-                              >
-                                <div className="min-w-0">
-                                  <div className="truncate text-sm font-medium text-slate-900">{item.name}</div>
-                                  <div className="mt-1 text-xs text-slate-500">
-                                    Остаток: {formatDecimalInput(item.availableQuantity)} {item.unit} • {formatCurrencySmart(item.price).full}
-                                  </div>
-                                </div>
-                                <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
-                                  Добавить
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-
-                {form.creationMode === 'Manual' ? (
-                  <div className="mt-4 rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-sm text-slate-600">
-                    Позиции счета сейчас не используются, потому что выбран ручной режим акта. Сумму можно указать вручную.
+                  <div className="relative flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={handleEnableInvoiceMode}
-                      className="mt-3 inline-flex items-center rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
+                      onClick={() => setLineItemPickerOpen((previous) => !previous)}
+                      disabled={unselectedInvoiceLineItems.length === 0}
+                      aria-expanded={lineItemPickerOpen}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-400"
                     >
-                      Вернуть позиции счета
+                      + Добавить
                     </button>
-                  </div>
-                ) : (
-                  <>
-                    <div className="-mx-1 mt-4 overflow-x-auto px-1">
-                      <div className={`space-y-3 ${LINE_ITEM_GRID_MIN_WIDTH_CLASS}`}>
-                        <div className={`hidden items-center gap-3 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500 md:grid ${LINE_ITEM_GRID_TEMPLATE}`}>
-                          <span>Наименование</span>
-                          <span className="text-center">Кол-во</span>
-                          <span>Ед.</span>
-                          <span className="text-right">Цена</span>
-                          <span className="text-right">Сумма</span>
-                          <span className="sr-only">Действия</span>
+                    <button
+                      type="button"
+                      onClick={handleSelectAllLineItems}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+                    >
+                      Выбрать все
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearAllLineItems}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+                    >
+                      Очистить
+                    </button>
+
+                    {lineItemPickerOpen && unselectedInvoiceLineItems.length > 0 ? (
+                      <div className="absolute right-0 top-full z-10 mt-2 w-full min-w-[20rem] rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl sm:w-[24rem]">
+                        <div className="px-2 pb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          Доступные позиции
                         </div>
-
-                        {selectedLineItems.length === 0 ? (
-                          <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-600">
-                            <div className="font-medium text-slate-900">Пока в акт не добавлена ни одна позиция счета.</div>
-                            <p className="mt-2 text-slate-500">
-                              Добавьте нужные строки из счета или переключите акт в ручной режим.
-                            </p>
-                          </div>
-                        ) : (
-                          selectedLineItems.map((item) => (
-                            <div
+                        <div className="max-h-72 space-y-2 overflow-y-auto">
+                          {unselectedInvoiceLineItems.map((item) => (
+                            <button
                               key={item.sourceKey}
-                              className={`grid gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3 md:items-start md:rounded-none md:border-0 md:bg-transparent md:p-0 ${LINE_ITEM_GRID_TEMPLATE}`}
+                              type="button"
+                              onClick={() => handleAddInvoiceLineItem(item.sourceKey)}
+                              className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-3 text-left transition hover:border-indigo-200 hover:bg-indigo-50/40"
                             >
-                              <div className="space-y-1">
-                                <div
-                                  className="flex min-h-[3.25rem] w-full items-center justify-between gap-3 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-left text-sm md:h-10 md:min-h-10 md:py-2"
-                                  aria-label="Наименование услуги"
-                                  title={item.name}
-                                >
-                                  <span className="min-w-0 flex-1">
-                                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Услуга</span>
-                                    <span className="mt-1 block truncate font-medium text-slate-700 md:mt-0">
-                                      {item.name}
-                                    </span>
-                                  </span>
-                                  <ChevronDown className="h-4 w-4 shrink-0 text-slate-300" />
-                                </div>
-                                <div className="flex flex-wrap gap-3 text-xs text-slate-500">
-                                  <span>Всего: {formatDecimalInput(item.totalQuantity)}</span>
-                                  <span>Уже в актах: {formatDecimalInput(item.usedByOtherActsQuantity)}</span>
-                                  <span>Остаток: {formatDecimalInput(item.availableQuantity)}</span>
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-medium text-slate-900">{item.name}</div>
+                                <div className="mt-1 text-xs text-slate-500">
+                                  Остаток: {formatDecimalInput(item.availableQuantity)} {item.unit} • {formatCurrencySmart(item.price).full}
                                 </div>
                               </div>
+                              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
+                                Добавить
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
 
-                              <label className="space-y-1">
-                                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Кол-во</span>
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  value={selectedLineQuantities[item.sourceKey] ?? ''}
-                                  onChange={handleQuantityChange(item.sourceKey)}
-                                  placeholder="Кол-во"
-                                  aria-label="Количество"
-                                  className="w-full rounded-lg border border-slate-300 px-2 py-2 text-center text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
-                                />
-                              </label>
+                <div className="-mx-1 mt-4 overflow-x-auto px-1">
+                  <div className={`space-y-3 ${LINE_ITEM_GRID_MIN_WIDTH_CLASS}`}>
+                    <div className={`hidden items-center gap-3 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500 md:grid ${LINE_ITEM_GRID_TEMPLATE}`}>
+                      <span>Наименование</span>
+                      <span className="text-center">Кол-во</span>
+                      <span>Ед.</span>
+                      <span className="text-right">Цена</span>
+                      <span className="text-right">Сумма</span>
+                      <span className="sr-only">Действия</span>
+                    </div>
 
-                              <label className="space-y-1">
-                                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Ед.</span>
-                                <div className="inline-flex min-h-10 w-full items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700">
-                                  {item.unit || '—'}
-                                </div>
-                              </label>
-
-                              <label className="space-y-1">
-                                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Цена</span>
-                                <output
-                                  aria-label="Цена"
-                                  className="inline-flex min-h-10 w-full items-center justify-end rounded-lg border border-slate-300 bg-white px-3 py-2 text-right text-sm tabular-nums text-slate-700"
-                                >
-                                  {formatCurrencySmart(item.price).full}
-                                </output>
-                              </label>
-
-                              <div className="space-y-1">
-                                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Сумма</span>
-                                <output className="inline-flex min-h-10 w-full items-center justify-end rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-right text-sm font-medium tabular-nums text-slate-700">
-                                  {formatCurrencySmart(item.lineAmount).full}
-                                </output>
-                              </div>
-
-                              <div className="flex items-end justify-end md:justify-start">
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveLineItem(item.sourceKey)}
-                                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-500 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
-                                  aria-label="Удалить позицию"
-                                  title="Удалить позицию"
-                                >
-                                  <X className="h-4 w-4" />
-                                </button>
-                              </div>
+                    {selectedLineItems.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-600">
+                        <div className="font-medium text-slate-900">Пока в акт не добавлена ни одна позиция счета.</div>
+                        <p className="mt-2 text-slate-500">
+                          Добавьте нужные строки из счета или переключите акт в ручной режим.
+                        </p>
+                      </div>
+                    ) : (
+                      selectedLineItems.map((item) => (
+                        <div
+                          key={item.sourceKey}
+                          className={`grid gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3 md:items-start md:rounded-none md:border-0 md:bg-transparent md:p-0 ${LINE_ITEM_GRID_TEMPLATE}`}
+                        >
+                          <div className="space-y-1">
+                            <div
+                              className="flex min-h-[3.25rem] w-full items-center justify-between gap-3 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-left text-sm md:h-10 md:min-h-10 md:py-2"
+                              aria-label="Наименование услуги"
+                              title={item.name}
+                            >
+                              <span className="min-w-0 flex-1">
+                                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Услуга</span>
+                                <span className="mt-1 block truncate font-medium text-slate-700 md:mt-0">
+                                  {item.name}
+                                </span>
+                              </span>
+                              <ChevronDown className="h-4 w-4 shrink-0 text-slate-300" />
                             </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
+                            <div className="flex flex-wrap gap-3 text-xs text-slate-500">
+                              <span>Всего: {formatDecimalInput(item.totalQuantity)}</span>
+                              <span>Уже в актах: {formatDecimalInput(item.usedByOtherActsQuantity)}</span>
+                              <span>Остаток: {formatDecimalInput(item.availableQuantity)}</span>
+                            </div>
+                          </div>
 
-                    <div className="mt-4 flex flex-col gap-2 border-t border-slate-200 pt-4 text-sm sm:flex-row sm:items-center sm:justify-between">
-                      <div className="text-slate-500">
-                        Выбрано позиций: <span className="font-medium text-slate-900">{selectedLineItems.length}</span>
-                      </div>
-                      <div className="text-base font-semibold text-slate-900">
-                        Итого по акту: {formatCurrencySmart(effectiveAmount).full}
-                      </div>
-                    </div>
-                  </>
-                )}
+                          <label className="space-y-1">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Кол-во</span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={selectedLineQuantities[item.sourceKey] ?? ''}
+                              onChange={handleQuantityChange(item.sourceKey)}
+                              placeholder="Кол-во"
+                              aria-label="Количество"
+                              className="w-full rounded-lg border border-slate-300 px-2 py-2 text-center text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                            />
+                          </label>
+
+                          <label className="space-y-1">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Ед.</span>
+                            <div className="inline-flex min-h-10 w-full items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700">
+                              {item.unit || '—'}
+                            </div>
+                          </label>
+
+                          <label className="space-y-1">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Цена</span>
+                            <output
+                              aria-label="Цена"
+                              className="inline-flex min-h-10 w-full items-center justify-end rounded-lg border border-slate-300 bg-white px-3 py-2 text-right text-sm tabular-nums text-slate-700"
+                            >
+                              {formatCurrencySmart(item.price).full}
+                            </output>
+                          </label>
+
+                          <div className="space-y-1">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Сумма</span>
+                            <output className="inline-flex min-h-10 w-full items-center justify-end rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-right text-sm font-medium tabular-nums text-slate-700">
+                              {formatCurrencySmart(item.lineAmount).full}
+                            </output>
+                          </div>
+
+                          <div className="flex items-end justify-end md:justify-start">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveLineItem(item.sourceKey)}
+                              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-500 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
+                              aria-label="Удалить позицию"
+                              title="Удалить позицию"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-col gap-2 border-t border-slate-200 pt-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+                  <div className="text-slate-500">
+                    Выбрано позиций: <span className="font-medium text-slate-900">{selectedLineItems.length}</span>
+                  </div>
+                  <div className="text-base font-semibold text-slate-900">
+                    Итого по акту: {formatCurrencySmart(effectiveAmount).full}
+                  </div>
+                </div>
               </section>
-            ) : linkedInvoiceId ? (
-              <section className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-sm text-slate-600">
-                У этого счета пока нет строк, поэтому акт можно сохранить только как пустой.
-              </section>
-            ) : null}
+            )}
           </div>
 
           {isPageMode ? (
