@@ -10,7 +10,7 @@ import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { apiService, type ContractAttachmentDto, type ContractRulesSettingsDto } from '../../services/api';
-import type { Act, ActsSummary, Contract, ContractInput, ContractLegalEntity, Invoice, InvoiceSettlementSummary, Payment } from '../../types';
+import type { Act, ActsSummary, Contract, ContractInput, ContractLegalEntity, ContractTerminationCheck, Invoice, InvoiceSettlementSummary, Payment } from '../../types';
 import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import {
   CONTRACT_COUNTERPARTY_ROLE_LABELS,
@@ -78,6 +78,7 @@ type PaymentTableColumnKey = 'id' | 'date' | 'client' | 'description' | 'amount'
 type RelatedDocumentsScope = 'contract' | 'clients';
 type SettlementResult = { income: InvoiceSettlementSummary; expense: InvoiceSettlementSummary } | { error: string };
 type StandaloneSettlementResult = Awaited<ReturnType<typeof apiService.getStandaloneContractSettlement>> | { error: string };
+type OutstandingStandalonePayments = NonNullable<ContractTerminationCheck['standalonePayments']>;
 
 type TabListState<T> = {
   items: T[];
@@ -325,6 +326,30 @@ export function ContractDetailPage({
   const standaloneKey = JSON.stringify([detailScope, rolePermissions.payments, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
   const showStandaloneSettlement = (showFinancialSummaries || showAgreementSettlement) && canViewPayments;
   const standaloneResult = showStandaloneSettlement && standaloneSettlement?.key === standaloneKey ? standaloneSettlement.result : null;
+  const [outstandingPaymentsScope, setOutstandingPaymentsScope] = useState<string | null>(null);
+  const [outstandingPayments, setOutstandingPayments] = useState<{
+    key: string; result: OutstandingStandalonePayments | { error: string };
+  } | null>(null);
+  const showOutstandingPayments = showAgreementSettlement && canViewPayments && outstandingPaymentsScope === paymentListScope;
+  const outstandingPaymentsResult = showOutstandingPayments && outstandingPayments?.key === standaloneKey
+    ? outstandingPayments.result : null;
+  useEffect(() => {
+    if (!showOutstandingPayments) {
+      setOutstandingPayments(null);
+      return;
+    }
+    const controller = new AbortController();
+    void apiService.getContractTerminationCheck(contractId, controller.signal).then(check => {
+      if (!controller.signal.aborted) {
+        setOutstandingPayments({ key: standaloneKey,
+          result: (check.standalonePayments ?? []).filter(payment => payment.outstanding > 0) });
+      }
+    }).catch(error => {
+      if (!controller.signal.aborted) setOutstandingPayments({ key: standaloneKey,
+        result: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить остатки платежей вне счетов.') } });
+    });
+    return () => controller.abort();
+  }, [contractId, showOutstandingPayments, standaloneKey]);
   useEffect(() => {
     if (!showStandaloneSettlement) return;
     const controller = new AbortController();
@@ -3115,7 +3140,31 @@ export function ContractDetailPage({
                       className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
                       Открыть поступления вне счетов
                     </button>}
+                    {canViewPayments && <button type="button" aria-expanded={showOutstandingPayments}
+                      onClick={() => {
+                        setOutstandingPayments(null);
+                        setOutstandingPaymentsScope(showOutstandingPayments ? null : paymentListScope);
+                      }}
+                      className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
+                      {showOutstandingPayments ? 'Скрыть остатки платежей вне счетов' : 'Проверить остатки платежей вне счетов'}
+                    </button>}
                   </div>
+                  {showOutstandingPayments && (!outstandingPaymentsResult
+                    ? <p role="status">Загрузка остатков платежей вне счетов…</p>
+                    : 'error' in outstandingPaymentsResult ? <p role="alert">{outstandingPaymentsResult.error}</p>
+                      : outstandingPaymentsResult.length === 0 ? <p>У доступных платежей вне счетов нет неоплаченного остатка.</p>
+                        : <ul className="divide-y divide-slate-100 rounded border border-slate-200">
+                          {outstandingPaymentsResult.map(payment => (
+                            <li key={payment.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1 p-2">
+                              <a href={`/payments/${payment.id}?ppTab=${payment.direction === 'Expense' ? 'paymentsExpense' : 'paymentsIncome'}`}
+                                target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 hover:underline">
+                                {payment.reference || `Платёж №${payment.id}`}
+                              </a>
+                              <span>{payment.direction === 'Expense' ? 'Осталось оплатить' : 'Осталось получить'}{' '}
+                                {formatAmount(payment.outstanding)} ₽</span>
+                            </li>
+                          ))}
+                        </ul>)}
                 </section>
               )}
               <div className="flex flex-wrap items-center gap-2">

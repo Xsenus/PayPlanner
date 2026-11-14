@@ -2035,9 +2035,12 @@ describe('ContractDetailPage integration', () => {
     const reconciliation = within(documents.getByRole('region', { name: 'Сверка оплат по соглашению' }));
     const openInvoices = documents.queryByRole('button', { name: 'Открыть доходные счета для сверки оплат' });
     const openPayments = documents.queryByRole('button', { name: 'Открыть поступления вне счетов' });
+    const outstandingPayments = reconciliation.queryByRole('button', { name: 'Проверить остатки платежей вне счетов' });
+    expect(apiService.getContractTerminationCheck).not.toHaveBeenCalled();
     if (canViewInvoices) {
       expect(openInvoices).toBeTruthy();
       expect(openPayments).toBeNull();
+      expect(outstandingPayments).toBeNull();
       expect(await reconciliation.findByText('650 ₽')).toBeTruthy();
       expect(reconciliation.getByText('250 ₽')).toBeTruthy();
       expect(reconciliation.queryByText('Получено вне счетов')).toBeNull();
@@ -2066,6 +2069,25 @@ describe('ContractDetailPage integration', () => {
       expect(reconciliation.queryByText('120 ₽')).toBeNull();
       fireEvent.click(reconciliation.getByRole('button', { name: 'Обновить данные сверки' }));
       expect(await reconciliation.findByText('120 ₽')).toBeTruthy();
+      vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce({
+        hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 999,
+        standalonePayments: [
+          { id: 52, reference: 'Доплата клиента', direction: 'Income', dueDate: '2026-06-15', paid: 120, outstanding: 700 },
+          { id: 53, reference: 'Оплата поставщику', direction: 'Expense', dueDate: '2026-06-16', paid: 0, outstanding: 50 },
+          { id: 54, reference: 'Проведённый платёж', direction: 'Income', dueDate: '2026-06-17', paid: 100, outstanding: 0 },
+        ],
+      });
+      fireEvent.click(outstandingPayments!);
+      const unpaidIncome = await reconciliation.findByRole('link', { name: 'Доплата клиента' });
+      expect(unpaidIncome.getAttribute('href')).toBe('/payments/52?ppTab=paymentsIncome');
+      expect(reconciliation.getByRole('link', { name: 'Оплата поставщику' }).getAttribute('href')).toBe('/payments/53?ppTab=paymentsExpense');
+      expect(reconciliation.getByText('Осталось получить 700 ₽')).toBeTruthy();
+      expect(reconciliation.getByText('Осталось оплатить 50 ₽')).toBeTruthy();
+      expect(reconciliation.queryByRole('link', { name: 'Проведённый платёж' })).toBeNull();
+      expect(reconciliation.queryByText('999 ₽')).toBeNull();
+      expect(apiService.getContractTerminationCheck).toHaveBeenCalledExactlyOnceWith(77, expect.any(AbortSignal));
+      fireEvent.click(reconciliation.getByRole('button', { name: 'Скрыть остатки платежей вне счетов' }));
+      expect(reconciliation.queryByRole('link', { name: 'Доплата клиента' })).toBeNull();
       fireEvent.click(openPayments!);
       expect(await screen.findByText('Поступления вне счетов', { exact: true })).toBeTruthy();
       await waitFor(() => expect(apiService.getPaymentsV2).toHaveBeenCalledWith(expect.objectContaining({
