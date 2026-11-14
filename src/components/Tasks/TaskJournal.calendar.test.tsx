@@ -1168,6 +1168,43 @@ describe('TaskJournal', () => {
     expect(exportButton).toHaveProperty('disabled', true);
   });
 
+  it('limits case events, summary and ICS to the date filter within the open period', async () => {
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      viewMode: 'calendar', periodMode: 'month', calendarAnchor: '2026-11-15', calendarEmployee: '8',
+      dateFrom: '2026-11-18', dateTo: '2026-11-12',
+    }));
+    await renderJournal([], { initialView: 'calendar', waitForTitle: null, assignees: [
+      { id: 8, name: 'Анна', email: 'anna@example.com', timeZoneId: 'Asia/Kamchatka' },
+    ] });
+    const panel = within(screen.getByRole('region', { name: 'Календарь дел' }));
+    const range = { from: '2026-11-12', to: '2026-11-18', responsibleUserId: 8, calendarTimeZoneId: 'Asia/Kamchatka' };
+    const options = { signal: expect.any(AbortSignal) };
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining(range), options));
+    expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(expect.objectContaining(range), options);
+
+    const download = apiMock.downloadCaseCalendarIcs;
+    let finishExport!: (result: { blob: Blob; fileName: string }) => void;
+    download.mockReturnValueOnce(new Promise(resolve => { finishExport = resolve; }));
+    const ics = await panel.findByRole('button', { name: 'ICS' });
+    await waitFor(() => expect(ics).toHaveProperty('disabled', false));
+    fireEvent.click(ics);
+    expect(download).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(range), options);
+    const previousRequest = download.mock.calls[0][1];
+
+    fireEvent.change(screen.getByLabelText('Перейти к дате календаря'), { target: { value: '2026-12-15' } });
+    expect(previousRequest.signal.aborted).toBe(true);
+    expect(panel.getByRole('status').textContent).toBe('Фильтр дат не пересекается с открытым периодом календаря дел.');
+    expect(panel.queryByRole('button', { name: 'ICS' })).toBeNull();
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining(range), options);
+    await act(async () => { finishExport({ blob: new Blob(['old']), fileName: 'old.ics' }); });
+    expect(toastMock.success).not.toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел');
+
+    fireEvent.change(screen.getByLabelText('Дата исполнения с'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Дата исполнения по'), { target: { value: '' } });
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...range, from: '2026-12-01', to: '2026-12-31' }), options));
+  });
+
   it('exports filtered calendar reports and discards an old report when the selection changes', async () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },

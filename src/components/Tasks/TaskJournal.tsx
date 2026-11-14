@@ -4522,11 +4522,6 @@ export function TaskJournal({
     const allowedIds = selectedCalendarDepartment?.ids ?? visibleTaskCalendarUserIds;
     return allowedIds ? Array.from(allowedIds).sort((left, right) => left - right) : null;
   }, [calendarScopeUnconfirmed, calendarResponsibleUserId, selectedCalendarDepartment, visibleTaskCalendarUserIds]);
-  const caseCalendarUnavailableReason = !canViewCases ? 'Календарь дел недоступен для вашей роли.'
-    : offlineCalendarSnapshot ? 'Сроки и судебные события доступны после подключения к CRM.'
-      : calendarScopeUnconfirmed ? 'Сроки и судебные события появятся после проверки выбранного календаря.'
-        : caseCalendarResponsibleIds?.length === 0 ? 'Нет доступных календарей сотрудников.' : null;
-  const canLoadCaseCalendar = canViewTaskCalendar && caseCalendarUnavailableReason === null;
   const taskCalendarAssigneeIds = useMemo(() => selectedCalendarDepartment
     ? Array.from(selectedCalendarDepartment.ids).sort((left, right) => left - right)
     : calendarResponsibleUserId != null ? [calendarResponsibleUserId] : undefined,
@@ -4549,6 +4544,24 @@ export function TaskJournal({
     from: filterFrom && filterFrom > calendarGridRange.from ? filterFrom : calendarGridRange.from,
     to: filterTo && filterTo < calendarGridRange.to ? filterTo : calendarGridRange.to,
   };
+  const caseCalendarPeriod = calendarLayout
+    ? getCaseCalendarRange(calendarAnchorDate, viewMode === 'timeline' ? 'week' : periodMode)
+    : null;
+  const caseCalendarPeriodFrom = caseCalendarPeriod && toLocalDateKey(caseCalendarPeriod.from);
+  const caseCalendarPeriodTo = caseCalendarPeriod && toLocalDateKey(caseCalendarPeriod.to);
+  const caseFilterFrom = filterFrom && toTimeZoneDateKey(filterFrom, effectiveTaskJournalTimeZoneId);
+  const caseFilterTo = filterTo && toTimeZoneDateKey(filterTo, effectiveTaskJournalTimeZoneId);
+  const caseCalendarFrom = caseFilterFrom && caseCalendarPeriodFrom && caseFilterFrom > caseCalendarPeriodFrom
+    ? caseFilterFrom : caseCalendarPeriodFrom;
+  const caseCalendarTo = caseFilterTo && caseCalendarPeriodTo && caseFilterTo < caseCalendarPeriodTo
+    ? caseFilterTo : caseCalendarPeriodTo;
+  const caseCalendarUnavailableReason = !canViewCases ? 'Календарь дел недоступен для вашей роли.'
+    : offlineCalendarSnapshot ? 'Сроки и судебные события доступны после подключения к CRM.'
+      : calendarScopeUnconfirmed ? 'Сроки и судебные события появятся после проверки выбранного календаря.'
+        : caseCalendarResponsibleIds?.length === 0 ? 'Нет доступных календарей сотрудников.'
+          : caseCalendarFrom && caseCalendarTo && caseCalendarFrom > caseCalendarTo
+            ? 'Фильтр дат не пересекается с открытым периодом календаря дел.' : null;
+  const canLoadCaseCalendar = canViewTaskCalendar && caseCalendarUnavailableReason === null;
   useEffect(() => {
     setActiveTaskJournalTimeZoneId(effectiveTaskJournalTimeZoneId);
   }, [effectiveTaskJournalTimeZoneId]);
@@ -4569,10 +4582,9 @@ export function TaskJournal({
   }, [calendarAnchorPreference, effectiveTaskJournalTimeZoneId]);
 
   const buildCaseCalendarParams = useCallback(() => {
-    const range = getCaseCalendarRange(calendarAnchorDate, viewMode === 'timeline' ? 'week' : periodMode);
     return {
-      from: toLocalDateKey(range.from),
-      to: toLocalDateKey(range.to),
+      from: caseCalendarFrom ?? undefined,
+      to: caseCalendarTo ?? undefined,
       clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
       clientId: listFilterParams.clientId,
       legalEntityId: listFilterParams.legalEntityId,
@@ -4582,8 +4594,8 @@ export function TaskJournal({
       ...(effectiveTaskJournalTimeZoneId !== currentTimeZoneId && { calendarTimeZoneId: effectiveTaskJournalTimeZoneId }),
       includeTasks: false,
     };
-  }, [calendarAnchorDate, caseCalendarResponsibleIds, caseFilter, currentTimeZoneId, effectiveTaskJournalTimeZoneId,
-    listFilterParams.clientId, listFilterParams.legalEntityId, periodMode, viewMode]);
+  }, [caseCalendarFrom, caseCalendarTo, caseCalendarResponsibleIds, caseFilter, currentTimeZoneId, effectiveTaskJournalTimeZoneId,
+    listFilterParams.clientId, listFilterParams.legalEntityId]);
 
   const [caseCalendarRetry, setCaseCalendarRetry] = useState(0);
   const caseCalendarRequest = useMemo(() =>
