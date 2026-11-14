@@ -1992,10 +1992,18 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
-  it.each([true, false])('shows saved termination terms without export and respects invoice access (%s)', async canViewInvoices => {
+  it.each([true, false])('shows saved termination terms and scopes reconciliation without export (%s)', async canViewInvoices => {
     rolePermissionsResult.contracts.canExport = false;
     rolePermissionsResult.accounts.canView = canViewInvoices;
     rolePermissionsResult.payments.canView = !canViewInvoices;
+    const invoices = await apiService.getInvoicesSummary();
+    vi.mocked(apiService.getInvoicesSummary).mockClear().mockResolvedValue({
+      ...invoices, incomeSettlement: { paid: 650, outstanding: 250, count: 1 },
+    });
+    vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
+      { type: 'Expense', paid: 300, lastPaymentDate: null },
+      { type: 'Income', paid: 120, lastPaymentDate: null },
+    ]);
     vi.mocked(apiService.getContract).mockResolvedValue({
       ...contractFixture,
       status: 'Terminated',
@@ -2012,11 +2020,16 @@ describe('ContractDetailPage integration', () => {
     expect(documents.getByRole('button', { name: 'Соглашение PDF' })).toHaveProperty('disabled', true);
     expect(documents.getByRole('button', { name: 'Соглашение Word' })).toHaveProperty('disabled', true);
     expect(apiService.downloadContractTerminationAgreement).not.toHaveBeenCalled();
+    const reconciliation = within(documents.getByRole('region', { name: 'Сверка оплат по соглашению' }));
     const openInvoices = documents.queryByRole('button', { name: 'Открыть доходные счета для сверки оплат' });
     const openPayments = documents.queryByRole('button', { name: 'Открыть поступления вне счетов' });
     if (canViewInvoices) {
       expect(openInvoices).toBeTruthy();
       expect(openPayments).toBeNull();
+      expect(await reconciliation.findByText('650 ₽')).toBeTruthy();
+      expect(reconciliation.getByText('250 ₽')).toBeTruthy();
+      expect(reconciliation.queryByText('Получено вне счетов')).toBeNull();
+      expect(apiService.getStandaloneContractSettlement).not.toHaveBeenCalled();
       fireEvent.click(openInvoices!);
       const heading = await screen.findByRole('heading', { name: 'Счета в договоре' });
       expect(document.activeElement).toBe(heading);
@@ -2027,6 +2040,16 @@ describe('ContractDetailPage integration', () => {
     } else {
       expect(openInvoices).toBeNull();
       expect(openPayments).toBeTruthy();
+      expect(await reconciliation.findByText('120 ₽')).toBeTruthy();
+      expect(reconciliation.queryByText('300 ₽')).toBeNull();
+      expect(reconciliation.queryByText('Получено по действующим доходным счетам')).toBeNull();
+      expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
+      vi.mocked(apiService.getStandaloneContractSettlement).mockRejectedValueOnce(new Error('Сводка недоступна'));
+      fireEvent.click(reconciliation.getByRole('button', { name: 'Обновить данные сверки' }));
+      expect(await reconciliation.findByRole('alert')).toBeTruthy();
+      expect(reconciliation.queryByText('120 ₽')).toBeNull();
+      fireEvent.click(reconciliation.getByRole('button', { name: 'Обновить данные сверки' }));
+      expect(await reconciliation.findByText('120 ₽')).toBeTruthy();
       fireEvent.click(openPayments!);
       expect(await screen.findByText('Поступления вне счетов', { exact: true })).toBeTruthy();
       await waitFor(() => expect(apiService.getPaymentsV2).toHaveBeenCalledWith(expect.objectContaining({

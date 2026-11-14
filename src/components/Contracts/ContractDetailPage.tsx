@@ -299,11 +299,15 @@ export function ContractDetailPage({
   const showFinancialSummaries = (activeTab === 'chronology' || activeTab === 'analytics' || (activeTab === 'overview' && !editMode))
     && contract?.id === contractId;
   const showAccountingSummaries = showFinancialSummaries || (contract?.id === contractId && activeTab === 'documents');
+  const canCreateTerminationAgreement = Boolean(contract?.status === 'Terminated'
+    && contract.terminationDate && contract.terminationTerms?.trim());
+  const showAgreementSettlement = contract?.id === contractId && activeTab === 'documents'
+    && canCreateTerminationAgreement && Boolean(contract?.terminationFinancialTerms?.trim());
   const showSettlement = showAccountingSummaries && canViewInvoices;
   const settlementResult = showSettlement && settlement?.key === settlementKey ? settlement.result : null;
   const [standaloneSettlement, setStandaloneSettlement] = useState<{ key: string; result: StandaloneSettlementResult } | null>(null);
   const standaloneKey = JSON.stringify([detailScope, rolePermissions.payments, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
-  const showStandaloneSettlement = showFinancialSummaries && canViewPayments;
+  const showStandaloneSettlement = (showFinancialSummaries || showAgreementSettlement) && canViewPayments;
   const standaloneResult = showStandaloneSettlement && standaloneSettlement?.key === standaloneKey ? standaloneSettlement.result : null;
   useEffect(() => {
     if (!showStandaloneSettlement) return;
@@ -1329,7 +1333,6 @@ export function ContractDetailPage({
 
   const isTerminated = contract?.status === 'Terminated';
   const isCancelled = contract?.status === 'Cancelled';
-  const canCreateTerminationAgreement = Boolean(isTerminated && contract?.terminationDate && contract?.terminationTerms?.trim());
   const workflowDisabled = workflowSaving || editMode || isTerminated || isCancelled;
   const notSignedDisabled = workflowDisabled || contract?.status === 'NotSigned';
   const terminateDisabled = !canEditContract || workflowDisabled;
@@ -3039,17 +3042,44 @@ export function ContractDetailPage({
                   ))}
                 </dl>
               </details>
-              {(canViewInvoices || canViewPayments) && contract.terminationFinancialTerms?.trim() && (
-                <div role="group" aria-label="Сверка оплат по соглашению" className="flex flex-wrap gap-2">
-                  {canViewInvoices && <button type="button" onClick={() => openFinancialList('invoices', 'Income', true)}
-                    className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
-                    Открыть доходные счета для сверки оплат
-                  </button>}
-                  {canViewPayments && <button type="button" onClick={() => openFinancialList('money', 'Income')}
-                    className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
-                    Открыть поступления вне счетов
-                  </button>}
-                </div>
+              {showAgreementSettlement && (canViewInvoices || canViewPayments) && (
+                <section aria-label="Сверка оплат по соглашению" className="space-y-2 rounded border border-slate-200 p-3 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-medium">Сверка по доступным счетам и платежам</h4>
+                    <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
+                      className="font-medium text-blue-700 hover:underline">Обновить данные сверки</button>
+                  </div>
+                  <dl className="space-y-1">
+                    {canViewInvoices && settlementResult && !('error' in settlementResult) && (
+                      <>
+                        <div className="flex justify-between gap-2"><dt>Получено по действующим доходным счетам</dt>
+                          <dd>{formatAmount(settlementResult.income.paid)} ₽</dd></div>
+                        <div className="flex justify-between gap-2"><dt>Остаток по действующим доходным счетам</dt>
+                          <dd>{formatAmount(settlementResult.income.outstanding)} ₽</dd></div>
+                      </>
+                    )}
+                    {canViewPayments && standaloneResult && !('error' in standaloneResult) && (
+                      <div className="flex justify-between gap-2"><dt>Получено вне счетов</dt>
+                        <dd>{formatAmount(standaloneResult.find(payment => payment.type === 'Income')?.paid ?? 0)} ₽</dd></div>
+                    )}
+                  </dl>
+                  {canViewInvoices && (!settlementResult
+                    ? <p role="status">Загрузка оплат по счетам…</p>
+                    : 'error' in settlementResult && <p role="alert">{settlementResult.error}</p>)}
+                  {canViewPayments && (!standaloneResult
+                    ? <p role="status">Загрузка отдельных поступлений…</p>
+                    : 'error' in standaloneResult && <p role="alert">{standaloneResult.error}</p>)}
+                  <div className="flex flex-wrap gap-2">
+                    {canViewInvoices && <button type="button" onClick={() => openFinancialList('invoices', 'Income', true)}
+                      className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
+                      Открыть доходные счета для сверки оплат
+                    </button>}
+                    {canViewPayments && <button type="button" onClick={() => openFinancialList('money', 'Income')}
+                      className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
+                      Открыть поступления вне счетов
+                    </button>}
+                  </div>
+                </section>
               )}
               <div className="flex flex-wrap items-center gap-2">
                 <button
