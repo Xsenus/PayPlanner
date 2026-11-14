@@ -630,6 +630,13 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         DateTime nowUtc,
         CancellationToken cancellationToken = default)
     {
+        if (!DeserializeList(task.RemindersJson).Contains(reminderKey, StringComparer.Ordinal)
+            || (reminderKey != "dailyOverdue"
+                && !TaskJournalReminderNotificationService.IsReminderDue(task.DueAt, reminderKey, nowUtc, TimeZoneInfo.Utc)))
+        {
+            return Array.Empty<NotificationDelivery>();
+        }
+
         var recipientUserIds = ResolveTaskAssigneeUserIds(task);
         if (recipientUserIds.Count == 0)
         {

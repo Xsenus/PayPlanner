@@ -2440,6 +2440,41 @@ public partial class NotificationServiceTests
     }
 
     [Theory]
+    [InlineData("atDue", "[]", 1)]
+    [InlineData("atDue", "[\"atDue\"]", -1)]
+    [InlineData("before15m", "[\"before15m\"]", -16)]
+    [InlineData("before15m", "[\"before15m\"]", 0)]
+    [InlineData("unknown", "[\"unknown\"]", 1)]
+    [InlineData("dailyOverdue", "[]", 1440)]
+    public async Task NotifyTaskReminderAsync_DoesNotCreateAnUnconfiguredOrOutOfWindowEvent(
+        string reminder, string remindersJson, int minutesFromDue)
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var user = await CreateUserAsync(db, "invalid-reminder@example.com");
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело клиента",
+            Title = "Проверить срок",
+            AssigneeUserId = user.Id,
+            DueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc),
+            RemindersJson = remindersJson,
+            ChannelsJson = "[\"inApp\",\"email\"]",
+            Status = "new",
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var now = task.DueAt.AddMinutes(minutesFromDue);
+        var email = new RecordingEmailService();
+        var service = CreateService(db, email, new RecordingTelegramService(), timeProvider: new FixedTimeProvider(now));
+
+        Assert.Empty(await service.NotifyTaskReminderAsync(task, reminder, now));
+        Assert.Empty(email.Messages);
+        Assert.False(await db.UserNotifications.AnyAsync());
+        Assert.False(await db.NotificationDeliveries.AnyAsync());
+    }
+
+    [Theory]
     [InlineData("closed")]
     [InlineData("cancelled")]
     [InlineData("reassigned")]
