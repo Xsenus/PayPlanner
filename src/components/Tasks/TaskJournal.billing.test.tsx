@@ -952,10 +952,13 @@ describe('TaskJournal', () => {
     ));
   });
 
-  it.each([false, true])('checks the saved invoice links after a lost response (all linked: %s)', async allLinked => {
+  it.each(['partial', 'all', 'mixed', 'retry check'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
+    const allLinked = outcome === 'all';
+    const mixed = outcome === 'mixed';
     const first = createTask({ id: 341, title: 'Работа для сверки', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа уже учтена' });
-    const tasks = [first, second];
+    const third = createTask({ ...first, id: 343, title: 'Работа в другом счёте' });
+    const tasks = mixed ? [first, second, third] : [first, second];
     const original = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, clientCaseId: first.clientCaseId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
       description: 'Старый состав' };
@@ -968,11 +971,12 @@ describe('TaskJournal', () => {
         ? { ...first, billingStatus: 'invoiced', billingInvoiceId: original.id }
         : { ...first, updatedAt: taskVersion };
       tasks[1] = { ...second, billingStatus: 'invoiced', billingInvoiceId: original.id };
+      if (mixed) tasks[2] = { ...third, billingStatus: 'invoiced', billingInvoiceId: 988 };
       throw new Error('Ответ сервера не получен.');
     });
     if (!allLinked) apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...first, billingInvoiceId: original.id }]);
     await renderJournal(tasks, { billingAnalysisMode: true });
-    fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
+    fireEvent.click(screen.getByRole('button', { name: `${tasks.length} задачи без счёта у 1 клиента` }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
     fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
@@ -985,17 +989,36 @@ describe('TaskJournal', () => {
     const reload = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
     expect(link.disabled).toBe(true);
     expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' }).disabled).toBe(true);
-    fireEvent.click(reload);
+    if (outcome === 'retry check') {
+      const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+      let failed = false;
+      apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
+        if (!failed && args[0]?.billingInvoiceId === original.id) {
+          failed = true;
+          throw new Error('Список связей временно недоступен.');
+        }
+        return readTasks(...args);
+      });
+      fireEvent.click(reload);
+      await dialog.findByText('Не удалось проверить связи со счётом №СВ-987. Обновите задачи и счёт ещё раз.');
+      expect(link.disabled).toBe(true);
+      expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+    }
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи и счёт' }));
     expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
-    const recoveredIds = allLinked ? [first.id, second.id] : [second.id];
+    const checkedIds = allLinked ? [first.id, second.id] : mixed ? [second.id, third.id] : [second.id];
     const recoveredNotice = await dialog.findByText(/Связь со счётом №СВ-987 подтверждена для задач/);
     expect(recoveredNotice.textContent).toContain(`№${second.id}`);
     expect(recoveredNotice.textContent?.includes(`№${first.id}`)).toBe(allLinked);
+    expect(recoveredNotice.textContent?.includes('Задач без счёта среди проверенных: 1.')).toBe(!allLinked);
+    expect(recoveredNotice.textContent?.includes('В текущей очереди и в исходном счёте не найдены задачи: №343.')).toBe(mixed);
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
-      billingInvoiceId: original.id, clientId: first.clientId, status: 'all', taskIds: recoveredIds,
-      page: 1, pageSize: recoveredIds.length,
+      billingInvoiceId: original.id, clientId: first.clientId, status: 'all', taskIds: checkedIds,
+      page: 1, pageSize: checkedIds.length,
     }), expect.anything());
     expect(dialog.getByText(`Выбрано задач: ${allLinked ? 0 : 1}`)).toBeTruthy();
+    expect(dialog.queryByText(/Сняты отметки с задач, которых больше нет в сверке/)).toBeNull();
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
     if (allLinked) {
       expect(link.disabled).toBe(true);
@@ -1164,7 +1187,7 @@ describe('TaskJournal', () => {
       [first.id]: first.updatedAt, [last.id]: last.updatedAt,
     });
     fireEvent.click(refresh);
-    await dialog.findByText(/Выбранные задачи обновлены/);
+    await dialog.findByText('Задач без счёта среди проверенных: 2.');
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
       taskIds: [last.id, first.id], billingContractId: 101, billingStatus: 'unbilled', page: 1, pageSize: 2,
     }), expect.anything());

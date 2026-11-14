@@ -406,10 +406,12 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     if (!selectionToRefresh) return;
     const controller = new AbortController();
     const refreshSelection = async () => {
+      const attempt = linkCheckRequested ? pendingLinkCheck.current : null;
+      const idsToRead = attempt ? [...new Set([...selectionToRefresh, ...attempt.taskIds])] : selectionToRefresh;
       const refreshed = new Map<number, TaskJournalItem>();
-      for (let index = 0; index < selectionToRefresh.length; index += taskRefreshBatchSize) {
+      for (let index = 0; index < idsToRead.length; index += taskRefreshBatchSize) {
         controller.signal.throwIfAborted();
-        const taskIds = selectionToRefresh.slice(index, index + taskRefreshBatchSize);
+        const taskIds = idsToRead.slice(index, index + taskRefreshBatchSize);
         const page = await apiService.getTaskJournalItems({
           clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined, billingStatus: 'unbilled',
           billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
@@ -425,9 +427,10 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         }
         for (const task of page.items) refreshed.set(task.id, task);
       }
-      const attempt = linkCheckRequested ? pendingLinkCheck.current : null;
       if (attempt) {
         const taskIds = attempt.taskIds.filter(id => !refreshed.has(id));
+        const unconfirmed = new Set(taskIds);
+        const linkedIds: number[] = [];
         if (taskIds.length > 0) {
           try {
             const page = await apiService.getTaskJournalItems({
@@ -441,16 +444,26 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
               && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
               throw new Error('Получен неожиданный список связанных задач.');
             }
-            const linkedIds = page.items.map(task => task.id);
-            if (linkedIds.length > 0) {
-              setLinkCheckNotice(`Связь со счётом №${attempt.invoiceNumber} подтверждена для задач: ${linkedIds.map(id => `№${id}`).join(', ')}.`);
-              notifyChanged.current(linkedIds);
+            for (const task of page.items) {
+              linkedIds.push(task.id);
+              unconfirmed.delete(task.id);
             }
           } catch {
             if (controller.signal.aborted) return;
-            setLinkCheckNotice(`Не удалось сверить связи со счётом №${attempt.invoiceNumber}. Проверьте связанные задачи в составе счёта.`);
+            throw new Error(`Не удалось проверить связи со счётом №${attempt.invoiceNumber}. Обновите задачи и счёт ещё раз.`);
           }
         }
+        const notices: string[] = [];
+        if (linkedIds.length > 0) {
+          notices.push(`Связь со счётом №${attempt.invoiceNumber} подтверждена для задач: ${linkedIds.map(id => `№${id}`).join(', ')}.`);
+        }
+        const remaining = attempt.taskIds.length - taskIds.length;
+        if (remaining > 0) notices.push(`Задач без счёта среди проверенных: ${remaining}.`);
+        if (unconfirmed.size > 0) {
+          notices.push(`В текущей очереди и в исходном счёте не найдены задачи: ${[...unconfirmed].map(id => `№${id}`).join(', ')}. Проверьте их отдельно.`);
+        }
+        setLinkCheckNotice(notices.join(' '));
+        if (linkedIds.length > 0) notifyChanged.current(linkedIds);
         pendingLinkCheck.current = null;
         setLinkCheckRequested(false);
       }
@@ -460,12 +473,13 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       })));
       const importingSelection = initialSelection.current.length > 0;
       initialSelection.current = [];
-      const removed = selectionToRefresh.length - refreshed.size;
+      const attemptedIds = new Set(attempt?.taskIds);
+      const removed = selectionToRefresh.filter(id => !refreshed.has(id) && !attemptedIds.has(id)).length;
       setRefreshNotice(removed > 0
         ? importingSelection
           ? `Не удалось перенести задачи, которых больше нет в сверке: ${removed}.`
           : `Сняты отметки с задач, которых больше нет в сверке: ${removed}. Проверьте оставшиеся задачи перед привязкой.`
-        : importingSelection ? '' : 'Выбранные задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
+        : importingSelection || attempt ? '' : 'Выбранные задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
       setSelectionToRefresh(null);
     };
     void refreshSelection().catch(error => {
