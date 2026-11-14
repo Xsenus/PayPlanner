@@ -1536,10 +1536,10 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
   const retained = useRef({
     scope: accessScope,
     draft: { current: null as CaseEditDraft | null },
-    conversation: { filters: undefined as CaseConversationFilters | undefined, searchDraft: undefined as CaseConversationSearchDraft | undefined },
+    conversation: {} as RetainedCaseConversation,
   });
   if (retained.current.scope !== accessScope)
-    retained.current = { scope: accessScope, draft: { current: null }, conversation: { filters: undefined, searchDraft: undefined } };
+    retained.current = { scope: accessScope, draft: { current: null }, conversation: {} };
   const owner = useDocumentDeliveryOwner(JSON.stringify([accessScope, props.caseRefreshKey]));
   const guard = <Args extends unknown[],>(callback: ((...args: Args) => void) | undefined) => callback
     ? (...args: Args) => { if (owner.capture()) callback(...args); } : undefined;
@@ -1552,6 +1552,14 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     onOpenWorkOrderInvoice={guard(props.onOpenWorkOrderInvoice)}
     onCreatePayment={guard(props.onCreatePayment)} onOpenTask={guard(props.onOpenTask)} onOpenTaskChat={guard(props.onOpenTaskChat)} />;
 }
+
+type RetainedCaseConversation = {
+  filters?: CaseConversationFilters;
+  searchDraft?: CaseConversationSearchDraft;
+  text?: string;
+  files?: File[];
+  pendingSend?: ReturnType<typeof apiService.addCaseConversationEntry>;
+};
 
 function CaseDetailScreen({
   screenOwner,
@@ -1586,7 +1594,7 @@ function CaseDetailScreen({
 }: CaseDetailPageProps & {
   screenOwner: CaseOperationParent;
   retainedEditorDraft: { current: CaseEditDraft | null };
-  retainedConversation: { filters?: CaseConversationFilters; searchDraft?: CaseConversationSearchDraft };
+  retainedConversation: RetainedCaseConversation;
   markedViewedCaseIdRef: { current: number | null };
 }) {
   const { confirm, prompt } = useDialog();
@@ -1752,7 +1760,7 @@ function CaseDetailScreen({
   const [calculatingProceduralDeadline, setCalculatingProceduralDeadline] = useState(false);
   const [closingProceduralDeadlineId, setClosingProceduralDeadlineId] = useState<number | null>(null);
   const [addingHistoryEntry, setAddingHistoryEntry] = useState(false);
-  const [addingConversationEntry, setAddingConversationEntry] = useState(false);
+  const [addingConversationEntry, setAddingConversationEntry] = useState(Boolean(retainedConversation.pendingSend));
   const [addingParticipant, setAddingParticipant] = useState(false);
   const [deletingParticipantId, setDeletingParticipantId] = useState<number | null>(null);
   const [restoringParticipantId, setRestoringParticipantId] = useState<number | null>(null);
@@ -1870,8 +1878,33 @@ function CaseDetailScreen({
   const [documentStatusDirectoryOptions, setDocumentStatusDirectoryOptions] = useState<DocumentStatusEntity[]>([]);
   const [documentTemplateKey, setDocumentTemplateKey] = useState(initialViewState.documentTemplateKey ?? FALLBACK_DOCUMENT_TEMPLATE_OPTIONS[0].key);
   const [historyDraft, setHistoryDraft] = useState('');
-  const [conversationDraft, setConversationDraft] = useState('');
-  const [conversationFiles, setConversationFiles] = useState<File[]>([]);
+  const [conversationDraft, setConversationDraft] = useState(retainedConversation.text ?? '');
+  const [conversationFiles, setConversationFiles] = useState<File[]>(retainedConversation.files ?? []);
+  useEffect(() => {
+    const pendingSend = retainedConversation.pendingSend;
+    if (!pendingSend) {
+      setAddingConversationEntry(false);
+      setConversationDraft(retainedConversation.text ?? '');
+      setConversationFiles(retainedConversation.files ?? []);
+      return;
+    }
+    let mounted = true;
+    void pendingSend.then(
+      () => {
+        if (!mounted || !captureScreen()) return;
+        setConversationDraft(retainedConversation.text ?? '');
+        setConversationFiles(retainedConversation.files ?? []);
+        setConversationReadAttempt(value => value + 1);
+        setConversationPublication(value => value + 1);
+      },
+      () => {
+        if (mounted && captureScreen()) setError('Не удалось подтвердить отправку. Проверьте переписку перед повтором.');
+      },
+    ).finally(() => {
+      if (mounted && captureScreen()) setAddingConversationEntry(false);
+    });
+    return () => { mounted = false; };
+  }, [captureScreen, retainedConversation]);
   const conversationFileInput = useRef<HTMLInputElement>(null);
   const [deadlineTypeDraft, setDeadlineTypeDraft] = useState('motion');
   const [deadlineTitleDraft, setDeadlineTitleDraft] = useState('');
@@ -3398,7 +3431,7 @@ function CaseDetailScreen({
   };
 
   const addConversationEntry = async () => {
-    if (!caseItem || !canEdit) return;
+    if (!caseItem || !canEdit || retainedConversation.pendingSend) return;
     const text = conversationDraft.trim();
     if (!text) {
       setError('Введите текст сообщения по делу.');
@@ -3411,7 +3444,11 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const items = await apiService.addCaseConversationEntry(caseItem.id, conversationFiles.length > 0 ? { text, files: conversationFiles } : { text });
+      const pendingSend = apiService.addCaseConversationEntry(caseItem.id, conversationFiles.length > 0 ? { text, files: conversationFiles } : { text });
+      retainedConversation.pendingSend = pendingSend;
+      const items = await pendingSend;
+      retainedConversation.text = '';
+      retainedConversation.files = [];
       if (!operation.isCurrent()) return;
       ++conversationReadSequence.current;
       setConversationLoading(false);
@@ -3425,6 +3462,7 @@ function CaseDetailScreen({
     } catch (err) {
       if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось добавить сообщение в переписку по делу.'));
     } finally {
+      retainedConversation.pendingSend = undefined;
       if (operation.isCurrent()) setAddingConversationEntry(false);
       operation.finish();
     }
@@ -5583,7 +5621,10 @@ function CaseDetailScreen({
                     aria-label="Сообщение во внутреннюю переписку дела"
                     value={conversationDraft}
                     disabled={addingConversationEntry}
-                    onChange={(event) => setConversationDraft(event.target.value)}
+                    onChange={(event) => {
+                      retainedConversation.text = event.target.value;
+                      setConversationDraft(event.target.value);
+                    }}
                     maxLength={2000}
                     rows={4}
                     className="mt-4 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
@@ -5609,7 +5650,11 @@ function CaseDetailScreen({
                       multiple
                       disabled={addingConversationEntry}
                       className="sr-only"
-                      onChange={(event) => setConversationFiles(Array.from(event.target.files ?? []))}
+                      onChange={(event) => {
+                        const files = Array.from(event.target.files ?? []);
+                        retainedConversation.files = files;
+                        setConversationFiles(files);
+                      }}
                     />
                     <label
                       htmlFor="case-conversation-files"
@@ -5621,6 +5666,7 @@ function CaseDetailScreen({
                         type="button"
                         disabled={addingConversationEntry}
                         onClick={() => {
+                          retainedConversation.files = [];
                           setConversationFiles([]);
                           if (conversationFileInput.current) conversationFileInput.current.value = '';
                         }}
