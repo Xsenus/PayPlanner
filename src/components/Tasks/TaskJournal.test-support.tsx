@@ -62,6 +62,8 @@ const apiMock = vi.hoisted(() => ({
   uploadTaskJournalFile: vi.fn(),
   downloadTaskJournalFile: vi.fn(),
   uploadTaskJournalFileToYandexDisk: vi.fn(),
+  getCaseDiskFolder: vi.fn(),
+  uploadTaskFileToBoundCaseDiskFolder: vi.fn(),
   deleteTaskJournalFile: vi.fn(),
   deleteTaskJournalItem: vi.fn(),
 }));
@@ -749,6 +751,8 @@ export function setupTaskJournalTests() {
     });
     apiMock.downloadTaskJournalFile.mockResolvedValue({ blob: new Blob(['file']), fileName: 'document.pdf' });
     apiMock.uploadTaskJournalFileToYandexDisk.mockResolvedValue({ success: true, path: '/CRM/document.pdf' });
+    apiMock.getCaseDiskFolder.mockResolvedValue({ linked: true, version: 'case-binding', connectionId: null, path: null });
+    apiMock.uploadTaskFileToBoundCaseDiskFolder.mockResolvedValue({ success: true, path: 'late-case.pdf' });
     apiMock.deleteTaskJournalFile.mockResolvedValue(undefined);
     apiMock.deleteTaskJournalItem.mockResolvedValue(undefined);
   });

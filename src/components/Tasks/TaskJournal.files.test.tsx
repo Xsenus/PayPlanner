@@ -1,4 +1,4 @@
-import { setupTaskJournalTests, apiMock, authState, permissionsState, todayAt, createTask, renderJournal, openFirstTaskForEdit } from './TaskJournal.test-support';
+import { setupTaskJournalTests, apiMock, authState, dialogMock, permissionsState, toastMock, todayAt, createTask, renderJournal, openFirstTaskForEdit } from './TaskJournal.test-support';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
@@ -57,8 +57,35 @@ describe('TaskJournal', () => {
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     if (taskCardWindowMode === 'modern') fireEvent.click(within(card).getByRole('tab', { name: 'Файлы 1' }));
     expect((await within(card).findAllByText('late-case.pdf')).length).toBeGreaterThan(0);
-    if (caseDocumentId !== null) expect(await within(card).findByText(/Документ дела #42/u)).toBeTruthy();
-    else expect(within(card).queryByText(/Документ дела #/u)).toBeNull();
+    const copyAction = { name: 'Скопировать в папку дела на Яндекс.Диске: late-case.pdf, версия 2' };
+    if (caseDocumentId === null) {
+      expect(within(card).queryByText(/Документ дела #/u)).toBeNull();
+      expect(within(card).queryByRole('button', copyAction)).toBeNull();
+      expect(apiMock.getCaseDiskFolder).not.toHaveBeenCalled();
+      return;
+    }
+    expect(await within(card).findByText(/Документ дела #42/u)).toBeTruthy();
+    const copy = within(card).getByRole('button', copyAction);
+    expect(apiMock.getCaseDiskFolder).not.toHaveBeenCalled();
+
+    apiMock.getCaseDiskFolder.mockResolvedValueOnce({ linked: false, version: 'unbound' });
+    fireEvent.click(copy);
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('К делу пока не привязана папка на Яндекс.Диске.', 'Я.Диск'));
+    expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).not.toHaveBeenCalled();
+
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy.hasAttribute('disabled')).toBe(false));
+    expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).not.toHaveBeenCalled();
+
+    fireEvent.click(copy);
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Файл скопирован в папку дела.', 'Я.Диск'));
+    expect(apiMock.getCaseDiskFolder).toHaveBeenLastCalledWith(100);
+    expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      description: expect.stringContaining('БАНКРОТСТВО'),
+    }));
+    expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).toHaveBeenCalledExactlyOnceWith(100, 101, 600, 'case-binding');
+    expect(apiMock.uploadTaskJournalFileToYandexDisk).not.toHaveBeenCalled();
   });
 
   it('shows task files and uploads a new version', async () => {

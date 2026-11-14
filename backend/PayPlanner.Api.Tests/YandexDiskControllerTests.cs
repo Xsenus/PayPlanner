@@ -576,6 +576,96 @@ public sealed class YandexDiskControllerTests
     }
 
     [Fact]
+    public async Task BoundTaskFileUploadRequiresCurrentTaskAccessLinkAndFolderVersion()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var db = scope.Db;
+        var admin = await SeedUserAsync(db, permission => permission);
+        (await db.Roles.FindAsync(admin.RoleId))!.Name = "admin";
+        admin.IsApproved = true;
+        var lawyer = await SeedUserAsync(db, permission => permission with { CanCreate = false },
+            (section, permission) => section switch
+            {
+                RolePermissionCatalog.Cases => permission with { CanView = true, CanEdit = true, ViewScope = DataVisibilityScope.Own },
+                RolePermissionCatalog.Tasks => permission with { CanView = true, CanExport = true, ViewScope = DataVisibilityScope.Own },
+                _ => permission,
+            });
+        lawyer.IsApproved = true;
+        var clientCase = new ClientCase
+        {
+            Title = "Дело с вложениями",
+            Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = lawyer.Id },
+            ResponsibleUserId = lawyer.Id,
+        };
+        var document = new ClientCaseDocument
+        {
+            ClientCase = clientCase, DocumentKey = "report", DocumentType = "Отчёт", Status = "Готов",
+            OriginalFileName = "report.pdf", StoredFileName = "report.pdf", StoragePath = "missing/report.pdf",
+            ContentType = "application/pdf", SizeBytes = 3,
+        };
+        var task = new TaskJournalItem
+        {
+            Title = "Подготовить отчёт", ObjectName = clientCase.Title, ClientCase = clientCase,
+            AuthorUserId = lawyer.Id, AuthorName = lawyer.FullName, DueAt = DateTime.UtcNow.AddHours(1),
+        };
+        var attachment = new TaskJournalFile
+        {
+            TaskJournalItem = task, ClientCaseDocument = document, DocumentKey = "report",
+            OriginalFileName = "report.pdf", StoredFileName = "report.pdf", StoragePath = "task/report.pdf",
+            ContentType = "application/pdf", SizeBytes = 3, UploadedByName = lawyer.FullName,
+        };
+        db.TaskJournalFiles.Add(attachment);
+        await db.SaveChangesAsync();
+        var service = new FakeYandexDiskService();
+        var reader = new BoundFolderProductReader(document.Id) { Status = ProductStorageReadStatus.Available };
+        var administrator = CreateController(db, service, CreateUserPrincipal(admin.Id));
+        var employee = CreateController(db, service, CreateUserPrincipal(lawyer.Id, isAdminClaim: true), reader);
+        var ct = CancellationToken.None;
+        var originalVersion = (await administrator.GetCaseFolder(clientCase.Id, ct)).Value!.Version;
+        var bound = (await administrator.SetCaseFolder(clientCase.Id, new("test-disk", "Clients/Case", originalVersion), ct)).Value!;
+        var taskPermission = await db.RolePermissions.SingleAsync(item => item.RoleId == lawyer.RoleId && item.Section == RolePermissionCatalog.Tasks, ct);
+        var casePermission = await db.RolePermissions.SingleAsync(item => item.RoleId == lawyer.RoleId && item.Section == RolePermissionCatalog.Cases, ct);
+
+        Assert.Equal(412, Assert.IsType<ObjectResult>((await employee.UploadBoundTaskFile(
+            clientCase.Id, task.Id, attachment.Id, originalVersion, ct)).Result).StatusCode);
+        Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id + 1, bound.Version, ct)).Result);
+        Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id + 1, task.Id, attachment.Id, bound.Version, ct)).Result);
+        taskPermission.CanExport = false;
+        await db.SaveChangesAsync(ct);
+        Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result);
+        taskPermission.CanExport = true;
+        casePermission.CanEdit = false;
+        await db.SaveChangesAsync(ct);
+        Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result);
+        casePermission.CanEdit = true;
+        task.AuthorUserId = admin.Id;
+        await db.SaveChangesAsync(ct);
+        Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result);
+        task.AuthorUserId = lawyer.Id;
+        await db.SaveChangesAsync(ct);
+        Assert.Equal(0, service.BoundUploadCount);
+
+        reader.BeforeReadReturns = async () =>
+        {
+            attachment.ClientCaseDocument = null;
+            attachment.ClientCaseDocumentId = null;
+            await db.SaveChangesAsync(ct);
+        };
+        Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result);
+        Assert.Equal(0, service.BoundUploadCount);
+        Assert.False(reader.Stream!.CanRead);
+
+        reader.BeforeReadReturns = null;
+        attachment.ClientCaseDocument = document;
+        await db.SaveChangesAsync(ct);
+        var copied = await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct);
+        Assert.True(copied.Value!.Success);
+        Assert.Equal("report.pdf", copied.Value.Path);
+        Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
+        Assert.Equal(1, service.BoundUploadCount);
+    }
+
+    [Fact]
     public async Task CrmDiskUploadUsesVerifiedReplicaAndRechecksDocumentAfterRead()
     {
         await using var scope = await CreateDbScopeAsync();

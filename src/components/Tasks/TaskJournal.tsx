@@ -2596,6 +2596,8 @@ export function TaskJournal({
   const canExportTasks = isAdminUser || permissions.tasks.canExport;
   const canExportCases = isAdminUser || permissions.cases.canExport;
   const canSendTaskFilesToYandexDisk = isAdminUser || (canExportTasks && permissions.yandexDisk?.canCreate === true);
+  const canCopyTaskFilesToCaseDisk = !offlineCalendarSnapshot && canViewCases && canExportTasks
+    && (isAdminUser || (permissions.tasks.canView && permissions.cases.canEdit));
   const taskCalendarViewScope = normalizeTaskCalendarViewScope(permissions.calendar.viewScope);
   const calendarVisibleUserIds = useMemo(
     () => permissions.calendar.visibleUserIds ?? [],
@@ -6712,6 +6714,7 @@ export function TaskJournal({
             canDeleteTask={canDeleteModalTask}
             canDuplicateTask={canCreateTasks}
             canSendFilesToYandexDisk={canSendTaskFilesToYandexDisk}
+            canCopyFilesToCaseDisk={canCopyTaskFilesToCaseDisk}
             externalUploadStatusRevision={externalUploadStatusRevision}
             onOpenClient={onOpenClient}
             onOpenCase={onOpenCase}
@@ -7857,6 +7860,7 @@ export function TaskJournal({
           canDeleteTask={canDeleteModalTask}
           canDuplicateTask={canCreateTasks}
           canSendFilesToYandexDisk={canSendTaskFilesToYandexDisk}
+          canCopyFilesToCaseDisk={canCopyTaskFilesToCaseDisk}
           externalUploadStatusRevision={externalUploadStatusRevision}
           onOpenClient={onOpenClient}
           onOpenCase={onOpenCase}
@@ -12007,6 +12011,7 @@ type TaskModalProps = {
   canDeleteTask: boolean;
   canDuplicateTask: boolean;
   canSendFilesToYandexDisk: boolean;
+  canCopyFilesToCaseDisk: boolean;
   onClose: () => void;
   onEnableEdit: () => void;
   onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials) => Promise<boolean>;
@@ -12100,6 +12105,7 @@ function TaskModal({
   canDeleteTask,
   canDuplicateTask,
   canSendFilesToYandexDisk,
+  canCopyFilesToCaseDisk,
   onClose,
   onEnableEdit,
   onSave,
@@ -12119,6 +12125,9 @@ function TaskModal({
   const isPage = presentation === 'page';
   const isModernChrome = chrome === 'modern';
   const taskId = state?.task?.id ?? null;
+  const savedCaseId = state?.task?.clientCaseId ?? null;
+  const savedCaseTitle = state?.task?.clientCaseTitle || `Дело №${savedCaseId}`;
+  const caseFileCopyOwner = useDocumentDeliveryOwner(JSON.stringify([caseReferenceScope, taskId, savedCaseId, canCopyFilesToCaseDisk]));
   const requireCompletionResult = taskSettings.requireCompletionResult !== false;
   const titleInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const newFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -13276,6 +13285,55 @@ function TaskModal({
     }
   };
 
+  const handleCopyFileToCaseDisk = async (file: TaskJournalFile) => {
+    if (!taskId || !savedCaseId || !canCopyFilesToCaseDisk || !file.clientCaseDocumentId) return;
+    const operation = caseFileCopyOwner.begin(String(file.id));
+    if (!operation) return;
+    try {
+      const folder = await apiService.getCaseDiskFolder(savedCaseId);
+      if (!operation.isCurrent()) return;
+      if (!folder.linked || !folder.version) {
+        toast.error('К делу пока не привязана папка на Яндекс.Диске.', 'Я.Диск');
+        return;
+      }
+      const accepted = await confirm({
+        title: 'Скопировать файл в папку дела?',
+        description: `Файл «${file.originalFileName}» (версия ${file.version}) будет скопирован на Яндекс.Диск в папку дела «${savedCaseTitle}».`,
+        confirmLabel: 'Скопировать',
+        cancelLabel: 'Отмена',
+      });
+      if (!accepted || !operation.isCurrent()) return;
+      const result = await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version);
+      if (!operation.isCurrent()) return;
+      if (!result.success) {
+        toast.error('Яндекс.Диск не подтвердил запись. Проверьте папку дела перед повтором.', 'Я.Диск');
+        return;
+      }
+      toast.success('Файл скопирован в папку дела.', 'Я.Диск');
+    } catch (error) {
+      if (operation.isCurrent()) {
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось скопировать файл в папку дела.'), 'Я.Диск');
+      }
+    } finally {
+      operation.finish();
+    }
+  };
+
+  const renderCopyFileToCaseDisk = (file: TaskJournalFile) => (
+    canCopyFilesToCaseDisk && savedCaseId && file.clientCaseDocumentId ? (
+      <button
+        type="button"
+        onClick={() => void handleCopyFileToCaseDisk(file)}
+        disabled={caseFileCopyOwner.busy}
+        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-sky-200 text-sky-700 transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60"
+        title="Скопировать в папку дела на Яндекс.Диске"
+        aria-label={`Скопировать в папку дела на Яндекс.Диске: ${file.originalFileName}, версия ${file.version}`}
+      >
+        {caseFileCopyOwner.kind === String(file.id) ? <Loader2 className="h-4 w-4 animate-spin" /> : <Copy className="h-4 w-4" />}
+      </button>
+    ) : null
+  );
+
   const handleDeleteFile = async (file: TaskJournalFile) => {
     if (!taskId || isReadOnly) return;
     const authority = fileListAuthority.current;
@@ -14351,6 +14409,7 @@ function TaskModal({
                                     </button>
                                   ) : null}
                                   <button type="button" onClick={() => void handleDownloadFile(group.latest)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-white text-blue-600 ring-1 ring-slate-200" title="Скачать" aria-label="Скачать файл"><Download className="h-4 w-4" /></button>
+                                  {renderCopyFileToCaseDisk(group.latest)}
                                 </div>
                               </article>
                             ))}
@@ -15798,6 +15857,7 @@ function TaskModal({
                                 {sendingYandexFileId === file.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}
                               </button>
                             ) : null}
+                            {renderCopyFileToCaseDisk(file)}
                             {canDeleteFiles ? (
                             <button
                               type="button"
