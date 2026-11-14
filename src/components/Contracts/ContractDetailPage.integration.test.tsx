@@ -2448,6 +2448,43 @@ describe('ContractDetailPage integration', () => {
       { expectedUnpaidInstallmentAmount: 250, expectedContractId: 77, expectedInstallmentCancellationVersion: 'fresh', installmentAmountToClose: 200 });
   });
 
+  it.each(['paid', 'unavailable', 'manual review'])('explains why an updated closure is unavailable (%s)', async outcome => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canEdit = true;
+    const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, paid: 600, outstanding: 400,
+      ownershipConfirmed: true, installmentCancellationVersion: 'original', closableDirectOutstanding: 400 };
+    const paid = outcome === 'paid';
+    const visible = outcome !== 'unavailable';
+    const check = { hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1 };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({ ...check, invoices: [invoice] })
+      .mockResolvedValueOnce({ ...check, hasUnpaidInvoices: !paid, unpaidInvoiceCount: paid ? 0 : 1,
+        unpaidInvoiceAmount: paid ? 0 : 400, invoices: visible ? [{
+          ...invoice, paid: paid ? 1000 : 600, outstanding: paid ? 0 : 400,
+          closableDirectOutstanding: 0, installmentCancellationVersion: null,
+        }] : [] });
+    vi.mocked(apiService.cancelInvoice).mockReset().mockRejectedValueOnce(new Error('HTTP 409 - {"message":"Счёт изменился."}'));
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Закрыть остаток счёта' }));
+    fireEvent.change(dialog.getByLabelText('Причина закрытия остатка'), { target: { value: 'Согласовано' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
+    const messages = {
+      paid: 'По выбранному счёту больше нет неоплаченного остатка.',
+      unavailable: 'Выбранный счёт больше не отображается в расчёте по договору.',
+      'manual review': 'Остаток по выбранному счёту нужно сверить отдельно. Закрытие из окна расторжения недоступно.',
+    };
+    expect(await dialog.findByText(messages[outcome])).toBeTruthy();
+    const invoiceLink = dialog.queryByRole('link', { name: 'Открыть счёт для сверки' });
+    expect(invoiceLink?.getAttribute('href') ?? null).toBe(visible ? '/invoices/41?ppTab=accountsIncome' : null);
+    expect(dialog.queryByRole('button', { name: 'Подтвердить закрытие остатка' })).toBeNull();
+    expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    fireEvent.click(dialog.getByRole('button', { name: 'Назад к расчёту' }));
+    expect(dialog.queryByText(messages[outcome])).toBeNull();
+    expect(apiService.cancelInvoice).toHaveBeenCalledTimes(1);
+  });
+
   it('requires manual financial terms after an invoice refund or advance', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({

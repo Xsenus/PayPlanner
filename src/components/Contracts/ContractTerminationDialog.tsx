@@ -680,7 +680,17 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
             )}
             {check && cancellationInvoiceId !== null && !cancellation && (
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
-                <p>По обновлённым данным закрыть остаток выбранного счёта из этого окна нельзя.</p>
+                <p role="status">{!selectedInvoice ? 'Выбранный счёт больше не отображается в расчёте по договору.'
+                  : selectedInvoice.outstanding === 0 ? 'По выбранному счёту больше нет неоплаченного остатка.'
+                    : 'Остаток по выбранному счёту нужно сверить отдельно. Закрытие из окна расторжения недоступно.'}</p>
+                {selectedInvoice && (
+                  <>
+                    <p>Оплачено {money(selectedInvoice.paid)}. Закрыто неоплаченного долга {money(selectedInvoice.cancelledOutstanding ?? 0)}.
+                      Остаток к оплате {money(selectedInvoice.outstanding)}.</p>
+                    <a href={invoiceHref(selectedInvoice)} onClick={markReviewDocumentOpened}
+                      target="_blank" rel="noopener noreferrer" className={documentLinkClass}>Открыть счёт для сверки</a>
+                  </>
+                )}
                 <button type="button" className="underline" onClick={() => setCancellationInvoiceId(null)}>Назад к расчёту</button>
               </div>
             )}
