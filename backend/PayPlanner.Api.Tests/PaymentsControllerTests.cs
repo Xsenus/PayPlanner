@@ -3567,6 +3567,42 @@ public class PaymentsControllerTests
         Assert.Equal(750m, cashOrder.Amount);
         Assert.Equal(installment.Id, cashOrder.PaymentId);
         Assert.Equal("Вернуть клиенту", cashOrder.Comment);
+
+        var correctedDate = new DateTime(2026, 12, 31);
+        update.PaidDate = correctedDate;
+        update.LastPaymentDate = correctedDate;
+        update.PaymentDocumentDate = installment.Date;
+        db.ChangeTracker.Clear();
+        Assert.IsType<OkObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None));
+        db.ChangeTracker.Clear();
+
+        var correctedRefund = await db.MoneyOperations.AsNoTracking().Include(operation => operation.CashOrders).SingleAsync();
+        var correctedOrder = Assert.Single(correctedRefund.CashOrders);
+        Assert.Equal(refund.Id, correctedRefund.Id);
+        Assert.Equal(cashOrder.Id, correctedOrder.Id);
+        Assert.Equal(cashOrder.Number, correctedOrder.Number);
+        Assert.Equal(correctedDate, correctedRefund.Date);
+        Assert.Equal(correctedDate, correctedOrder.Date);
+
+        update.PaidDate = new DateTime(2027, 1, 1);
+        update.LastPaymentDate = update.PaidDate;
+        update.PaidAmount = 18_000m;
+        var rejection = Assert.IsType<BadRequestObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None));
+        Assert.Contains("У сохранённого кассового ордера нельзя менять год или вид", rejection.Value?.ToString());
+        db.ChangeTracker.Clear();
+
+        var storedRefund = await db.MoneyOperations.AsNoTracking().Include(operation => operation.CashOrders).SingleAsync();
+        var storedOrder = Assert.Single(storedRefund.CashOrders);
+        Assert.Equal(correctedRefund.Id, storedRefund.Id);
+        Assert.Equal(correctedDate, storedRefund.Date);
+        Assert.Equal(750m, storedRefund.Amount);
+        Assert.Equal(correctedOrder.Number, storedOrder.Number);
+        Assert.Equal(correctedDate, storedOrder.Date);
+        Assert.Equal(750m, storedOrder.Amount);
+        var storedPayment = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id);
+        Assert.Equal(correctedDate, storedPayment.LastPaymentDate);
+        Assert.Equal(installment.Amount, storedPayment.PaidAmount);
+        Assert.Empty(await db.ClientBalanceTransactions.AsNoTracking().ToListAsync());
     }
 
     [Fact]
@@ -6360,8 +6396,10 @@ public class PaymentsControllerTests
         Assert.Empty(await db.ClientBalanceTransactions.AsNoTracking().ToListAsync());
     }
 
-    [Fact]
-    public async Task RefundAdvance_AddsBalanceDebitAndMoneyOperation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefundAdvance_AddsBalanceDebitAndMoneyOperation(bool cash)
     {
         await using var db = await CreateContextAsync();
         var user = await CreatePaymentsUserAsync(db, canExport: false);
@@ -6370,6 +6408,14 @@ public class PaymentsControllerTests
         await db.SaveChangesAsync();
 
         var payment = CreatePayment(new DateTime(2026, 3, 2), 7_100m, "Аванс к возврату");
+        if (cash)
+        {
+            var source = new PaymentSource { Name = "Касса" };
+            db.PaymentSources.Add(source);
+            await db.SaveChangesAsync();
+            payment.Date = payment.PlannedDate = new DateTime(2027, 1, 1);
+            payment.PaymentSourceId = source.Id;
+        }
         payment.ClientId = client.Id;
         payment.PaidAmount = 7_100m;
         payment.Status = PaymentStatus.Completed;
@@ -6432,6 +6478,15 @@ public class PaymentsControllerTests
         Assert.Equal(7_100m, operation.Amount);
         Assert.Equal("Возврат клиенту", operation.CategoryName);
         Assert.Contains("Возврат нераспределенного аванса", operation.Purpose, StringComparison.Ordinal);
+        if (cash)
+        {
+            var order = await db.CashOrders.AsNoTracking().SingleAsync();
+            Assert.Equal(operation.Id, order.MoneyOperationId);
+            Assert.Equal(payment.Id, order.PaymentId);
+            Assert.Equal(payment.Date, order.Date);
+            Assert.Equal("РКО-2027-0001", order.Number);
+            Assert.Equal(7_100m, order.Amount);
+        }
 
         var auditEvent = await db.ObjectAuditEvents
             .AsNoTracking()
