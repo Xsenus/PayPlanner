@@ -952,7 +952,7 @@ describe('TaskJournal', () => {
     ));
   });
 
-  it('refreshes both sides after a rejected link and retries only with current tasks and invoice', async () => {
+  it.each([false, true])('checks the saved invoice links after a lost response (all linked: %s)', async allLinked => {
     const first = createTask({ id: 341, title: 'Работа для сверки', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа уже учтена' });
     const tasks = [first, second];
@@ -964,10 +964,13 @@ describe('TaskJournal', () => {
     apiMock.getInvoices.mockResolvedValue({ items: [original], total: 1 });
     apiMock.getInvoice.mockResolvedValueOnce(original).mockResolvedValue(current);
     apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
-      tasks[0] = { ...first, updatedAt: taskVersion };
+      tasks[0] = allLinked
+        ? { ...first, billingStatus: 'invoiced', billingInvoiceId: original.id }
+        : { ...first, updatedAt: taskVersion };
       tasks[1] = { ...second, billingStatus: 'invoiced', billingInvoiceId: original.id };
-      throw new Error('Счёт изменился.');
-    }).mockResolvedValueOnce([{ ...first, billingInvoiceId: original.id }]);
+      throw new Error('Ответ сервера не получен.');
+    });
+    if (!allLinked) apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...first, billingInvoiceId: original.id }]);
     await renderJournal(tasks, { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
@@ -984,9 +987,20 @@ describe('TaskJournal', () => {
     expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' }).disabled).toBe(true);
     fireEvent.click(reload);
     expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
-    expect(await dialog.findByText(/Сняты отметки с задач, которых больше нет в сверке: 1/)).toBeTruthy();
-    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    const recoveredIds = allLinked ? [first.id, second.id] : [second.id];
+    const recoveredNotice = await dialog.findByText(/Связь со счётом №СВ-987 подтверждена для задач/);
+    expect(recoveredNotice.textContent).toContain(`№${second.id}`);
+    expect(recoveredNotice.textContent?.includes(`№${first.id}`)).toBe(allLinked);
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      billingInvoiceId: original.id, clientId: first.clientId, status: 'all', taskIds: recoveredIds,
+      page: 1, pageSize: recoveredIds.length,
+    }), expect.anything());
+    expect(dialog.getByText(`Выбрано задач: ${allLinked ? 0 : 1}`)).toBeTruthy();
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(1);
+    if (allLinked) {
+      expect(link.disabled).toBe(true);
+      return;
+    }
     fireEvent.click(link);
     await waitFor(() => expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenLastCalledWith(
       current.id, current.billingReconciliationUpdatedAt, { [first.id]: taskVersion }));

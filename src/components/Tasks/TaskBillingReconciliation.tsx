@@ -235,6 +235,9 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const active = useRef(false);
   const saving = useRef(false);
   const pendingLinkConfirmation = useRef<AbortController | null>(null);
+  const pendingLinkCheck = useRef<{ invoiceId: number; invoiceNumber: string; taskIds: number[] } | null>(null);
+  const [linkCheckRequested, setLinkCheckRequested] = useState(false);
+  const notifyChanged = useRef(onChanged);
   const [selection, setSelection] = useState(() => new Map<number, TaskJournalItem>());
   const initialSelection = useRef([...new Set(initialIds)]);
   const [taskPage, setTaskPage] = useState(1);
@@ -276,6 +279,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(() =>
     initialSelection.current.length ? initialSelection.current : null);
   const [refreshNotice, setRefreshNotice] = useState('');
+  const [linkCheckNotice, setLinkCheckNotice] = useState('');
 
   const { clientId, legalEntityId } = owner;
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
@@ -373,6 +377,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       pendingLinkConfirmation.current?.abort();
     };
   }, []);
+  useEffect(() => { notifyChanged.current = onChanged; }, [onChanged]);
   useEffect(() => {
     const controller = new AbortController();
     setTaskError('');
@@ -420,6 +425,35 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         }
         for (const task of page.items) refreshed.set(task.id, task);
       }
+      const attempt = linkCheckRequested ? pendingLinkCheck.current : null;
+      if (attempt) {
+        const taskIds = attempt.taskIds.filter(id => !refreshed.has(id));
+        if (taskIds.length > 0) {
+          try {
+            const page = await apiService.getTaskJournalItems({
+              billingInvoiceId: attempt.invoiceId, clientId: clientId ?? undefined,
+              legalEntityId: legalEntityId ?? undefined, status: 'all', taskIds, page: 1, pageSize: taskIds.length,
+            }, { signal: controller.signal });
+            if (controller.signal.aborted) return;
+            const requested = new Set(taskIds);
+            if (page.total !== page.items.length || !page.items.every(task => requested.delete(task.id)
+              && task.billingInvoiceId === attempt.invoiceId && (task.clientId ?? null) === (clientId ?? null)
+              && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
+              throw new Error('Получен неожиданный список связанных задач.');
+            }
+            const linkedIds = page.items.map(task => task.id);
+            if (linkedIds.length > 0) {
+              setLinkCheckNotice(`Связь со счётом №${attempt.invoiceNumber} подтверждена для задач: ${linkedIds.map(id => `№${id}`).join(', ')}.`);
+              notifyChanged.current(linkedIds);
+            }
+          } catch {
+            if (controller.signal.aborted) return;
+            setLinkCheckNotice(`Не удалось сверить связи со счётом №${attempt.invoiceNumber}. Проверьте связанные задачи в составе счёта.`);
+          }
+        }
+        pendingLinkCheck.current = null;
+        setLinkCheckRequested(false);
+      }
       setSelection(new Map(selectionToRefresh.flatMap(id => {
         const task = refreshed.get(id);
         return task ? [[id, task] as const] : [];
@@ -438,9 +472,10 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       if (controller.signal.aborted) return;
       setWriteError(extractDisplayErrorMessage(error, 'Не удалось обновить выбранные задачи.'));
       setSelectionToRefresh(null);
+      setLinkCheckRequested(false);
     });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskCaseId, selectionToRefresh]);
+  }, [clientId, legalEntityId, contractFilter, taskCaseId, selectionToRefresh, linkCheckRequested]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -563,8 +598,11 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const refresh = () => {
     if (selectionToRefresh || saving.current || bulk.busy) return;
     const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
-    setSelectionToRefresh(ids.length ? ids : null);
+    const needsLinkCheck = pendingLinkCheck.current !== null;
+    setSelectionToRefresh(ids.length || needsLinkCheck ? ids : null);
+    setLinkCheckRequested(needsLinkCheck);
     setRefreshNotice('');
+    setLinkCheckNotice('');
     setWriteError(''); setResult(null); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
@@ -605,6 +643,8 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       });
       pendingLinkConfirmation.current = null;
       if (!accepted || confirmation.signal.aborted || !active.current) return;
+      setLinkCheckNotice('');
+      pendingLinkCheck.current = { invoiceId: invoice.id, invoiceNumber: invoice.number, taskIds: selected.map(task => task.id) };
       const versions = Object.fromEntries(selected.map(task => [task.id, task.updatedAt ?? null]));
       const linked = await apiService.bulkLinkTaskBillingInvoice(invoice.id, invoice.billingReconciliationUpdatedAt ?? null, versions);
       if (!active.current) return;
@@ -612,6 +652,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       if (linked.length !== ids.size || !linked.every(task => ids.delete(task.id) && task.billingInvoiceId === invoice.id)) {
         throw new Error('Результат привязки не подтверждён. Обновите данные перед повтором.');
       }
+      pendingLinkCheck.current = null;
       setResult({ summary: `К счёту №${invoice.number} привязано задач: ${linked.length}.` });
       reloadRows(linked.map(task => task.id));
     } catch (error) {
@@ -928,12 +969,13 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         {writeError ? (
           <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-rose-700">
             <p>{writeError}</p>
-            <button type="button" disabled={busy} onClick={refresh} className="rounded border px-2 py-1">
+            <button type="button" disabled={taskActionsDisabled || bulk.busy} onClick={refresh} className="rounded border px-2 py-1">
               Обновить задачи и счёт
             </button>
           </div>
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
         {refreshNotice && <p role="status" className="text-sm text-slate-700">{refreshNotice}</p>}
+        {linkCheckNotice && <p role="status" className="break-words text-sm text-slate-700">{linkCheckNotice}</p>}
         {selectionToRefresh && <p role="status" className="text-sm text-slate-700">Обновляем выбранные задачи…</p>}
         {result && <div className="space-y-1 text-sm">
           <p role="status" className={result.unresolved?.length ? 'text-amber-800' : 'text-emerald-800'}>{result.summary}</p>
