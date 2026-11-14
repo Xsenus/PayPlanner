@@ -4219,8 +4219,16 @@ describe('MoneyOperations integration', () => {
     await user.click(screen.getByRole('button', { name: 'PDF' }));
     await waitFor(() => expect(downloadCashOrderPdfMock).toHaveBeenCalledWith(9));
 
+    copyCashOrderMock.mockImplementationOnce(async (id: number) => ({
+      ...(await getCashOrderMock(id)), id: 10, number: 'ПКО-2027-0001', date: '2027-01-01', status: 'Draft',
+    }));
     await user.click(screen.getByRole('button', { name: 'Копировать' }));
     await waitFor(() => expect(copyCashOrderMock).toHaveBeenCalledWith(9));
+    await screen.findByText('Приходный кассовый ордер ПКО-2027-0001');
+    const copyFields = within(screen.getByRole('group', { name: 'Реквизиты кассового ордера' }));
+    expect(copyFields.getByLabelText('Номер ордера')).toHaveProperty('value', 'ПКО-2027-0001');
+    expect(copyFields.getByLabelText('Дата')).toHaveProperty('value', '2027-01-01');
+    expect(getNextCashOrderNumberMock).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('button', { name: 'Отменить' }));
     await user.type(screen.getByPlaceholderText('Причина отмены'), 'Дубликат');

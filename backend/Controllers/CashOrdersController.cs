@@ -25,16 +25,19 @@ public class CashOrdersController : ControllerBase
     private readonly PaymentContext _db;
     private readonly IInvoiceDocumentPdfService? _pdfService;
     private readonly IConfiguration? _configuration;
+    private readonly TimeProvider _timeProvider;
     private BankStatementImportAccessContext? _companyAccess;
 
     public CashOrdersController(
         PaymentContext db,
         IInvoiceDocumentPdfService? pdfService = null,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        TimeProvider? timeProvider = null)
     {
         _db = db;
         _pdfService = pdfService;
         _configuration = configuration;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     private async Task<ForbidResult?> RequirePaymentsPermissionAsync(
@@ -1602,7 +1605,7 @@ public class CashOrdersController : ControllerBase
     private async Task<DateTime> ResolveCashOrderTodayAsync(CancellationToken ct)
     {
         var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
-        return CalendarTimeZoneHelper.ToUserLocal(DateTime.UtcNow, timeZone).Date;
+        return CalendarTimeZoneHelper.ToUserLocal(_timeProvider.GetUtcNow().UtcDateTime, timeZone).Date;
     }
 
     private async Task<CashBookResponseDto?> BuildCashBookAsync(

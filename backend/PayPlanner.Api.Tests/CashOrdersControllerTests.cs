@@ -2146,6 +2146,45 @@ public class CashOrdersControllerTests
         Assert.Equal(CashOrderStatus.Posted, posted.Status);
     }
 
+    [Theory]
+    [InlineData("Asia/Novosibirsk", "ПКО-2027-0008", 2027, 1, 1)]
+    [InlineData("Europe/Moscow", "ПКО-2026-0002", 2026, 12, 31)]
+    public async Task Copy_AllocatesNumberForTheNewOrderDateInTheUsersTimeZone(string zone, string expectedNumber,
+        int year, int month, int day)
+    {
+        await using var db = await CreateContextAsync();
+        var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canEdit: true);
+        db.UserSettings.Add(new UserSetting { UserId = userId, Key = "profile.timeZoneId", Value = zone });
+        var source = new CashOrder
+        {
+            Number = "ПКО-2026-0001", Type = CashOrderType.Incoming, Status = CashOrderStatus.Posted,
+            Date = new DateTime(2026, 12, 25), Amount = 100m, Currency = "RUB",
+        };
+        db.CashOrders.AddRange(source, new CashOrder
+        {
+            Number = "ПКО-2027-0007", Type = CashOrderType.Incoming, Status = CashOrderStatus.Cancelled,
+            Date = new DateTime(2027, 1, 1), Amount = 50m, Currency = "RUB",
+        });
+        await db.SaveChangesAsync();
+        var clock = new FixedCashOrderClock(new DateTimeOffset(2026, 12, 31, 18, 0, 0, TimeSpan.Zero));
+        var controller = CreateController(db, userId, isAdminClaim: false, timeProvider: clock);
+
+        var copy = Assert.IsType<CashOrderDto>(Assert.IsType<CreatedResult>(await controller.Copy(source.Id, default)).Value);
+        Assert.NotEqual(source.Id, copy.Id);
+        Assert.Equal(expectedNumber, copy.Number);
+        Assert.Equal(new DateTime(year, month, day), copy.Date);
+        Assert.Equal(CashOrderStatus.Draft, copy.Status);
+        var saved = await db.CashOrders.AsNoTracking().SingleAsync(order => order.Id == source.Id);
+        Assert.Equal("ПКО-2026-0001", saved.Number);
+        Assert.Equal(new DateTime(2026, 12, 25), saved.Date);
+        Assert.Equal(CashOrderStatus.Posted, saved.Status);
+    }
+
+    private sealed class FixedCashOrderClock(DateTimeOffset value) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => value;
+    }
+
     [Fact]
     public async Task Post_PreviouslyPostedUnknownCurrencyIsIdempotent()
     {
@@ -3295,8 +3334,9 @@ public class CashOrdersControllerTests
         return user.Id;
     }
 
-    private static CashOrdersController CreateController(PaymentContext db, int userId, bool isAdminClaim = true)
-        => new(db)
+    private static CashOrdersController CreateController(PaymentContext db, int userId, bool isAdminClaim = true,
+        TimeProvider? timeProvider = null)
+        => new(db, timeProvider: timeProvider)
         {
             ControllerContext = new ControllerContext
             {
