@@ -4467,21 +4467,25 @@ export function TaskJournal({
     return { groups, legacyGroups };
   }, [calendarAssignees, visibleTaskCalendarUserIds]);
   const calendarDepartmentScope = JSON.stringify([currentUserId, user?.role?.id, taskCalendarViewScope, isAdminUser, calendarVisibleUserIds]);
-  const storedCalendarDepartment = calendarLayout && canViewEmployeeTaskCalendars && calendarDepartment?.scope === calendarDepartmentScope
-    ? calendarDepartment.value : null;
-  const requestedCalendarDepartment = storedCalendarDepartment
+  const calendarPreferencesCurrent = filterOwnerKey === getTaskJournalFilterStorageKey(currentUserId, preferenceMode);
+  const storedCalendarDepartment = calendarLayout && calendarPreferencesCurrent && canViewEmployeeTaskCalendars
+    ? calendarDepartment?.value ?? null : null;
+  const calendarDepartmentNeedsReselection = storedCalendarDepartment !== null
+    && calendarDepartment?.scope !== calendarDepartmentScope && !/^[1-9]\d*$/.test(storedCalendarDepartment);
+  const requestedCalendarDepartment = storedCalendarDepartment && !calendarDepartmentNeedsReselection
     ? legacyCalendarDepartments.get(storedCalendarDepartment) ?? storedCalendarDepartment : null;
   const calendarRosterReady = !assigneeSnapshot.loading && !assigneeSnapshot.error && !offlineCalendarSnapshot;
   const selectedCalendarDepartment = requestedCalendarDepartment && calendarRosterReady
     ? calendarDepartments.get(requestedCalendarDepartment) : undefined;
   useEffect(() => {
-    if (!selectedCalendarDepartment || !requestedCalendarDepartment || requestedCalendarDepartment === storedCalendarDepartment) return;
-    setCalendarDepartment(previous => previous?.scope === calendarDepartmentScope && previous.value === storedCalendarDepartment
-      ? { scope: calendarDepartmentScope, value: requestedCalendarDepartment }
-      : previous);
-  }, [calendarDepartmentScope, requestedCalendarDepartment, selectedCalendarDepartment, storedCalendarDepartment]);
-  const calendarDepartmentUnresolved = requestedCalendarDepartment !== null && !selectedCalendarDepartment;
-  const requestedCalendarEmployeeId = calendarLayout && canViewEmployeeTaskCalendars && !requestedCalendarDepartment && calendarEmployee !== 'all'
+    if (!selectedCalendarDepartment || !requestedCalendarDepartment) return;
+    setCalendarDepartment(previous => previous !== calendarDepartment
+      || (previous?.scope === calendarDepartmentScope && previous.value === requestedCalendarDepartment)
+      ? previous : { scope: calendarDepartmentScope, value: requestedCalendarDepartment });
+  }, [calendarDepartment, calendarDepartmentScope, requestedCalendarDepartment, selectedCalendarDepartment]);
+  const calendarDepartmentUnresolved = storedCalendarDepartment !== null && !selectedCalendarDepartment;
+  const requestedCalendarEmployeeId = calendarLayout && calendarPreferencesCurrent && canViewEmployeeTaskCalendars
+    && !storedCalendarDepartment && calendarEmployee !== 'all'
     ? Number(calendarEmployee) : null;
   const effectiveAssigneeFilter = calendarLayout
     ? requestedCalendarEmployeeId === null ? 'all' : calendarEmployee
@@ -4496,7 +4500,10 @@ export function TaskJournal({
   const calendarSelectionUnresolved = calendarDepartmentUnresolved || calendarEmployeeUnresolved;
   const departmentCalendarRosterPending = calendarLayout && !isAdminUser && taskCalendarViewScope === 'department'
     && !calendarRosterReady && !offlineCalendarSnapshot;
-  const calendarScopeUnconfirmed = calendarSelectionUnresolved || departmentCalendarRosterPending;
+  const calendarScopeUnconfirmed = calendarLayout
+    && (!calendarPreferencesCurrent || calendarSelectionUnresolved || departmentCalendarRosterPending);
+  const calendarPickerValue = calendarDepartmentNeedsReselection ? 'unconfirmed-department'
+    : requestedCalendarDepartment ? 'department:' + requestedCalendarDepartment : effectiveAssigneeFilter;
   const selectedAssigneeTimeZoneId = useMemo(() => {
     if (!canViewEmployeeTaskCalendars || assigneeFilter === 'all' || !/^\d+$/.test(assigneeFilter)) {
       return null;
@@ -7111,7 +7118,7 @@ export function TaskJournal({
           <div ref={calendarSelectorContainer} className="mb-3 flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
             <span>Показывать календари</span>
             <SystemSelect
-              value={requestedCalendarDepartment ? 'department:' + requestedCalendarDepartment : effectiveAssigneeFilter}
+              value={calendarPickerValue}
               onChange={(event) => {
                 const value = event.target.value;
                 const department = value.startsWith('department:') ? value.slice('department:'.length) : null;
@@ -7137,8 +7144,8 @@ export function TaskJournal({
               }}
             >
               <option value="all">Все доступные календари</option>
-              {calendarDepartmentUnresolved && requestedCalendarDepartment && (
-                <option value={'department:' + requestedCalendarDepartment} disabled>Выбранный отдел</option>
+              {calendarDepartmentUnresolved && (
+                <option value={calendarPickerValue} disabled>Выбранный отдел</option>
               )}
               {calendarEmployeeUnresolved && (
                 <option value={calendarEmployee} disabled>Выбранный сотрудник</option>
@@ -7216,7 +7223,9 @@ export function TaskJournal({
         ) : calendarSelectionUnresolved ? (
           <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-slate-700">
             <p role="status">{assigneeSnapshot.loading
-              ? 'Проверяем доступ к выбранному календарю…' : 'Выбранный календарь недоступен. Выберите другой календарь.'}</p>
+              ? 'Проверяем доступ к выбранному календарю…'
+              : calendarDepartmentNeedsReselection ? 'Права на календари изменились. Выберите отдел заново.'
+                : 'Выбранный календарь недоступен. Выберите другой календарь.'}</p>
             {calendarRosterReady && (
               <button type="button" className="font-semibold text-blue-700 underline" onClick={() => {
                 setCalendarDepartment(null);

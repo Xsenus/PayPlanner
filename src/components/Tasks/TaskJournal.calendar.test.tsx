@@ -76,6 +76,69 @@ describe('TaskJournal', () => {
     await expect(loadAllTaskJournalItems()).rejects.toThrow('неполную выборку');
   });
 
+  it.each(['still-visible', 'lost-access', 'legacy-name'] as const)(
+    'keeps the selected department scoped when calendar permissions change: %s',
+    async (scenario) => {
+      const legacy = scenario === 'legacy-name';
+      const storageKey = 'pp.task_journal.filters.v1.user:7';
+      const assignees = [
+        { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис' },
+        { id: 8, name: 'Анна', email: 'anna@example.test', departmentId: legacy ? null : 2, department: 'Юристы' },
+        { id: 9, name: 'Мария', email: 'maria@example.test', departmentId: 3, department: 'Бухгалтерия' },
+      ];
+      const rows = assignees.map(assignee => createTask({
+        id: 100 + assignee.id, title: 'Задача ' + assignee.name, assigneeUserId: assignee.id,
+        assigneeName: assignee.name, dueAt: todayAt(11), participants: [],
+      }));
+      const view = await renderJournal(rows, { initialView: 'calendar', periodMode: 'day', assignees, waitForTitle: null });
+      const picker = await screen.findByLabelText('Календарь сотрудника или отдела');
+      const departmentKey = legacy ? 'юристы' : '2';
+      const option = 'department:' + departmentKey;
+      await waitFor(() => expect(picker.querySelector(`option[value="${option}"]`)).toBeTruthy());
+      fireEvent.change(picker, { target: { value: option } });
+      expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+      const before = JSON.parse(window.localStorage.getItem(storageKey) ?? '{}').calendarDepartment;
+      const employeeParams = expect.objectContaining({ responsibleUserId: 8 });
+      await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(employeeParams, expect.anything()));
+      apiMock.getCaseCalendarEvents.mockClear();
+      apiMock.getCaseCalendarSummary.mockClear();
+
+      authState.isAdmin = false;
+      authState.user = { ...authState.user, role: { id: 3 } };
+      permissionsState.calendarViewScope = 'specific';
+      permissionsState.calendarVisibleUserIds = scenario === 'lost-access' ? [9] : [8, 9];
+      view.rerender(<TaskJournal initialView="calendar" />);
+
+      if (scenario !== 'still-visible') {
+        expect(await screen.findByText(legacy ? 'Права на календари изменились. Выберите отдел заново.'
+          : 'Выбранный календарь недоступен. Выберите другой календарь.')).toBeTruthy();
+        expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+        expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
+        expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
+        expect(apiMock.getCaseCalendarSummary).not.toHaveBeenCalled();
+        if (!legacy) {
+          fireEvent.click(screen.getByRole('button', { name: 'Показать все доступные календари' }));
+          expect(await screen.findByTestId('task-calendar-task-109')).toBeTruthy();
+          expect(picker).toHaveProperty('value', 'all');
+          return;
+        }
+        expect(picker).toHaveProperty('value', 'unconfirmed-department');
+        fireEvent.change(picker, { target: { value: option } });
+      }
+
+      expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+      expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
+      expect(await screen.findByLabelText('Календарь сотрудника или отдела')).toHaveProperty('value', option);
+      await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(employeeParams, expect.anything()));
+      expect(apiMock.getCaseCalendarEvents.mock.calls.every(([params]) => params?.responsibleUserId === 8)).toBe(true);
+      await waitFor(() => {
+        const saved = JSON.parse(window.localStorage.getItem(storageKey) ?? '{}').calendarDepartment;
+        expect(saved).toMatchObject({ value: departmentKey, scope: expect.any(String) });
+        expect(saved.scope).not.toBe(before.scope);
+      });
+    },
+  );
+
   it('opens a chosen date for the employee, restores it on return and clears it on Today', async () => {
     vi.setSystemTime(new Date('2026-11-14T12:00:00Z'));
     const key = 'pp.task_journal.filters.v1.calendar.user:7';
