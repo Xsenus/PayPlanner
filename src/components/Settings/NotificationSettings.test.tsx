@@ -267,6 +267,18 @@ describe('журнал доставки', () => {
       expect(await screen.findByText(/^Создано .*23:00:00$/)).toBeTruthy();
       expect(getMessages).toHaveBeenLastCalledWith(21, { ...cancelledFilters, skip: 20 });
 
+      const laterReminder = { ...sent, eventKey: 'task:71:reminder:atDue:20261114090000', publicId: 'another-reminder' };
+      getMessages.mockResolvedValueOnce([older, laterReminder]);
+      fireEvent.click(screen.getByRole('button', { name: 'История MAX по задаче №71 для сотрудника №4' }));
+      expect(await screen.findByText(/История уведомлений MAX.*Все даты и статусы/)).toBeTruthy();
+      expect(await screen.findByText('Напоминание в срок')).toBeTruthy();
+      expect(screen.getByText('Ежедневное напоминание о просрочке')).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, { recipientUserId: 4, taskId: 71, signal: expect.any(AbortSignal) });
+      getMessages.mockResolvedValueOnce([{ ...older, publicId: 'page-20', reminderCounts: { total: 21, sent: 0 } }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Вернуться к результатам поиска' }));
+      expect(await screen.findByText('Страница 2')).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, { ...cancelledFilters, skip: 20 });
+
       getMessages.mockResolvedValueOnce(firstPage.slice(0, 20));
       fireEvent.click(screen.getByRole('button', { name: 'Предыдущая страница' }));
       expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(20);
