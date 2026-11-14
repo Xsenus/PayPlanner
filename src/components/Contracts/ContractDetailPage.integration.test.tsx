@@ -2094,7 +2094,7 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.payments.canView = !canViewInvoices;
     const invoices = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockClear().mockResolvedValue({
-      ...invoices, incomeSettlement: { paid: 650, outstanding: 250, count: 1 },
+      ...invoices, incomeSettlement: { paid: 650, outstanding: 250, count: 1, outstandingInvoiceCount: 1 },
     });
     vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
       { type: 'Expense', paid: 300, lastPaymentDate: null },
@@ -2129,6 +2129,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.downloadContractTerminationAgreement).not.toHaveBeenCalled();
     const reconciliation = within(documents.getByRole('region', { name: 'Сверка оплат по соглашению' }));
     const openInvoices = documents.queryByRole('button', { name: 'Открыть доходные счета для сверки оплат' });
+    const openOutstandingInvoices = documents.queryByRole('button', { name: 'Открыть доходные счета с остатком' });
     const openPayments = documents.queryByRole('button', { name: 'Открыть поступления вне счетов' });
     const outstandingPayments = reconciliation.queryByRole('button', { name: 'Проверить платежи вне счетов' });
     expect(apiService.getContractTerminationCheck).not.toHaveBeenCalled();
@@ -2138,9 +2139,22 @@ describe('ContractDetailPage integration', () => {
       expect(outstandingPayments).toBeNull();
       expect(await reconciliation.findByText('650 ₽')).toBeTruthy();
       expect(reconciliation.getByText('250 ₽')).toBeTruthy();
+      expect(reconciliation.getByText('Доходных счетов с остатком').nextElementSibling?.textContent).toBe('1');
       expect(reconciliation.queryByText('Получено вне счетов')).toBeNull();
       expect(apiService.getStandaloneContractSettlement).not.toHaveBeenCalled();
-      fireEvent.click(openInvoices!);
+      fireEvent.click(openOutstandingInvoices!);
+      const outstandingHeading = await screen.findByRole('heading', { name: 'Счета в договоре' });
+      expect(document.activeElement).toBe(outstandingHeading);
+      await waitFor(() => expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+        contractId: 77, type: 'Income', outstandingOnly: true, page: 1,
+      })));
+      fireEvent.click(await screen.findByRole('button', { name: 'Д-87' }));
+      expect(openInvoice).toHaveBeenLastCalledWith(87, expect.objectContaining({
+        outstandingType: 'Income', fromTerminationAgreement: true,
+      }));
+      fireEvent.click(screen.getByRole('button', { name: 'Вернуться к соглашению о расторжении' }));
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Открыть доходные счета для сверки оплат' }));
       const heading = await screen.findByRole('heading', { name: 'Счета в договоре' });
       expect(document.activeElement).toBe(heading);
       await waitFor(() => expect(apiService.getInvoices).toHaveBeenCalledWith(expect.objectContaining({
@@ -2153,6 +2167,7 @@ describe('ContractDetailPage integration', () => {
       }));
     } else {
       expect(openInvoices).toBeNull();
+      expect(openOutstandingInvoices).toBeNull();
       expect(openPayments).toBeTruthy();
       expect(await reconciliation.findByText('120 ₽')).toBeTruthy();
       expect(reconciliation.queryByText('300 ₽')).toBeNull();

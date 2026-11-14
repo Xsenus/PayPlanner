@@ -799,10 +799,10 @@ export function ContractDetailPage({
     setActiveTab('documents');
   };
 
-  const openAgreementFinancialList = (tab: 'invoices' | 'money') => {
+  const openAgreementFinancialList = (tab: 'invoices' | 'money', outstandingOnly = false) => {
     if (!showAgreementSettlement || !visibleTabs.includes(tab)) return;
     setAgreementList({ tab, scope: tab === 'invoices' ? invoiceListScope : paymentListScope });
-    openFinancialList(tab, 'Income', tab === 'invoices');
+    openFinancialList(tab, 'Income', tab === 'invoices' && !outstandingOnly);
   };
 
   useEffect(() => {
@@ -3248,6 +3248,10 @@ export function ContractDetailPage({
                           <dd>{formatAmount(settlementResult.income.paid)} ₽</dd></div>
                         <div className="flex justify-between gap-2"><dt>Остаток по действующим доходным счетам</dt>
                           <dd>{formatAmount(settlementResult.income.outstanding)} ₽</dd></div>
+                        {settlementResult.income.outstandingInvoiceCount !== undefined && (
+                          <div className="flex justify-between gap-2"><dt>Доходных счетов с остатком</dt>
+                            <dd>{settlementResult.income.outstandingInvoiceCount}</dd></div>
+                        )}
                       </>
                     )}
                     {canViewPayments && standaloneResult && !('error' in standaloneResult) && (
@@ -3262,6 +3266,13 @@ export function ContractDetailPage({
                     ? <p role="status">Загрузка отдельных поступлений…</p>
                     : 'error' in standaloneResult && <p role="alert">{standaloneResult.error}</p>)}
                   <div className="flex flex-wrap gap-2">
+                    {canViewInvoices && settlementResult && !('error' in settlementResult)
+                      && settlementResult.income.outstanding > 0 && (
+                        <button type="button" onClick={() => openAgreementFinancialList('invoices', true)}
+                          className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
+                          Открыть доходные счета с остатком
+                        </button>
+                    )}
                     {canViewInvoices && <button type="button" onClick={() => openAgreementFinancialList('invoices')}
                       className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
                       Открыть доходные счета для сверки оплат
