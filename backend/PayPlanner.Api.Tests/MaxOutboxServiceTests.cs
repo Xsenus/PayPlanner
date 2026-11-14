@@ -35,6 +35,7 @@ public sealed partial class MaxOutboxServiceTests
             MaxOutboxStatuses.Queued));
         var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
         Assert.Equal(match.PublicId, row.GetProperty("PublicId").GetGuid());
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("ProviderMessageId").ValueKind);
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(taskId: 0));
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(status: "unknown"));
     }
@@ -61,20 +62,25 @@ public sealed partial class MaxOutboxServiceTests
         var tied = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:before1h:20261113100000" }, default);
         tied.Status = MaxOutboxStatuses.Sent;
         tied.SentAt = middle.SentAt;
+        tied.ProviderMessageId = "mid.synthetic-first";
         fixture.MoveTimeTo(new DateTimeOffset(fixture.Now.AddMinutes(1), TimeSpan.Zero));
         var newestCreated = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:before15m:20261113100000" }, default);
         newestCreated.Status = MaxOutboxStatuses.Sent;
         newestCreated.SentAt = from.AddHours(1).UtcDateTime;
+        match.ProviderMessageId = " ";
         await fixture.Db.SaveChangesAsync();
 
         var controller = fixture.JournalController();
         var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, taskId: 7, sentFrom: from, sentBefore: before));
         var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
         Assert.Equal(tied.PublicId, row.GetProperty("PublicId").GetGuid());
+        Assert.Equal("mid.synthetic-first", row.GetProperty("ProviderMessageId").GetString());
         Assert.Equal(JsonValueKind.Null, row.GetProperty("CancelledAt").ValueKind);
         var next = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 3, taskId: 7, sentFrom: from, sentBefore: before, skip: 1));
         Assert.Equal(new[] { middle.PublicId, newestCreated.PublicId, match.PublicId },
             JsonSerializer.SerializeToElement(next.Value).EnumerateArray().Select(item => item.GetProperty("PublicId").GetGuid()));
+        Assert.All(JsonSerializer.SerializeToElement(next.Value).EnumerateArray(),
+            item => Assert.Equal(JsonValueKind.Null, item.GetProperty("ProviderMessageId").ValueKind));
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(sentFrom: before, sentBefore: from));
         Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(skip: -1));
     }

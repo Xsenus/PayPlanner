@@ -1448,6 +1448,7 @@ export interface MaxOutboxMessageDto {
   createdAt: string;
   cancelledAt?: string | null;
   sentAt?: string | null;
+  providerMessageId?: string | null;
 }
 
 export interface UpdateNotificationTemplateRequest {

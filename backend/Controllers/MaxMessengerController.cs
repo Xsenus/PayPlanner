@@ -159,6 +159,8 @@ public sealed class MaxMessengerController(
                 item.CreatedAt,
                 item.UpdatedAt,
                 item.SentAt,
+                ProviderMessageId = item.Status == MaxOutboxStatuses.Sent && item.SentAt != null
+                    ? item.ProviderMessageId : null,
             })
             .ToListAsync(ct);
         var reminders = items
@@ -220,6 +222,7 @@ public sealed class MaxMessengerController(
             CancelledAt = item.Status == MaxOutboxStatuses.Cancelled
                 ? DateTime.SpecifyKind(item.UpdatedAt, DateTimeKind.Utc) : (DateTime?)null,
             SentAt = item.SentAt.HasValue ? DateTime.SpecifyKind(item.SentAt.Value, DateTimeKind.Utc) : (DateTime?)null,
+            ProviderMessageId = string.IsNullOrWhiteSpace(item.ProviderMessageId) ? null : item.ProviderMessageId,
         }).ToList());
     }
 

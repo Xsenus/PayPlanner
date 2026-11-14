@@ -2795,6 +2795,11 @@ export function MaxDiagnosticsPanel({
                 <span>Создано {formatDeliveryDate(item.createdAt, true)}</span>
                 <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
                 {item.status === 'sent' && item.sentAt && <span>Отправлено {formatDeliveryDate(item.sentAt, true)}</span>}
+                {item.status === 'sent' && item.sentAt && item.providerMessageId?.trim() && (
+                  <span className="min-w-0 break-all" title="MAX присвоил сообщению этот номер. Отметка о прочтении здесь не учитывается.">
+                    ID сообщения в MAX: <code className="select-all">{item.providerMessageId}</code>
+                  </span>
+                )}
                 {item.status === 'cancelled' && item.cancelledAt && <span>Отменено {formatDeliveryDate(item.cancelledAt, true)}</span>}
                 {item.nextAttemptAt && (item.status === 'queued' || canRetry)
                   && <span>Следующая попытка {formatDeliveryDate(item.nextAttemptAt, true)}</span>}
