@@ -1965,6 +1965,7 @@ describe('ContractDetailPage integration', () => {
       status: 'Terminated',
       terminationDate: '2026-05-22',
       terminationTerms: 'Расторгнуть по соглашению сторон',
+      terminationFinancialTerms: 'Учтено оплат: 600 ₽.\nК доплате: 40 ₽.',
     } as Contract);
 
     render(
@@ -1977,11 +1978,38 @@ describe('ContractDetailPage integration', () => {
     const overview = within(await screen.findByRole('region', { name: 'Обзор договора' }));
     fireEvent.click(overview.getByRole('button', { name: 'Открыть соглашение о расторжении' }));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
-    fireEvent.click(within(screen.getByRole('region', { name: 'Документы договора' })).getByRole('button', { name: label }));
+    const documents = within(screen.getByRole('region', { name: 'Документы договора' }));
+    const terms = documents.getByText('Сохранённые условия соглашения').closest('details')!;
+    expect(terms.open).toBe(false);
+    terms.open = true;
+    expect(within(terms).getByText('Расторгнуть по соглашению сторон')).toBeTruthy();
+    expect(within(terms).getByText(/Учтено оплат: 600 ₽.*К доплате: 40 ₽/)).toBeTruthy();
+    expect(apiService.downloadContractTerminationAgreement).not.toHaveBeenCalled();
+    fireEvent.click(documents.getByRole('button', { name: label }));
 
     await waitFor(() => {
       expect(apiService.downloadContractTerminationAgreement).toHaveBeenCalledWith(77, format);
     });
+  });
+
+  it('shows saved termination terms with view permission while export is disabled', async () => {
+    rolePermissionsResult.contracts.canExport = false;
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture,
+      status: 'Terminated',
+      terminationDate: '2026-05-22',
+      terminationTerms: 'Условия прекращения договора',
+      terminationFinancialTerms: 'Оплаты сверены.',
+    } as Contract);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть соглашение о расторжении' }));
+    const documents = within(screen.getByRole('region', { name: 'Документы договора' }));
+    const terms = documents.getByText('Сохранённые условия соглашения').closest('details')!;
+    terms.open = true;
+    expect(within(terms).getByText('Оплаты сверены.')).toBeTruthy();
+    expect(documents.getByRole('button', { name: 'Соглашение PDF' })).toHaveProperty('disabled', true);
+    expect(documents.getByRole('button', { name: 'Соглашение Word' })).toHaveProperty('disabled', true);
+    expect(apiService.downloadContractTerminationAgreement).not.toHaveBeenCalled();
   });
 
   it('shows unpaid payments outside invoices and requires financial terms', async () => {

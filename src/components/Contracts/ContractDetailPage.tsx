@@ -1876,7 +1876,7 @@ export function ContractDetailPage({
                   </div>
                 ))}
               </dl>
-              {canCreateTerminationAgreement && canExport && (
+              {canCreateTerminationAgreement && (
                 <button type="button" className="mt-3 text-sm font-medium text-blue-700 hover:underline"
                   onClick={() => {
                     focusOpenedSection.current = 'documents';
@@ -3021,8 +3021,24 @@ export function ContractDetailPage({
             </div>
           </div>
           {canCreateTerminationAgreement && (
-            <div className="border-t border-slate-100 pt-3">
+            <div className="space-y-3 border-t border-slate-100 pt-3">
               <h3 ref={terminationAgreementHeading} tabIndex={-1} className="mb-2 text-sm font-medium">Соглашение о расторжении</h3>
+              <details className="rounded border border-slate-200 p-3 text-sm">
+                <summary className="cursor-pointer font-medium">Сохранённые условия соглашения</summary>
+                <dl className="mt-2 space-y-2">
+                  {[
+                    ['Дата расторжения', formatDate(contract.terminationDate)],
+                    ['Причина расторжения', contract.terminationReason],
+                    ['Условия расторжения', contract.terminationTerms],
+                    ['Финансовые условия расторжения', contract.terminationFinancialTerms],
+                  ].map(([label, value]) => value && (
+                    <div key={label}>
+                      <dt className="text-slate-600">{label}</dt>
+                      <dd className="mt-1 whitespace-pre-wrap break-words text-slate-900">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
