@@ -359,7 +359,7 @@ export function CaseDiskFolder({
               onClick={refreshBinding}>Обновить привязку</button>
           </div>
           {choosingFolder && <CaseDiskFolderPicker key={JSON.stringify([owner.scope, caseId, connectionId])}
-            caseId={caseId} connectionId={connectionId} capture={capture} onSelect={path => {
+            caseId={caseId} connectionId={connectionId} initialPath={folderPath} capture={capture} onSelect={path => {
               setFolderPath(path);
               setChoosingFolder(false);
             }} />}

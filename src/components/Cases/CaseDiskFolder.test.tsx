@@ -73,10 +73,10 @@ it('lets an administrator browse pages, select an existing folder and bind it ex
   });
   vi.mocked(apiService.listCaseDiskFolder).mockResolvedValue({ items: [], nextOffset: null, pageSize: 100 });
   const choices = vi.mocked(apiService.listCaseDiskFolderChoices);
-  choices.mockResolvedValueOnce({ folders: [], nextOffset: 100 })
-    .mockResolvedValueOnce({ folders: ['Клиент'], nextOffset: null })
-    .mockResolvedValueOnce({ folders: ['Дело'], nextOffset: null })
-    .mockResolvedValueOnce({ folders: [], nextOffset: null });
+  choices.mockImplementation(async (_caseId, _connection, path, offset) => {
+    if (!path) return offset === 0 ? { folders: [], nextOffset: 100 } : { folders: ['Клиент'], nextOffset: null };
+    return { folders: path === 'Клиент' ? ['Дело'] : [], nextOffset: null };
+  });
   const bind = vi.mocked(apiService.setCaseDiskFolder);
   bind.mockResolvedValue({ linked: true, connectionId: 'work', path: 'Клиент/Дело', version: '"bound"' });
   render(<StaffDiskFolder administrator />);
@@ -85,16 +85,25 @@ it('lets an administrator browse pages, select an existing folder and bind it ex
   fireEvent.click(screen.getByRole('button', { name: 'Выбрать папку' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Следующая страница папок' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Клиент' }));
+  await screen.findByRole('button', { name: 'Дело' });
+  fireEvent.click(screen.getByRole('button', { name: 'Корень подключения' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Клиент' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Дело' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Выбрать эту папку' }));
 
   expect((screen.getByLabelText('Путь внутри подключения') as HTMLInputElement).value).toBe('Клиент/Дело');
+  fireEvent.click(screen.getByRole('button', { name: 'Выбрать папку' }));
+  await screen.findByRole('button', { name: 'Выбрать эту папку' });
+  expect(choices).toHaveBeenLastCalledWith(42, 'work', 'Клиент/Дело', 0, expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole('button', { name: 'Закрыть выбор папки' }));
   expect(bind).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
   expect(await screen.findByText('Папка привязана к делу.')).toBeTruthy();
   expect(bind).toHaveBeenCalledWith(42, 'work', 'Клиент/Дело', '"none"');
   expect(choices.mock.calls.map(call => call.slice(0, 4))).toEqual([
-    [42, 'work', '', 0], [42, 'work', '', 100], [42, 'work', 'Клиент', 0], [42, 'work', 'Клиент/Дело', 0],
+    [42, 'work', '', 0], [42, 'work', '', 100], [42, 'work', 'Клиент', 0],
+    [42, 'work', '', 100], [42, 'work', 'Клиент', 0],
+    [42, 'work', 'Клиент/Дело', 0], [42, 'work', 'Клиент/Дело', 0],
   ]);
 });
 
