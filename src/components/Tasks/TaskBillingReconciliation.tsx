@@ -181,8 +181,11 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, o
   </details>;
 }
 
-function ReconciliationInvoiceDetails({ invoice, linkedTasks }: {
-  invoice: Invoice; linkedTasks: React.ReactNode;
+function ReconciliationInvoiceDetails({ invoice, linkedTasks, onSearchTasks, taskSearchDisabled }: {
+  invoice: Invoice;
+  linkedTasks: React.ReactNode;
+  onSearchTasks: (query: string) => void;
+  taskSearchDisabled: boolean;
 }) {
   const cases = getInvoiceCaseNames(invoice);
   return (
@@ -211,6 +214,12 @@ function ReconciliationInvoiceDetails({ invoice, linkedTasks }: {
                 {quantityFormatter.format(item.quantity)} {item.unit}
                 {Number.isFinite(item.price) ? ` · Цена за единицу ${amountFormatter.format(item.price)}` : ''}
               </span>
+              {item.name.trim() && <button type="button"
+                className="ml-2 text-xs text-indigo-700 underline disabled:opacity-50"
+                aria-label={`Найти задачи по позиции ${index + 1} «${item.name}»`}
+                disabled={taskSearchDisabled} onClick={() => onSearchTasks(item.name)}>
+                Найти задачи
+              </button>}
             </li>
           ))}
         </ol>
@@ -241,6 +250,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const [invoiceFilters, setInvoiceFilters] = useState(initialInvoiceFilters);
   const invalidInvoicePeriod = Boolean(invoiceFilterInput.from && invoiceFilterInput.to
     && invoiceFilterInput.from > invoiceFilterInput.to);
+  const taskSearchField = useRef<HTMLInputElement>(null);
   const [taskSearchInput, setTaskSearchInput] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
   const [contractFilter, setContractFilter] = useState<{ id: number; number: string } | null>(null);
@@ -390,7 +400,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         const taskIds = selectionToRefresh.slice(index, index + taskRefreshBatchSize);
         const page = await apiService.getTaskJournalItems({
           clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined, billingStatus: 'unbilled',
-          billingContractId: contractFilter?.id, clientCaseId: taskCaseId, search: taskSearch || undefined,
+          billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
           taskIds, page: 1, pageSize: taskIds.length,
         }, { signal: controller.signal });
         if (controller.signal.aborted) return;
@@ -423,7 +433,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
       setSelectionToRefresh(null);
     });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskCaseId, taskSearch, selectionToRefresh]);
+  }, [clientId, legalEntityId, contractFilter, taskCaseId, selectionToRefresh]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -618,10 +628,10 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
               event.preventDefault();
               searchTasks(taskSearchInput.trim());
             }}>
-              <input type="search" aria-label="Поиск задач клиента" className="form-input min-w-0 flex-1"
+              <input ref={taskSearchField} type="search" aria-label="Поиск задач клиента" className="form-input min-w-0 flex-1"
                 placeholder="Название задачи или дела" value={taskSearchInput} disabled={busy}
                 onChange={event => setTaskSearchInput(event.target.value)} />
-              <button type="submit" className="rounded border px-2 text-sm"
+              <button type="submit" aria-label="Найти задачи клиента" className="rounded border px-2 text-sm"
                 disabled={taskActionsDisabled || bulk.busy}>Найти задачи</button>
               {taskSearch && <button type="button" className="text-sm underline"
                 disabled={taskActionsDisabled || bulk.busy} onClick={() => {
@@ -839,6 +849,13 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
             </div> : null}
             {invoiceId && !invoice && !detailError ? <p role="status" className="text-sm">Загружаем состав счёта…</p> : null}
             {invoice && invoiceReady ? <ReconciliationInvoiceDetails key={`${invoice.id}:${reload}`} invoice={invoice}
+              taskSearchDisabled={taskActionsDisabled || bulk.busy}
+              onSearchTasks={name => {
+                const query = name.trim();
+                setTaskSearchInput(query);
+                searchTasks(query);
+                taskSearchField.current?.focus();
+              }}
               linkedTasks={<LinkedInvoiceTasks invoiceId={invoice.id} expanded={linkedTasksExpanded}
                 onExpandedChange={setLinkedTasksExpanded} position={linkedTaskPosition} onPositionChange={setLinkedTaskPosition} />} /> : null}
             {invoice && invoices && !invoiceReady ? <p role="status" className="text-sm">Счёт больше не доступен в этом списке. Выберите другой счёт.</p> : null}
@@ -847,7 +864,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
         {tasks && selectedOnOtherPages.length > 0 && (
           <details className="rounded border p-2 text-sm">
             <summary className="cursor-pointer">
-              <span>Выбрано на других страницах ({selectedOnOtherPages.length})</span>
+              <span>{taskSearch ? 'Выбрано вне текущего списка' : 'Выбрано на других страницах'} ({selectedOnOtherPages.length})</span>
               {canLink && invoiceReady && blockedOnOtherPages > 0 && <span className="ml-2 text-amber-800">Не подходят к счёту: {blockedOnOtherPages}</span>}
             </summary>
             <ul className="mt-1 max-h-40 divide-y overflow-y-auto">
