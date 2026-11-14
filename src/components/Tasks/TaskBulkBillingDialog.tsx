@@ -5,7 +5,7 @@ import type { TaskBillingBulkItemResult, TaskBillingBulkReason } from '../../uti
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_PREVIEW_GROUPS, BILLING_REASONS, billingPreview, billingSummary, getBillingPreviewReason, groupBillingPreview, type BillingPreviewGroup, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, candidateIds, refreshedTaskIds, excludedRetryIds, onRetrySelection, onNarrowRetry, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, candidateIds, refreshedTaskIds, excludedRetryIds, onRetrySelection, onNarrowRetry, readErrors, canReplace, onTarget, onIncludeCompleted, onIncludeCompletedAndContractTasks, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   internalOnly?: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
@@ -14,12 +14,14 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   excludedRetryIds: ReadonlySet<number>; onRetrySelection: (ids: number[], selected: boolean) => void;
   onNarrowRetry: (ids: number[]) => void;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
+  onIncludeCompletedAndContractTasks: () => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
   onNarrowSelection: (ids: number[]) => void;
   originalSelectionSize?: number;
   onRestoreSelection: () => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
+  const completedOption = useRef<HTMLInputElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
   const [showOnlyUnresolved, setShowOnlyUnresolved] = useState(false);
   const [showOnlyCandidates, setShowOnlyCandidates] = useState(false);
@@ -118,7 +120,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
           <option value="internal">Неоплачиваемая / внутренняя</option><option value="billable">Платная</option>
         </SystemSelect></label>}
         {(!internalOnly || hasCompletedTasks) && <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" checked={includeCompleted} disabled={busy || attempted} onChange={(event) => onIncludeCompleted(event.target.checked)} />
+          <input ref={completedOption} type="checkbox" checked={includeCompleted} disabled={busy || attempted} onChange={(event) => onIncludeCompleted(event.target.checked)} />
           <span>Также включить выбранные завершённые задачи без счёта
             {eligibleWithCompleted > 0 && <span className="block text-xs text-slate-600">Предварительно подойдут ещё {eligibleWithCompleted}.</span>}
           </span>
@@ -135,9 +137,16 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
           <p className="text-xs text-slate-600">Изменение договорных задач отключено в настройках.</p>
         ) : null}
         {eligibleWithBothOptions > 0 && (
-          <p className="text-xs text-slate-600">
-            Завершённые задачи по договору предварительно подходят только при включении обеих галочек ({eligibleWithBothOptions}).
-          </p>
+          <div className="space-y-1 text-xs text-slate-600">
+            <p>Завершённые задачи по договору предварительно подходят только при включении обеих галочек ({eligibleWithBothOptions}).</p>
+            <button type="button" onClick={() => {
+              onIncludeCompletedAndContractTasks();
+              completedOption.current?.focus();
+            }} disabled={busy || refreshRequired}
+              className="rounded border border-blue-200 px-2 py-1 text-sm font-medium text-blue-700 disabled:opacity-50">
+              Включить оба параметра для выбранных задач
+            </button>
+          </div>
         )}
         {showPreview ? (
           <section aria-label="Предварительная оценка смены учёта" className="rounded border border-slate-200 bg-slate-50 p-2 text-sm">

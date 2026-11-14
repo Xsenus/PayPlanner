@@ -153,6 +153,11 @@ export function useTaskBulkBilling(params: Params) {
     setSnapshot({ ...snapshot, tasks: snapshot.originalTasks, originalTasks: undefined });
     setError('');
   };
+  const includeCompletedAndContractTasks = () => {
+    if (saving.current || attempted || refreshRequired || !currentScope() || !policyReady || policy?.mode !== 'allowFutureClassification') return;
+    setIncludeCompleted(true);
+    setAllowContracts(true);
+  };
   const apply = async () => {
     if (saving.current || !snapshot || !candidates.length || refreshRequired || !currentScope() || !policyReady
       || (allowContracts && policy?.mode !== 'allowFutureClassification')) return;
@@ -299,6 +304,7 @@ export function useTaskBulkBilling(params: Params) {
       }}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
       onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
+      onIncludeCompletedAndContractTasks={includeCompletedAndContractTasks}
       onReplace={() => void replace()} onNarrowSelection={narrowSelection}
       originalSelectionSize={snapshot.originalTasks?.length} onRestoreSelection={restoreSelection} onClose={() => {
         if (saving.current) return;

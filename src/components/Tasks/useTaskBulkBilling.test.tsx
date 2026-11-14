@@ -48,6 +48,29 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.bulk).not.toHaveBeenCalled();
   });
 
+  it('enables both options without saving and keeps explicit confirmation and the selected tasks', async () => {
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    render(<Harness tasks={[{ ...rows[0], status: 'done', billingContractId: 12, billingMode: 'Actual' }, rows[1]]} />);
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Включить оба параметра для выбранных задач' }));
+    const completed = screen.getByRole('checkbox', { name: /Также включить выбранные завершённые/ });
+    expect(completed).toHaveProperty('checked', true);
+    expect(document.activeElement).toBe(completed);
+    expect(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ })).toHaveProperty('checked', true);
+    expect(screen.getByRole('button', { name: 'Предварительно подходят: 2' })).toBeTruthy();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.bulk).not.toHaveBeenCalled();
+    mocks.confirm.mockResolvedValueOnce(false);
+    submit();
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.getByText('idle')).toBeTruthy());
+    expect(mocks.bulk).not.toHaveBeenCalled();
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ids: [1, 2], includeCompleted: true, allowContractClassification: true,
+    })));
+  });
+
   it('summarizes a mixed selection and updates the preview before submitting', async () => {
     mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
     render(<Harness tasks={[
