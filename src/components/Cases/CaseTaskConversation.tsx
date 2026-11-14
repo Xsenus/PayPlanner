@@ -50,7 +50,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
   const [toDate, setToDate] = useState(request.toDate ?? '');
   const invalidPeriod = Boolean(fromDate && toDate && fromDate > toDate);
   const [loading, setLoading] = useState(true);
-  const [readError, setReadError] = useState<{ message: string; retryPage: boolean } | null>(null);
+  const [readError, setReadError] = useState<{ message: string; retrySameRequest: boolean } | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [refreshAvailable, setRefreshAvailable] = useState(false);
   const queuedRefresh = useRef(false);
@@ -105,7 +105,18 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       }
       return { items, nextBefore: page.nextBefore, count, found: false };
     };
-    void load()
+    const loadWithFreshCursor = async () => {
+      try {
+        return await load();
+      } catch (error) {
+        if (!position || !allSources || !current() || !(error instanceof ApiHttpFailure) || error.status !== 409) {
+          throw error;
+        }
+        // A new case message can invalidate a cursor while we traverse the pages.
+        return load();
+      }
+    };
+    void loadWithFreshCursor()
       .then(({ items, nextBefore: nextCursor, count, found }) => {
         if (!current()) return;
         pageCount.current = before ? pageCount.current + count : count;
@@ -120,17 +131,24 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       .catch((error: unknown) => {
         if (!current()) return;
         const status = error instanceof ApiHttpFailure ? error.status : undefined;
-        const retryPage = Boolean(before) && (error instanceof TypeError || status === 408 || status === 429
-          || (status !== undefined && status >= 500));
-        if (retryPage) {
-          setReadError({ message: 'Не удалось загрузить более ранние сообщения.', retryPage });
+        const transient = error instanceof TypeError || status === 408 || status === 429
+          || (status !== undefined && status >= 500);
+        if (transient && (before || position)) {
+          setReadError({
+            message: position ? 'Не удалось вернуться к сообщению. Повторите загрузку.' : 'Не удалось загрузить более ранние сообщения.',
+            retrySameRequest: true,
+          });
           return;
         }
+        returnPosition.current = undefined;
+        pageCount.current = 0;
+        setReturnedMessageId(undefined);
+        setReturnMessageMissing(false);
         setMessages([]);
         setNextBefore(null);
         setReadError({
           message: status === 409 ? 'Переписка изменилась. Загрузите её с начала.' : 'Не удалось загрузить переписку.',
-          retryPage,
+          retrySameRequest: false,
         });
       })
       .finally(() => { if (current()) setLoading(false); });
@@ -148,8 +166,9 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
     const refresh = () => {
       if (document.visibilityState !== 'visible' || !navigator.onLine || !capture()) return;
       queuedRefresh.current = false;
+      if (readError && returnPosition.current) return;
       if (before || pageCount.current > 1) {
-        if (!readError || readError.retryPage) setRefreshAvailable(true);
+        if (!readError || readError.retrySameRequest) setRefreshAvailable(true);
         return;
       }
       setRequest({ ...request, before: undefined });
@@ -256,7 +275,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
             onChange={(event) => loadFirstPage({ ...request, unreadOnly: event.target.checked || undefined })} />
           {includeCaseMessages ? 'Непрочитанные по задачам' : 'Только непрочитанные'}
         </label>
-        <button type="button" disabled={loading} onClick={() => loadFirstPage(request)}
+        <button type="button" disabled={loading || Boolean(readError && returnPosition.current)} onClick={() => loadFirstPage(request)}
           className="text-sm font-medium text-blue-700 hover:underline disabled:opacity-50">
           {refreshAvailable ? 'Проверить новые сообщения' : 'Обновить переписку'}
         </button>
@@ -316,7 +335,7 @@ export function CaseTaskConversation({ caseId, includeCaseMessages = false, publ
       {readError ? <div role="alert" className="text-sm text-amber-900">
         {readError.message}{' '}
         <button type="button" onClick={() => {
-          if (readError.retryPage) {
+          if (readError.retrySameRequest) {
             setLoading(true);
             setReadError(null);
             setRequest({ ...request });

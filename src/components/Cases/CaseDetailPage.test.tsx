@@ -4337,6 +4337,28 @@ describe('CaseDetailPage', () => {
     await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
   });
 
+  it.each([409, 503] as const)('restores the return position after a page fails with %s', async status => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ после обновления',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    load.mockResolvedValueOnce({ items: [], nextBefore: 'first-cursor' })
+      .mockRejectedValueOnce(new ApiHttpFailure(status, 'Переписка временно недоступна'))
+      .mockResolvedValueOnce({ items: [], nextBefore: 'next-cursor' })
+      .mockResolvedValueOnce({ items: [{ id: 17, taskMessage }] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'conversation',
+      conversationPosition: { source: 'all', messageId: 17, pageCount: 2, filters: { search: 'акт' } },
+    }} />);
+    if (status === 503) {
+      const retry = await screen.findByRole('button', { name: 'Повторить загрузку' });
+      expect(load).toHaveBeenCalledTimes(2);
+      fireEvent.click(retry);
+    }
+    const returned = await screen.findByText(taskMessage.text);
+    expect(load.mock.calls.map(([, options]) => options.before)).toEqual([undefined, 'first-cursor', undefined, 'next-cursor']);
+    expect(load.mock.calls.every(([, options]) => options.search === 'акт')).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
+  });
+
   it('shows fresh history when the message from the return position is no longer available', async () => {
     const message = { id: 7, taskId: 42, taskTitle: 'Проверить акт', createdAt: '2026-05-18T11:00:00Z',
       text: 'Доступное сообщение', attachments: [] };
