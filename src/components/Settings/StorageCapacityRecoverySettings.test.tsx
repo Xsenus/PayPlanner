@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   success: vi.fn(),
   getHealth: vi.fn(),
   getCoverage: vi.fn(),
+  retryCopy: vi.fn(),
   reconcile: vi.fn(),
   reconcileMarkers: vi.fn(),
 }));
@@ -18,6 +19,7 @@ vi.mock('../../services/api', () => ({
   apiService: {
     getStorageCapacityHealth: mocks.getHealth,
     getCaseDocumentS3Coverage: mocks.getCoverage,
+    retryCaseDocumentS3Copy: mocks.retryCopy,
     reconcileStorageStages: mocks.reconcile,
     reconcileStorageStageMarkers: mocks.reconcileMarkers,
   },
@@ -291,6 +293,33 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(await screen.findByText(/Просмотрено 3.*с подтверждённой копией 3.*без подтверждения 0/)).toBeTruthy();
     expect(screen.queryByRole('navigation', { name: 'Проверенные порции документов' })).toBeNull();
     expect(mocks.getCoverage).toHaveBeenLastCalledWith(0, expect.any(AbortSignal), 9, undefined);
+  });
+
+  it('requeues only a confirmed stopped copy and keeps it unverified', async () => {
+    const operationId = '341b2a7e-63a6-4a4c-87a9-02b1981d9297';
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 1, workerEnabled: true } });
+    mocks.getCoverage.mockResolvedValueOnce({ inspected: 2, verified: 0, unconfirmed: 2, nextAfterId: null, throughId: 18,
+      unconfirmedVersions: [
+        { id: 17, clientCaseId: 9, version: 2, queueState: 'stopped', retryOperationId: operationId },
+        { id: 18, clientCaseId: 9, version: 1, queueState: 'notQueued' },
+      ],
+    });
+    render(<StorageCapacityRecoverySettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить наличие копий' }));
+    fireEvent.click(await screen.findByText(/Версии без подтверждения в этой порции/));
+    const retry = screen.getByRole('button', { name: 'Повторить копирование документа №17 в S3' });
+    expect(screen.queryByRole('button', { name: 'Повторить копирование документа №18 в S3' })).toBeNull();
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).toHaveProperty('disabled', false));
+    expect(mocks.retryCopy).not.toHaveBeenCalled();
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.retryCopy.mockResolvedValueOnce({ documentId: 17, operationId, status: 'pending' });
+    fireEvent.click(retry);
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('Копирование поставлено в очередь.', 'Хранилище'));
+    expect(mocks.retryCopy).toHaveBeenCalledExactlyOnceWith(17, operationId, expect.any(AbortSignal));
+    expect(screen.getByText('Операция в очереди', { selector: 'span' })).toBeTruthy();
+    expect(screen.getByText(/с подтверждённой копией 0.*без подтверждения 2/)).toBeTruthy();
   });
 
   it('uses the server cursor to reach later reservations', async () => {

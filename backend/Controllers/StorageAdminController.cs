@@ -137,7 +137,7 @@ public sealed class StorageAdminController(
         var now = DateTime.UtcNow;
         // The worker claims operations with a conditional UPDATE. Retry must use
         // the same atomic pattern, otherwise a stale read can reset a live lease.
-        var updated = await db.StorageOperations
+        var candidates = db.StorageOperations
             .Where(item => item.Id == id
                 && (item.Status == StorageOperationStatuses.Pending
                     || item.Status == StorageOperationStatuses.Failed
@@ -146,19 +146,48 @@ public sealed class StorageAdminController(
                 && ((item.LeaseOwner == null && item.LeaseExpiresAt == null)
                     || (item.LeaseExpiresAt != null && item.LeaseExpiresAt <= now))
                 && (item.OperationType != StorageOperationTypes.PublishCaseDocument
-                    || !db.CaseDocumentUploadRetirements.Any(retired => retired.StorageObjectId == item.StorageObjectId)))
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(item => item.Status, StorageOperationStatuses.Pending)
-                .SetProperty(item => item.AttemptCount, 0)
-                .SetProperty(item => item.NextAttemptAt, now)
-                .SetProperty(item => item.LeaseOwner, (string?)null)
-                .SetProperty(item => item.LeaseExpiresAt, (DateTime?)null)
-                .SetProperty(item => item.LastError, (string?)null)
-                .SetProperty(item => item.CompletedAt, (DateTime?)null)
-                .SetProperty(item => item.UpdatedAt, now), cancellationToken);
+                    || !db.CaseDocumentUploadRetirements.Any(retired => retired.StorageObjectId == item.StorageObjectId)));
+        var updated = await ResetStorageOperationsAsync(candidates, now, cancellationToken);
         if (updated == 1) return Accepted(new { id, status = StorageOperationStatuses.Pending });
         if (!await db.StorageOperations.AsNoTracking().AnyAsync(item => item.Id == id, cancellationToken)) return NotFound();
         return Conflict(new { message = "Завершённую или выполняющуюся операцию нельзя поставить в очередь повторно." });
+    }
+
+    private static Task<int> ResetStorageOperationsAsync(IQueryable<StorageOperation> candidates, DateTime now, CancellationToken ct)
+        => candidates.ExecuteUpdateAsync(setters => setters
+            .SetProperty(item => item.Status, StorageOperationStatuses.Pending)
+            .SetProperty(item => item.AttemptCount, 0)
+            .SetProperty(item => item.NextAttemptAt, now)
+            .SetProperty(item => item.LeaseOwner, (string?)null)
+            .SetProperty(item => item.LeaseExpiresAt, (DateTime?)null)
+            .SetProperty(item => item.LastError, (string?)null)
+            .SetProperty(item => item.CompletedAt, (DateTime?)null)
+            .SetProperty(item => item.UpdatedAt, now), ct);
+
+    [HttpPost("case-documents/{documentId:int}/s3-retry/{operationId:guid}")]
+    public async Task<ActionResult> RetryCaseDocumentS3Copy(int documentId, Guid operationId, CancellationToken ct)
+    {
+        if (documentId <= 0 || operationId == Guid.Empty) return BadRequest();
+        var settings = storageOptions?.CurrentValue;
+        if (settings?.Enabled != true || !settings.WorkerEnabled
+            || !settings.ProductReadEnabledClasses.Contains("case-document", StringComparer.Ordinal))
+            return Conflict(new { message = "Повтор копирования документов дела в S3 отключён." });
+
+        const string source = LegacyStorageSources.CaseDocuments;
+        var legacyId = LegacyStorageSources.GetObjectId(source, documentId);
+        var ownerId = documentId.ToString(CultureInfo.InvariantCulture);
+        var operations = CurrentCaseDocumentS3Operations().Where(item => item.StorageObject.OwnerId == ownerId
+            && item.StorageObjectId == (db.StorageProductBindings.Where(binding => binding.Source == source && binding.SourceId == documentId)
+                .Select(binding => (Guid?)binding.StorageObjectId).FirstOrDefault() ?? legacyId)
+            && db.ClientCaseDocuments.Any(document => document.Id == documentId)
+            && !db.CaseDocumentUploadRetirements.Any(retired => retired.StorageObjectId == item.StorageObjectId));
+        var now = DateTime.UtcNow;
+        var stopped = operations.Where(item => item.Id == operationId && item.Status == StorageOperationStatuses.DeadLetter
+            && ((item.LeaseOwner == null && item.LeaseExpiresAt == null) || item.LeaseExpiresAt <= now)
+            && operations.Count() == 1);
+        var updated = await ResetStorageOperationsAsync(stopped, now, ct);
+        if (updated == 1) return Accepted(new { documentId, operationId, status = StorageOperationStatuses.Pending });
+        return Conflict(new { message = "Не удалось найти единственную остановленную операцию для текущей копии. Перепроверьте отчёт." });
     }
 
     [HttpGet("operations/case-documents")]
@@ -340,6 +369,7 @@ public sealed class StorageAdminController(
             document.Id, document.ClientCaseId, document.Version,
             queueState = queueStates[document.Id].State,
             stopReason = queueStates[document.Id].StopReason,
+            retryOperationId = settings.WorkerEnabled ? queueStates[document.Id].RetryOperationId : null,
         }).ToArray();
         return Ok(new
         {
@@ -353,7 +383,7 @@ public sealed class StorageAdminController(
     }
 
     private sealed record CaseDocumentS3Queue(long Pending, long DeadLetter, DateTime? OldestPendingAt, bool WorkerEnabled);
-    private sealed record CaseDocumentS3QueueState(string State, string? StopReason = null);
+    private sealed record CaseDocumentS3QueueState(string State, string? StopReason = null, Guid? RetryOperationId = null);
 
     private async Task<Dictionary<int, CaseDocumentS3QueueState>> ReadS3QueueStatesAsync(ClientCaseDocument[] documents, CancellationToken ct)
     {
@@ -366,6 +396,7 @@ public sealed class StorageAdminController(
         var objectIds = documents.ToDictionary(document => document.Id, document =>
             bindings.TryGetValue(document.Id, out var id) ? id : LegacyStorageSources.GetObjectId(source, document.Id));
         var objects = objectIds.Values.Distinct().ToArray();
+        var now = DateTime.UtcNow;
         var operations = await CurrentCaseDocumentS3Operations().Where(operation => objects.Contains(operation.StorageObjectId))
             .GroupBy(operation => new { operation.StorageObjectId, operation.StorageObject.OwnerId })
             .Select(group => new
@@ -377,11 +408,17 @@ public sealed class StorageAdminController(
                     || operation.LastError == StorageOperationProcessor.SourceObjectUnreadable),
                 CopyMismatch = group.Count(operation => operation.LastError == StorageOperationProcessor.S3ReplicaMismatch
                     || operation.LastError == StorageOperationProcessor.ReplicaMismatch),
+                RetryOperationId = group.Min(operation =>
+                    ((operation.LeaseOwner == null && operation.LeaseExpiresAt == null) || operation.LeaseExpiresAt <= now)
+                    && !db.CaseDocumentUploadRetirements.Any(retired => retired.StorageObjectId == operation.StorageObjectId)
+                        ? operation.Id.ToString()
+                        : null),
             }).ToListAsync(ct);
         var states = operations.ToDictionary(operation => (operation.StorageObjectId, operation.OwnerId),
             operation => operation.Active > 0 ? new CaseDocumentS3QueueState("pending")
                 : new CaseDocumentS3QueueState("stopped", operation.SourceUnavailable == operation.Total ? "sourceUnavailable"
-                    : operation.CopyMismatch == operation.Total ? "copyMismatch" : "requiresReview"));
+                    : operation.CopyMismatch == operation.Total ? "copyMismatch" : "requiresReview",
+                    operation.Total == 1 && Guid.TryParse(operation.RetryOperationId, out var id) ? id : null));
         return documents.ToDictionary(document => document.Id, document => states.GetValueOrDefault(
             (objectIds[document.Id], document.Id.ToString(CultureInfo.InvariantCulture)), new CaseDocumentS3QueueState("notQueued")));
     }

@@ -4407,10 +4407,17 @@ export class ApiService {
       unconfirmedVersions?: {
         id: number; clientCaseId: number; version: number; queueState?: 'pending' | 'stopped' | 'notQueued';
         stopReason?: 'sourceUnavailable' | 'copyMismatch' | 'requiresReview' | null;
+        retryOperationId?: string | null;
       }[];
     }>(
       `/storage/case-documents/s3-coverage?${query}`, { signal, cache: 'no-store' },
     );
+  }
+
+  async retryCaseDocumentS3Copy(documentId: number, operationId: string, signal?: AbortSignal) {
+    return this.request<{ documentId: number; operationId: string; status: 'pending' }>(
+      `/storage/case-documents/${documentId}/s3-retry/${encodeURIComponent(operationId)}`,
+      { method: 'POST', signal, expectedStatus: 202 });
   }
 
   async getStorageCasePublicationQueue(params: { status?: StorageOperationStatus | null; after?: string | null; signal?: AbortSignal } = {}) {

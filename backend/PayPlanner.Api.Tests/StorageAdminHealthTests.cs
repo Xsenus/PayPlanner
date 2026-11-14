@@ -35,7 +35,8 @@ public sealed class StorageAdminHealthTests
         });
         await db.SaveChangesAsync();
 
-        void AddCopyOperation(int documentId, string status, long generationNumber = 1, bool bound = false, string? error = null)
+        Guid AddCopyOperation(int documentId, string status, long generationNumber = 1, bool bound = false, string? error = null,
+            DateTime? leaseExpiresAt = null)
         {
             const string source = LegacyStorageSources.CaseDocuments;
             var storage = new StorageObject
@@ -44,23 +45,26 @@ public sealed class StorageAdminHealthTests
                 DataClass = "case-document", OwnerType = "case-document", OwnerId = documentId.ToString(), CurrentGeneration = 1,
             };
             var generation = new StorageObjectGeneration { StorageObject = storage, Generation = generationNumber };
-            db.StorageOperations.Add(new StorageOperation
+            var operation = new StorageOperation
             {
                 StorageObject = storage, StorageObjectGeneration = generation, ProviderKey = "s3",
                 OperationType = StorageOperationTypes.Replicate, Status = status, IdempotencyKey = Guid.NewGuid().ToString("N"),
-                LastError = error,
-            });
+                LastError = error, LeaseExpiresAt = leaseExpiresAt,
+            };
+            db.StorageOperations.Add(operation);
             if (bound) db.StorageProductBindings.Add(new StorageProductBinding { Source = source, SourceId = documentId, StorageObject = storage });
+            return operation.Id;
         }
 
         AddCopyOperation(2, StorageOperationStatuses.Pending, bound: true);
-        AddCopyOperation(3, StorageOperationStatuses.DeadLetter, error: StorageOperationProcessor.SourceProviderUnavailable);
-        AddCopyOperation(4, StorageOperationStatuses.Pending, generationNumber: 2);
-        AddCopyOperation(5, StorageOperationStatuses.DeadLetter, error: StorageOperationProcessor.S3ReplicaMismatch);
-        AddCopyOperation(6, StorageOperationStatuses.DeadLetter, error: "Synthetic private locator: example-private-locator");
+        var stoppedId = AddCopyOperation(3, StorageOperationStatuses.DeadLetter, bound: true, error: StorageOperationProcessor.SourceProviderUnavailable);
+        var staleId = AddCopyOperation(4, StorageOperationStatuses.DeadLetter, generationNumber: 2);
+        var otherId = AddCopyOperation(5, StorageOperationStatuses.DeadLetter, error: StorageOperationProcessor.S3ReplicaMismatch);
+        var leasedId = AddCopyOperation(6, StorageOperationStatuses.DeadLetter, error: "Synthetic private locator: example-private-locator",
+            leaseExpiresAt: DateTime.UtcNow.AddHours(1));
         await db.SaveChangesAsync();
 
-        var settings = new StorageOrchestrationOptions { Enabled = true, ProductReadEnabledClasses = ["case-document"] };
+        var settings = new StorageOrchestrationOptions { Enabled = true, WorkerEnabled = true, ProductReadEnabledClasses = ["case-document"] };
         var options = new SyntheticFixedOptions<StorageOrchestrationOptions>(settings);
         var controller = new StorageAdminController(null!, null!, null!, null!, null!, null!, null!, db, null!, options, new CoverageReader());
         var first = Assert.IsType<OkObjectResult>((await controller.GetCaseDocumentS3Coverage()).Result);
@@ -83,6 +87,17 @@ public sealed class StorageAdminHealthTests
         Assert.Equal("copyMismatch", versions[3].GetProperty("stopReason").GetString());
         Assert.Equal("requiresReview", versions[4].GetProperty("stopReason").GetString());
         Assert.DoesNotContain("example-private-locator", body.RootElement.GetRawText());
+        Assert.Equal(stoppedId, versions[1].GetProperty("retryOperationId").GetGuid());
+        Assert.Equal(JsonValueKind.Null, versions[2].GetProperty("retryOperationId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, versions[4].GetProperty("retryOperationId").ValueKind);
+        Assert.IsType<ConflictObjectResult>(await controller.RetryCaseDocumentS3Copy(3, otherId, default));
+        Assert.IsType<ConflictObjectResult>(await controller.RetryCaseDocumentS3Copy(4, staleId, default));
+        Assert.IsType<ConflictObjectResult>(await controller.RetryCaseDocumentS3Copy(6, leasedId, default));
+        Assert.IsType<AcceptedResult>(await controller.RetryCaseDocumentS3Copy(3, stoppedId, default));
+        Assert.IsType<ConflictObjectResult>(await controller.RetryCaseDocumentS3Copy(3, stoppedId, default));
+        var retried = await db.StorageOperations.AsNoTracking().SingleAsync(item => item.Id == stoppedId);
+        Assert.Equal(StorageOperationStatuses.Pending, retried.Status);
+        Assert.Null(retried.LastError);
 
         var upperId = body.RootElement.GetProperty("throughId").GetInt32();
         Assert.Equal(202, upperId);

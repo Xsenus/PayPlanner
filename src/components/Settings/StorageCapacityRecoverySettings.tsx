@@ -56,6 +56,8 @@ const matchesCoverageFilter = (row: CoverageRow, state: S3QueueFilter, reason: S
 
 function CaseDocumentS3Coverage() {
   const request = useRef<AbortController | null>(null);
+  const { confirm } = useDialog();
+  const toast = useToast();
   const [caseNumber, setCaseNumber] = useState('');
   const [scannedCaseId, setScannedCaseId] = useState<number>();
   const [loading, setLoading] = useState(false);
@@ -131,6 +133,36 @@ function CaseDocumentS3Coverage() {
     }
   };
 
+  const retryCopy = async (row: CoverageRow) => {
+    const { id, version, retryOperationId } = row;
+    if (request.current || row.queueState !== 'stopped' || !retryOperationId) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setError(null);
+    try {
+      const approved = await confirm({
+        title: 'Повторить копирование в S3?',
+        description: `Версия ${version} документа №${id} будет поставлена в очередь повторно. Наличие копии можно проверить после обработки.`,
+        confirmLabel: 'Поставить в очередь', cancelLabel: 'Отмена', signal: controller.signal,
+      });
+      if (!approved || controller.signal.aborted) return;
+      const receipt = await apiService.retryCaseDocumentS3Copy(id, retryOperationId, controller.signal);
+      if (controller.signal.aborted) return;
+      if (receipt.documentId !== id || receipt.operationId !== retryOperationId || receipt.status !== 'pending') throw new Error();
+      setPages(previous => previous.map((page, index) => index === pageIndex ? {
+        ...page, unconfirmedVersions: page.unconfirmedVersions?.map(item => item.id === id
+          ? { ...item, queueState: 'pending', stopReason: null, retryOperationId: null } : item),
+      } : page));
+      toast.success('Копирование поставлено в очередь.', 'Хранилище');
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(extractDisplayErrorMessage(cause, 'Не удалось подтвердить повтор. Перепроверьте порцию.'));
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  };
+
   return (
     <section className="mt-3 space-y-2 border-t border-slate-200 pt-3 text-sm text-slate-700">
       <h5 className="font-semibold text-slate-900">Копии версий документов дела</h5>
@@ -178,15 +210,22 @@ function CaseDocumentS3Coverage() {
         <details>
           <summary className="cursor-pointer font-medium">Версии без подтверждения в этой порции ({visibleRows.length})</summary>
           <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto">
-            {visibleRows.map(({ id, clientCaseId, version, queueState, stopReason }) => (
-              <li key={id} className="flex flex-wrap items-baseline gap-x-2">
-                <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents&${CASE_DOCUMENT_QUERY_PARAM}=${id}`}
-                  target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">Документ №{id} · версия {version}</a>
-                <span>Дело №{clientCaseId}</span>
-                {queueState && <span>{S3_QUEUE_STATE_LABELS[queueState]}</span>}
-                {queueState === 'stopped' && <span>{S3_STOP_REASON_LABELS[stopReason ?? 'requiresReview']}</span>}
-              </li>
-            ))}
+            {visibleRows.map(row => {
+              const { id, clientCaseId, version, queueState, stopReason, retryOperationId } = row;
+              return (
+                <li key={id} className="flex flex-wrap items-baseline gap-x-2">
+                  <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents&${CASE_DOCUMENT_QUERY_PARAM}=${id}`}
+                    target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">Документ №{id} · версия {version}</a>
+                  <span>Дело №{clientCaseId}</span>
+                  {queueState && <span>{S3_QUEUE_STATE_LABELS[queueState]}</span>}
+                  {queueState === 'stopped' && <span>{S3_STOP_REASON_LABELS[stopReason ?? 'requiresReview']}</span>}
+                  {queueState === 'stopped' && retryOperationId && <button type="button" disabled={loading} onClick={() => void retryCopy(row)}
+                    aria-label={`Повторить копирование документа №${id} в S3`} className="font-medium text-blue-700 underline disabled:opacity-50">
+                    Повторить копирование
+                  </button>}
+                </li>
+              );
+            })}
           </ul>
         </details>
       )}
