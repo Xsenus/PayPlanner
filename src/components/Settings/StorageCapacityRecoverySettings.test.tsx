@@ -354,7 +354,7 @@ describe('StorageCapacityRecoverySettings', () => {
     fireEvent.click(screen.getByText(/Версии без подтверждения в этой порции/));
     fireEvent.click(screen.getByRole('button', { name: 'Повторить копирование документа №201 в S3' }));
 
-    const recheck = await screen.findByRole('button', { name: 'Перепроверить порцию с поставленными копиями (2)' });
+    const recheck = await screen.findByRole('button', { name: 'Перепроверить порцию копирования (2)' });
     expect(screen.getByText('Документ №17 · версия 1')).toBeTruthy();
     expect(screen.getByText(/с подтверждённой копией 199.*без подтверждения 2/)).toBeTruthy();
     fireEvent.click(recheck);
@@ -363,6 +363,45 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(mocks.getCoverage).toHaveBeenLastCalledWith(200, expect.any(AbortSignal), 9, 201);
     expect(mocks.retryCopy).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Документ №17 · версия 1')).toBeTruthy();
+  });
+
+  it.each(['pending', 'stopped'])('rechecks a stopped copy after a lost response and observes %s', async (queueState) => {
+    const operationId = '341b2a7e-63a6-4a4c-87a9-02b1981d9297';
+    const stopped = { id: 17, clientCaseId: 9, version: 2, queueState: 'stopped', retryOperationId: operationId };
+    const page = { inspected: 1, verified: 0, unconfirmed: 1, nextAfterId: null, throughId: 17 };
+    mocks.getHealth.mockResolvedValueOnce({ status: 'healthy', caseDocumentS3Queue: { pending: 0, deadLetter: 1, workerEnabled: true } });
+    mocks.getCoverage.mockResolvedValueOnce({ ...page, unconfirmedVersions: [stopped] })
+      .mockRejectedValueOnce(new Error('Временно недоступно'))
+      .mockResolvedValueOnce({ ...page, unconfirmedVersions: [{ ...stopped, queueState, retryOperationId: queueState === 'stopped' ? operationId : null }] });
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.retryCopy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    render(<StorageCapacityRecoverySettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить наличие копий' }));
+    fireEvent.click(await screen.findByText(/Версии без подтверждения в этой порции/));
+    const retry = screen.getByRole('button', { name: 'Повторить копирование документа №17 в S3' });
+    fireEvent.click(retry);
+    expect(await screen.findByText('Результат запроса не подтверждён. Перепроверьте эту порцию.')).toBeTruthy();
+    expect(retry).toHaveProperty('disabled', true);
+    expect(mocks.success).not.toHaveBeenCalled();
+
+    const recheck = screen.getByRole('button', { name: 'Перепроверить эту порцию' });
+    fireEvent.click(recheck);
+    expect(await screen.findByText('Временно недоступно')).toBeTruthy();
+    expect(retry).toHaveProperty('disabled', true);
+
+    fireEvent.click(recheck);
+    await waitFor(() => expect(screen.queryByText(/Результат запроса не подтверждён/)).toBeNull());
+    if (queueState === 'pending') {
+      expect(screen.getByText('Операция в очереди', { selector: 'span' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Повторить копирование документа №17 в S3' })).toBeNull();
+    } else {
+      expect(screen.getByText('Операция остановлена', { selector: 'span' })).toBeTruthy();
+      expect(retry).toHaveProperty('disabled', false);
+    }
+    expect(mocks.retryCopy).toHaveBeenCalledTimes(1);
+    expect(mocks.getCoverage).toHaveBeenLastCalledWith(0, expect.any(AbortSignal), undefined, 17);
+    expect(screen.getByText(/с подтверждённой копией 0.*без подтверждения 1/)).toBeTruthy();
   });
 
   it('previews an unqueued legacy copy and submits the same plan only after confirmation', async () => {

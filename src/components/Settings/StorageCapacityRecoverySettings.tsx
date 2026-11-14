@@ -92,7 +92,8 @@ function CaseDocumentS3Coverage() {
   const [selectedCopyIds, setSelectedCopyIds] = useState<number[]>([]);
   const [copyIssues, setCopyIssues] = useState<Record<number, string>>({});
   const [batchResult, setBatchResult] = useState<{ page: number; text: string }>();
-  const [queuedPageIndex, setQueuedPageIndex] = useState<number>();
+  const [copyPageIndex, setCopyPageIndex] = useState<number>();
+  const [unconfirmedRetryIds, setUnconfirmedRetryIds] = useState<ReadonlySet<number>>(() => new Set());
   const started = pages.length > 0;
   const lastPage = pages.at(-1);
   const result = pages.reduce((total, page) => ({
@@ -147,6 +148,7 @@ function CaseDocumentS3Coverage() {
         setPages(previous => previous.map((item, index) => index === refreshIndex ? page : item));
         if (refreshIndex === pageIndex) setSelectedCopyIds([]);
         const refreshedIds = new Set(pageToRefresh.unconfirmedVersions?.map(row => row.id));
+        setUnconfirmedRetryIds(previous => new Set([...previous].filter(id => !refreshedIds.has(id))));
         setCopyIssues(previous => Object.fromEntries(
           Object.entries(previous).filter(([id]) => !refreshedIds.has(Number(id))),
         ));
@@ -155,7 +157,8 @@ function CaseDocumentS3Coverage() {
       }
       setPages(previous => restart ? [page] : [...previous, page]);
       if (restart) {
-        setQueuedPageIndex(undefined);
+        setCopyPageIndex(undefined);
+        setUnconfirmedRetryIds(new Set());
         setSelectedCopyIds([]);
         setCopyIssues({});
         setBatchResult(undefined);
@@ -177,7 +180,7 @@ function CaseDocumentS3Coverage() {
 
   const markQueued = (ids: ReadonlySet<number>) => {
     if (ids.size === 0) return;
-    setQueuedPageIndex(pageIndex);
+    setCopyPageIndex(pageIndex);
     setPages(previous => previous.map((page, index) => index === pageIndex ? {
       ...page, unconfirmedVersions: page.unconfirmedVersions?.map(item => ids.has(item.id)
         ? { ...item, queueState: 'pending', stopReason: null, retryOperationId: null } : item),
@@ -188,11 +191,13 @@ function CaseDocumentS3Coverage() {
   const queueCopy = async (row: CoverageRow) => {
     const { id, version, retryOperationId } = row;
     const retry = row.queueState === 'stopped' && !!retryOperationId;
-    if (request.current || (!retry && !(row.queueState === 'notQueued' && currentPage?.canPlanLegacyS3Copy))) return;
+    if (request.current || unconfirmedRetryIds.has(id)
+      || (!retry && !(row.queueState === 'notQueued' && currentPage?.canPlanLegacyS3Copy))) return;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
     setError(null);
+    let retrySent = false;
     try {
       const runId = retry ? null : crypto.randomUUID();
       let preview: string | null = null;
@@ -238,6 +243,7 @@ function CaseDocumentS3Coverage() {
       });
       if (!approved || controller.signal.aborted) return;
       if (retry && retryOperationId) {
+        retrySent = true;
         const receipt = await apiService.retryCaseDocumentS3Copy(id, retryOperationId, controller.signal);
         if (controller.signal.aborted) return;
         if (receipt.documentId !== id || receipt.operationId !== retryOperationId || receipt.status !== 'pending') throw new Error();
@@ -253,7 +259,13 @@ function CaseDocumentS3Coverage() {
       setCopyIssues(previous => ({ ...previous, [id]: '' }));
       toast.success(alreadyPending ? 'Копирование уже в очереди.' : 'Копирование поставлено в очередь.', 'Хранилище');
     } catch (cause) {
-      if (!controller.signal.aborted) setError(extractDisplayErrorMessage(cause, 'Не удалось подтвердить копирование. Перепроверьте порцию.'));
+      if (!controller.signal.aborted) {
+        setError(extractDisplayErrorMessage(cause, 'Не удалось подтвердить копирование. Перепроверьте порцию.'));
+        if (retrySent) {
+          setCopyPageIndex(pageIndex);
+          setUnconfirmedRetryIds(previous => new Set([...previous, id]));
+        }
+      }
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setLoading(false);
@@ -446,7 +458,8 @@ function CaseDocumentS3Coverage() {
                   <span>Дело №{clientCaseId}</span>
                   {queueState && <span>{S3_QUEUE_STATE_LABELS[queueState]}</span>}
                   {queueState === 'stopped' && <span>{S3_STOP_REASON_LABELS[stopReason ?? 'requiresReview']}</span>}
-                  {queueState === 'stopped' && retryOperationId && <button type="button" disabled={loading} onClick={() => void queueCopy(row)}
+                  {unconfirmedRetryIds.has(id) && <span className="basis-full text-amber-900">Результат запроса не подтверждён. Перепроверьте эту порцию.</span>}
+                  {queueState === 'stopped' && retryOperationId && <button type="button" disabled={loading || unconfirmedRetryIds.has(id)} onClick={() => void queueCopy(row)}
                     aria-label={`Повторить копирование документа №${id} в S3`} className="font-medium text-blue-700 underline disabled:opacity-50">
                     Повторить копирование
                   </button>}
@@ -480,9 +493,9 @@ function CaseDocumentS3Coverage() {
         </button>
         {currentPage && lastPage?.throughId !== undefined && <button type="button" disabled={loading}
           onClick={() => void scan('refresh')} className="rounded border px-2 py-1 font-medium disabled:opacity-50">Перепроверить эту порцию</button>}
-        {queuedPageIndex !== undefined && queuedPageIndex !== pageIndex && lastPage?.throughId !== undefined &&
-          <button type="button" disabled={loading} onClick={() => void scan('refresh', queuedPageIndex)}
-            className="rounded border px-2 py-1 font-medium disabled:opacity-50">Перепроверить порцию с поставленными копиями ({queuedPageIndex + 1})</button>}
+        {copyPageIndex !== undefined && copyPageIndex !== pageIndex && lastPage?.throughId !== undefined &&
+          <button type="button" disabled={loading} onClick={() => void scan('refresh', copyPageIndex)}
+            className="rounded border px-2 py-1 font-medium disabled:opacity-50">Перепроверить порцию копирования ({copyPageIndex + 1})</button>}
         {lastPage?.nextAfterId != null && <button type="button"
           disabled={loading || caseNumber.trim() !== String(scannedCaseId ?? '')} onClick={() => void scan('next')}
           className="rounded border px-2 py-1 font-medium disabled:opacity-50">Проверить следующие версии</button>}
