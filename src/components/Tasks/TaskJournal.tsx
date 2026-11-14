@@ -82,6 +82,7 @@ import {
   type TaskJournalSettingsDto,
 } from '../../services/api';
 import { assertAuthSessionIdentity, captureAuthSessionIdentity, AuthSessionChangedError } from '../../services/authService';
+import { readSessionViewState, writeSessionViewState } from '../../utils/sessionViewState';
 import { TablePagination } from '../ui/TablePagination';
 import { loadTaskWeekSchedule } from '../../services/taskWeekSchedule';
 import {
@@ -2869,6 +2870,9 @@ export function TaskJournal({
   const [billingReconciliation, setBillingReconciliation] = useState<{
     owner: BillingReconciliationOwner; initialIds: number[]; initialCase?: ReconciliationCase; initialContract?: ReconciliationContract; queueFilters?: ReconciliationQueueFilters; queueFilterKey?: string; previousReceipt?: ReconciliationReceipt; scope: string;
   } | null>(null);
+  const [billingQueuePosition, setBillingQueuePosition] = useState<{ scope: string; filterKey: string; ownerKey: string } | null>(
+    () => readSessionViewState('pp.billing-reconciliation.position.v1', null),
+  );
   const [bulkAssigneeUserId, setBulkAssigneeUserId] = useState('');
   const [bulkPriority, setBulkPriority] = useState<TaskJournalPriority | ''>('');
   const [bulkStatus, setBulkStatus] = useState<TaskJournalStatus | ''>('');
@@ -5182,7 +5186,9 @@ export function TaskJournal({
     contextFilter?.clientId ?? null, contextFilter?.legalEntityId ?? null,
     permissions.tasks, isAdminUser, Boolean(offlineCalendarSnapshot), taskSettings.taskCardWindowMode,
   ]);
-  const reconciliationScope = JSON.stringify([modalBillingReadScope, permissions.accounts, billingAnalysisMode, isApprovalsMode, counterpartyFilter]);
+  const { scope: reconciliationScope, capture: captureReconciliation } = useDocumentDeliveryOwner(
+    JSON.stringify([modalBillingReadScope, permissions.accounts, billingAnalysisMode, isApprovalsMode, counterpartyFilter]),
+  );
   useEffect(() => {
     setBillingReconciliation(previous => previous?.scope === reconciliationScope ? previous : null);
   }, [reconciliationScope]);
@@ -5232,6 +5238,20 @@ export function TaskJournal({
   const unbilledQueueReady = canChooseUnbilledOwner && billingQueueFilterKey === listFilterKey
     && !loading && !taskListLoadError && !billingQueueRefreshPending;
   const openedFromCurrentQueue = billingReconciliation?.queueFilterKey === listFilterKey;
+  const resumeUnbilledOwner = unbilledQueueReady && billingQueuePosition?.scope === reconciliationScope
+    && billingQueuePosition.filterKey === listFilterKey
+    ? unbilledOwnerOptions.find(option => option.value === billingQueuePosition.ownerKey)
+    : undefined;
+  useEffect(() => {
+    if (!unbilledQueueReady || !openedFromCurrentQueue || billingReconciliation?.scope !== reconciliationScope || !captureReconciliation()
+      || !unbilledOwnerOptions.some(option => option.value === reconciliationOwnerKey)) return;
+    if (billingQueuePosition?.scope === reconciliationScope && billingQueuePosition.filterKey === listFilterKey
+      && billingQueuePosition.ownerKey === reconciliationOwnerKey) return;
+    const position = { scope: reconciliationScope, filterKey: listFilterKey, ownerKey: reconciliationOwnerKey };
+    setBillingQueuePosition(position);
+    writeSessionViewState('pp.billing-reconciliation.position.v1', position);
+  }, [unbilledQueueReady, openedFromCurrentQueue, billingReconciliation?.scope, reconciliationScope,
+    unbilledOwnerOptions, reconciliationOwnerKey, captureReconciliation, billingQueuePosition, listFilterKey]);
   const nextUnbilledOwner = billingReconciliation?.scope === reconciliationScope && unbilledQueueReady
     && (!billingReconciliation.queueFilterKey || openedFromCurrentQueue)
     ? unbilledOwnerOptions.find(option => option.value !== reconciliationOwnerKey)
@@ -7596,6 +7616,7 @@ export function TaskJournal({
             canReconcile={canReconcile}
             showReconciliation={canReadReconciliation}
             unbilledOwnerOptions={unbilledQueueReady ? unbilledOwnerOptions : []}
+            resumeUnbilledOwner={resumeUnbilledOwner}
             refreshingUnbilledQueue={canChooseUnbilledOwner && billingQueueRefreshPending && !taskListLoadError}
             onReconcileUnbilledOwner={value => {
               if (!unbilledQueueReady || !unbilledOwnerOptions.some(option => option.value === value)) return;

@@ -584,6 +584,7 @@ export function setupTaskJournalTests() {
     dialogMock.confirm.mockResolvedValue(true);
     dialogMock.prompt.mockResolvedValue('Срочные задачи');
     window.localStorage.clear();
+    window.sessionStorage.clear();
     authState.user = { id: 7, fullName: 'Администратор', email: 'admin@example.com' };
     authState.isAdmin = true;
     permissionsState.taskCanView = true;

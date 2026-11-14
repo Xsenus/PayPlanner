@@ -556,6 +556,37 @@ describe('TaskJournal', () => {
     );
   });
 
+  it('resumes the last counterparty after reopening the queue while tasks are still unbilled', async () => {
+    const first = createTask({ id: 340, title: 'Работа Иванова', billingStatus: 'unbilled' });
+    const other = createTask({ ...first, id: 341, title: 'Работа организации', clientId: null,
+      legalEntityId: 20, legalEntityName: 'ООО Ромашка', billingStatus: 'unbilled' });
+    const tasks = [first, other, { ...other, id: 342, title: 'Вторая работа организации' }];
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    const journal = await renderJournal(tasks, { billingAnalysisMode: true });
+    const picker = await screen.findByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
+    fireEvent.change(picker, { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович · 1' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await dialog.findByText(first.title)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('checkbox', { name: /Работа Иванова/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Закрыть' }));
+    expect(await screen.findByRole('button', { name: /Продолжить сверку: Иванов/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Начать с первого в очереди: ООО Ромашка/ })).toBeTruthy();
+    journal.unmount();
+
+    const reopened = await renderJournal(tasks, { billingAnalysisMode: true });
+    fireEvent.click(await screen.findByRole('button', { name: /Продолжить сверку: Иванов/ }));
+    const resumed = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await resumed.findByText(first.title)).toBeTruthy();
+    expect(resumed.getByText('Выбрано задач: 0')).toBeTruthy();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    reopened.unmount();
+
+    await renderJournal(tasks.slice(1), { billingAnalysisMode: true });
+    expect(await screen.findByRole('button', { name: /Начать с первого в очереди: ООО Ромашка/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Продолжить сверку: Иванов/ })).toBeNull();
+  });
+
   it('starts queue reconciliation with the journal filters and can widen the task list in place', async () => {
     const included = createTask({ id: 340, title: 'Проверка договора', billingStatus: 'unbilled', status: 'done' });
     const otherAssignee = createTask({ ...included, id: 341, title: 'Дополнение договора', assigneeUserId: 8 });

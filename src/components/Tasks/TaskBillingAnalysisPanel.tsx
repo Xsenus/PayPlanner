@@ -8,7 +8,7 @@ const russianPlural = new Intl.PluralRules('ru');
 const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'задача', few: 'задачи' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, hasSelection, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, unbilledOwnerOptions, refreshingUnbilledQueue, onReconcileUnbilledOwner, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase, onReconcileContract }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, hasSelection, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, unbilledOwnerOptions, resumeUnbilledOwner, refreshingUnbilledQueue, onReconcileUnbilledOwner, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase, onReconcileContract }: {
   billingAnalysis: BillingAnalysis;
   billingFilter: BillingFilter;
   canFilterWithoutClient: boolean;
@@ -20,6 +20,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
   canReconcile: boolean;
   showReconciliation: boolean;
   unbilledOwnerOptions: LookupSelectOption[];
+  resumeUnbilledOwner?: LookupSelectOption;
   refreshingUnbilledQueue: boolean;
   onReconcileUnbilledOwner: (value: string) => void;
   onBillingFilterClick: (filter: NonNullable<BillingFilter>) => void;
@@ -92,10 +93,18 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
                   placeholder="Выберите контрагента для сверки" value="" options={unbilledOwnerOptions}
                   onChange={onReconcileUnbilledOwner} />
                 {!hasSelection && (
-                  <button type="button" onClick={() => onReconcileUnbilledOwner(firstUnbilledOwner.value)}
-                    className="mt-2 text-left text-sm font-medium text-rose-900 underline underline-offset-2">
-                    Начать с первого в очереди: {firstUnbilledOwner.label}
-                  </button>
+                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-left text-sm font-medium text-rose-900">
+                    {resumeUnbilledOwner && (
+                      <button type="button" onClick={() => onReconcileUnbilledOwner(resumeUnbilledOwner.value)} className="underline underline-offset-2">
+                        Продолжить сверку: {resumeUnbilledOwner.label}
+                      </button>
+                    )}
+                    {resumeUnbilledOwner?.value !== firstUnbilledOwner.value && (
+                      <button type="button" onClick={() => onReconcileUnbilledOwner(firstUnbilledOwner.value)} className="underline underline-offset-2">
+                        Начать с первого в очереди: {firstUnbilledOwner.label}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
