@@ -8,7 +8,7 @@ const userLastTabKey = `${LAST_TAB_STORAGE_KEY}.1`;
 import { apiService } from './services/api';
 import { USER_NOTIFICATIONS_EVENT } from './utils/userNotifications';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
-import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
+import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 
 const caseNavigationTestState = vi.hoisted(() => ({
@@ -315,7 +315,7 @@ vi.mock('./components/Acts/ActDetailPage', () => ({
 
 vi.mock('./components/Contracts/ContractDetailPage', () => ({
   ContractDetailPage: ({ contractId, onBack, onOpenMoneyEditor, onOpenCaseDocuments, initialPaymentListPosition,
-    onOpenActEditor, onOpenInvoiceEditor, initialDocumentListPosition, onOpenLegalEntity }: {
+    onOpenActEditor, onOpenInvoiceEditor, initialDocumentListPosition, onOpenLegalEntity, onOpenClient, initialPartiesPosition }: {
     contractId: number;
     onBack: () => void;
     onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense', position: ContractPaymentListPosition) => void;
@@ -324,11 +324,16 @@ vi.mock('./components/Contracts/ContractDetailPage', () => ({
     onOpenActEditor?: (id: number, position: ContractDocumentListPosition) => void;
     onOpenInvoiceEditor?: (id: number, position: ContractDocumentListPosition) => void;
     initialDocumentListPosition?: ContractDocumentListPosition;
+    onOpenClient?: (id: number, position?: ContractPartiesPosition) => void;
+    initialPartiesPosition?: ContractPartiesPosition;
     onOpenLegalEntity?: (id: number) => void;
   }) => (
     <section data-testid="contract-detail">
       contract {contractId}
       <button type="button" onClick={onBack}>back from contract</button>
+      <button type="button" onClick={() => onOpenClient?.(10, { scope: 'parties' })}>open client from contract parties</button>
+      <button type="button" onClick={() => onOpenClient?.(10)}>open client from contract overview</button>
+      {initialPartiesPosition && <span>restore contract parties {initialPartiesPosition.scope}</span>}
       {onOpenLegalEntity && <button type="button" onClick={() => onOpenLegalEntity(42)}>open contract organization</button>}
       <button type="button" onClick={() => onOpenMoneyEditor?.(146, 'Income', { scope: 'test', page: 2, type: 'Income' })}>open contract payment</button>
       {initialPaymentListPosition && <span>{initialPaymentListPosition.type} page {initialPaymentListPosition.page}</span>}
@@ -1030,6 +1035,21 @@ describe('App calendar client navigation', () => {
     permissionsState.legalEntitiesCanView = true;
     view.rerender(<App />);
     expect(screen.queryByTestId('legal-entities-view')).toBeNull();
+  });
+
+  it('restores contract parties on return from their client and clears the position on the next overview visit', async () => {
+    window.history.replaceState({}, '', '/contracts/77');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open client from contract parties' }));
+    expect((await screen.findByTestId('client-detail')).textContent).toContain('client 10');
+    fireEvent.click(screen.getByRole('button', { name: 'back from client' }));
+    expect(await screen.findByText('restore contract parties parties')).toBeTruthy();
+    expect(window.location.pathname).toBe('/contracts/77');
+
+    fireEvent.click(screen.getByRole('button', { name: 'open client from contract overview' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'back from client' }));
+    expect(await screen.findByTestId('contract-detail')).toBeTruthy();
+    expect(screen.queryByText('restore contract parties parties')).toBeNull();
   });
 
   it('opens a payment from a contract and returns to the same contract', async () => {

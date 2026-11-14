@@ -40,6 +40,7 @@ import { ContractAttachments } from './ContractAttachments';
 import { ContractAddendumDialog, type UnconfirmedAddendum } from './ContractAddendumDialog';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
+export type ContractPartiesPosition = { scope: string };
 export type ContractPaymentListPosition = { scope: string; page: number; type: Payment['type'] | null; returnTab?: 'chronology' };
 export type ContractDocumentListPosition = {
   scope: string;
@@ -52,7 +53,8 @@ export type ContractDocumentListPosition = {
 interface Props {
   contractId: number;
   onBack: () => void;
-  onOpenClient?: (clientId: number) => void;
+  onOpenClient?: (clientId: number, position?: ContractPartiesPosition) => void;
+  initialPartiesPosition?: ContractPartiesPosition;
   onOpenLegalEntity?: (id: number) => void;
   onOpenInvoiceEditor?: (invoiceId: number, position: ContractDocumentListPosition) => void;
   onOpenActEditor?: (actId: number, position: ContractDocumentListPosition) => void;
@@ -218,6 +220,7 @@ export function ContractDetailPage({
   contractId,
   onBack,
   onOpenClient,
+  initialPartiesPosition,
   onOpenLegalEntity,
   onOpenInvoiceEditor,
   onOpenActEditor,
@@ -286,8 +289,10 @@ export function ContractDetailPage({
   const actReturn = canViewActs && initialDocumentListPosition?.tab === 'acts'
     && initialDocumentListPosition.scope === actListScope ? initialDocumentListPosition : undefined;
   const returnPosition = paymentReturn ?? invoiceReturn ?? actReturn;
+  const partiesScope = JSON.stringify([detailScope, rolePermissions.clients]);
+  const restoreParties = canViewClients && initialPartiesPosition?.scope === partiesScope;
   const [activeTab, setActiveTab] = useState<Tab>(() => returnPosition?.returnTab === 'chronology' ? 'chronology'
-    : paymentReturn ? 'money' : invoiceReturn ? 'invoices' : actReturn ? 'acts' : 'overview');
+    : paymentReturn ? 'money' : invoiceReturn ? 'invoices' : actReturn ? 'acts' : restoreParties ? 'clients' : 'overview');
   const [settlementRevision, setSettlementRevision] = useState(0);
   const [settlement, setSettlement] = useState<{ key: string; result: SettlementResult } | null>(null);
   const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
@@ -564,13 +569,14 @@ export function ContractDetailPage({
   const attachmentsHeading = useRef<HTMLHeadingElement>(null);
   const chronologyHeading = useRef<HTMLHeadingElement>(null);
   const partiesHeading = useRef<HTMLHeadingElement>(null);
-  const focusReturnedChronology = useRef(returnPosition?.returnTab === 'chronology');
+  const focusReturnedSection = useRef(restoreParties || returnPosition?.returnTab === 'chronology');
 
   useEffect(() => {
-    if (!focusReturnedChronology.current || loading) return;
-    focusReturnedChronology.current = false;
-    chronologyHeading.current?.focus();
-  }, [loading]);
+    if (!focusReturnedSection.current || loading) return;
+    focusReturnedSection.current = false;
+    if (activeTab === 'chronology') chronologyHeading.current?.focus();
+    if (activeTab === 'clients') partiesHeading.current?.focus();
+  }, [activeTab, loading]);
 
   const showContractActs = (signedWithDateOnly = false) => {
     if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts' || signedActsOnly !== signedWithDateOnly || actSearch) {
@@ -1902,7 +1908,10 @@ export function ContractDetailPage({
                     <li key={`client:${client.id}`} className="break-words py-1">
                       {canViewClients && onOpenClient ? (
                         <button type="button" className="text-left font-medium text-blue-700 hover:underline"
-                          onClick={() => onOpenClient(client.id)}>{client.name}</button>
+                          onClick={() => {
+                            if (activeTab === 'clients') onOpenClient(client.id, { scope: partiesScope });
+                            else onOpenClient(client.id);
+                          }}>{client.name}</button>
                       ) : <span className="font-medium text-slate-900">{client.name}</span>}
                       {client.company && <p className="text-slate-600">{client.company}</p>}
                     </li>
@@ -2137,7 +2146,7 @@ export function ContractDetailPage({
                               canViewClients && onOpenClient ? (
                               <button
                                 className="text-blue-700 hover:underline"
-                                onClick={() => onOpenClient(client.id)}
+                                onClick={() => onOpenClient(client.id, { scope: partiesScope })}
                               >
                                 {client.name}
                               </button>

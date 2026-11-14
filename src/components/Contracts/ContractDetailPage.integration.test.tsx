@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Act, Contract, Payment } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
-import { ContractDetailPage, type ContractDocumentListPosition, type ContractPaymentListPosition } from './ContractDetailPage';
+import { ContractDetailPage, type ContractDocumentListPosition, type ContractPartiesPosition, type ContractPaymentListPosition } from './ContractDetailPage';
 import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFixtures';
 import { documentCopyTestSession } from '../../test/documentCopySession';
 
@@ -371,6 +371,28 @@ describe('ContractDetailPage integration', () => {
     expect(screen.getByRole('combobox', { name: /Компания-продавец.*ООО Вторая/ })).toBeTruthy();
     expect(apiService.updateContract).not.toHaveBeenCalled();
     expect(apiService.getOwnCompanyOptions).toHaveBeenCalledOnce();
+  });
+
+  it('restores the parties tab after opening a client only in the same contract and permission scope', async () => {
+    const openClient = vi.fn<(id: number, position?: ContractPartiesPosition) => void>();
+    const first = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenClient={openClient} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Стороны' }));
+    const parties = within(screen.getByRole('region', { name: 'Стороны договора' }));
+    const table = within(parties.getByRole('table'));
+    fireEvent.click(table.getByRole('button', { name: 'Клиент 1' }));
+    expect(openClient).toHaveBeenCalledExactlyOnceWith(10, { scope: expect.any(String) });
+    const position = openClient.mock.calls[0][1];
+    first.unmount();
+
+    const restored = render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialPartiesPosition={position} />);
+    const heading = await screen.findByRole('heading', { name: 'Стороны договора' });
+    expect(document.activeElement).toBe(heading);
+    expect(screen.getByRole('button', { name: 'Стороны' }).getAttribute('aria-current')).toBe('true');
+    restored.unmount();
+
+    rolePermissionsResult.clients.canView = false;
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialPartiesPosition={position} />);
+    expect((await screen.findByRole('button', { name: 'Обзор' })).getAttribute('aria-current')).toBe('true');
   });
 
   it('switches the invoices tab between contract documents and all client invoices', async () => {

@@ -20,7 +20,7 @@ import { DoubleHorizontalScrollbars } from './components/ui/DoubleHorizontalScro
 import type { Act, ActCreateInitialValues, ClientCase, Invoice, PaymentKind } from './types';
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
-import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
+import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { AccountingActPeriod, AccountingInvoicePeriod, AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
@@ -98,6 +98,12 @@ type CasePaymentCreateDraft = {
 type PaymentReturnContext = { tab: 'userDetail'; userId: number }
   | { tab: 'contractDetail'; contractId: number; position: ContractPaymentListPosition }
   | { tab: 'accountingOverview' };
+type ClientReturnContext = {
+  tab: Tab;
+  contractId?: number | null;
+  actId?: number | null;
+  partiesPosition?: ContractPartiesPosition;
+};
 type UserDetailInitialSection = 'main' | 'contractorBalance';
 
 const TABS_WITH_QUERY_ROUTE = new Set<Tab>([
@@ -352,11 +358,13 @@ function AppContent() {
     scope: string; tab: AccountingMoneyTab; period: AccountingMoneyPeriod;
   } | null>(null);
   const [contractPaymentReturn, setContractPaymentReturn] = useState<Extract<PaymentReturnContext, { tab: 'contractDetail' }> | null>(null);
+  const [contractPartiesReturn, setContractPartiesReturn] = useState<{ contractId: number; position: ContractPartiesPosition } | null>(null);
   const [contractDocumentReturn, setContractDocumentReturn] = useState<{ contractId: number; position: ContractDocumentListPosition } | null>(null);
   useEffect(() => {
     if (activeTab !== 'contractDetail') {
       setContractPaymentReturn(null);
       setContractDocumentReturn(null);
+      setContractPartiesReturn(null);
     }
   }, [activeTab]);
   const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
@@ -397,11 +405,7 @@ function AppContent() {
   const [casePaymentCreateDraft, setCasePaymentCreateDraft] = useState<CasePaymentCreateDraft | null>(null);
   const [contractReturnTab, setContractReturnTab] = useState<Tab | null>(getInitialContractReturnTab);
   const [contractJournal, setContractJournal] = useState<{ scope: string; filters: ContractJournalFilters; position?: ContractJournalPosition }>();
-  const [clientReturnTab, setClientReturnTab] = useState<{
-    tab: Tab;
-    contractId?: number | null;
-    actId?: number | null;
-  } | null>(null);
+  const [clientReturnTab, setClientReturnTab] = useState<ClientReturnContext | null>(null);
   const [appVersionOpenSignal, setAppVersionOpenSignal] = useState(0);
   const [tomorrowCourtReminderDone, setTomorrowCourtReminderDone] = useState(false);
   const finishTomorrowCourtReminder = useCallback(() => setTomorrowCourtReminderDone(true), []);
@@ -474,7 +478,7 @@ function AppContent() {
     (
       clientId: number,
       caseId?: number,
-      options?: { returnTo?: { tab: Tab; contractId?: number | null; actId?: number | null }; section?: 'payments' | 'accounts' | 'acts' },
+      options?: { returnTo?: ClientReturnContext; section?: 'payments' | 'accounts' | 'acts' },
     ) => {
       if (!permissions.clients.canView) {
         return;
@@ -1762,6 +1766,8 @@ function AppContent() {
               const target = clientReturnTab?.tab ?? 'clients';
               if (target === 'contractDetail' && clientReturnTab?.contractId) {
                 setSelectedContractId(clientReturnTab.contractId);
+                setContractPartiesReturn(clientReturnTab.partiesPosition
+                  ? { contractId: clientReturnTab.contractId, position: clientReturnTab.partiesPosition } : null);
               }
               if (target === 'actDetail' && clientReturnTab?.actId) {
                 setSelectedActId(clientReturnTab.actId);
@@ -2121,13 +2127,14 @@ function AppContent() {
                 contractId={selectedContractId}
                 initialPaymentListPosition={contractPaymentReturn?.contractId === selectedContractId ? contractPaymentReturn.position : undefined}
                 initialDocumentListPosition={contractDocumentReturn?.contractId === selectedContractId ? contractDocumentReturn.position : undefined}
+                initialPartiesPosition={contractPartiesReturn?.contractId === selectedContractId ? contractPartiesReturn.position : undefined}
                 onBack={() => {
                   closeContractOrganization();
                   setActiveTab(contractReturnTab ?? 'contracts');
                   setContractReturnTab(null);
                 }}
-                onOpenClient={(id) =>
-                  handleOpenClient(id, undefined, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } })
+                onOpenClient={(id, partiesPosition) =>
+                  handleOpenClient(id, undefined, { returnTo: { tab: 'contractDetail', contractId: selectedContractId, partiesPosition } })
                 }
                 onOpenLegalEntity={permissions.legalEntities.canView ? (entityId) =>
                   setContractOrganization({ scope: contractPartiesScope, entityId }) : undefined}
