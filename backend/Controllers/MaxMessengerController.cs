@@ -73,12 +73,18 @@ public sealed class MaxMessengerController(
         [FromQuery] DateTimeOffset? createdFrom = null, [FromQuery] DateTimeOffset? createdBefore = null,
         [FromQuery] DateTimeOffset? cancelledFrom = null, [FromQuery] DateTimeOffset? cancelledBefore = null,
         [FromQuery] int skip = 0, [FromQuery] string? reminderEventKey = null,
-        [FromQuery] string? cancellationCode = null)
+        [FromQuery] string? cancellationCode = null, [FromQuery] string? providerMessageId = null)
     {
         if (recipientUserId is <= 0 || taskId is <= 0)
             return BadRequest(new { message = "Укажите положительный номер сотрудника или задачи." });
         if (skip < 0)
             return BadRequest(new { message = "Номер первой записи журнала MAX не может быть отрицательным." });
+        if (providerMessageId is not null)
+        {
+            providerMessageId = providerMessageId.Trim();
+            if (providerMessageId.Length is 0 or > 256)
+                return BadRequest(new { message = "Укажите ID сообщения MAX длиной до 256 символов." });
+        }
         if (reminderEventKey is not null && (recipientUserId is null || taskId is null
             || reminderEventKey.Length > 64 || ScheduledReminderTaskId(reminderEventKey, taskId) is null))
             return BadRequest(new { message = "Укажите сотрудника, задачу и точный ключ напоминания MAX." });
@@ -94,6 +100,9 @@ public sealed class MaxMessengerController(
             return BadRequest(new { message = "Причина отмены применяется только к отменённым доставкам без фильтра по отправке." });
 
         var query = db.MaxOutboxMessages.AsNoTracking();
+        if (providerMessageId is not null)
+            query = query.Where(item => item.Status == MaxOutboxStatuses.Sent && item.SentAt != null
+                && item.ProviderMessageId == providerMessageId);
         var filterCancellation = cancelledFrom.HasValue || cancelledBefore.HasValue;
         if (cancellationCode is not null)
             query = query.Where(item => item.Status == MaxOutboxStatuses.Cancelled && item.LastErrorCode == cancellationCode);

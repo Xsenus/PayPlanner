@@ -196,9 +196,25 @@ describe('журнал доставки', () => {
       });
       expect(screen.queryByText('future-reason')).toBeNull();
 
-      getMessages.mockResolvedValueOnce([{ ...sent, sentAt: new Date(2026, 10, 14).toISOString(), lastErrorCode: 'future-reason' }]);
+      const providerSearch = screen.getByRole('searchbox', { name: 'ID сообщения в MAX' });
+      fireEvent.change(providerSearch, { target: { value: ' mid.first ' } });
+      getMessages.mockResolvedValueOnce([{ ...sent, providerMessageId: 'mid.first' }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+      expect(await screen.findByText('mid.first', { selector: 'code' })).toBeTruthy();
+      expect(screen.queryByText('mid.second')).toBeNull();
+      expect(getMessages).toHaveBeenLastCalledWith(21, expect.objectContaining({
+        providerMessageId: 'mid.first', taskId: 71, recipientUserId: 4, status: 'sent',
+      }));
+      getMessages.mockResolvedValueOnce([{ ...sent, providerMessageId: 'mid.first-extra' }]);
       fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
       expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
+      expect(screen.queryByText('mid.first-extra')).toBeNull();
+      fireEvent.change(providerSearch, { target: { value: '' } });
+
+      getMessages.mockResolvedValueOnce([{ ...sent, sentAt: new Date(2026, 10, 14).toISOString(), lastErrorCode: 'future-reason' }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+      expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
+      expect(getMessages.mock.lastCall?.[1]).not.toHaveProperty('providerMessageId');
       expect(toast.error).toHaveBeenCalledWith('Сервер не применил фильтр журнала MAX.', 'MAX');
       expect(screen.queryByText('future-reason')).toBeNull();
       expect(screen.queryByText('Сотрудник №4')).toBeNull();

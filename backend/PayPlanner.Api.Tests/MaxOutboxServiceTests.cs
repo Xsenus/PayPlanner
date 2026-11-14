@@ -86,6 +86,34 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Fact]
+    public async Task AdminDeliveryJournalSearchesExactProviderIdBeforePaging()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var match = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:assigned" }, default);
+        match.Status = MaxOutboxStatuses.Sent;
+        match.SentAt = fixture.Now;
+        match.ProviderMessageId = "mid.Target";
+        fixture.MoveTimeTo(new DateTimeOffset(fixture.Now.AddMinutes(1), TimeSpan.Zero));
+        var prefix = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:completed" }, default);
+        prefix.Status = MaxOutboxStatuses.Sent;
+        prefix.SentAt = fixture.Now;
+        prefix.ProviderMessageId = "mid.Target-extra";
+        var queued = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder" }, default);
+        queued.ProviderMessageId = match.ProviderMessageId;
+        await fixture.Db.SaveChangesAsync();
+
+        var controller = fixture.JournalController();
+        var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, taskId: 7, providerMessageId: " mid.Target "));
+        var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
+        Assert.Equal(match.PublicId, row.GetProperty("PublicId").GetGuid());
+        var differentCase = Assert.IsType<OkObjectResult>(await controller.GetMessages(providerMessageId: "mid.target"));
+        Assert.Empty(JsonSerializer.SerializeToElement(differentCase.Value).EnumerateArray());
+        var nextPage = Assert.IsType<OkObjectResult>(await controller.GetMessages(skip: 1, providerMessageId: "mid.Target"));
+        Assert.Empty(JsonSerializer.SerializeToElement(nextPage.Value).EnumerateArray());
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(providerMessageId: new string('x', 257)));
+    }
+
+    [Fact]
     public async Task AdminDeliveryJournalCountsMatchingRemindersAcrossPages()
     {
         await using var fixture = await Fixture.CreateAsync();

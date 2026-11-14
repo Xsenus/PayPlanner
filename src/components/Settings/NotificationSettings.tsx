@@ -2369,6 +2369,7 @@ export function MaxDiagnosticsPanel({
   const [deliveriesFailed, setDeliveriesFailed] = useState(false);
   const [recipientSearch, setRecipientSearch] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
+  const [providerMessageSearch, setProviderMessageSearch] = useState('');
   const [deliveryStatusSearch, setDeliveryStatusSearch] = useState('');
   const [cancellationCodeSearch, setCancellationCodeSearch] = useState('');
   const [deliveryDateSearch, setDeliveryDateSearch] = useState('');
@@ -2410,6 +2411,8 @@ export function MaxDiagnosticsPanel({
             || maxDeliveryTaskId(item) !== deliveryHistory.taskId
             || item.recipientUserId !== deliveryHistory.recipientUserId
           : (deliveryFilter.recipientUserId !== undefined && item.recipientUserId !== deliveryFilter.recipientUserId)
+          || (deliveryFilter.providerMessageId && (item.providerMessageId !== deliveryFilter.providerMessageId
+            || item.status !== 'sent' || !item.sentAt))
           || (deliveryFilter.status && item.status !== deliveryFilter.status)
           || (deliveryFilter.cancellationCode && (item.status !== 'cancelled' || item.lastErrorCode !== deliveryFilter.cancellationCode))
           || (deliveryFilter.sentFrom && deliveryFilter.sentBefore && !(
@@ -2443,6 +2446,7 @@ export function MaxDiagnosticsPanel({
   const applyDeliveryFilter = () => {
     const recipientUserId = recipientSearch.trim() ? Number(recipientSearch) : undefined;
     const taskId = taskSearch.trim() ? Number(taskSearch) : undefined;
+    const providerMessageId = providerMessageSearch.trim();
     if ([recipientUserId, taskId].some(id => id !== undefined && (!Number.isInteger(id) || id <= 0 || id > 2147483647))) {
       setDeliverySearchError('Укажите положительный номер сотрудника или задачи.');
       return;
@@ -2470,6 +2474,7 @@ export function MaxDiagnosticsPanel({
     setDeliveryPage(0);
     const status = searchByCancellation ? 'cancelled' : deliveryStatusSearch;
     setDeliveryFilter({ recipientUserId, taskId, ...period, ...(status && { status }),
+      ...(providerMessageId && { providerMessageId }),
       ...(cancellationCodeSearch && { cancellationCode: cancellationCodeSearch }) });
   };
   const retryDelivery = async (item: MaxOutboxMessageDto) => {
@@ -2702,6 +2707,10 @@ export function MaxDiagnosticsPanel({
           <label className="grid gap-1 text-xs text-gray-600">Номер задачи
             <input type="number" min="1" max="2147483647" value={taskSearch} onChange={event => setTaskSearch(event.target.value)}
               className="w-36 rounded-md border border-gray-300 bg-white px-2 py-1.5" />
+          </label>
+          <label className="grid gap-1 text-xs text-gray-600">ID сообщения в MAX
+            <input type="search" maxLength={256} value={providerMessageSearch} onChange={event => setProviderMessageSearch(event.target.value)}
+              className="w-44 rounded-md border border-gray-300 bg-white px-2 py-1.5" />
           </label>
           <label className="grid gap-1 text-xs text-gray-600">Статус доставки
             <SystemSelect aria-label="Статус доставки" value={searchByCancellation ? 'cancelled' : deliveryStatusSearch}
