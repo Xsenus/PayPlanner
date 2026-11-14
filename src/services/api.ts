@@ -3457,8 +3457,9 @@ export class ApiService {
     });
   }
 
-  async uploadTaskFileToBoundCaseDiskFolder(caseId: number, taskId: number, fileId: number, version: string) {
-    return this.request<YandexDiskOperationResultDto>(`/yandex-disk/crm/cases/${caseId}/folder/tasks/${taskId}/files/${fileId}`, {
+  async uploadTaskFileToBoundCaseDiskFolder(caseId: number, taskId: number, fileId: number, version: string, path?: string) {
+    const query = buildQuery({ path });
+    return this.request<YandexDiskOperationResultDto>(`/yandex-disk/crm/cases/${caseId}/folder/tasks/${taskId}/files/${fileId}${query}`, {
       method: 'POST', headers: { 'If-Match': version },
     });
   }

@@ -22,6 +22,21 @@ it('uses a separate versioned upload route for a bound subfolder', async () => {
   expect(new Headers(init?.headers).get('If-Match')).toBe('"bound"');
 });
 
+it('sends the chosen case subfolder and binding version when copying a task attachment', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ success: true, path: 'Суд/report.pdf' }));
+  vi.stubGlobal('fetch', fetch);
+
+  await expect(apiService.uploadTaskFileToBoundCaseDiskFolder(19, 31, 41, '"bound"', 'Суд')).resolves
+    .toEqual({ success: true, path: 'Суд/report.pdf' });
+  expect(fetch).toHaveBeenCalledOnce();
+  const [url, init] = fetch.mock.calls[0];
+  const request = new URL(String(url), window.location.origin);
+  expect(request.pathname).toMatch(/\/crm\/cases\/19\/folder\/tasks\/31\/files\/41$/);
+  expect(request.searchParams.get('path')).toBe('Суд');
+  expect(init?.method).toBe('POST');
+  expect(new Headers(init?.headers).get('If-Match')).toBe('"bound"');
+});
+
 describe('case file download HTTP cancellation', () => {
   it('uses only the S3 route when an explicit backup download fails', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(

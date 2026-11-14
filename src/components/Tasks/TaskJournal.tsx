@@ -75,6 +75,7 @@ import { useLegalEntities } from '../../hooks/useLegalEntities';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import { CaseDiskFolderPicker } from '../Cases/CaseDiskFolderPicker';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import {
   apiService,
@@ -12421,6 +12422,34 @@ function ModernTaskModal(props: TaskModalProps) {
   return <TaskModal {...props} chrome="modern" />;
 }
 
+function TaskAttachmentDiskDestination({ caseId, version, capture, onChange }: {
+  caseId: number;
+  version: string;
+  capture: () => DocumentDeliveryRead | null;
+  onChange: (folder: string | null) => void;
+}) {
+  const [folder, setFolder] = useState('');
+  const [pickingFolder, setPickingFolder] = useState(false);
+  return <div className="space-y-2 text-sm">
+    <div className="flex flex-wrap items-center gap-3">
+      <p className="break-all">{pickingFolder ? 'Выберите подпапку или вернитесь к прежнему выбору.'
+        : `Папка для копии: ${folder || 'Папка дела'}`}</p>
+      <button type="button" className="font-medium text-indigo-700 underline" aria-expanded={pickingFolder}
+        onClick={() => {
+          onChange(pickingFolder ? folder : null);
+          setPickingFolder(!pickingFolder);
+        }}>{pickingFolder ? 'Отменить выбор подпапки' : 'Выбрать подпапку'}</button>
+    </div>
+    {pickingFolder && <CaseDiskFolderPicker caseId={caseId} version={version} initialPath={folder} capture={capture}
+      onSelect={path => {
+        if (!capture()) return;
+        onChange(path);
+        setFolder(path);
+        setPickingFolder(false);
+      }} />}
+  </div>;
+}
+
 function TaskModal({
   presentation = 'modal',
   openChatInitially = false,
@@ -13746,23 +13775,37 @@ function TaskModal({
         const folderPath = isAdminUser ? folder.path?.trim() : undefined;
         const fileDescription = `Файл «${file.originalFileName}» (версия ${file.version}) будет скопирован на Яндекс.Диск в папку дела «${savedCaseTitle}».`
           + (folderPath ? ` Путь к папке «${folderPath}».` : '');
+        const destination: { path: string | null } = { path: '' };
         const accepted = await confirm({
           title: previousVersion ? 'Скопировать файл в обновлённую папку дела?' : 'Скопировать файл в папку дела?',
           description: previousVersion ? `Привязка папки изменилась. ${fileDescription}` : fileDescription,
+          content: <TaskAttachmentDiskDestination caseId={savedCaseId} version={folder.version}
+            capture={() => isCurrent() ? { isCurrent } : null} onChange={path => { destination.path = path; }} />,
           confirmLabel: 'Скопировать',
           cancelLabel: 'Отмена',
           signal: request.signal,
         });
         if (!accepted || !isCurrent()) return;
+        const path = destination.path;
+        if (path === null) {
+          toast.info('Выберите папку перед копированием файла.', 'Я.Диск');
+          return;
+        }
         try {
-          const result = await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version);
+          const result = path
+            ? await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version, path)
+            : await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version);
           if (!isCurrent()) return;
-          if (result.success) toast.success('Файл скопирован в папку дела.', 'Я.Диск');
+          if (result.success) toast.success(path ? `Файл скопирован в подпапку «${path}».` : 'Файл скопирован в папку дела.', 'Я.Диск');
           else toast.error('Яндекс.Диск не подтвердил запись. Проверьте папку дела перед повтором.', 'Я.Диск');
           return;
         } catch (error) {
           if (!isCurrent()) return;
           if (previousVersion || !isHttpErrorStatus(error, 412)) throw error;
+          if (path) {
+            toast.error('Папка дела изменилась. Откройте копирование и выберите подпапку заново.', 'Я.Диск');
+            return;
+          }
           previousVersion = folder.version;
         }
       }

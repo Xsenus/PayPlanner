@@ -629,11 +629,13 @@ public sealed class YandexDiskControllerTests
 
         Assert.Equal(412, Assert.IsType<ObjectResult>((await employee.UploadBoundTaskFile(
             clientCase.Id, task.Id, attachment.Id, originalVersion, ct)).Result).StatusCode);
+        Assert.IsType<BadRequestObjectResult>((await employee.UploadBoundTaskFile(
+            clientCase.Id, task.Id, attachment.Id, bound.Version, ct, "../Outside")).Result);
         Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id + 1, bound.Version, ct)).Result);
         Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id + 1, task.Id, attachment.Id, bound.Version, ct)).Result);
         taskPermission.CanExport = false;
         await db.SaveChangesAsync(ct);
-        Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result);
+        Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct, "Суд")).Result);
         taskPermission.CanExport = true;
         casePermission.CanEdit = false;
         await db.SaveChangesAsync(ct);
@@ -659,9 +661,10 @@ public sealed class YandexDiskControllerTests
         reader.BeforeReadReturns = null;
         attachment.ClientCaseDocument = document;
         await db.SaveChangesAsync(ct);
-        var copied = await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct);
+        var copied = await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct, "Суд/Приложения");
         Assert.True(copied.Value!.Success);
-        Assert.Equal("report.pdf", copied.Value.Path);
+        Assert.Equal("Суд/Приложения/report.pdf", copied.Value.Path);
+        Assert.Equal(copied.Value.Path, service.BoundUploadPath);
         Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
         Assert.Equal(1, service.BoundUploadCount);
 
@@ -699,7 +702,10 @@ public sealed class YandexDiskControllerTests
             task.ClientCaseId = clientCase.Id;
             await db.SaveChangesAsync(ct);
             taskReader.BeforeReadReturns = null;
-            Assert.True((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Value!.Success);
+            var managedCopy = (await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct, "Суд")).Value!;
+            Assert.True(managedCopy.Success);
+            Assert.Equal("Суд/report.pdf", managedCopy.Path);
+            Assert.Equal(managedCopy.Path, service.BoundUploadPath);
             Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
 
             taskReader.Status = ProductStorageReadStatus.Legacy;

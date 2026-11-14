@@ -1,5 +1,5 @@
 import { setupTaskJournalTests, apiMock, authState, dialogMock, permissionsState, toastMock, todayAt, createTask, renderJournal, openFirstTaskForEdit } from './TaskJournal.test-support';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 describe('TaskJournal', () => {
@@ -138,6 +138,56 @@ describe('TaskJournal', () => {
     expect(signal.aborted).toBe(true);
     await act(async () => { settleConfirmation(true); });
     expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['legacy', 'saved'],
+    ['modern', 'saved'],
+    ['modern', 'rebound'],
+    ['legacy', 'choosing'],
+  ] as const)('copies an attachment to a selected subfolder from the %s card: %s', async (taskCardWindowMode, outcome) => {
+    apiMock.getTaskJournalFiles.mockResolvedValueOnce([{
+      id: 600, taskJournalItemId: 101, documentKey: 'file', version: 2, originalFileName: 'report.pdf',
+      contentType: 'application/pdf', sizeBytes: 10, uploadedByName: 'Автор', uploadedAt: todayAt(10), isLatestVersion: true,
+    }]);
+    apiMock.listCaseDiskFolder.mockImplementation(async (_caseId, path) => ({
+      items: path ? [] : [{ name: 'Суд', isDirectory: true, modified: null, size: null }],
+      nextOffset: null, pageSize: 100,
+    }));
+    if (outcome === 'rebound') {
+      apiMock.uploadTaskFileToBoundCaseDiskFolder.mockRejectedValueOnce(new Error('HTTP 412 Precondition Failed'));
+    }
+    let accept!: (value: boolean) => void;
+    dialogMock.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { accept = resolve; }));
+    await renderJournal([createTask()], { settings: { taskCardWindowMode } });
+    await openFirstTaskForEdit();
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    if (taskCardWindowMode === 'modern') fireEvent.click(within(card).getByRole('tab', { name: 'Файлы 1' }));
+    fireEvent.click(await within(card).findByRole('button', { name: 'Скопировать в папку дела на Яндекс.Диске: report.pdf, версия 2' }));
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledTimes(1));
+    const content = render(dialogMock.confirm.mock.lastCall![0].content);
+    fireEvent.click(content.getByRole('button', { name: 'Выбрать подпапку' }));
+    fireEvent.click(await content.findByRole('button', { name: 'Суд' }));
+    const selectFolder = await content.findByRole('button', { name: 'Выбрать эту папку' });
+    expect(apiMock.listCaseDiskFolder).toHaveBeenLastCalledWith(100, 'Суд', 0, 'case-binding', expect.any(AbortSignal));
+    if (outcome !== 'choosing') {
+      fireEvent.click(selectFolder);
+      expect(content.getByText('Папка для копии: Суд')).toBeTruthy();
+    }
+    await act(async () => { accept(true); });
+
+    if (outcome === 'choosing') {
+      expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).not.toHaveBeenCalled();
+      expect(toastMock.info).toHaveBeenCalledWith('Выберите папку перед копированием файла.', 'Я.Диск');
+    } else {
+      expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).toHaveBeenCalledExactlyOnceWith(100, 101, 600, 'case-binding', 'Суд');
+      expect(apiMock.getCaseDiskFolder).toHaveBeenCalledTimes(1);
+      if (outcome === 'rebound') {
+        expect(toastMock.error).toHaveBeenCalledWith('Папка дела изменилась. Откройте копирование и выберите подпапку заново.', 'Я.Диск');
+      } else {
+        expect(toastMock.success).toHaveBeenCalledWith('Файл скопирован в подпапку «Суд».', 'Я.Диск');
+      }
+    }
   });
 
   it('shows task files and uploads a new version', async () => {

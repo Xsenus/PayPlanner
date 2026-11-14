@@ -1229,14 +1229,15 @@ public sealed class YandexDiskController : ControllerBase
 
     [HttpPost("crm/cases/{caseId:int}/folder/tasks/{taskId:int}/files/{fileId:int}")]
     public async Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundTaskFile(int caseId, int taskId, int fileId,
-        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct)
+        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct, [FromQuery] string? path = null)
     {
+        if (!TryCaseFolderPath(path, out var relative)) return BadRequest("Некорректный путь внутри папки дела.");
         var files = await QueryVisibleCaseTaskFilesAsync(caseId, taskId, ct);
         var attachment = await files.SingleOrDefaultAsync(item => item.Id == fileId, ct);
         if (attachment is null) return NotFound();
         if (attachment.ClientCaseDocumentId is { } documentId)
         {
-            return await UploadBoundCaseDocumentAsync(caseId, documentId, version, null, ct, async token =>
+            return await UploadBoundCaseDocumentAsync(caseId, documentId, version, relative, ct, async token =>
             {
                 var current = await QueryVisibleCaseTaskFilesAsync(caseId, taskId, token);
                 return await current.AnyAsync(item => item.Id == fileId && item.ClientCaseDocumentId == documentId, token);
@@ -1269,7 +1270,8 @@ public sealed class YandexDiskController : ControllerBase
             && item.DocumentKey == attachment.DocumentKey && item.Version == attachment.Version
             && item.UploadedAt == attachment.UploadedAt, ct))
             return NotFound();
-        return await WriteToBoundCaseFolderAsync(caseId, stored, binding, fileName, stream, attachment.ContentType,
+        var destination = relative.Length == 0 ? fileName : $"{relative}/{fileName}";
+        return await WriteToBoundCaseFolderAsync(caseId, stored, binding, destination, stream, attachment.ContentType,
             "CrmTaskFileUploadedToCaseFolder", "Вложение задачи сохранено в папке дела на Яндекс.Диске.",
             new { CaseId = caseId, TaskId = taskId, FileId = fileId }, ct);
     }
