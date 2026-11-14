@@ -4627,7 +4627,7 @@ describe('CaseDetailPage', () => {
     const feed = screen.getByRole('region', { name: 'Вся переписка' });
     expect(await within(feed).findByText(entry.text)).toBeTruthy();
     expect(within(feed).queryByText('Прежняя страница')).toBeNull();
-    expect(apiService.addCaseConversationEntry).toHaveBeenCalledExactlyOnceWith(15, { text: entry.text, files: [file] });
+    expect(apiService.addCaseConversationEntry).toHaveBeenCalledExactlyOnceWith(15, { text: entry.text, files: [file], sendId: expect.any(String) });
     expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
     expect(draft).toHaveProperty('value', '');
   });
@@ -4737,6 +4737,7 @@ describe('CaseDetailPage', () => {
     await waitFor(() => {
       expect(apiService.addCaseConversationEntry).toHaveBeenCalledWith(15, {
         text: 'Коллеги, срок подачи уточнен.',
+        sendId: expect.any(String),
       });
     });
     expect(await screen.findByText('Коллеги, срок подачи уточнен.')).toBeTruthy();
@@ -4761,7 +4762,8 @@ describe('CaseDetailPage', () => {
     fireEvent.change(composer(), { target: { value: message.text } });
     fireEvent.change(screen.getByLabelText('Файлы к сообщению'), { target: { files: [file] } });
     fireEvent.click(sendButton());
-    expect(send).toHaveBeenCalledExactlyOnceWith(15, { text: message.text, files: [file] });
+    expect(send).toHaveBeenCalledExactlyOnceWith(15, { text: message.text, files: [file], sendId: expect.any(String) });
+    const originalPayload = send.mock.calls[0][1];
 
     view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} />);
     await screen.findByLabelText('Сообщение во внутреннюю переписку дела');
@@ -4789,8 +4791,12 @@ describe('CaseDetailPage', () => {
       await waitFor(() => expect(allowRetry).toHaveProperty('disabled', false));
       fireEvent.click(allowRetry);
       expect(sendButton()).toHaveProperty('disabled', false);
+      send.mockResolvedValueOnce([message]);
+      fireEvent.click(sendButton());
+      await screen.findByText(message.text);
+      expect(send).toHaveBeenLastCalledWith(15, originalPayload);
     }
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(succeeds ? 1 : 2);
   });
 
   it('retries a failed case conversation read and searches the messages by text, author and attachment', async () => {
@@ -4882,6 +4888,7 @@ describe('CaseDetailPage', () => {
       expect(apiService.addCaseConversationEntry).toHaveBeenCalledWith(15, {
         text: 'Прикрепил скан заявления.',
         files: [file],
+        sendId: expect.any(String),
       });
     });
     expect(await screen.findByText('Прикрепил скан заявления.')).toBeTruthy();

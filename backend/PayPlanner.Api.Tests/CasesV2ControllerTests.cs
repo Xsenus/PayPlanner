@@ -14691,6 +14691,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
 
         var controller = CreateController(db, owner);
         var file = CreateFormFile("attachment body", "scan.pdf", "application/pdf");
+        var sendId = Guid.NewGuid();
 
         var addResult = await controller.AddConversationEntryWithAttachments(
             clientCase.Id,
@@ -14698,6 +14699,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             {
                 Text = "Прикрепил скан заявления.",
                 Files = [file],
+                SendId = sendId,
             },
             CancellationToken.None);
 
@@ -14714,6 +14716,19 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(document.Id, attachment.DocumentId);
         Assert.Equal("Переписка", document.DocumentType);
         Assert.Equal("Прикреплен к сообщению", document.Status);
+
+        var retry = await controller.AddConversationEntryWithAttachments(clientCase.Id,
+            new CasesV2Controller.AddClientCaseConversationEntryFormRequest
+            {
+                Text = "Прикрепил скан заявления.",
+                Files = [file],
+                SendId = sendId,
+            }, CancellationToken.None);
+        var retriedItems = Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.ClientCaseConversationEntryDto>>(
+            Assert.IsType<OkObjectResult>(retry.Result).Value);
+        Assert.Equal(document.Id, Assert.Single(Assert.Single(retriedItems).Attachments).DocumentId);
+        Assert.Equal(1, await db.ClientCaseDocuments.CountAsync());
+        Assert.Equal(1, await db.ObjectAuditEvents.CountAsync(item => item.ObjectType == "case-conversation-send" && item.ObjectId == clientCase.Id));
 
         await db.Entry(clientCase).ReloadAsync();
         Assert.Contains($"Вложения: {document.Id}.", clientCase.EventHistory, StringComparison.Ordinal);

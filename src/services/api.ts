@@ -7541,10 +7541,11 @@ export class ApiService {
     );
   }
 
-  async addCaseConversationEntry(caseId: number, payload: { text: string; files?: File[] }) {
+  async addCaseConversationEntry(caseId: number, payload: { text: string; files?: File[]; sendId?: string }) {
     if (payload.files?.length) {
       const form = new FormData();
       form.append('text', payload.text);
+      if (payload.sendId) form.append('sendId', payload.sendId);
       payload.files.forEach((file) => form.append('files', file));
       return this.request<ClientCaseConversationEntry[]>(`/v2/cases/${caseId}/conversation`, {
         method: 'POST',
@@ -7554,7 +7555,7 @@ export class ApiService {
 
     return this.request<ClientCaseConversationEntry[]>(`/v2/cases/${caseId}/conversation`, {
       method: 'POST',
-      body: JSON.stringify({ text: payload.text }),
+      body: JSON.stringify({ text: payload.text, sendId: payload.sendId }),
     });
   }
 

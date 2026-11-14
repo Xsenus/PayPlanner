@@ -45,6 +45,7 @@ public partial class CasesV2Controller : ControllerBase
     private const string RelatedPartySourceLegalEntity = "legalEntity";
     private const string CaseConversationPrefix = "Внутреннее сообщение:";
     private const string CaseConversationAttachmentsMarker = "Вложения:";
+    private const string CaseConversationSendAuditType = "case-conversation-send";
     private const string CaseConversationDocumentType = "Переписка";
     private const string CaseConversationDocumentStatus = "Прикреплен к сообщению";
     private const string CaseHistoryCommentPrefix = "Комментарий по делу:";
@@ -5657,6 +5658,7 @@ public partial class CasesV2Controller : ControllerBase
         ClientCase clientCase,
         string message,
         IReadOnlyList<IFormFile> files,
+        Guid? sendId,
         CancellationToken ct)
     {
         var attachmentFiles = files
@@ -5678,6 +5680,15 @@ public partial class CasesV2Controller : ControllerBase
         var storedPaths = new List<string>();
         Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
         var commitStarted = false;
+        var actorUserId = User.GetUserId();
+        var sendKey = sendId.HasValue ? JsonSerializer.Serialize(sendId.Value.ToString("N")) : null;
+        async Task<bool> WasSentAsync() => sendKey is not null && await _db.ObjectAuditEvents.AsNoTracking().AnyAsync(item =>
+            item.ObjectType == CaseConversationSendAuditType && item.ObjectId == clientCase.Id
+            && item.ActorUserId == actorUserId && item.Action == "Sent" && item.MetadataJson == sendKey, ct);
+
+        if (sendId.HasValue && actorUserId is not > 0) return Unauthorized();
+        if (await WasSentAsync()) return await GetConversation(clientCase.Id, ct);
+
         try
         {
             var documents = new List<ClientCaseDocument>();
@@ -5690,6 +5701,28 @@ public partial class CasesV2Controller : ControllerBase
 
             // Do not hold a database transaction while clients stream their files.
             transaction = await _db.Database.BeginTransactionAsync(ct);
+            if (_db.Database.IsNpgsql())
+                await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"ClientCases\" WHERE \"Id\" = {clientCase.Id} FOR UPDATE", ct);
+            var visible = await ResolveCasesVisibilityAsync(ct);
+            if (visible is null
+                || await RequireCasesPermissionAsync(static permission => permission.CanEdit, ct) is not null
+                || !await _db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(visible).AnyAsync(row => row.Id == clientCase.Id, ct))
+            {
+                await transaction.RollbackAsync(ct);
+                foreach (var path in storedPaths) _caseDocumentStorage.DeleteIfExists(path);
+                _db.ChangeTracker.Clear();
+                return Forbid();
+            }
+            if (await WasSentAsync())
+            {
+                await transaction.RollbackAsync(ct);
+                await transaction.DisposeAsync();
+                transaction = null;
+                foreach (var path in storedPaths) _caseDocumentStorage.DeleteIfExists(path);
+                _db.ChangeTracker.Clear();
+                return await GetConversation(clientCase.Id, ct);
+            }
+            await _db.Entry(clientCase).ReloadAsync(ct);
             if (documents.Count > 0)
             {
                 await _db.SaveChangesAsync(ct);
@@ -5698,9 +5731,20 @@ public partial class CasesV2Controller : ControllerBase
             var attachmentsText = documents.Count == 0
                 ? string.Empty
                 : $" {CaseConversationAttachmentsMarker} {string.Join(", ", documents.Select(static document => document.Id))}.";
-            var actorUserId = User.GetUserId();
             var actorName = User.GetDisplayName();
             var occurredAtUtc = DateTime.UtcNow;
+            if (sendKey is not null)
+            {
+                _db.ObjectAuditEvents.Add(new ObjectAuditEvent
+                {
+                    ObjectType = CaseConversationSendAuditType,
+                    ObjectId = clientCase.Id,
+                    Action = "Sent",
+                    MetadataJson = sendKey,
+                    ActorUserId = actorUserId,
+                    CreatedAt = occurredAtUtc,
+                });
+            }
             AppendCaseEvent(
                 clientCase,
                 $"{CaseConversationPrefix} {message}.{attachmentsText} {CaseHistoryAuthorMarker} {actorName}.");
@@ -6876,7 +6920,7 @@ public partial class CasesV2Controller : ControllerBase
             return NotFound();
         }
 
-        return await AddConversationEntryCore(clientCase, messageResult.Text!, [], ct);
+        return await AddConversationEntryCore(clientCase, messageResult.Text!, [], request.SendId, ct);
     }
 
     [HttpPost("{id:int}/conversation")]
@@ -6914,7 +6958,7 @@ public partial class CasesV2Controller : ControllerBase
             return NotFound();
         }
 
-        return await AddConversationEntryCore(clientCase, messageResult.Text!, request.Files ?? [], ct);
+        return await AddConversationEntryCore(clientCase, messageResult.Text!, request.Files ?? [], request.SendId, ct);
     }
 
     [HttpGet("{id:int}/related-parties")]
@@ -15373,11 +15417,13 @@ public partial class CasesV2Controller : ControllerBase
     public sealed class AddClientCaseConversationEntryRequest
     {
         public string? Text { get; set; }
+        public Guid? SendId { get; set; }
     }
 
     public sealed class AddClientCaseConversationEntryFormRequest
     {
         public string? Text { get; set; }
+        public Guid? SendId { get; set; }
         public List<IFormFile> Files { get; set; } = [];
     }
 

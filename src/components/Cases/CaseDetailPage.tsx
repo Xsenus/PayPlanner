@@ -99,6 +99,7 @@ import type {
 } from '../../types';
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { createClientRequestId } from '../../utils/clientRequestId';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationPosition, type CaseConversationSearchDraft } from './CaseTaskConversation';
 import { formatCurrencySmart } from '../../utils/formatters';
@@ -1560,6 +1561,7 @@ type RetainedCaseConversation = {
   files?: File[];
   pendingSend?: ReturnType<typeof apiService.addCaseConversationEntry>;
   sendNeedsReview?: boolean;
+  sendId?: string;
 };
 
 function CaseDetailScreen({
@@ -3453,11 +3455,15 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const pendingSend = apiService.addCaseConversationEntry(caseItem.id, conversationFiles.length > 0 ? { text, files: conversationFiles } : { text });
+      const sendId = retainedConversation.sendId ??= createClientRequestId();
+      const pendingSend = apiService.addCaseConversationEntry(caseItem.id, {
+        text, sendId, ...(conversationFiles.length > 0 && { files: conversationFiles }),
+      });
       retainedConversation.pendingSend = pendingSend;
       const items = await pendingSend;
       retainedConversation.text = '';
       retainedConversation.files = [];
+      retainedConversation.sendId = undefined;
       if (!operation.isCurrent()) return;
       ++conversationReadSequence.current;
       setConversationLoading(false);
@@ -5642,6 +5648,7 @@ function CaseDetailScreen({
                     disabled={addingConversationEntry}
                     onChange={(event) => {
                       retainedConversation.text = event.target.value;
+                      retainedConversation.sendId = undefined;
                       setConversationDraft(event.target.value);
                     }}
                     maxLength={2000}
@@ -5672,6 +5679,7 @@ function CaseDetailScreen({
                       onChange={(event) => {
                         const files = Array.from(event.target.files ?? []);
                         retainedConversation.files = files;
+                        retainedConversation.sendId = undefined;
                         setConversationFiles(files);
                       }}
                     />
@@ -5686,6 +5694,7 @@ function CaseDetailScreen({
                         disabled={addingConversationEntry}
                         onClick={() => {
                           retainedConversation.files = [];
+                          retainedConversation.sendId = undefined;
                           setConversationFiles([]);
                           if (conversationFileInput.current) conversationFileInput.current.value = '';
                         }}
