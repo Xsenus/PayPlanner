@@ -1980,8 +1980,7 @@ describe('ContractDetailPage integration', () => {
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
     const documents = within(screen.getByRole('region', { name: 'Документы договора' }));
     const terms = documents.getByText('Сохранённые условия соглашения').closest('details')!;
-    expect(terms.open).toBe(false);
-    terms.open = true;
+    expect(terms.open).toBe(true);
     expect(within(terms).getByText('Расторгнуть по соглашению сторон')).toBeTruthy();
     expect(within(terms).getByText(/Учтено оплат: 600 ₽.*К доплате: 40 ₽/)).toBeTruthy();
     expect(apiService.downloadContractTerminationAgreement).not.toHaveBeenCalled();
@@ -2028,7 +2027,7 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть соглашение о расторжении' }));
     const documents = within(screen.getByRole('region', { name: 'Документы договора' }));
     const terms = documents.getByText('Сохранённые условия соглашения').closest('details')!;
-    terms.open = true;
+    expect(terms.open).toBe(true);
     expect(within(terms).getByText('Оплаты сверены.')).toBeTruthy();
     expect(documents.getByRole('button', { name: 'Соглашение PDF' })).toHaveProperty('disabled', true);
     expect(documents.getByRole('button', { name: 'Соглашение Word' })).toHaveProperty('disabled', true);
@@ -2086,6 +2085,11 @@ describe('ContractDetailPage integration', () => {
       initialPaymentListPosition={openPayment.mock.calls[0]?.[2]} />);
     fireEvent.click(await screen.findByRole('button', { name: returnLabel }));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
+    const returnedTerms = screen.getByText('Сохранённые условия соглашения').closest('details')!;
+    expect(returnedTerms.open).toBe(true);
+    expect(within(returnedTerms).getByText('Оплаты сверены.')).toBeTruthy();
+    const returnedReconciliation = within(screen.getByRole('region', { name: 'Сверка оплат по соглашению' }));
+    expect(await returnedReconciliation.findByText(canViewInvoices ? '650 ₽' : '120 ₽')).toBeTruthy();
     expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
     expect(apiService.cancelInvoice).not.toHaveBeenCalled();
   });

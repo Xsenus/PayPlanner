@@ -592,6 +592,7 @@ export function ContractDetailPage({
   const financialListHeading = useRef<HTMLHeadingElement>(null);
   const focusOpenedSection = useRef<Tab | 'attachments' | null>(null);
   const terminationAgreementHeading = useRef<HTMLHeadingElement>(null);
+  const terminationAgreementTerms = useRef<HTMLDetailsElement>(null);
   const attachmentsHeading = useRef<HTMLHeadingElement>(null);
   const chronologyHeading = useRef<HTMLHeadingElement>(null);
   const partiesHeading = useRef<HTMLHeadingElement>(null);
@@ -616,8 +617,10 @@ export function ContractDetailPage({
     if (focusOpenedSection.current === 'attachments' && activeTab === 'documents') {
       attachmentsHeading.current?.focus();
     } else if (focusOpenedSection.current === activeTab) {
-      if (activeTab === 'documents') terminationAgreementHeading.current?.focus();
-      else if (activeTab === 'chronology') chronologyHeading.current?.focus();
+      if (activeTab === 'documents') {
+        if (terminationAgreementTerms.current) terminationAgreementTerms.current.open = true;
+        terminationAgreementHeading.current?.focus();
+      } else if (activeTab === 'chronology') chronologyHeading.current?.focus();
       else if (activeTab === 'clients') partiesHeading.current?.focus();
       else financialListHeading.current?.focus();
     }
@@ -3060,7 +3063,7 @@ export function ContractDetailPage({
           {canCreateTerminationAgreement && (
             <div className="space-y-3 border-t border-slate-100 pt-3">
               <h3 ref={terminationAgreementHeading} tabIndex={-1} className="mb-2 text-sm font-medium">Соглашение о расторжении</h3>
-              <details className="rounded border border-slate-200 p-3 text-sm">
+              <details ref={terminationAgreementTerms} className="rounded border border-slate-200 p-3 text-sm">
                 <summary className="cursor-pointer font-medium">Сохранённые условия соглашения</summary>
                 <dl className="mt-2 space-y-2">
                   {[
