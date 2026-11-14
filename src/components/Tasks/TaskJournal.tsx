@@ -268,6 +268,7 @@ type TaskJournalFilterPreferences = {
   caseFilter: string;
   assigneeFilter: string;
   calendarDepartment?: { scope: string; value: string } | null;
+  calendarEmployee?: string;
   typeFilter: TaskJournalType | 'all';
   priorityFilter: TaskJournalPriority | 'all';
   periodMode: PeriodMode;
@@ -543,6 +544,7 @@ function createDefaultFilterPreferences(userId: number | null, mode: TaskJournal
     counterpartyFilter: 'all',
     caseFilter: 'all',
     assigneeFilter: 'all',
+    calendarEmployee: 'all',
     typeFilter: 'all',
     priorityFilter: 'all',
     periodMode: mode === 'untriaged' ? 'all' : 'day',
@@ -670,6 +672,11 @@ function normalizeTaskJournalFilterPreferences(
   parsed: Partial<TaskJournalFilterPreferences> | null | undefined,
   defaults: TaskJournalFilterPreferences,
 ): TaskJournalFilterPreferences {
+  const savedAssignee = parsed?.assigneeFilter;
+  const legacyCalendarEmployee = parsed?.calendarEmployee === undefined
+    && (parsed?.viewMode === 'calendar' || parsed?.viewMode === 'timeline')
+    && typeof savedAssignee === 'string' && /^[1-9]\d*$/.test(savedAssignee)
+    ? savedAssignee : undefined;
   return {
     viewMode: isViewMode(parsed?.viewMode) ? parsed.viewMode : defaults.viewMode,
     calendarColorMode: isTaskCalendarColorMode(parsed?.calendarColorMode) ? parsed.calendarColorMode : defaults.calendarColorMode,
@@ -689,10 +696,13 @@ function normalizeTaskJournalFilterPreferences(
     caseFilter: typeof parsed?.caseFilter === 'string' && (parsed.caseFilter === 'all' || /^\d+$/.test(parsed.caseFilter))
       ? parsed.caseFilter
       : defaults.caseFilter,
-    assigneeFilter: typeof parsed?.assigneeFilter === 'string' && parsed.assigneeFilter ? parsed.assigneeFilter : defaults.assigneeFilter,
+    assigneeFilter: !legacyCalendarEmployee && typeof savedAssignee === 'string' && savedAssignee ? savedAssignee : defaults.assigneeFilter,
     calendarDepartment: typeof parsed?.calendarDepartment?.scope === 'string'
       && typeof parsed.calendarDepartment.value === 'string' && parsed.calendarDepartment.value.trim()
       ? parsed.calendarDepartment : null,
+    calendarEmployee: parsed?.calendarEmployee === 'all' || (typeof parsed?.calendarEmployee === 'string' && /^[1-9]\d*$/.test(parsed.calendarEmployee))
+      ? parsed.calendarEmployee
+      : legacyCalendarEmployee ?? 'all',
     typeFilter: isTypeFilter(parsed?.typeFilter) ? parsed.typeFilter : defaults.typeFilter,
     priorityFilter: isPriorityFilter(parsed?.priorityFilter) ? parsed.priorityFilter : defaults.priorityFilter,
     periodMode: isPeriodMode(parsed?.periodMode) ? parsed.periodMode : defaults.periodMode,
@@ -2646,6 +2656,7 @@ export function TaskJournal({
         caseFilter: 'all',
         assigneeFilter: 'all',
         calendarDepartment: null,
+        calendarEmployee: 'all',
         typeFilter: 'all' as const,
         priorityFilter: 'all' as const,
         periodMode: 'all' as const,
@@ -2730,6 +2741,7 @@ export function TaskJournal({
   const [viewMode, setViewMode] = useState<ViewMode>(initialPreferences.viewMode);
   const calendarLayout = viewMode === 'calendar' || viewMode === 'timeline';
   const [calendarDepartment, setCalendarDepartment] = useState(initialPreferences.calendarDepartment ?? null);
+  const [calendarEmployee, setCalendarEmployee] = useState(initialPreferences.calendarEmployee ?? 'all');
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
   const shouldUseCalendarVisibility = calendarLayout;
   const canViewTaskCalendar = isAdminUser || permissions.calendar.canView;
@@ -2958,6 +2970,7 @@ export function TaskJournal({
     setCaseFilter('all');
     setAssigneeFilter('all');
     setCalendarDepartment(null);
+    setCalendarEmployee('all');
     setTypeFilter('all');
     setPriorityFilter('all');
     setBillingFilter(undefined);
@@ -2999,6 +3012,7 @@ export function TaskJournal({
     setCaseFilter(nextPreferences.caseFilter);
     setAssigneeFilter(nextPreferences.assigneeFilter);
     setCalendarDepartment(nextPreferences.calendarDepartment ?? null);
+    setCalendarEmployee(nextPreferences.calendarEmployee ?? 'all');
     setTypeFilter(nextPreferences.typeFilter);
     setPriorityFilter(nextPreferences.priorityFilter);
     setPeriodMode(nextPreferences.periodMode);
@@ -3039,13 +3053,14 @@ export function TaskJournal({
       caseFilter,
       assigneeFilter,
       calendarDepartment,
+      calendarEmployee,
       typeFilter,
       priorityFilter,
       periodMode,
       sortBy,
       sortDir,
     }, preferenceMode);
-  }, [assigneeFilter, calendarColorMode, calendarConflictPolicy, calendarDepartment, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, search, sortBy, sortDir, statusFilter, typeFilter, viewMode]);
+  }, [assigneeFilter, calendarColorMode, calendarConflictPolicy, calendarDepartment, calendarEmployee, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, search, sortBy, sortDir, statusFilter, typeFilter, viewMode]);
 
   const captureSavedViewFilters = (): TaskJournalFilterPreferences => ({
     viewMode,
@@ -3063,6 +3078,7 @@ export function TaskJournal({
     caseFilter,
     assigneeFilter,
     calendarDepartment,
+    calendarEmployee,
     typeFilter,
     priorityFilter,
     periodMode,
@@ -3086,6 +3102,7 @@ export function TaskJournal({
     setCaseFilter(filters.caseFilter);
     setAssigneeFilter(filters.assigneeFilter);
     setCalendarDepartment(filters.calendarDepartment ?? null);
+    setCalendarEmployee(filters.calendarEmployee ?? 'all');
     setTypeFilter(filters.typeFilter);
     setPriorityFilter(filters.priorityFilter);
     setPeriodMode(filters.periodMode);
@@ -4274,7 +4291,7 @@ export function TaskJournal({
     statusFilter !== 'all' ? `Статус: ${statusFilterLabel}` : null,
     counterpartyFilter !== 'all' ? `Контрагент: ${selectedFilterCounterparty?.label ?? 'выбран'}` : null,
     caseFilter !== 'all' ? `Дело: ${caseFilterOptions.find((option) => String(option.id) === caseFilter)?.label ?? 'выбрано'}` : null,
-    assigneeFilter !== 'all' ? `Исполнитель: ${assigneeOptions.find((option) => String(option.id) === assigneeFilter)?.name ?? 'выбран'}` : null,
+    !calendarLayout && assigneeFilter !== 'all' ? `Исполнитель: ${assigneeOptions.find((option) => String(option.id) === assigneeFilter)?.name ?? 'выбран'}` : null,
     typeFilter !== 'all' ? `Тип: ${TYPE_OPTIONS.find((option) => option.value === typeFilter)?.label ?? typeFilter}` : null,
     priorityFilter !== 'all' ? `Приоритет: ${getPriorityLabel(priorityFilter)}` : null,
     dateFromFilter ? `Дата с: ${dateFromFilter}` : null,
@@ -4404,8 +4421,11 @@ export function TaskJournal({
       : previous);
   }, [calendarDepartmentScope, requestedCalendarDepartment, selectedCalendarDepartment, storedCalendarDepartment]);
   const calendarDepartmentUnresolved = requestedCalendarDepartment !== null && !selectedCalendarDepartment;
-  const requestedCalendarEmployeeId = calendarLayout && canViewEmployeeTaskCalendars && /^\d+$/.test(assigneeFilter)
-    ? Number(assigneeFilter) : null;
+  const requestedCalendarEmployeeId = calendarLayout && canViewEmployeeTaskCalendars && !requestedCalendarDepartment && calendarEmployee !== 'all'
+    ? Number(calendarEmployee) : null;
+  const effectiveAssigneeFilter = calendarLayout
+    ? requestedCalendarEmployeeId === null ? 'all' : calendarEmployee
+    : assigneeFilter;
   const selectedCalendarEmployee = requestedCalendarEmployeeId !== null && calendarRosterReady
     && (!visibleTaskCalendarUserIds || visibleTaskCalendarUserIds.has(requestedCalendarEmployeeId))
     ? assigneeById.get(requestedCalendarEmployeeId) : undefined;
@@ -4811,9 +4831,9 @@ export function TaskJournal({
         selectedCalendarDepartment
           ? (task.assigneeUserId != null && selectedCalendarDepartment.ids.has(task.assigneeUserId))
             || getTaskParticipants(task, 'assignee').some(participant => participant.userId != null && selectedCalendarDepartment.ids.has(participant.userId))
-          : assigneeFilter === 'all' ||
-        String(task.assigneeUserId ?? task.assigneeName) === assigneeFilter ||
-        hasAssigneeParticipant(task, assigneeFilter);
+          : effectiveAssigneeFilter === 'all'
+            || String(task.assigneeUserId ?? task.assigneeName) === effectiveAssigneeFilter
+            || hasAssigneeParticipant(task, effectiveAssigneeFilter);
       const taskCounterpartyKey = task.clientId
         ? `client:${task.clientId}`
         : task.legalEntityId
@@ -4837,7 +4857,7 @@ export function TaskJournal({
 
       return approvalScopeOk && quickOk && assigneeOk && counterpartyOk && caseOk && typeOk && priorityOk && dateOk && searchOk;
     });
-  }, [activeQuickFilter, assigneeFilter, caseFilter, counterpartyFilter, currentUserId, currentUserName, dateRangeBounds, isAdminUser, isApprovalsMode, priorityFilter, search, selectedCalendarDepartment, tasks, typeFilter]);
+  }, [activeQuickFilter, effectiveAssigneeFilter, caseFilter, counterpartyFilter, currentUserId, currentUserName, dateRangeBounds, isAdminUser, isApprovalsMode, priorityFilter, search, selectedCalendarDepartment, tasks, typeFilter]);
 
   const statusAndPeriodFilteredTasks = useMemo(() => {
     const nowDate = getCurrentCalendarDate();
@@ -5425,11 +5445,13 @@ export function TaskJournal({
     if (nextFilter === 'assignedToMe') {
       setAssigneeFilter('all');
       setCalendarDepartment(null);
+      setCalendarEmployee('all');
     } else if (nextFilter === 'untriaged') {
       setViewMode('list');
       setPeriodMode('all');
       setAssigneeFilter('all');
       setCalendarDepartment(null);
+      setCalendarEmployee('all');
       setCounterpartyFilter('all');
       setCaseFilter('all');
       setBillingFilter(undefined);
@@ -6916,12 +6938,12 @@ export function TaskJournal({
           <div className="mb-3 flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
             <span>Показывать календари</span>
             <SystemSelect
-              value={requestedCalendarDepartment ? 'department:' + requestedCalendarDepartment : assigneeFilter}
+              value={requestedCalendarDepartment ? 'department:' + requestedCalendarDepartment : effectiveAssigneeFilter}
               onChange={(event) => {
                 const value = event.target.value;
                 const department = value.startsWith('department:') ? value.slice('department:'.length) : null;
                 setCalendarDepartment(department ? { scope: calendarDepartmentScope, value: department } : null);
-                setAssigneeFilter(department ? 'all' : value);
+                setCalendarEmployee(department ? 'all' : value);
               }}
               className="h-10 min-w-48 rounded-lg border border-slate-200 bg-white px-3 text-sm"
               aria-label="Календарь сотрудника или отдела"
@@ -6943,7 +6965,7 @@ export function TaskJournal({
                 <option value={'department:' + requestedCalendarDepartment} disabled>Выбранный отдел</option>
               )}
               {calendarEmployeeUnresolved && !calendarAssignees.some(assignee => assignee.id === requestedCalendarEmployeeId) && (
-                <option value={assigneeFilter} disabled>Выбранный сотрудник</option>
+                <option value={calendarEmployee} disabled>Выбранный сотрудник</option>
               )}
               {canViewEmployeeTaskCalendars && calendarDepartments.size > 0 && (
                 <optgroup label="Отделы">
@@ -7320,10 +7342,7 @@ export function TaskJournal({
             </div>
             {!calendarLayout && <SystemSelect
               value={assigneeFilter}
-              onChange={(event) => {
-                setCalendarDepartment(null);
-                setAssigneeFilter(event.target.value);
-              }}
+              onChange={(event) => setAssigneeFilter(event.target.value)}
               className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Исполнитель"
             >
@@ -7839,7 +7858,7 @@ export function TaskJournal({
               anchorDate={calendarAnchorDate}
               highlightedTaskId={highlightedTaskId}
               loading={loading}
-              assigneeFilter={assigneeFilter}
+              assigneeFilter={effectiveAssigneeFilter}
               workloadAssigneeIds={workloadAssigneeIds}
               onPrevious={() => shiftTimelineWeek(-1)}
               onNext={() => shiftTimelineWeek(1)}

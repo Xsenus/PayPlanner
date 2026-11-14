@@ -32,6 +32,44 @@ describe('TaskJournal', () => {
     },
   );
 
+  it('keeps the admin calendar selection independent of the task list assignee', async () => {
+    const storageKey = 'pp.task_journal.filters.v1.user:7';
+    window.localStorage.setItem(storageKey, JSON.stringify({
+      viewMode: 'calendar', assigneeFilter: '8', quickFilter: 'all', periodMode: 'all',
+    }));
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 2, department: 'Юристы' },
+    ];
+    const tasks = [createTask({ assigneeUserId: 7 }), createTask({ id: 102, title: 'Задача Анны', assigneeUserId: 8, assigneeName: 'Анна' })];
+    const view = await renderJournal(tasks, { assignees, waitForTitle: null });
+    const calendarLabel = 'Календарь сотрудника или отдела';
+    await waitFor(() => expect(screen.getByLabelText(calendarLabel)).toHaveProperty('value', '8'));
+    expect(JSON.parse(window.localStorage.getItem(storageKey) ?? '{}')).toMatchObject({ assigneeFilter: 'all', calendarEmployee: '8' });
+
+    fireEvent.click(screen.getByTestId('task-view-list'));
+    const listFilter = await screen.findByLabelText('Исполнитель');
+    expect(listFilter).toHaveProperty('value', 'all');
+    fireEvent.change(listFilter, { target: { value: '7' } });
+    fireEvent.click(screen.getByTestId('task-view-timeline'));
+    expect(await screen.findByLabelText(calendarLabel)).toHaveProperty('value', '8');
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserId: 8 }), expect.anything()));
+
+    fireEvent.change(screen.getByLabelText(calendarLabel), { target: { value: 'department:2' } });
+    fireEvent.click(screen.getByTestId('task-view-list'));
+    expect(await screen.findByLabelText('Исполнитель')).toHaveProperty('value', '7');
+    fireEvent.change(screen.getByLabelText('Исполнитель'), { target: { value: 'all' } });
+    fireEvent.click(screen.getByTestId('task-view-calendar'));
+    expect(await screen.findByLabelText(calendarLabel)).toHaveProperty('value', 'department:2');
+    view.unmount();
+
+    render(<TaskJournal />);
+    expect(await screen.findByLabelText(calendarLabel)).toHaveProperty('value', 'department:2');
+    fireEvent.click(screen.getByTestId('task-view-list'));
+    expect(await screen.findByLabelText('Исполнитель')).toHaveProperty('value', 'all');
+  });
+
   it('rejects a calendar load when an empty page arrives before the reported total', async () => {
     apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask()], page: 1, pageSize: 200, total: 2 });
     apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [], page: 2, pageSize: 200, total: 2 });
