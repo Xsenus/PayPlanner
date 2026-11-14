@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { apiService, type PagedResult } from '../../services/api';
 import { toRuDate } from '../../utils/dateUtils';
@@ -16,19 +16,42 @@ const STATUS_OPTIONS = {
 } as const;
 type StatusFilter = keyof typeof STATUS_OPTIONS;
 
-export function ContractTasksPanel({ contractId, onOpenTask }: { contractId: number; onOpenTask?: (id: number) => void }) {
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+export type ContractTaskListPosition = {
+  scope: string;
+  page: number;
+  pageSize: number;
+  search: string;
+  status: StatusFilter;
+  taskId: number;
+};
+
+export function ContractTasksPanel({ contractId, viewScope, initialPosition, onOpenTask }: {
+  contractId: number;
+  viewScope: string;
+  initialPosition?: ContractTaskListPosition;
+  onOpenTask?: (id: number, position: ContractTaskListPosition) => void;
+}) {
+  const [page, setPage] = useState(initialPosition?.page ?? 1);
+  const [pageSize, setPageSize] = useState(initialPosition?.pageSize ?? 25);
   const [retry, setRetry] = useState(0);
-  const [searchInput, setSearchInput] = useState('');
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<StatusFilter>('all');
+  const [searchInput, setSearchInput] = useState(initialPosition?.search ?? '');
+  const [search, setSearch] = useState(initialPosition?.search ?? '');
+  const [status, setStatus] = useState<StatusFilter>(initialPosition?.status ?? 'all');
+  const returningTo = useRef(initialPosition?.taskId);
+  const returnButton = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const { scope, capture } = useDocumentDeliveryOwner(JSON.stringify([contractId, page, pageSize, retry, search, status]));
   const [result, setResult] = useState<{
     scope: string;
     outcome: { data: PagedResult<TaskJournalItem> } | { error: string };
   } | null>(null);
   const current = result?.scope === scope ? result : null;
+
+  useEffect(() => {
+    if (!current || returningTo.current === undefined) return;
+    returningTo.current = undefined;
+    if (document.activeElement === document.body) (returnButton.current ?? heading.current)?.focus();
+  }, [current]);
 
   useEffect(() => {
     const owner = capture();
@@ -56,7 +79,7 @@ export function ContractTasksPanel({ contractId, onOpenTask }: { contractId: num
 
   return (
     <section aria-labelledby="contract-tasks-heading" className="rounded border bg-white">
-      <h2 id="contract-tasks-heading" className="border-b px-3 py-2 font-semibold">Задачи по договору</h2>
+      <h2 id="contract-tasks-heading" ref={heading} tabIndex={-1} className="border-b px-3 py-2 font-semibold">Задачи по договору</h2>
       <form className="flex flex-wrap items-center gap-2 border-b px-3 py-2" onSubmit={event => {
         event.preventDefault();
         setPage(1);
@@ -108,7 +131,10 @@ export function ContractTasksPanel({ contractId, onOpenTask }: { contractId: num
                     <tr key={task.id}>
                       <td className="px-3 py-2">
                         {onOpenTask ? (
-                          <button type="button" className="text-left font-medium text-blue-700 hover:underline" onClick={() => onOpenTask(task.id)}>
+                          <button type="button" ref={task.id === returningTo.current ? returnButton : undefined}
+                            className="text-left font-medium text-blue-700 hover:underline" onClick={() => {
+                              if (capture()) onOpenTask(task.id, { scope: viewScope, page, pageSize, search, status, taskId: task.id });
+                            }}>
                             {task.title}
                           </button>
                         ) : task.title}

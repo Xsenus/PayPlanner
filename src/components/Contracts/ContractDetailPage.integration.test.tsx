@@ -926,7 +926,9 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getTaskJournalItems).not.toHaveBeenCalled();
     fireEvent.click(tab);
     fireEvent.click(await screen.findByRole('button', { name: 'Подготовить заявление' }));
-    expect(onOpenTask).toHaveBeenCalledWith(1272);
+    expect(onOpenTask).toHaveBeenCalledWith(1272, {
+      scope: expect.any(String), page: 1, pageSize: 25, search: '', status: 'all', taskId: 1272,
+    });
     expect(screen.getByRole('cell', { name: 'Готово' })).toBeTruthy();
     expect(apiService.getTaskJournalItems).toHaveBeenNthCalledWith(1,
       { billingContractId: 77, page: 1, pageSize: 25, sortBy: 'dueAt', sortDir: 'desc' },
@@ -958,6 +960,46 @@ describe('ContractDetailPage integration', () => {
     view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenTask={onOpenTask} />);
     expect(screen.queryByRole('heading', { name: 'Задачи по договору' })).toBeNull();
     expect(screen.queryByText('Проверить документы')).toBeNull();
+  });
+
+  it.each([true, false])('restores the filtered contract task list after opening a task (%s)', async taskStillMatches => {
+    rolePermissionsResult.tasks.canView = true;
+    const list = vi.mocked(apiService.getTaskJournalItems);
+    const firstTask = { id: 1272, title: 'Первое заявление', assigneeName: 'Исполнитель',
+      dueAt: '2026-11-13T08:00:00Z', status: 'done' } as TaskJournalItem;
+    const targetTask = { ...firstTask, id: 1273, title: 'Второе заявление' };
+    let targetMatches = true;
+    list.mockImplementation(async (query = {}) => ({
+      items: query.page === 2 ? targetMatches ? [targetTask] : [] : [firstTask],
+      total: targetMatches ? 11 : 1, page: query.page ?? 1, pageSize: query.pageSize ?? 25,
+    }));
+    const open = vi.fn();
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenTask={open} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Задачи' }));
+    await screen.findByRole('button', { name: firstTask.title });
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск задач договора' }), { target: { value: ' заявление ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти задачи' }));
+    fireEvent.change(screen.getByLabelText('Статус задач договора'), { target: { value: 'done' } });
+    fireEvent.change(await screen.findByLabelText('Строк на странице'), { target: { value: '10' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
+    fireEvent.click(await screen.findByRole('button', { name: targetTask.title }));
+    expect(open).toHaveBeenCalledWith(1273, {
+      scope: expect.any(String), page: 2, pageSize: 10, search: 'заявление', status: 'done', taskId: 1273,
+    });
+    const [, position] = open.mock.lastCall!;
+    view.unmount();
+    targetMatches = taskStillMatches;
+    list.mockClear();
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenTask={open} initialTaskListPosition={position} />);
+    const heading = await screen.findByRole('heading', { name: 'Задачи по договору' });
+    expect(screen.getByLabelText('Поиск задач договора')).toHaveValue('заявление');
+    expect(screen.getByLabelText('Статус задач договора')).toHaveValue('done');
+    expect(list).toHaveBeenNthCalledWith(1, { billingContractId: 77, page: 2, pageSize: 10, search: 'заявление',
+      status: 'done', sortBy: 'dueAt', sortDir: 'desc' }, { signal: expect.any(AbortSignal) });
+    const focus = taskStillMatches ? await screen.findByRole('button', { name: targetTask.title }) : heading;
+    await waitFor(() => expect(focus).toHaveFocus());
+    if (!taskStillMatches) expect(screen.getByRole('button', { name: firstTask.title })).toBeTruthy();
   });
 
   it('loads the current contract history on demand and hides it when audit access is revoked', async () => {

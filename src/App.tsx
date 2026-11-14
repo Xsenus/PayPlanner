@@ -22,6 +22,7 @@ import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import type { ContractDocumentCasePosition } from './components/Contracts/ContractDocumentCases';
+import type { ContractTaskListPosition } from './components/Contracts/ContractTasksPanel';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { ActsJournalPosition } from './components/Acts/Acts';
 import type { AccountsJournalPosition } from './components/Accounts/Accounts';
@@ -372,12 +373,15 @@ function AppContent() {
   const [contractDocumentReturn, setContractDocumentReturn] = useState<{ contractId: number; position: ContractDocumentListPosition } | null>(null);
   const [contractCaseDocumentReturn, setContractCaseDocumentReturn] = useState<{ contractId: number; position: ContractDocumentCasePosition } | null>(null);
   const contractCaseDocumentOrigin = useRef<{ contractId: number; position: ContractDocumentCasePosition } | null>(null);
+  const [contractTaskReturn, setContractTaskReturn] = useState<{ contractId: number; position: ContractTaskListPosition } | null>(null);
+  const contractTaskOrigin = useRef<{ contractId: number; position: ContractTaskListPosition } | null>(null);
   useEffect(() => {
     if (activeTab !== 'contractDetail') {
       setContractPaymentReturn(null);
       setContractDocumentReturn(null);
       setContractPartiesReturn(null);
       setContractCaseDocumentReturn(null);
+      setContractTaskReturn(null);
     }
   }, [activeTab]);
   const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
@@ -804,7 +808,9 @@ function AppContent() {
   }, [openCaseDetailSection, permissions.cases.canView, permissions.tasks.canView, permissionsLoaded, user]);
 
   const openTaskDetail = useCallback(
-    (taskId: number, options?: { returnTo?: Tab | null; openChat?: boolean; caseConversation?: CaseConversationPosition }) => {
+    (taskId: number, options?: {
+      returnTo?: Tab | null; openChat?: boolean; caseConversation?: CaseConversationPosition; contractTasks?: ContractTaskListPosition;
+    }) => {
       if (!permissions.tasks.canView || !(taskId > 0)) {
         return;
       }
@@ -812,11 +818,13 @@ function AppContent() {
       setTaskReturnTab(options?.returnTo ?? null);
       caseConversationReturn.current = options?.caseConversation && selectedCaseId
         ? { caseId: selectedCaseId, position: options.caseConversation } : null;
+      contractTaskOrigin.current = options?.returnTo === 'contractDetail' && options.contractTasks && selectedContractId
+        ? { contractId: selectedContractId, position: options.contractTasks } : null;
       setSelectedTaskId(taskId);
       setTaskChatEntryId(options?.openChat ? taskId : null);
       setActiveTab('tasks');
     },
-    [permissions.tasks.canView, selectedCaseId],
+    [permissions.tasks.canView, selectedCaseId, selectedContractId],
   );
 
   const handleRouteTaskChange = useCallback((taskId: number | null) => {
@@ -825,13 +833,19 @@ function AppContent() {
     if (taskId === null && taskReturnTab) {
       const savedPosition = caseConversationReturn.current;
       caseConversationReturn.current = null;
+      const contractPosition = contractTaskOrigin.current;
+      contractTaskOrigin.current = null;
       if (taskReturnTab === 'caseDetail' && savedPosition && savedPosition.caseId === selectedCaseId) {
         setCaseNavigation({ caseId: savedPosition.caseId, view: { tab: 'conversation', conversationPosition: savedPosition.position } });
+      }
+      if (taskReturnTab === 'contractDetail' && contractPosition && permissions.contracts.canView) {
+        setSelectedContractId(contractPosition.contractId);
+        setContractTaskReturn(contractPosition);
       }
       setActiveTab(taskReturnTab);
       setTaskReturnTab(null);
     }
-  }, [selectedCaseId, taskReturnTab]);
+  }, [permissions.contracts.canView, selectedCaseId, taskReturnTab]);
 
   const openTaskBillingInvoiceDraft = useCallback((draft: InvoiceEditorDraftState) => {
     if (!permissions.accounts.canCreate) {
@@ -963,6 +977,7 @@ function AppContent() {
       setOverviewMoneyJournal(null);
       setContractOrganization(null);
       contractCaseDocumentOrigin.current = null;
+      contractTaskOrigin.current = null;
 
       if (tab !== 'userDetail') {
         setSelectedUserId(null);
@@ -1033,6 +1048,7 @@ function AppContent() {
       setTaskChatEntryId(null);
       caseConversationReturn.current = null;
       contractCaseDocumentOrigin.current = null;
+      contractTaskOrigin.current = null;
       setSelectedLegalEntityId(null);
       setContractOrganization(null);
       setSelectedCaseId(null);
@@ -2216,6 +2232,7 @@ function AppContent() {
                 initialPaymentListPosition={contractPaymentReturn?.contractId === selectedContractId ? contractPaymentReturn.position : undefined}
                 initialDocumentListPosition={contractDocumentReturn?.contractId === selectedContractId ? contractDocumentReturn.position : undefined}
                 initialCaseDocumentPosition={contractCaseDocumentReturn?.contractId === selectedContractId ? contractCaseDocumentReturn.position : undefined}
+                initialTaskListPosition={contractTaskReturn?.contractId === selectedContractId ? contractTaskReturn.position : undefined}
                 initialPartiesPosition={contractPartiesReturn?.contractId === selectedContractId ? contractPartiesReturn.position : undefined}
                 onBack={() => {
                   closeContractOrganization();
@@ -2234,7 +2251,9 @@ function AppContent() {
                 onOpenMoneyEditor={permissions.payments.canView ? (id, type, position) => {
                   void openPaymentPage(id, type, { returnTo: { tab: 'contractDetail', contractId: selectedContractId, position } });
                 } : undefined}
-                onOpenTask={permissions.tasks.canView ? (id) => openTaskDetail(id, { returnTo: 'contractDetail' }) : undefined}
+                onOpenTask={permissions.tasks.canView ? (id, position) => openTaskDetail(id, {
+                  returnTo: 'contractDetail', contractTasks: position,
+                }) : undefined}
                 onOpenCaseDocuments={permissions.cases.canView ? (id, position) => {
                   openCaseDetailSection(id, 'documents');
                   contractCaseDocumentOrigin.current = { contractId: selectedContractId, position };
