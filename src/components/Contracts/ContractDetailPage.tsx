@@ -3160,8 +3160,12 @@ export function ContractDetailPage({
                                 target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 hover:underline">
                                 {payment.reference || `Платёж №${payment.id}`}
                               </a>
-                              <span>{payment.direction === 'Expense' ? 'Осталось оплатить' : 'Осталось получить'}{' '}
-                                {formatAmount(payment.outstanding)} ₽</span>
+                              {payment.requiresInvoiceLinkReview ? (
+                                <span className="text-amber-900">Проверьте связь со счётом · остаток {formatAmount(payment.outstanding)} ₽</span>
+                              ) : (
+                                <span>{payment.direction === 'Expense' ? 'Осталось оплатить' : 'Осталось получить'}{' '}
+                                  {formatAmount(payment.outstanding)} ₽</span>
+                              )}
                             </li>
                           ))}
                         </ul>)}

@@ -563,18 +563,18 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
               <p className="text-sm text-amber-900">Есть счета, у которых нужно сверить привязку платежей.</p>
             )}
             {check?.hasStandalonePayments && (
-              <p className="text-sm text-amber-900">В договоре есть оплаты вне этих счетов. Для расчёта доплаты или возврата нужна сверка.</p>
+              <p className="text-sm text-amber-900">Есть оплаты, которые не вошли в расчёт по счетам договора. Сверьте их перед расчётом доплаты или возврата.</p>
             )}
             {check?.requiresSettlementReconciliation && (
               <p className="text-sm text-amber-900">По счетам этого договора уже оформлялся возврат или перенос оплаты в аванс. Сверьте проведённые операции и укажите оставшиеся суммы в финансовых условиях.</p>
             )}
             {check?.hasStandaloneOutstanding && (
-              <p className="text-sm text-amber-900">Есть неоплаченные платежи вне счетов. Укажите в финансовых условиях, какие суммы остаются к оплате. Само расторжение эти платежи не закрывает.</p>
+              <p className="text-sm text-amber-900">Есть остатки по платежам, которые не вошли в расчёт по счетам договора. Сверьте их привязку и укажите в финансовых условиях, какие суммы остаются к оплате.</p>
             )}
             {standalonePayments.length > 0 && (
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="w-full whitespace-nowrap text-right text-sm">
-                  <caption className="px-3 pt-2 text-left font-semibold">Платежи вне счетов договора</caption>
+                  <caption className="px-3 pt-2 text-left font-semibold">Платежи вне расчёта по счетам договора</caption>
                   <thead className="text-slate-600"><tr>
                     <th scope="col" className="px-3 py-2 text-left">Платёж</th>
                     <th scope="col" className="px-3 py-2">Срок</th>
@@ -589,6 +589,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                           {payment.reference || `№ ${payment.id}`}
                         </a>
                         <span className="block text-xs text-slate-600">{payment.direction === 'Expense' ? 'Расходный' : 'Доходный'}</span>
+                        {payment.requiresInvoiceLinkReview && <span className="block text-xs text-amber-900">Проверьте связь со счётом</span>}
                       </th>
                       <td className="px-3 py-2">{toRuDate(payment.dueDate)}</td>
                       <td className="px-3 py-2">{money(payment.paid)}</td>

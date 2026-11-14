@@ -4036,6 +4036,7 @@ export interface ContractTerminationCheck {
     dueDate: string;
     paid: number;
     outstanding: number;
+    requiresInvoiceLinkReview?: boolean;
   }[];
   settlementVersion?: string | null;
   invoices?: {

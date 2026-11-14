@@ -2061,6 +2061,7 @@ public class ContractsControllerTests
         var row = Assert.Single(check.StandalonePayments);
         Assert.Equal(300m, row.Paid);
         Assert.Equal(700m, row.Outstanding);
+        Assert.False(row.RequiresInvoiceLinkReview);
         Assert.Null(check.SettlementVersion);
 
         var viewer = await CreateContractUserAsync(db, "contracts-standalone-debt", canCreate: false, canEdit: true, canDelete: false);
@@ -2090,6 +2091,36 @@ public class ContractsControllerTests
         Assert.Equal(300m, storedPayment.PaidAmount);
         Assert.Equal(1000m, storedPayment.Amount);
         Assert.Equal(PaymentStatus.Processing, storedPayment.Status);
+    }
+
+    [Fact]
+    public async Task GetTerminationCheck_FlagsLegacyAndExternalInvoiceReferencesForReview()
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2026, 5, 1);
+        var contract = new Contract { Number = "REVIEW-INVOICE-LINKS", Date = date };
+        var invoice = new Invoice { Number = "EXTERNAL", Date = date };
+        db.AddRange(contract, invoice);
+        await db.SaveChangesAsync();
+
+        var accountReference = await CreateStandalonePaymentAsync(db, date, 120m);
+        accountReference.ContractId = contract.Id;
+        accountReference.Account = "OLD-REF";
+        var legacyReference = await CreateStandalonePaymentAsync(db, date, 240m);
+        legacyReference.ContractId = contract.Id;
+        legacyReference.LegacyAccountNumber = "OLD-NUMBER";
+        var externalReference = await CreateStandalonePaymentAsync(db, date, 360m);
+        externalReference.ContractId = contract.Id;
+        externalReference.InvoiceId = invoice.Id;
+        await db.SaveChangesAsync();
+
+        var read = await CreateAdminController(db).GetTerminationCheck(contract.Id, CancellationToken.None);
+        var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(read.Result).Value);
+        Assert.True(check.HasStandaloneOutstanding);
+        Assert.Null(check.SettlementVersion);
+        Assert.Equal(new[] { accountReference.Id, legacyReference.Id, externalReference.Id },
+            check.StandalonePayments.Select(payment => payment.Id));
+        Assert.All(check.StandalonePayments, payment => Assert.True(payment.RequiresInvoiceLinkReview));
     }
 
     [Theory]

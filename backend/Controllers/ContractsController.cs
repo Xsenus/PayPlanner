@@ -2486,7 +2486,9 @@ public class ContractsController : ControllerBase
             .OrderBy(InvoicePaymentStateService.EffectivePlannedDate).ThenBy(payment => payment.Id)
             .Select(payment => new ContractTerminationPaymentDto(payment.Id, Normalize(payment.Description) ?? Normalize(payment.Account), payment.Type.ToString(),
                 DateOnly.FromDateTime(InvoicePaymentStateService.EffectivePlannedDate(payment)),
-                InvoicePaymentStateService.ResolvePaidAmount(payment), InvoicePaymentStateService.ResolveOutstandingAmount(payment)))
+                InvoicePaymentStateService.ResolvePaidAmount(payment), InvoicePaymentStateService.ResolveOutstandingAmount(payment),
+                payment.InvoiceId.HasValue || !string.IsNullOrWhiteSpace(payment.Account)
+                    || !string.IsNullOrWhiteSpace(payment.LegacyAccountNumber) || InvoiceManagedPaymentRules.IsInvoiceManagedPayment(payment)))
             .Where(payment => payment.Paid > 0m || payment.Outstanding > 0m)
             .ToList();
 

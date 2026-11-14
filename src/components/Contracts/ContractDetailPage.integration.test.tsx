@@ -2075,6 +2075,8 @@ describe('ContractDetailPage integration', () => {
           { id: 52, reference: 'Доплата клиента', direction: 'Income', dueDate: '2026-06-15', paid: 120, outstanding: 700 },
           { id: 53, reference: 'Оплата поставщику', direction: 'Expense', dueDate: '2026-06-16', paid: 0, outstanding: 50 },
           { id: 54, reference: 'Проведённый платёж', direction: 'Income', dueDate: '2026-06-17', paid: 100, outstanding: 0 },
+          { id: 55, reference: 'Платёж со старым номером счёта', direction: 'Income', dueDate: '2026-06-18',
+            paid: 50, outstanding: 80, requiresInvoiceLinkReview: true },
         ],
       });
       fireEvent.click(outstandingPayments!);
@@ -2083,6 +2085,8 @@ describe('ContractDetailPage integration', () => {
       expect(reconciliation.getByRole('link', { name: 'Оплата поставщику' }).getAttribute('href')).toBe('/payments/53?ppTab=paymentsExpense');
       expect(reconciliation.getByText('Осталось получить 700 ₽')).toBeTruthy();
       expect(reconciliation.getByText('Осталось оплатить 50 ₽')).toBeTruthy();
+      expect(reconciliation.getByText('Проверьте связь со счётом · остаток 80 ₽')).toBeTruthy();
+      expect(reconciliation.queryByText('Осталось получить 80 ₽')).toBeNull();
       expect(reconciliation.queryByRole('link', { name: 'Проведённый платёж' })).toBeNull();
       expect(reconciliation.queryByText('999 ₽')).toBeNull();
       expect(apiService.getContractTerminationCheck).toHaveBeenCalledExactlyOnceWith(77, expect.any(AbortSignal));
@@ -2126,7 +2130,7 @@ describe('ContractDetailPage integration', () => {
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
-    expect(await dialog.findByRole('table', { name: 'Платежи вне счетов договора' })).toBeTruthy();
+    expect(await dialog.findByRole('table', { name: 'Платежи вне расчёта по счетам договора' })).toBeTruthy();
     expect(dialog.getByRole('rowheader', { name: /Платёж клиента/ })).toBeTruthy();
     const paymentLink = dialog.getByRole('link', { name: 'Платёж клиента' });
     expect(paymentLink.getAttribute('href')).toBe('/payments/52?ppTab=paymentsIncome');
