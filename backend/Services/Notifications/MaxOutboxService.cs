@@ -689,7 +689,7 @@ public sealed class MaxOutboxProcessor(
                                 || notificationType is UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskCompleted
                                 or UserNotificationTypes.TaskReminder or UserNotificationTypes.TaskApprovalRequested
                                 or UserNotificationTypes.TaskApprovalOverdue or UserNotificationTypes.TaskApproved
-                                or UserNotificationTypes.TaskRevisionRequested))
+                                or UserNotificationTypes.TaskRevisionRequested or UserNotificationTypes.TaskCancelled))
                         {
                             message.Status = MaxOutboxStatuses.Cancelled;
                             message.LastErrorCode = "task-source-unresolved";
@@ -1025,6 +1025,7 @@ public sealed class MaxOutboxProcessor(
         var title = notificationType switch
         {
             UserNotificationTypes.TaskCompleted => await ReadCurrentCompletionTitleAsync(tasks, taskId, recipientId, eventKey, ct),
+            UserNotificationTypes.TaskCancelled => await ReadCurrentCancellationTitleAsync(tasks, taskId, recipientId, eventKey, ct),
             UserNotificationTypes.TaskAssigned => await ReadCurrentAssignmentTitleAsync(tasks, taskId, recipientId, eventKey, ct),
             UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment =>
                 await ReadCurrentDiscussionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata, ct),
@@ -1039,7 +1040,7 @@ public sealed class MaxOutboxProcessor(
                 await ReadCurrentDeadlineChangeDecisionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, ct),
             UserNotificationTypes.TaskScheduleConflict =>
                 await ReadCurrentScheduleConflictTitleAsync(tasks, taskId, recipientId, eventKey, ct),
-            _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
+            _ => null,
         };
         var cancellationCode = notificationType switch
         {
@@ -1055,6 +1056,7 @@ public sealed class MaxOutboxProcessor(
     private static string TaskDeliveryCancellationCode(string notificationType) => notificationType switch
     {
         UserNotificationTypes.TaskCompleted => "task-completion-no-longer-current",
+        UserNotificationTypes.TaskCancelled => "task-cancellation-no-longer-current",
         UserNotificationTypes.TaskAssigned => "task-assignment-no-longer-current",
         UserNotificationTypes.TaskChanged => "task-change-no-longer-current",
         UserNotificationTypes.TaskComment => "task-discussion-no-longer-current",
@@ -1410,6 +1412,18 @@ public sealed class MaxOutboxProcessor(
                 && !db.TaskStatusNotificationOutboxes.Any(later => later.TaskJournalItemId == task.Id && later.Id > completion.Id)));
         }
         return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
+    }
+
+    private static Task<string?> ReadCurrentCancellationTitleAsync(IQueryable<TaskJournalItem> visibleTasks,
+        int taskId, int recipientId, string eventKey, CancellationToken ct)
+    {
+        var transitionToken = TaskCancellationEventKey.ReadTransitionToken(taskId, eventKey);
+        if (transitionToken is null) return Task.FromResult<string?>(null);
+
+        return ForTaskParticipants(visibleTasks, recipientId)
+            .Where(task => task.Id == taskId && task.Status.Trim().ToLower() == "cancelled"
+                && task.StatusTransitionToken == transitionToken)
+            .Select(task => task.Title).SingleOrDefaultAsync(ct);
     }
 
     private async Task CancelAsync(MaxOutboxMessage message, string code, CancellationToken ct)

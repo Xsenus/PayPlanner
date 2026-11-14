@@ -1193,7 +1193,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         var normalizedAction = string.IsNullOrWhiteSpace(action) ? "Отменена" : action.Trim();
         var subject = $"Задача отменена: {task.Title}";
-        var eventKey = $"task:{task.Id}:cancelled:{NormalizeEventKeySegment(normalizedAction)}";
+        var eventKey = TaskCancellationEventKey.Create(task, NormalizeEventKeySegment(normalizedAction));
         var channels = ResolveTaskMessageChannels(task);
         var recipientTimeZones = await CalendarTimeZoneHelper.ResolveUserTimeZonesAsync(
             _context,
@@ -5199,10 +5199,16 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         var baseUri = MaxTaskNotificationPresentation.FrontendUri(_configuration);
         if (baseUri is null) return;
-        var taskLink = UserNotificationDomains.Resolve(notification.Type) == UserNotificationDomains.Task
-            && notification.ObjectType == "task" && notification.ObjectId is > 0
-            && (!notification.TaskJournalItemId.HasValue || notification.TaskJournalItemId == notification.ObjectId)
-                ? MaxTaskNotificationPresentation.TaskUri(baseUri, notification.ObjectId.Value) : null;
+        Uri? taskLink = null;
+        if (UserNotificationDomains.Resolve(notification.Type) == UserNotificationDomains.Task)
+        {
+            if (notification.ObjectType != "task" || notification.ObjectId is not > 0
+                || (notification.TaskJournalItemId.HasValue && notification.TaskJournalItemId != notification.ObjectId)
+                || (MaxTaskNotificationPresentation.TaskIdFromEventKey(notification.EventKey) is int eventTaskId
+                    && eventTaskId != notification.ObjectId))
+                return;
+            taskLink = MaxTaskNotificationPresentation.TaskUri(baseUri, notification.ObjectId.Value);
+        }
 
         try
         {

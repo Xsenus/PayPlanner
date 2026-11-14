@@ -120,6 +120,7 @@ describe('журнал доставки', () => {
       ['cancelled', 'task-deadline-decision-no-longer-current'],
       ['cancelled', 'task-source-unresolved'],
       ['cancelled', 'task-schedule-conflict-no-longer-current'],
+      ['cancelled', 'task-cancellation-no-longer-current'],
       ['failed', 'delivery-outcome-unknown'],
       ['failed', 'provider-timeout'],
       ['cancelled', 'future-reason'],
@@ -176,6 +177,9 @@ describe('журнал доставки', () => {
       const scheduleReason = 'Пересечение задач больше не актуально или задача недоступна получателю.';
       expect(screen.getByText(scheduleReason, { selector: 'span' }).getAttribute('title')).toBe('task-schedule-conflict-no-longer-current');
       expect(screen.getByText(scheduleReason, { selector: 'option' })).toHaveProperty('value', 'task-schedule-conflict-no-longer-current');
+      const cancellationReason = 'Отмена задачи устарела, не подтверждена или задача недоступна получателю.';
+      expect(screen.getByText(cancellationReason, { selector: 'span' }).getAttribute('title')).toBe('task-cancellation-no-longer-current');
+      expect(screen.getByText(cancellationReason, { selector: 'option' })).toHaveProperty('value', 'task-cancellation-no-longer-current');
       expect(screen.getByText('future-reason')).toBeTruthy();
       expect(screen.getAllByText('MAX не подтвердил доставку')).toHaveLength(2);
       expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();

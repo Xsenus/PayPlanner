@@ -1256,6 +1256,61 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("current", true)]
+    [InlineData("observer", true)]
+    [InlineData("reopened", false)]
+    [InlineData("cancelled-again", false)]
+    [InlineData("removed-recipient", false)]
+    [InlineData("deleted-row", false)]
+    [InlineData("legacy-cancellation", false)]
+    [InlineData("deletion-event", false)]
+    public async Task CancellationDeliveryRequiresTheOriginalTransitionAndCurrentParticipant(string scenario, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        if (scenario == "observer")
+        {
+            task.AssigneeUserId = null;
+            task.Participants.Add(new TaskJournalParticipant { UserId = fixture.UserId, Role = "observer", DisplayName = "Наблюдатель" });
+        }
+        task.Status = "cancelled";
+        await fixture.Db.SaveChangesAsync();
+        var originalToken = task.StatusTransitionToken;
+        var eventKey = scenario switch
+        {
+            "legacy-cancellation" => $"task:{task.Id}:cancelled:отменена",
+            "deletion-event" => $"task:{task.Id}:cancelled:удалена",
+            _ => $"task:{task.Id}:cancelled:отменена:{originalToken}",
+        };
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskCancelled) with
+        {
+            TaskId = task.Id,
+            EventKey = eventKey,
+        }, default);
+
+        if (scenario is "reopened" or "cancelled-again")
+        {
+            task.Status = "inProgress";
+            await fixture.Db.SaveChangesAsync();
+        }
+        if (scenario == "cancelled-again") task.Status = "cancelled";
+        if (scenario == "removed-recipient") task.AssigneeUserId = null;
+        if (scenario == "deleted-row") fixture.Db.TaskJournalItems.Remove(task);
+        await fixture.Db.SaveChangesAsync();
+        if (scenario == "cancelled-again") Assert.NotEqual(originalToken, task.StatusTransitionToken);
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
+        Assert.Equal(shouldSend ? null : "task-cancellation-no-longer-current", message.LastErrorCode);
+        if (shouldSend)
+            Assert.Equal($"Задача: {task.Title}\nЗадача отменена\nhttps://crm.example.test/tasks/{task.Id}", Assert.Single(api.Messages).Text);
+        else
+            Assert.Empty(api.Messages);
+    }
+
+    [Theory]
     [InlineData("initial", "author", "new", true)]
     [InlineData("initial", "observer", "new", true)]
     [InlineData("initial", "unrelated", "new", false)]

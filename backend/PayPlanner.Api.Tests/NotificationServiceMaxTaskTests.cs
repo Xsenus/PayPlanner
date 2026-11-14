@@ -103,26 +103,70 @@ public partial class NotificationServiceTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task NotifyAsync_TaskMaxLinkComesFromObjectAndNeverFromUserText(bool hasConsistentTaskId)
+    [InlineData("current", true)]
+    [InlineData("different-link", false)]
+    [InlineData("different-event", false)]
+    public async Task NotifyAsync_OnlyQueuesMaxWithAConsistentTaskLink(string scenario, bool shouldQueue)
     {
         await using var db = await CreateContextAsync();
         var user = await CreateUserAsync(db, "max-task@fixture.local");
         var id = await CreateProtectedNotificationObjectAsync(db, "task", user);
-        var linkedTaskId = hasConsistentTaskId ? id : await CreateProtectedNotificationObjectAsync(db, "task", user);
+        var otherTaskId = await CreateProtectedNotificationObjectAsync(db, "task", user);
+        var linkedTaskId = scenario == "different-link" ? otherTaskId : id;
+        var eventKey = $"task:{(scenario == "different-event" ? otherTaskId : id)}:assigned";
         var max = new RecordingMaxOutboxService();
         var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService(),
             maxService: new ReadyMaxNotificationService(), maxOutboxService: max,
             configurationValues: new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://crm.example.test/" });
-        var envelope = new NotificationEventEnvelope(user.Id, UserNotificationTypes.TaskAssigned, "max:task:1",
+        var envelope = new NotificationEventEnvelope(user.Id, UserNotificationTypes.TaskAssigned, eventKey,
             "https://foreign.example/SECRET", "PRIVATE comment", "task", id, linkedTaskId);
         Assert.True(await service.NotifyAsync(envelope));
-        var queued = Assert.Single(max.Requests);
-        Assert.Empty(queued.Text);
-        Assert.Equal(hasConsistentTaskId ? $"https://crm.example.test/tasks/{id}" : "https://crm.example.test/", queued.ActionUrl);
-        Assert.Equal(hasConsistentTaskId ? "Открыть задачу" : "Открыть CRM", queued.ActionText);
-        Assert.Equal(hasConsistentTaskId ? id : (int?)null, queued.TaskId);
+        if (shouldQueue)
+        {
+            var queued = Assert.Single(max.Requests);
+            Assert.Empty(queued.Text);
+            Assert.Equal($"https://crm.example.test/tasks/{id}", queued.ActionUrl);
+            Assert.Equal("Открыть задачу", queued.ActionText);
+            Assert.Equal(id, queued.TaskId);
+        }
+        else Assert.Empty(max.Requests);
         Assert.Single(await db.UserNotifications.ToListAsync());
+    }
+
+    [Fact]
+    public async Task TaskCancellationCreatesOneMaxEventPerRecipientAndTransition()
+    {
+        await using var db = await CreateContextAsync();
+        var (task, author, assignee, observer) = await CreateTaskWithObserverAsync(db, "max-task-cancel");
+        (await db.Roles.SingleAsync(item => item.Id == author.RoleId)).Name = "admin";
+        task.Status = "cancelled";
+        await db.SaveChangesAsync();
+        var firstToken = task.StatusTransitionToken;
+        var max = new RecordingMaxOutboxService();
+        var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService(),
+            maxService: new ReadyMaxNotificationService(), maxOutboxService: max,
+            configurationValues: new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://crm.example.test/" });
+
+        await service.NotifyTaskCancelledAsync(task, author.FullName, author.Id, "Отменена");
+        await service.NotifyTaskCancelledAsync(task, author.FullName, author.Id, "Отменена");
+        Assert.Equal(2, max.Requests.Count);
+        Assert.All(max.Requests, request => Assert.Equal($"task:{task.Id}:cancelled:отменена:{firstToken}", request.EventKey));
+
+        task.Status = "inProgress";
+        await db.SaveChangesAsync();
+        task.Status = "cancelled";
+        await db.SaveChangesAsync();
+        Assert.NotEqual(firstToken, task.StatusTransitionToken);
+        await service.NotifyTaskCancelledAsync(task, author.FullName, author.Id, "Отменена");
+
+        Assert.Equal(4, max.Requests.Count);
+        Assert.All(max.Requests.Skip(2), request =>
+        {
+            Assert.Equal($"task:{task.Id}:cancelled:отменена:{task.StatusTransitionToken}", request.EventKey);
+            Assert.Equal(UserNotificationTypes.TaskCancelled, request.NotificationType);
+            Assert.Equal(task.Id, request.TaskId);
+        });
+        Assert.Equal(new int?[] { assignee.Id, observer.Id }.OrderBy(id => id),
+            max.Requests.Skip(2).Select(request => request.RecipientUserId).OrderBy(id => id));
     }
 }
