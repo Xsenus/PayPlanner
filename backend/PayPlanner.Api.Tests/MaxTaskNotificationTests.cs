@@ -285,6 +285,12 @@ public sealed partial class MaxOutboxServiceTests
         var api = new RecordingApiClient();
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
 
+        if (source == "different-task")
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal("task-link-invalid", (await fixture.Db.MaxOutboxMessages.SingleAsync()).LastErrorCode);
+            return;
+        }
         var text = Assert.Single(api.Messages).Text;
         var summary = includesFields ? "Изменения: срок, исполнитель, статус"
             : UserNotificationTypes.Find(UserNotificationTypes.TaskChanged)!.Label;
@@ -424,6 +430,62 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
         Assert.Equal(shouldSend ? null : "task-discussion-no-longer-current", queued.LastErrorCode);
+    }
+
+    [Theory]
+    [InlineData("current", UserNotificationTypes.TaskChanged, true, null)]
+    [InlineData("removed", UserNotificationTypes.TaskChanged, false, "task-discussion-no-longer-current")]
+    [InlineData("removed", UserNotificationTypes.TaskComment, false, "task-discussion-no-longer-current")]
+    [InlineData("source-only", UserNotificationTypes.TaskChanged, true, null)]
+    [InlineData("closed", UserNotificationTypes.TaskAssigned, false, "task-assignment-no-longer-current")]
+    [InlineData("different-link", UserNotificationTypes.TaskAssigned, false, "task-link-invalid")]
+    [InlineData("home-with-fragment", UserNotificationTypes.TaskChanged, false, "task-link-invalid")]
+    public async Task LegacyTaskNotificationsValidateTheKnownTaskBeforeSending(
+        string state, string type, bool shouldSend, string? reason)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        var key = type == UserNotificationTypes.TaskAssigned ? $"task:{task.Id}:assigned" : $"task:{task.Id}:changed:legacy";
+        if (type == UserNotificationTypes.TaskComment)
+        {
+            var comment = new TaskJournalComment { TaskJournalItemId = task.Id, AuthorName = "Автор", Text = "Синтетический комментарий" };
+            fixture.Db.TaskJournalComments.Add(comment);
+            await fixture.Db.SaveChangesAsync();
+            key = $"task:{task.Id}:comment:{comment.Id}";
+        }
+        if (state == "source-only")
+        {
+            key = "legacy-task-change";
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId, Type = type, EventKey = key, ObjectType = "task", ObjectId = task.Id,
+            });
+            await fixture.Db.SaveChangesAsync();
+        }
+        var url = state switch
+        {
+            "different-link" => $"https://crm.example.test/tasks/{task.Id + 1}",
+            "home-with-fragment" => "https://crm.example.test/#other",
+            _ => "https://crm.example.test/",
+        };
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type) with
+        {
+            EventKey = key, ActionUrl = url, TaskId = null,
+        }, default);
+        if (state == "removed") task.AssigneeUserId = null;
+        if (state == "closed") task.Status = "done";
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal(reason, queued.LastErrorCode);
+        if (shouldSend)
+            Assert.Equal($"https://crm.example.test/tasks/{task.Id}", Assert.Single(api.Messages).Url?.AbsoluteUri);
+        else
+            Assert.Empty(api.Messages);
     }
 
     [Theory]

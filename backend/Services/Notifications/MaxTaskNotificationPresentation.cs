@@ -18,6 +18,15 @@ internal static class MaxTaskNotificationPresentation
 
     internal static Uri TaskUri(Uri frontend, int taskId) => new(frontend, $"/tasks/{taskId.ToString(CultureInfo.InvariantCulture)}");
 
+    internal static int? TaskIdFromEventKey(string key)
+    {
+        if (!key.StartsWith("task:", StringComparison.Ordinal)) return null;
+        var id = key.AsSpan(5);
+        var separator = id.IndexOf(':');
+        return separator > 0 && int.TryParse(id[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+            && value > 0 ? value : null;
+    }
+
     internal static bool TryTaskId(Uri? uri, Uri? frontend, out int taskId)
     {
         taskId = 0;

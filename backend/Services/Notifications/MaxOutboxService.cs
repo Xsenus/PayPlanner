@@ -769,33 +769,52 @@ public sealed class MaxOutboxProcessor(
                     if (UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task)
                     {
                         var frontend = MaxTaskNotificationPresentation.FrontendUri(configuration);
-                        if (message.TaskId is int recordedTaskId
-                            && (!MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var linkedTaskId)
-                                || linkedTaskId != recordedTaskId))
+                        var keyTaskId = MaxTaskNotificationPresentation.TaskIdFromEventKey(sourceEventKey);
+                        var sourceTaskId = source?.TaskId;
+                        var expectedTaskId = message.TaskId ?? keyTaskId ?? sourceTaskId;
+                        var hasTaskLink = MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var linkedTaskId);
+                        if (expectedTaskId is int expected
+                            && ((keyTaskId.HasValue && keyTaskId != expected) || (sourceTaskId.HasValue && sourceTaskId != expected)
+                                || (hasTaskLink && linkedTaskId != expected)))
+                        {
+                            await CancelAsync(message, "task-link-invalid", ct);
+                            continue;
+                        }
+                        // Older rows could use the CRM home page even with a known task event.
+                        // Rebuild only the link to the verified task on the configured CRM origin.
+                        if (!hasTaskLink && message.TaskId is null && expectedTaskId is int legacyTaskId && frontend is not null
+                            && actionUrl?.AbsoluteUri == frontend.AbsoluteUri
+                            && (notificationType is UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment))
+                        {
+                            actionUrl = MaxTaskNotificationPresentation.TaskUri(frontend, legacyTaskId);
+                            hasTaskLink = true;
+                        }
+                        if (message.TaskId.HasValue && !hasTaskLink)
                         {
                             await CancelAsync(message, "task-link-invalid", ct);
                             continue;
                         }
                         if (notificationType == UserNotificationTypes.TaskReminder
-                            && !MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out _))
+                            && !hasTaskLink)
                         {
                             await CancelAsync(message, "task-reminder-link-invalid", ct);
                             continue;
                         }
                         if (notificationType == UserNotificationTypes.TaskCompleted
                             && sourceEventKey.StartsWith("task:", StringComparison.Ordinal)
-                            && !MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out _))
+                            && !hasTaskLink)
                         {
                             await CancelAsync(message, "task-completion-link-invalid", ct);
                             continue;
                         }
-                        if (actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true)
+                        if (expectedTaskId.HasValue || actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true)
                         {
-                            if (!MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var taskId))
+                            if (!hasTaskLink)
                             {
                                 await CancelAsync(message, "task-link-invalid", ct);
                                 continue;
                             }
+                            var taskId = expectedTaskId ?? linkedTaskId;
                             var principal = new ClaimsPrincipal(new ClaimsIdentity(
                                 [new Claim(ClaimTypes.NameIdentifier, message.RecipientUserId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))], "MAX"));
                             var access = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
