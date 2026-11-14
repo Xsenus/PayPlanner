@@ -1995,6 +1995,7 @@ describe('ContractDetailPage integration', () => {
   it.each([true, false])('shows saved termination terms without export and respects invoice access (%s)', async canViewInvoices => {
     rolePermissionsResult.contracts.canExport = false;
     rolePermissionsResult.accounts.canView = canViewInvoices;
+    rolePermissionsResult.payments.canView = !canViewInvoices;
     vi.mocked(apiService.getContract).mockResolvedValue({
       ...contractFixture,
       status: 'Terminated',
@@ -2012,8 +2013,10 @@ describe('ContractDetailPage integration', () => {
     expect(documents.getByRole('button', { name: 'Соглашение Word' })).toHaveProperty('disabled', true);
     expect(apiService.downloadContractTerminationAgreement).not.toHaveBeenCalled();
     const openInvoices = documents.queryByRole('button', { name: 'Открыть доходные счета для сверки оплат' });
+    const openPayments = documents.queryByRole('button', { name: 'Открыть поступления вне счетов' });
     if (canViewInvoices) {
       expect(openInvoices).toBeTruthy();
+      expect(openPayments).toBeNull();
       fireEvent.click(openInvoices!);
       const heading = await screen.findByRole('heading', { name: 'Счета в договоре' });
       expect(document.activeElement).toBe(heading);
@@ -2023,6 +2026,13 @@ describe('ContractDetailPage integration', () => {
       expect(screen.getByText('Действующие доходные счета договора.')).toBeTruthy();
     } else {
       expect(openInvoices).toBeNull();
+      expect(openPayments).toBeTruthy();
+      fireEvent.click(openPayments!);
+      expect(await screen.findByText('Поступления вне счетов', { exact: true })).toBeTruthy();
+      await waitFor(() => expect(apiService.getPaymentsV2).toHaveBeenCalledWith(expect.objectContaining({
+        contractId: 77, excludeInvoiceDocuments: true, standalonePaidOnly: true, type: 'Income', page: 1,
+      })));
+      expect(apiService.getInvoices).not.toHaveBeenCalled();
     }
     expect(apiService.cancelInvoice).not.toHaveBeenCalled();
   });
