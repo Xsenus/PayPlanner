@@ -10,6 +10,7 @@ using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
+using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Notifications;
 using Xunit;
@@ -92,6 +93,21 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
         Assert.Equal(4, paymentLinks.Length);
         Assert.Equal(4, paymentLinks.Select(payment => payment.InvoiceId).Distinct().Count());
         Assert.All(paymentLinks, payment => Assert.Equal(payment.CanonicalNumber, payment.Account));
+    }
+
+    [Fact]
+    public async Task ConcurrentAutomaticContractsForDifferentClientsSaveDistinctNumbers()
+    {
+        await using var fixture = await Fixture.CreateAsync(modelTemplate: modelTemplate);
+        if (fixture is null) return;
+
+        var (first, second) = await fixture.RaceAsync("numberContractFirstClient", "numberContractSecondClient", expectRowLock: true);
+        var firstContract = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(first).Value);
+        var secondContract = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(second).Value);
+        Assert.Equal("1-01/01-27", firstContract.Number);
+        Assert.Equal("2-01/01-27", secondContract.Number);
+        await using var db = fixture.Open();
+        Assert.Equal(2, await db.Contracts.CountAsync());
     }
 
     [Theory]
@@ -286,7 +302,7 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
         }
 
         public async Task<(IActionResult First, IActionResult Second)> RaceAsync(string firstOperation, string secondOperation,
-            bool? expectYearLock = null)
+            bool? expectYearLock = null, bool? expectRowLock = null)
         {
             var barrier = new BeforeSaveBarrier();
             await using var firstDb = Open(barrier);
@@ -311,6 +327,7 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
             Assert.NotNull(second);
             var secondResult = await second.WaitAsync(TimeSpan.FromSeconds(20));
             if (expectYearLock is bool expected) Assert.Equal(expected, blocked);
+            if (expectRowLock is bool expectedRowLock) Assert.Equal(expectedRowLock, blocked);
             return (firstResult, secondResult);
         }
 
@@ -362,10 +379,23 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
                 "create" => (await invoices.Create(InvoiceRequest(false, true), CancellationToken.None)).Result!,
                 "numberDecember" => (await invoices.Create(NumberedInvoiceRequest(new DateTime(2026, 12, 31), "500"), CancellationToken.None)).Result!,
                 "numberJanuary" => (await invoices.Create(NumberedInvoiceRequest(new DateTime(2027, 1, 1)), CancellationToken.None)).Result!,
+                "numberContractFirstClient" => await CreateNumberedContractAsync(db, context, OriginalClientId),
+                "numberContractSecondClient" => await CreateNumberedContractAsync(db, context, OtherClientId),
                 "moveInvoice" => (await invoices.Update(InvoiceId, InvoiceRequest(true, false), CancellationToken.None)).Result!,
                 "deleteInvoice" => await invoices.Delete(InvoiceId, CancellationToken.None),
                 _ => throw new ArgumentOutOfRangeException(nameof(operation)),
             };
+        }
+
+        private static async Task<IActionResult> CreateNumberedContractAsync(PaymentContext db, ControllerContext context, int clientId)
+        {
+            var controller = new ContractsController(db, new NoRequiredFields()) { ControllerContext = context };
+            return (await controller.Create(new UpsertContractRequest
+            {
+                Date = new DateTime(2027, 1, 1),
+                Amount = 100m,
+                Clients = [new UpsertContractClientRequest { ClientId = clientId }],
+            }, CancellationToken.None)).Result!;
         }
 
         private UpsertInvoiceRequest InvoiceRequest(bool otherClient, bool newInvoice) => new()

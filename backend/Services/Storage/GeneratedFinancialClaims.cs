@@ -170,12 +170,16 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
         .Where(c => c.Attempt.PublishedDocumentId == null && !db.CaseDocumentUploadRetirements.Any(r => r.CaseId == c.Attempt.ClientCaseId
             && r.ActorId == c.Attempt.ActorId && r.UploadKey == c.Attempt.UploadKey));
 
+    internal IQueryable<string> PendingContractNumbers()
+        => LiveNumberClaims().Where(claim => claim.Kind == "contract").Select(claim => claim.Number);
+
     private IQueryable<GeneratedFinancialNumberClaim> NumberClaims(GeneratedFinancialDocumentKind kind, DateTime date)
     {
         if (kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(date.Year))
             return InvoiceNumberYear.PendingWorkOrderNumbers(db, date.Year);
         var name = KindName(kind);
         var claims = LiveNumberClaims().Where(claim => claim.Kind == name);
+        if (kind == GeneratedFinancialDocumentKind.Contract) return claims;
         var day = DateKey(date);
         if (kind != GeneratedFinancialDocumentKind.Act || !UsesAnnualActNumbers(date))
             return claims.Where(claim => claim.DateKey == day);
@@ -209,7 +213,7 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
             GeneratedFinancialDocumentKind.Act => (UsesAnnualActNumbers(date) ? AnnualActs(date)
                 : db.Acts.AsNoTracking().Where(act => act.Date.Date == date.Date))
                 .Where(act => candidates.Contains(act.Number)).Select(act => act.Number).ToArrayAsync(ct),
-            GeneratedFinancialDocumentKind.Contract => db.Contracts.AsNoTracking().Where(i => i.Date.Date == date.Date && candidates.Contains(i.Number)).Select(i => i.Number).ToArrayAsync(ct),
+            GeneratedFinancialDocumentKind.Contract => db.Contracts.AsNoTracking().Where(i => candidates.Contains(i.Number)).Select(i => i.Number).ToArrayAsync(ct),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
 

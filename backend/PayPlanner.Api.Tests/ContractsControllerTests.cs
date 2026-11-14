@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Data.Common;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Http;
@@ -14,6 +15,7 @@ using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Contracts;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Storage;
 using System.Globalization;
 using System.Security.Claims;
 using System.Text;
@@ -24,6 +26,83 @@ namespace PayPlanner.Api.Tests;
 
 public class ContractsControllerTests
 {
+    [Fact]
+    public async Task ContractNumbers_ShareSavedNumbersAndPendingWorkOrderReservations()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var january = new DateTime(2027, 1, 1);
+        var clientCase = new ClientCase { ClientId = client.Id, Title = "Дело с заказ-нарядом" };
+        db.ClientCases.Add(clientCase);
+        db.SystemSettings.Add(new SystemSetting { Key = "contracts.numbering.template", Value = "{N}/{YYYY}" });
+        db.FormFieldRequirements.Add(new FormFieldRequirement { Section = "contracts", FieldKey = "Number", IsRequired = true });
+        await db.SaveChangesAsync();
+        var attempt = new GeneratedFinancialDocumentAttempt
+        {
+            UploadKey = Guid.NewGuid(),
+            ClientCaseId = clientCase.Id,
+            WorkOrderId = 1,
+            ActorId = 1,
+            ActorName = "Сотрудник",
+            Kind = "contract",
+            EntityId = 900,
+            RequestSha256 = new string('a', 64),
+            FrozenDomainJson = "{}",
+            FrozenDomainSha256 = new string('b', 64),
+            ContentSha256 = new string('c', 64),
+            ContentSizeBytes = 1,
+        };
+        db.GeneratedFinancialNumberClaims.Add(new GeneratedFinancialNumberClaim
+        {
+            Attempt = attempt, Kind = "contract", DateKey = "2027-01-02", Number = "1/2027",
+        });
+        await db.SaveChangesAsync();
+        var controller = new ContractsController(db, new FormRequirementsService(db));
+
+        UpsertContractRequest Request(string number, DateTime date)
+        {
+            var request = BuildContractRequest(client.Id, number);
+            request.Date = date;
+            return request;
+        }
+
+        var preview = await controller.GetNextNumber(january, null, default);
+        Assert.Equal("2/2027", Assert.IsType<NextContractNumberDto>(Assert.IsType<OkObjectResult>(preview.Result).Value).Number);
+        var collision = await controller.Create(Request("1/2027", january), default);
+        var problem = Assert.IsType<ValidationProblemDetails>(Assert.IsType<ObjectResult>(collision.Result).Value);
+        Assert.Contains(nameof(UpsertContractRequest.Number), problem.Errors.Keys);
+
+        var automatic = Request("", january);
+        var validation = new List<ValidationResult>();
+        Assert.True(Validator.TryValidateObject(automatic, new ValidationContext(automatic), validation, validateAllProperties: true));
+        var first = await controller.Create(automatic, default);
+        Assert.Equal("2/2027", Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(first.Result).Value).Number);
+        var nextYear = await controller.Create(Request("", january.AddYears(1)), default);
+        Assert.Equal("1/2028", Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(nextYear.Result).Value).Number);
+
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var claims = new GeneratedFinancialClaims(db);
+        var number = await claims.NextNumberAsync(GeneratedFinancialDocumentKind.Contract, clientCase.Id, 1,
+            january.AddDays(3), "2/2027", default);
+        Assert.Equal("2/2027-2", number);
+        await transaction.RollbackAsync();
+    }
+
+    [Fact]
+    public async Task Create_RejectsBlankNumberWhenAutomaticNumberingIsDisabled()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        db.SystemSettings.Add(new SystemSetting { Key = "contracts.rules.autoGenerateWhenEmpty", Value = "false" });
+        await db.SaveChangesAsync();
+        var controller = new ContractsController(db, new FormRequirementsService(db));
+
+        var rejected = await controller.Create(BuildContractRequest(client.Id, ""), default);
+        var problem = Assert.IsType<ValidationProblemDetails>(Assert.IsType<ObjectResult>(rejected.Result).Value);
+        Assert.Contains(nameof(UpsertContractRequest.Number), problem.Errors.Keys);
+        Assert.Empty(await db.Contracts.ToListAsync());
+    }
+
     [Fact]
     public async Task CounterpartyRole_OmittedUpdatePreservesRoleAndExplicitNullClearsIt()
     {

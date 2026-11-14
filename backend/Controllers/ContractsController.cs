@@ -20,6 +20,7 @@ using PayPlanner.Api.Services.Contracts;
 using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -1769,8 +1770,6 @@ public class ContractsController : ControllerBase
             return forbidden;
         }
 
-        var missingCreate = await _formRequirements.GetMissingFieldsAsync("contracts", request, ct);
-        if (missingCreate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingCreate });
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
         return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
@@ -1778,7 +1777,14 @@ public class ContractsController : ControllerBase
             if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanCreate, ct) is { } changedPermission)
                 return changedPermission;
 
-            var normalized = await ValidateAndNormalizePayload(request, null, ct);
+            await new GeneratedFinancialClaims(_db).LockNumberScopeAsync(GeneratedFinancialDocumentKind.Contract, ct);
+            var rules = await GetContractRulesSettingsAsync(ct);
+            var missingCreate = await _formRequirements.GetMissingFieldsAsync("contracts", request, ct);
+            if (rules.AutoGenerateWhenEmpty)
+                missingCreate.RemoveAll(field => string.Equals(field, nameof(request.Number), StringComparison.OrdinalIgnoreCase));
+            if (missingCreate.Count > 0)
+                return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingCreate });
+            var normalized = await ValidateAndNormalizePayload(request, null, ct, rules);
             if (normalized.Error is not null) return normalized.Error;
             if (request.CounterpartyRole is not (null or "Client" or "Supplier"))
                 return ValidationError(nameof(request.CounterpartyRole), "Выберите роль контрагента.");
@@ -1833,6 +1839,8 @@ public class ContractsController : ControllerBase
         var missingUpdate = await _formRequirements.GetMissingFieldsAsync("contracts", request, ct);
         if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        if (string.IsNullOrWhiteSpace(request.Number))
+            return ValidationError(nameof(request.Number), "Номер договора обязателен.");
 
         var visibility = await ResolveContractsVisibilityAsync(ct);
         if (visibility is null)
@@ -1862,6 +1870,7 @@ public class ContractsController : ControllerBase
                 .FirstOrDefaultAsync(c => c.Id == id, ct);
             if (contract is null) return NotFound();
 
+            await new GeneratedFinancialClaims(_db).LockNumberScopeAsync(GeneratedFinancialDocumentKind.Contract, ct);
             var originalStatus = contract.Status;
             var originalValidUntil = contract.ValidUntil;
             var originalAmount = contract.Amount;
@@ -2810,7 +2819,8 @@ public class ContractsController : ControllerBase
     }
 
     private async Task<(ActionResult? Error, string? Number, string? BillingMode, bool IsOpenEnded, decimal? Amount, DateTime? ValidUntil, List<(int ClientId, string? Comment)> Clients, List<(int LegalEntityId, string? Comment)> LegalEntities, List<int> ActIds, List<int> InvoiceIds, List<int> PaymentIds)>
-        ValidateAndNormalizePayload(UpsertContractRequest request, int? contractId, CancellationToken ct)
+        ValidateAndNormalizePayload(UpsertContractRequest request, int? contractId, CancellationToken ct,
+            ContractRulesSettingsDto? rules = null)
     {
         if (request.Date == default)
         {
@@ -2828,7 +2838,7 @@ public class ContractsController : ControllerBase
         {
             return (ValidationError(nameof(request.Amount), "Для договора с фиксированной суммой нужно указать сумму."), null, null, false, null, null, [], [], [], [], []);
         }
-        var rules = await GetContractRulesSettingsAsync(ct);
+        rules ??= await GetContractRulesSettingsAsync(ct);
         var number = Normalize(request.Number);
         if (!rules.AllowManualNumberEdit)
         {
@@ -2924,7 +2934,8 @@ public class ContractsController : ControllerBase
     private async Task<ActionResult?> EnsureContractNumberIsUniqueAsync(string number, int? excludeId, CancellationToken ct)
     {
         var exists = await _db.Contracts.AsNoTracking()
-            .AnyAsync(c => c.Number == number && (!excludeId.HasValue || c.Id != excludeId.Value), ct);
+            .AnyAsync(c => c.Number == number && (!excludeId.HasValue || c.Id != excludeId.Value), ct)
+            || await new GeneratedFinancialClaims(_db).PendingContractNumbers().AnyAsync(reserved => reserved == number, ct);
 
         return exists
             ? ValidationError(nameof(UpsertContractRequest.Number), "Договор с таким номером уже существует.")
@@ -2937,6 +2948,7 @@ public class ContractsController : ControllerBase
         var existingNumbers = await _db.Contracts.AsNoTracking()
             .Where(c => !excludeId.HasValue || c.Id != excludeId.Value)
             .Select(c => c.Number)
+            .Concat(new GeneratedFinancialClaims(_db).PendingContractNumbers())
             .ToListAsync(ct);
 
         var existingSequences = existingNumbers
