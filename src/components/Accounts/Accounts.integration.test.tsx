@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 
 import { Accounts } from './Accounts';
 import type { Act, AccountRegistryRow, AccountsSummary, Client, Contract, Invoice, Payment } from '../../types';
@@ -627,6 +628,7 @@ describe('Accounts integration', () => {
     getAccountsRegistryResultMock.mockReturnValue({
       items: [createAccountRow()],
       total: 1,
+      totalConfirmed: true,
       summary: createSummary(),
       loading: false,
       refreshing: false,
@@ -854,7 +856,7 @@ describe('Accounts integration', () => {
     }));
     expect(screen.getByText('Статус документа: На согласовании')).toBeTruthy();
     fireEvent.click(screen.getByRole('combobox', { name: /^Статус документа/ }));
-    fireEvent.click(screen.getByRole('option', { name: 'Согласован', exact: true }));
+    fireEvent.click(screen.getByRole('option', { name: 'Согласован' }));
     expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({ workflowStatus: 'Approved' }));
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор бухгалтерии' }));
     expect(back).toHaveBeenCalledOnce();
@@ -870,7 +872,7 @@ describe('Accounts integration', () => {
   it('keeps the document status in the regular invoice journal and clears it with the filters', () => {
     const { unmount } = render(<Accounts defaultType="Expense" lockType />);
     fireEvent.click(screen.getByRole('combobox', { name: /^Статус документа/ }));
-    fireEvent.click(screen.getByRole('option', { name: 'На подписании', exact: true }));
+    fireEvent.click(screen.getByRole('option', { name: 'На подписании' }));
     expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({
       type: 'Expense', status: 'all', workflowStatus: 'OnSigning',
     }));
@@ -883,6 +885,26 @@ describe('Accounts integration', () => {
       type: 'Expense', workflowStatus: undefined,
     }));
     expect(screen.queryByText('Статус документа: На подписании')).toBeNull();
+  });
+
+  it('keeps the saved journal page until the current result confirms it is out of range', () => {
+    const key = 'pp.accounts.7.viewState.Expense.v1';
+    window.sessionStorage.setItem(key, JSON.stringify({ page: 4, workflowStatusFilter: 'OnSigning' }));
+    const emptyResult = { ...getAccountsRegistryResultMock(), items: [], total: 0 };
+    getAccountsRegistryResultMock.mockReturnValue({ ...emptyResult, loading: true, totalConfirmed: false });
+    const journal = <StrictMode><Accounts defaultType="Expense" lockType /></StrictMode>;
+    const { rerender } = render(journal);
+    expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({ page: 4, workflowStatus: 'OnSigning' }));
+    expect(JSON.parse(window.sessionStorage.getItem(key) ?? '{}').page).toBe(4);
+
+    getAccountsRegistryResultMock.mockReturnValue({ ...emptyResult, error: 'Журнал временно недоступен.', totalConfirmed: false });
+    rerender(<StrictMode><Accounts defaultType="Expense" lockType /></StrictMode>);
+    expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({ page: 4 }));
+
+    getAccountsRegistryResultMock.mockReturnValue({ ...emptyResult, total: 18, totalConfirmed: true });
+    rerender(<StrictMode><Accounts defaultType="Expense" lockType /></StrictMode>);
+    expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, workflowStatus: 'OnSigning' }));
+    expect(JSON.parse(window.sessionStorage.getItem(key) ?? '{}').page).toBe(2);
   });
 
   it('resets the type filter back to all accounts', async () => {

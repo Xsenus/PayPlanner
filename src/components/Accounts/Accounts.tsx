@@ -629,7 +629,6 @@ export function Accounts({
   const [page, setPage] = useState(() => savedViewState?.page ?? 1);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [expandedAccounts, setExpandedAccounts] = useState<Record<string, boolean>>(() => savedViewState?.expandedAccounts ?? {});
-  const filtersResetReadyRef = useRef(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
   const [paymentModalType, setPaymentModalType] = useState<PaymentKind>('Income');
@@ -721,6 +720,7 @@ export function Accounts({
   const {
     items: accountRows,
     total: accountsTotal,
+    totalConfirmed,
     summary,
     loading: isLoading,
     refreshing: isRefreshing,
@@ -822,14 +822,7 @@ export function Accounts({
     [accountsTotal, pageSize],
   );
 
-  useEffect(() => {
-    if (!filtersResetReadyRef.current) {
-      filtersResetReadyRef.current = true;
-      return;
-    }
-
-    setPage(1);
-  }, [
+  const pageFiltersKey = JSON.stringify([
     periodRange.from,
     periodRange.to,
     statusFilter,
@@ -843,6 +836,12 @@ export function Accounts({
     payablesOnly,
     pageSize,
   ]);
+  const previousPageFilters = useRef(pageFiltersKey);
+  useEffect(() => {
+    if (previousPageFilters.current === pageFiltersKey) return;
+    previousPageFilters.current = pageFiltersKey;
+    setPage(1);
+  }, [pageFiltersKey]);
 
   useEffect(() => {
     if (lockType) {
@@ -914,10 +913,10 @@ export function Accounts({
   ]);
 
   useEffect(() => {
-    if (page > totalPages) {
+    if (totalConfirmed && page > totalPages) {
       setPage(totalPages);
     }
-  }, [page, totalPages]);
+  }, [page, totalConfirmed, totalPages]);
 
   const statusLabels: Partial<Record<AccountStatus, string>> = {
     created: 'Создан',

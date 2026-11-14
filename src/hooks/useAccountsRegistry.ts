@@ -81,6 +81,7 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
       params.workflowStatus,
     ],
   );
+  const [confirmedRequest, setConfirmedRequest] = useState<typeof requestParams | null>(null);
 
   const fetchPage = useCallback(
     async (mode: 'initial' | 'refresh' = 'initial') => {
@@ -89,11 +90,9 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
       abortRef.current = controller;
 
       setError(null);
-      if (mode === 'initial') {
-        setLoadingInitial(true);
-      } else {
-        setRefreshing(true);
-      }
+      setConfirmedRequest(null);
+      setLoadingInitial(mode === 'initial');
+      setRefreshing(mode === 'refresh');
 
       try {
         const data = await apiService.getAccountsRegistry(
@@ -104,6 +103,7 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
         setItems(data.items ?? []);
         setTotal(data.total ?? 0);
         setSummary(data.summary ?? EMPTY_SUMMARY);
+        setConfirmedRequest(requestParams);
       } catch (err) {
         if (controller.signal.aborted) return;
         setItems([]);
@@ -115,11 +115,8 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
           abortRef.current = null;
         }
         if (!controller.signal.aborted) {
-          if (mode === 'initial') {
-            setLoadingInitial(false);
-          } else {
-            setRefreshing(false);
-          }
+          setLoadingInitial(false);
+          setRefreshing(false);
         }
       }
     },
@@ -140,6 +137,7 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
   return {
     items,
     total,
+    totalConfirmed: confirmedRequest === requestParams,
     summary,
     loading: loadingInitial,
     refreshing,
