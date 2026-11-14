@@ -1,4 +1,5 @@
 import { StaleUiOperationError } from '../../utils/StaleUiOperationError';
+import { ANNUAL_ACT_NUMBER_START, useAnnualActNumberHint } from '../../hooks/useAnnualActNumberHint';
 import { hasStorableLineItemPrecision, lineItemPrecisionError, roundedLineTotal, sumLineAmounts } from '../../utils/lineItemMoney';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
@@ -554,26 +555,13 @@ export function ActModal({
   const [counterpartyPickerOpen, setCounterpartyPickerOpen] = useState(false);
 
   const isEdit = mode === 'edit';
-  const automaticallyNumbered = !isEdit && form.date >= '2027-01-01';
-  const numberHintYear = open && automaticallyNumbered && !form.number.trim() ? form.date.slice(0, 4) : null;
-  const [numberHint, setNumberHint] = useState<{ scope: string; year: string; number: string } | null>(null);
-  const suggestedNumber = numberHint?.scope === editorScope && numberHint.year === numberHintYear ? numberHint.number : null;
-  useEffect(() => {
-    setNumberHint(null);
-    if (!numberHintYear) return;
-    const controller = new AbortController();
-    void apiService.getNextActNumber(`${numberHintYear}-01-01`, controller.signal).then(result => {
-      if (!controller.signal.aborted && result.year === Number(numberHintYear) && result.nextNumber) {
-        setNumberHint({ scope: editorScope, year: numberHintYear, number: result.nextNumber });
-      }
-    }).catch(() => { /* Saving can allocate a number without a preview. */ });
-    return () => controller.abort();
-  }, [editorScope, numberHintYear]);
+  const automaticallyNumbered = !isEdit && form.date >= ANNUAL_ACT_NUMBER_START;
+  const numberHint = useAnnualActNumberHint(editorScope, open && !isEdit ? form.date : null, form.number);
   const isPageMode = presentation === 'page';
   const actUnavailable = actReadState.scope === editorScope && actReadState.kind === 'unavailable';
   const actReadBlocked = isEdit && (actReadState.scope !== editorScope || actReadState.kind !== 'ready');
   const savedActYear = actDetailsScope === editorScope ? actDetails?.date.slice(0, 4) : undefined;
-  const movesToAnotherAnnualSeries = isEdit && !actReadBlocked && form.date >= '2027-01-01'
+  const movesToAnotherAnnualSeries = isEdit && !actReadBlocked && form.date >= ANNUAL_ACT_NUMBER_START
     && savedActYear !== undefined && form.date.slice(0, 4) !== savedActYear;
   const linkedInvoiceId = form.invoiceId ? Number(form.invoiceId) : null;
 
@@ -1675,11 +1663,7 @@ export function ActModal({
                     required={!automaticallyNumbered}
                     placeholder={automaticallyNumbered ? 'Будет присвоен при сохранении' : undefined}
                   />
-                  {suggestedNumber && (
-                    <span className="text-xs text-slate-600">
-                      Следующий номер серии {numberHintYear} года — {suggestedNumber}. Окончательный номер присвоится при сохранении.
-                    </span>
-                  )}
+                  {numberHint && <span className="text-xs text-slate-600">{numberHint}</span>}
                   {movesToAnotherAnnualSeries && (
                     <span className="text-xs text-slate-600">
                       При сохранении CRM проверит, свободен ли этот номер в {form.date.slice(0, 4)} году.

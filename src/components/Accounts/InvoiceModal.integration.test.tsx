@@ -170,6 +170,7 @@ vi.mock('../../services/api', () => ({
     getLegalEntitiesPaged: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 }),
     getClientBalance: vi.fn().mockResolvedValue({ clientId: 1, balance: 0 }),
     getLegalEntityBalance: vi.fn().mockResolvedValue({ clientId: null, legalEntityId: 1, balance: 0 }),
+    getNextActNumber: vi.fn(async (date: string) => ({ year: Number(date.slice(0, 4)), nextNumber: '5' })),
     getNextInvoiceNumber: vi.fn(async (date: string) => ({
       year: Number(date.slice(0, 4)), nextNumber: '24', startNumber: 1, allocationStrategy: 'max-plus-one',
     })),
@@ -3537,6 +3538,9 @@ describe('InvoiceModal integration', () => {
   });
 
   it.each([false, true])('creates a linked act from its invoice positions (annual number: %s)', async annualNumber => {
+    vi.mocked(apiService.getContracts).mockResolvedValueOnce({
+      items: [{ id: 77, number: 'CT-077', date: '2026-04-01' } as Contract],
+    });
     const createActLabel = '\u0421\u043e\u0437\u0434\u0430\u0442\u044c \u0430\u043a\u0442';
     const actNumberLabel = '\u041d\u043e\u043c\u0435\u0440 \u0430\u043a\u0442\u0430';
     const createActMock = vi.mocked(apiService.createAct);
@@ -3603,6 +3607,15 @@ describe('InvoiceModal integration', () => {
     if (annualNumber) {
       fireEvent.change(actDate, { target: { value: '2027-01-01' } });
       expect(actNumber).toHaveProperty('placeholder', 'Будет присвоен при сохранении');
+      expect(await screen.findByText(/Следующий номер серии 2027 года — 5/)).toBeTruthy();
+      expect(actNumber).toHaveProperty('value', '');
+      fireEvent.change(actNumber, { target: { value: 'ACT-901' } });
+      expect(screen.queryByText(/Следующий номер серии/)).toBeNull();
+      fireEvent.change(actDate, { target: { value: '2028-01-01' } });
+      expect(actNumber).toHaveProperty('value', 'ACT-901');
+      fireEvent.change(actNumber, { target: { value: '' } });
+      expect(await screen.findByText(/Следующий номер серии 2028 года — 5/)).toBeTruthy();
+      fireEvent.change(actDate, { target: { value: '2027-01-01' } });
     } else {
       fireEvent.change(actNumber, { target: { value: 'ACT-901' } });
     }

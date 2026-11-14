@@ -7,6 +7,7 @@ import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 import { VatRateSelect } from '../Documents/VatRateSelect';
 import { SystemSelect } from '../ui/SystemSelect';
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ANNUAL_ACT_NUMBER_START, useAnnualActNumberHint } from '../../hooks/useAnnualActNumberHint';
 import { ArrowLeft, Check, ChevronDown, Copy, Download, FileText, Link2, List, Loader2, Pencil, Plus, Printer, Send, Trash2, UploadCloud, UserRoundSearch, X } from 'lucide-react';
 import type {
   Act,
@@ -1547,6 +1548,9 @@ export function InvoiceModal({
     invoice?.invoiceEntityId ?? invoice?.id ?? null, currentUser?.id, currentUser?.role?.id, currentUser?.role?.name,
     permissions.accounts, permissions.payments, defaultClientId, defaultLegalEntityId,
     defaultExpenseClientId, defaultExpenseLegalEntityId, defaultClientCaseId]));
+  const actNumberHint = useAnnualActNumberHint(editorDraftOwner.scope,
+    open && canReadPrint && createActOpen && !onCreateActPage ? draftAct.date : null, draftAct.number);
+  const actNumberHintId = useId();
   const canReadFinancialContext = isAdmin || (mode === 'edit' ? permissions.accounts.canView : permissions.accounts.canCreate);
   const canReadCounterpartyBalance = isAdmin || permissions.payments.viewScope === 'all'
     && (form.legalEntityId ? permissions.legalEntities.canView : permissions.clients.canView);
@@ -2646,7 +2650,7 @@ export function InvoiceModal({
       return;
     }
 
-    if (draftAct.date < '2027-01-01' && !draftAct.number.trim()) {
+    if (draftAct.date < ANNUAL_ACT_NUMBER_START && !draftAct.number.trim()) {
       setCreateActError(t('actNumber') ?? 'Номер акта обязателен');
       return;
     }
@@ -6181,8 +6185,10 @@ export function InvoiceModal({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="text-sm">
                 <span className="mb-1 block font-medium text-slate-700">{t('actNumber') ?? 'Номер акта'}</span>
-                <input value={draftAct.number} placeholder={draftAct.date >= '2027-01-01' ? 'Будет присвоен при сохранении' : undefined}
+                <input value={draftAct.number} placeholder={draftAct.date >= ANNUAL_ACT_NUMBER_START ? 'Будет присвоен при сохранении' : undefined}
+                  aria-label={t('actNumber') ?? 'Номер акта'} aria-describedby={actNumberHint ? actNumberHintId : undefined}
                   onChange={(e) => setDraftAct((prev) => ({ ...prev, number: e.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                {actNumberHint && <span id={actNumberHintId} className="mt-1 block text-xs text-slate-600">{actNumberHint}</span>}
               </label>
               <label className="text-sm">
                 <span className="mb-1 block font-medium text-slate-700">{t('actDate') ?? 'Дата'}</span>
