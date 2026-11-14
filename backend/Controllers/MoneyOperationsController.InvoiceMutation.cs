@@ -11,10 +11,18 @@ public partial class MoneyOperationsController
     {
         if (!hasInvoice)
         {
-            await using var mutation = await MoneyMutationScope.BeginAsync(_db, ct);
-            var response = await write();
-            if (response is OkObjectResult or CreatedResult or NoContentResult) await mutation.CommitAsync(ct);
-            return response;
+            try
+            {
+                await using var mutation = await MoneyMutationScope.BeginAsync(_db, ct);
+                var response = await write();
+                if (response is OkObjectResult or CreatedResult or NoContentResult) await mutation.CommitAsync(ct);
+                return response;
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested && _db.Database.CurrentTransaction is null
+                && CashOrderNumbering.IsNumberConflict(error))
+            {
+                return Conflict(CashOrderNumbering.ConflictMessage);
+            }
         }
         BalanceApplicationLease? lease = null;
         try

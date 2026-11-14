@@ -511,6 +511,12 @@ public class CashOrdersController : ControllerBase
         {
             return await CreateInventoryCoreAsync(request, ct);
         }
+        catch (Exception error) when (_db.Database.CurrentTransaction is null && !ct.IsCancellationRequested
+            && CashOrderNumbering.IsNumberConflict(error))
+        {
+            _db.ChangeTracker.Clear();
+            return Conflict(CashOrderNumbering.ConflictMessage);
+        }
         catch (Exception error) when (_db.Database.CurrentTransaction is null && IsInventoryConcurrencyConflict(error))
         {
             return Conflict("Касса или её остаток изменились одновременно с инвентаризацией. Обновите данные и повторите действие.");
@@ -696,7 +702,10 @@ public class CashOrdersController : ControllerBase
     }
 
     [HttpPost("from-payment/{paymentId:int}")]
-    public async Task<IActionResult> CreateFromPayment(int paymentId, CancellationToken ct)
+    public Task<IActionResult> CreateFromPayment(int paymentId, CancellationToken ct)
+        => WithCashOrderNumberConflictAsync(() => CreateFromPaymentCoreAsync(paymentId, ct), ct);
+
+    private async Task<IActionResult> CreateFromPaymentCoreAsync(int paymentId, CancellationToken ct)
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanCreate, ct) is { } forbidden)
         {
@@ -770,7 +779,10 @@ public class CashOrdersController : ControllerBase
     }
 
     [HttpPost("from-money-operation/{operationId:int}")]
-    public async Task<IActionResult> CreateFromMoneyOperation(int operationId, CancellationToken ct)
+    public Task<IActionResult> CreateFromMoneyOperation(int operationId, CancellationToken ct)
+        => WithCashOrderNumberConflictAsync(() => CreateFromMoneyOperationCoreAsync(operationId, ct), ct);
+
+    private async Task<IActionResult> CreateFromMoneyOperationCoreAsync(int operationId, CancellationToken ct)
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanCreate, ct) is { } forbidden)
         {
@@ -890,7 +902,10 @@ public class CashOrdersController : ControllerBase
     }
 
     [HttpPost]
-    public async Task<IActionResult> Create([FromBody] CashOrder model, CancellationToken ct)
+    public Task<IActionResult> Create([FromBody] CashOrder model, CancellationToken ct)
+        => WithCashOrderNumberConflictAsync(() => CreateCoreAsync(model, ct), ct);
+
+    private async Task<IActionResult> CreateCoreAsync(CashOrder model, CancellationToken ct)
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanCreate, ct) is { } forbidden)
         {
@@ -945,9 +960,10 @@ public class CashOrdersController : ControllerBase
 
         var today = await ResolveCashOrderTodayAsync(ct);
         model.Date = model.Date == default ? today : model.Date.Date;
-        model.Number = string.IsNullOrWhiteSpace(model.Number)
-            ? await GenerateNumberAsync(model.Type, model.Date, ct)
-            : model.Number.Trim();
+        var requestedNumber = Normalize(model.Number);
+        if (requestedNumber is not null && await CashOrderNumbering.IsReservedAsync(_db, requestedNumber, null, ct))
+            return Conflict(CashOrderNumbering.ConflictMessage);
+        model.Number = requestedNumber ?? await GenerateNumberAsync(model.Type, model.Date, ct);
         model.Currency = string.IsNullOrWhiteSpace(model.Currency) ? null : model.Currency.Trim();
         model.Account = Normalize(model.Account);
         model.PayerName = Normalize(model.PayerName);
@@ -1193,7 +1209,10 @@ public class CashOrdersController : ControllerBase
     }
 
     [HttpPost("{id:int}/copy")]
-    public async Task<IActionResult> Copy(int id, CancellationToken ct)
+    public Task<IActionResult> Copy(int id, CancellationToken ct)
+        => WithCashOrderNumberConflictAsync(() => CopyCoreAsync(id, ct), ct);
+
+    private async Task<IActionResult> CopyCoreAsync(int id, CancellationToken ct)
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanEdit, ct) is { } forbidden)
         {
@@ -1862,6 +1881,17 @@ public class CashOrdersController : ControllerBase
 
     private Task<string> GenerateNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
         => CashOrderNumbering.FindNextAsync(_db, type, date, ct);
+
+    private async Task<IActionResult> WithCashOrderNumberConflictAsync(Func<Task<IActionResult>> action, CancellationToken ct)
+    {
+        var ownsWrite = _db.Database.CurrentTransaction is null;
+        try { return await action(); }
+        catch (Exception error) when (ownsWrite && !ct.IsCancellationRequested && CashOrderNumbering.IsNumberConflict(error))
+        {
+            _db.ChangeTracker.Clear();
+            return Conflict(CashOrderNumbering.ConflictMessage);
+        }
+    }
 
     private async Task<string> GenerateInventoryNumberAsync(DateTime date, CancellationToken ct)
     {

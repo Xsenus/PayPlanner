@@ -1,5 +1,7 @@
 using System.Globalization;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 
@@ -7,6 +9,18 @@ namespace PayPlanner.Api.Services;
 
 internal static class CashOrderNumbering
 {
+    internal const string ConflictMessage = "Номер кассового ордера уже занят. Обновите данные, затем оставьте номер пустым для автоматической выдачи или укажите свободный номер.";
+
+    internal static bool IsNumberConflict(Exception error)
+    {
+        for (Exception? current = error; current is not null; current = current.InnerException)
+            if (current is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_CashOrders_Number" }
+                || current is SqliteException { SqliteExtendedErrorCode: 2067 } sqlite
+                && sqlite.Message.Contains("UNIQUE constraint failed: CashOrders.Number", StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
     internal static async Task<string> FindNextAsync(PaymentContext db, CashOrderType type, DateTime date, CancellationToken ct)
     {
         var prefix = (type == CashOrderType.Incoming ? "ПКО-" : "РКО-")

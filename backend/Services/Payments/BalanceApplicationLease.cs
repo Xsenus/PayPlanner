@@ -140,6 +140,7 @@ internal sealed class BalanceApplicationLease : IAsyncDisposable
 
     public static bool IsConflict(Exception error)
     {
+        if (CashOrderNumbering.IsNumberConflict(error)) return true;
         for (Exception? current = error; current is not null; current = current.InnerException)
             if (current is BalanceApplicationConflictException or DbUpdateConcurrencyException
                 || current is PostgresException { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.LockNotAvailable or PostgresErrorCodes.DeadlockDetected }

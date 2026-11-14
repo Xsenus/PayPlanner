@@ -1471,6 +1471,16 @@ public partial class MoneyOperationsController : ControllerBase
         [FromBody] MoneyOperationTransferRequest request,
         CancellationToken ct = default)
     {
+        var ownsWrite = _db.Database.CurrentTransaction is null;
+        try { return await CreateTransferCoreAsync(request, ct); }
+        catch (Exception error) when (ownsWrite && !ct.IsCancellationRequested && CashOrderNumbering.IsNumberConflict(error))
+        {
+            return Conflict(CashOrderNumbering.ConflictMessage);
+        }
+    }
+
+    private async Task<ActionResult<MoneyOperationTransferResponse>> CreateTransferCoreAsync(MoneyOperationTransferRequest request, CancellationToken ct)
+    {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanCreate, ct) is { } forbidden)
         {
             return forbidden;

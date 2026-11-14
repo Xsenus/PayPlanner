@@ -790,6 +790,29 @@ public class CashOrdersControllerTests
     }
 
     [Fact]
+    public async Task Create_ReportsReservedNumberAndAllowsAutomaticNumberOnRetry()
+    {
+        await using var db = await CreateContextAsync();
+        var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canCreate: true);
+        var date = new DateTime(2027, 1, 1);
+        var controller = CreateController(db, userId, isAdminClaim: false);
+        CashOrder Draft(string number) => new()
+        {
+            Number = number, Date = date, Type = CashOrderType.Incoming, Status = CashOrderStatus.Draft, Amount = 100m,
+        };
+
+        Assert.IsType<CreatedResult>(await controller.Create(Draft("ПКО-2027-0001"), default));
+        var rejected = Assert.IsType<ConflictObjectResult>(await controller.Create(Draft(" ПКО-2027-0001 "), default));
+        Assert.Contains("уже занят", Assert.IsType<string>(rejected.Value));
+        Assert.Equal(1, await db.CashOrders.CountAsync());
+
+        Assert.IsType<CreatedResult>(await controller.Create(Draft(""), default));
+        Assert.Equal(new[] { "ПКО-2027-0001", "ПКО-2027-0002" },
+            await db.CashOrders.OrderBy(order => order.Number).Select(order => order.Number).ToArrayAsync());
+
+    }
+
+    [Fact]
     public async Task DefaultDates_UseProfileTimeZoneForCashOrderToday()
     {
         await using var db = await CreateContextAsync();
