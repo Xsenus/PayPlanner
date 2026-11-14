@@ -490,7 +490,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it('changes the reconciliation counterparty and clears the previous task selection', async () => {
+  it('keeps the previous reconciliation selection on cancel and clears it after confirming the counterparty change', async () => {
     const clientTask = createTask({ id: 340, title: 'Работа для Иванова', billingStatus: 'unbilled' });
     const legalTask = createTask({ id: 341, title: 'Работа для организации', clientId: null,
       legalEntityId: 20, legalEntityName: 'ООО Ромашка', billingStatus: 'unbilled' });
@@ -502,10 +502,23 @@ describe('TaskJournal', () => {
     let dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     expect(await dialog.findByText('Выбрано задач: 1')).toBeTruthy();
     const picker = dialog.getByRole('combobox', { name: 'Перейти к другому контрагенту' });
-    fireEvent.change(picker, { target: { value: 'Ромашка' } });
-    fireEvent.click(dialog.getByRole('option', { name: 'ООО Ромашка' }));
-    dialog = within(screen.getByRole('dialog', { name: 'Сверка по клиенту' }));
-    expect(await dialog.findByText(legalTask.title)).toBeTruthy();
+    const pickOrganization = () => {
+      fireEvent.change(picker, { target: { value: 'Ромашка' } });
+      fireEvent.click(dialog.getByRole('option', { name: 'ООО Ромашка' }));
+    };
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    pickOrganization();
+    expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Перейти к другому контрагенту?' }));
+    await waitFor(() => expect((picker as HTMLInputElement).value).toBe(''));
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(dialog.getByText(clientTask.title)).toBeTruthy();
+    expect(apiMock.getInvoices).not.toHaveBeenCalledWith(expect.objectContaining({ legalEntityId: 20 }), expect.anything());
+
+    pickOrganization();
+    await waitFor(() => {
+      dialog = within(screen.getByRole('dialog', { name: 'Сверка по клиенту' }));
+      expect(dialog.getByText(legalTask.title)).toBeTruthy();
+    });
     expect(dialog.queryByText(clientTask.title)).toBeNull();
     expect(dialog.getByText('Выбрано задач: 0')).toBeTruthy();
     expect(apiMock.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -1139,6 +1152,9 @@ describe('TaskJournal', () => {
     const link = dialog.getByRole<HTMLButtonElement>('button', { name: 'Привязать к счёту' });
     fireEvent.click(link);
     const reload = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
+    const ownerPicker = dialog.getByRole<HTMLInputElement>('combobox', { name: 'Перейти к другому контрагенту' });
+    expect(ownerPicker.disabled).toBe(true);
+    expect(dialog.getByText(/Перед переходом к другому контрагенту проверьте результат привязки/)).toBeTruthy();
     expect(link.disabled).toBe(true);
     expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' }).disabled).toBe(true);
     if (outcome === 'other invoice check failed') {
@@ -1174,6 +1190,7 @@ describe('TaskJournal', () => {
     expect(confirmedLink.getAttribute('href')).toBe('/tasks/342');
     expect(confirmedLink.getAttribute('target')).toBe('_blank');
     const recoveredNotice = confirmedLink.closest('[role="status"]')!;
+    expect(ownerPicker.disabled).toBe(false);
     expect(recoveredNotice.textContent).toContain(`№${second.id}`);
     expect(recoveredNotice.textContent?.includes(`№${first.id}`)).toBe(allLinked);
     expect(recoveredNotice.textContent?.includes('Задач без счёта среди проверенных: 1.')).toBe(!allLinked);

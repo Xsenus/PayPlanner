@@ -262,6 +262,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const active = useRef(false);
   const saving = useRef(false);
   const pendingLinkConfirmation = useRef<AbortController | null>(null);
+  const pendingOwnerConfirmation = useRef<AbortController | null>(null);
   const pendingLinkCheck = useRef<{ invoiceId: number; invoiceNumber: string; taskIds: number[] } | null>(null);
   const [linkCheckRequested, setLinkCheckRequested] = useState(false);
   const notifyChanged = useRef(onChanged);
@@ -427,6 +428,29 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       setResult({ summary: message.join(' '), unresolved });
     },
   });
+  const ownerChangeBlocked = taskActionsDisabled || bulk.busy || pendingLinkCheck.current !== null;
+  const currentOwnerValue = clientId ? `client:${clientId}` : `legal:${legalEntityId}`;
+  const changeOwner = async (value: string) => {
+    if (value === currentOwnerValue || ownerChangeBlocked || saving.current || pendingOwnerConfirmation.current) return;
+    if (selected.length === 0 && !bulk.hasDraft) {
+      onOwnerChange(value);
+      return;
+    }
+
+    const confirmation = new AbortController();
+    pendingOwnerConfirmation.current = confirmation;
+    try {
+      const accepted = await confirm({
+        signal: confirmation.signal,
+        title: 'Перейти к другому контрагенту?',
+        description: 'При переходе отметки задач и незавершённая смена учёта в этой сверке сбросятся.',
+        confirmLabel: 'Перейти к контрагенту',
+      });
+      if (accepted && active.current && !confirmation.signal.aborted && !saving.current && !pendingLinkCheck.current) onOwnerChange(value);
+    } finally {
+      pendingOwnerConfirmation.current = null;
+    }
+  };
   const close = () => { if (!saving.current && !bulk.busy) onClose(); };
   const keyDown = useModalFocusTrap(root, !bulk.dialog, close);
 
@@ -435,6 +459,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     return () => {
       active.current = false;
       pendingLinkConfirmation.current?.abort();
+      pendingOwnerConfirmation.current?.abort();
       draftCheck.current?.abort();
     };
   }, []);
@@ -835,8 +860,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         {ownerOptions.length > 0 && (
           <div className="max-w-md">
             <LookupSelect presentation="inline-search" label="Перейти к другому контрагенту" value=""
-              placeholder="Введите имя или название" options={ownerOptions} disabled={busy || bulk.busy}
-              onChange={value => { if (!saving.current && !bulk.busy) onOwnerChange(value); }} />
+              placeholder="Введите имя или название" options={ownerOptions} disabled={ownerChangeBlocked}
+              onChange={value => { void changeOwner(value); }} />
+            {pendingLinkCheck.current && !busy && (
+              <p className="mt-1 text-xs text-slate-600">Перед переходом к другому контрагенту проверьте результат привязки. Нажмите «Обновить задачи и счёт».</p>
+            )}
           </div>
         )}
         <div className="grid gap-3 lg:grid-cols-2">
