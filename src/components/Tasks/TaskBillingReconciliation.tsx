@@ -27,6 +27,15 @@ const changedBillingLabels = {
   cancelled: 'Задача отменена',
 } as const;
 type ChangedBillingStatus = keyof typeof changedBillingLabels;
+
+function getChangedBillingStatus(task: TaskJournalItem): ChangedBillingStatus | null {
+  if (task.status === 'cancelled') return 'cancelled';
+  if (task.billingStatus === 'internal' || task.clientBillingClassification === 'internal') return 'internal';
+  if (task.billingStatus === 'legacy' || task.clientBillingClassification === 'legacy') return 'legacy';
+  if (task.billingStatus === 'fixed' || task.billingMode === 'Fixed') return 'fixed';
+  return null;
+}
+
 type InvoiceLinkAttempt = { invoiceId: number; invoiceNumber: string; taskIds: number[] };
 
 type LinkCheckResult = {
@@ -827,14 +836,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                 const invoiceTasks = otherInvoiceTasks.get(task.billingInvoiceId) ?? [];
                 invoiceTasks.push(task.id);
                 otherInvoiceTasks.set(task.billingInvoiceId, invoiceTasks);
-              } else if (task.status === 'cancelled') {
-                changedBilling.push({ id: task.id, status: 'cancelled' });
-              } else if (task.billingStatus === 'unbilled') {
-                outsideSelectionIds.push(task.id);
-              } else if (task.billingStatus === 'internal' || task.billingStatus === 'fixed' || task.billingStatus === 'legacy') {
-                changedBilling.push({ id: task.id, status: task.billingStatus });
               } else {
-                continue;
+                const status = getChangedBillingStatus(task);
+                if (status) changedBilling.push({ id: task.id, status });
+                else if (task.billingStatus === 'unbilled') outsideSelectionIds.push(task.id);
+                else continue;
               }
               unconfirmed.delete(task.id);
             }
@@ -1146,11 +1152,23 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     }
     return ids.map(id => {
       const task = visibleTasks.get(id);
-      return task?.billingInvoiceId ? {
-        id, title: task.title, removed: true, invoiceId: task.billingInvoiceId,
+      if (!task) return { id, removed: true, reason: 'Задача больше недоступна для сверки.' };
+      const row = { id, title: task.title, removed: true };
+      if (task.billingInvoiceId != null) return {
+        ...row, invoiceId: task.billingInvoiceId,
         reason: task.billingInvoiceId === targetInvoiceId
           ? 'Работа уже привязана к этому счёту.' : 'Работа уже привязана к другому счёту.',
-      } : { id, removed: true, reason: 'Задача больше недоступна для сверки.' };
+      };
+      const status = getChangedBillingStatus(task);
+      if (status) return { ...row, reason: `${changedBillingLabels[status]}.` };
+      if (!task.clientCaseId) return { ...row, reason: 'У задачи не указано дело.' };
+      if (contractFilter && task.billingContractId !== contractFilter.id) {
+        return { ...row, reason: 'Задача больше не относится к выбранному договору.' };
+      }
+      if (taskCaseId !== undefined && task.clientCaseId !== taskCaseId) {
+        return { ...row, reason: 'Задача больше не относится к выбранному делу.' };
+      }
+      return { ...row, reason: 'Задача больше не входит в текущий отбор для сверки.' };
     });
   };
 

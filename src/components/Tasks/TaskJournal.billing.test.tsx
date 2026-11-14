@@ -424,10 +424,11 @@ describe('TaskJournal', () => {
     }), expect.anything());
   });
 
-  it.each(['invoiced', 'unavailable'] as const)('rechecks selected tasks before opening an invoice draft (%s)', async state => {
+  it.each(['invoiced', 'unavailable', 'internal', 'fixed', 'cancelled', 'no case', 'other contract'] as const)('rechecks selected tasks before opening an invoice draft (%s)', async state => {
     const onCreateInvoiceDraft = vi.fn();
-    const billed = createTask({ id: 340, title: 'Работа, которую выставили в другом окне', billingStatus: 'unbilled' });
-    const remaining = createTask({ id: 341, title: 'Работа без счёта', billingStatus: 'unbilled' });
+    const contract = state === 'other contract' ? { billingContractId: 501, billingContractNumber: 'А-501' } : {};
+    const billed = createTask({ id: 340, title: 'Работа из исходного выбора', billingStatus: 'unbilled', ...contract });
+    const remaining = createTask({ id: 341, title: 'Работа без счёта', billingStatus: 'unbilled', ...contract });
     apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
     await renderJournal([billed, remaining], { billingAnalysisMode: true, onCreateInvoiceDraft });
     fireEvent.click(await screen.findByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
@@ -436,6 +437,10 @@ describe('TaskJournal', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     await dialog.findByText('Выбрано задач: 1');
     fireEvent.click(await dialog.findByRole('checkbox', { name: /Работа без счёта/ }));
+    if (state === 'other contract') {
+      fireEvent.click(dialog.getByRole('button', { name: 'Только договор №А-501' }));
+      await waitFor(() => expect(dialog.getByRole('button', { name: 'Подготовить новый счёт' })).toHaveProperty('disabled', false));
+    }
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
 
     apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('Сверка временно недоступна.'));
@@ -445,10 +450,17 @@ describe('TaskJournal', () => {
     expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
 
     const fresh = { ...remaining, title: 'Уточнённая работа без счёта' };
+    const updated = {
+      invoiced: [{ ...billed, billingStatus: 'invoiced', billingInvoiceId: 988 }],
+      unavailable: [],
+      internal: [{ ...billed, billingStatus: 'internal', clientBillingClassification: 'internal', billingMode: 'Fixed' }],
+      fixed: [{ ...billed, billingStatus: 'fixed', billingMode: 'Fixed' }],
+      cancelled: [{ ...billed, status: 'cancelled' }],
+      'no case': [{ ...billed, clientCaseId: null }],
+      'other contract': [{ ...billed, billingContractId: 502 }],
+    }[state];
     apiMock.getTaskJournalItems.mockImplementation(async params => {
-      const items = params?.taskIds?.length === 1 && params.taskIds[0] === billed.id
-        ? (state === 'invoiced' ? [{ ...billed, billingStatus: 'invoiced', billingInvoiceId: 988 }] : [])
-        : [fresh];
+      const items = params?.taskIds?.length === 1 && params.taskIds[0] === billed.id ? updated : [fresh];
       return { items, total: items.length, page: 1, pageSize: params?.pageSize ?? 100 };
     });
     apiMock.getInvoice.mockResolvedValue({ id: 988, number: 'СВ-988', type: 'Income', clientId: billed.clientId });
@@ -461,9 +473,20 @@ describe('TaskJournal', () => {
       expect(within(details).getByText(/Работа уже привязана к другому счёту. Отметка снята/)).toBeTruthy();
       fireEvent.click(within(details).getByRole('button', { name: 'Проверить доступ к счёту' }));
       expect((await within(details).findByRole('link', { name: 'Открыть счёт №СВ-988' })).getAttribute('href')).toBe('/invoices/988');
-    } else {
+    } else if (state === 'unavailable') {
       expect(within(details).getByText(/№340.*Задача больше недоступна для сверки/)).toBeTruthy();
       expect(within(details).queryByRole('link')).toBeNull();
+    } else {
+      const reason = {
+        internal: 'Внутренняя задача.',
+        fixed: 'Учтена в фиксированной стоимости договора.',
+        cancelled: 'Задача отменена.',
+        'no case': 'У задачи не указано дело.',
+        'other contract': 'Задача больше не относится к выбранному договору.',
+      }[state];
+      expect(within(details).getByText(text => text.includes(reason))).toBeTruthy();
+      expect(within(details).getByRole('link', { name: /№340/ }).getAttribute('href')).toBe('/tasks/340');
+      expect(within(details).queryByRole('button', { name: 'Проверить доступ к счёту' })).toBeNull();
     }
     expect(await dialog.findByRole('checkbox', { name: /Уточнённая работа без счёта/ })).toHaveProperty('checked', true);
     expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
