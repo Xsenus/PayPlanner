@@ -9,12 +9,32 @@ const settings = vi.hoisted(() => vi.fn(async () => ({ contractTaskBillingMode: 
 vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: bulk, getTaskJournalItem: vi.fn(), getTaskJournalSettings: settings } }));
 // Deliberate raw legacy DTO: bulk accepts a nullable token while the older store declaration requires string.
 const first = [{ id: 1, title: 'Исходная задача', status: 'new', updatedAt: null }] as unknown as TaskJournalItem[];
-function Harness({ tasks = first }) {
-  const action = useTaskBulkBilling({ tasks, identityKey: '7', scopeKey: 'case:1:page:1', scopeLabel: 'Дело 1', canEdit: true, onApplied: vi.fn() });
+function Harness({ tasks = first, canEdit = true }) {
+  const action = useTaskBulkBilling({ tasks, identityKey: '7', scopeKey: 'case:1:page:1', scopeLabel: 'Дело 1', canEdit, onApplied: vi.fn() });
   return <><button onClick={action.begin}>Открыть учёт</button>{action.dialog}</>;
 }
 
 describe('bulk billing with the real confirmation provider', () => {
+  it.each(['Изменить учёт', 'Новый выбор с текущей страницы'])('closes the confirmation for %s when editing is revoked', async action => {
+    bulk.mockReset();
+    const { rerender } = render(<DialogProvider><Harness /></DialogProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть учёт' }));
+    const caller = screen.getByRole('dialog', { name: 'Массовая смена учёта задач' });
+    const button = within(caller).getByRole('button', { name: action });
+    await waitFor(() => expect(button).toHaveProperty('disabled', false));
+    fireEvent.click(button);
+    const confirmation = action === 'Изменить учёт' ? 'Изменить учёт выбранных задач (1)?' : 'Заменить зафиксированный выбор?';
+    await screen.findByRole('dialog', { name: confirmation });
+    rerender(<DialogProvider><Harness canEdit={false} /></DialogProvider>);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: confirmation })).toBeNull());
+    expect(screen.queryByText('№1 Исходная задача')).toBeNull();
+    expect(bulk).not.toHaveBeenCalled();
+    rerender(<DialogProvider><Harness /></DialogProvider>);
+    await waitFor(() => expect(within(caller).getByRole('button', { name: action })).toHaveProperty('disabled', false));
+    expect(within(caller).getByText('#1 · Исходная задача')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: confirmation })).toBeNull();
+  });
+
   it('layers confirmation above the caller and supports cancel/confirm without bubbling Escape to the page', async () => {
     bulk.mockReset(); bulk.mockResolvedValue({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
       items: [{ id: 1, outcome: 'updated', reason: null, updatedAt: '2026-10-24T02:03:04.7654321Z' }] });

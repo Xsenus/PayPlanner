@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { apiService, type ContractTaskBillingMode } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
@@ -48,6 +48,7 @@ export function useTaskBulkBilling(params: Params) {
   const [readErrors, setReadErrors] = useState<Record<number, string>>({});
   const mounted = useRef(false);
   const saving = useRef(false);
+  const pendingConfirmation = useRef<AbortController | null>(null);
   const live = useRef(params);
   live.current = params;
   const snapshotRef = useRef(snapshot);
@@ -57,6 +58,7 @@ export function useTaskBulkBilling(params: Params) {
   const authority = JSON.stringify([params.identityKey, params.scopeKey, params.canEdit, Boolean(params.internalOnly)]);
   const authorityRef = useRef({ key: authority, revision: 0 });
   if (authorityRef.current.key !== authority) authorityRef.current = { key: authority, revision: authorityRef.current.revision + 1 };
+  useLayoutEffect(() => () => pendingConfirmation.current?.abort(), [authority]);
   const loadPolicy = useCallback(async (owner: ActiveSnapshot): Promise<ContractPolicy | null> => {
     const request = ++policyRequest.current;
     const revision = authorityRef.current.revision;
@@ -122,10 +124,13 @@ export function useTaskBulkBilling(params: Params) {
   const replace = async () => {
     if (saving.current || !snapshot || !params.canEdit || params.loading) return;
     saving.current = true; setBusy(true);
+    const confirmation = new AbortController();
+    pendingConfirmation.current = confirmation;
     const initial = live.current; const revision = authorityRef.current.revision;
     try {
       const next = freezeBillingSelection(initial.tasks, initial.scopeKey, initial.scopeLabel);
       if (!await confirm({
+        signal: confirmation.signal,
         title: 'Заменить зафиксированный выбор?',
         description: params.internalOnly
           ? 'Откроется новая операция для отмеченных в сверке задач. Предыдущий набор будет закрыт. Уже внесённые изменения останутся в задачах.'
@@ -140,7 +145,7 @@ export function useTaskBulkBilling(params: Params) {
       setAttempted(false); setError('');
       setFreshRetryIds(null); setExcludedRetryIds(new Set()); setReadErrors({}); setOpen(true);
     } catch (reason) { if (mounted.current) setError(extractDisplayErrorMessage(reason, 'Не удалось заменить выбор.')); }
-    finally { saving.current = false; if (mounted.current) setBusy(false); }
+    finally { pendingConfirmation.current = null; saving.current = false; if (mounted.current) setBusy(false); }
   };
   const narrowSelection = (ids: number[]) => {
     if (saving.current || !snapshot || attempted || refreshRequired || !currentScope()) return;
@@ -164,6 +169,8 @@ export function useTaskBulkBilling(params: Params) {
     if (saving.current || !snapshot || !candidates.length || refreshRequired || !currentScope() || !policyReady
       || (allowContracts && policy?.mode !== 'allowFutureClassification')) return;
     saving.current = true; setBusy(true); setError('');
+    const confirmation = new AbortController();
+    pendingConfirmation.current = confirmation;
     const fixed = candidates.map((task) => ({ ...task }));
     const owner = snapshot; const revision = authorityRef.current.revision;
     const internalOnly = Boolean(params.internalOnly);
@@ -187,6 +194,7 @@ export function useTaskBulkBilling(params: Params) {
     ].filter(Boolean).join(' ');
     try {
       if (!await confirm({
+        signal: confirmation.signal,
         title: internalOnly ? `Отметить выбранные задачи как внутренние (${fixed.length})?` : `Изменить учёт выбранных задач (${fixed.length})?`,
         description,
         content: <ul aria-label="Задачи в запросе смены учёта" tabIndex={0}
@@ -195,6 +203,7 @@ export function useTaskBulkBilling(params: Params) {
         </ul>,
         confirmLabel: internalOnly ? 'Отметить как внутренние' : 'Изменить учёт',
       })) return;
+      pendingConfirmation.current = null;
       if (!currentScope() || revision !== authorityRef.current.revision) return;
       // Recheck after confirmation: the administrator can revoke the policy while the question is open.
       const freshPolicy = await loadPolicy(owner);
@@ -223,7 +232,7 @@ export function useTaskBulkBilling(params: Params) {
           ? `${extractDisplayErrorMessage(reason, 'Операция отменена из-за конфликта.')} Весь запрос отменён; обновите сведения и подтвердите заново.`
           : `${extractDisplayErrorMessage(reason, 'Не удалось подтвердить результат операции.')} Выбор и параметры сохранены. Перед повтором обновите сведения.`);
       }
-    } finally { saving.current = false; if (mounted.current) setBusy(false); }
+    } finally { pendingConfirmation.current = null; saving.current = false; if (mounted.current) setBusy(false); }
   };
   const refresh = async () => {
     if (saving.current || !remaining.length || !currentScope()) return;
