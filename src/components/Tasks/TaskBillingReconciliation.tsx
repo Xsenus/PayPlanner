@@ -516,6 +516,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [detailError, setDetailError] = useState('');
   const [result, setResult] = useState<{ summary: string; unresolved?: { id: number; reason: TaskBillingBulkReason }[] } | null>(null);
   const [writeError, setWriteError] = useState('');
+  const [selectionRefreshError, setSelectionRefreshError] = useState('');
   const [draftError, setDraftError] = useState('');
   const draftCheck = useRef<AbortController | null>(null);
   const namedMatchCheck = useRef<AbortController | null>(null);
@@ -672,7 +673,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const blockedOutsideList = selectedOutsideList.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
-  const billingActionsDisabled = taskActionsDisabled || linkCheckIncomplete || Boolean(writeError);
+  const billingActionsDisabled = taskActionsDisabled || linkCheckIncomplete || Boolean(writeError || selectionRefreshError);
   const pageGroups = new Map<string, TaskJournalItem[]>();
   for (const task of shownPageTasks) {
     const key = JSON.stringify([task.clientCaseId ?? null, task.billingContractId ?? null]);
@@ -943,10 +944,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           </>
         : importingSelection || attempt ? '' : 'Выбранные задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
       setSelectionToRefresh(null);
+      setSelectionRefreshError('');
     };
     void refreshSelection().catch(error => {
       if (controller.signal.aborted) return;
-      setWriteError(extractDisplayErrorMessage(error, 'Не удалось обновить выбранные задачи.'));
+      const message = extractDisplayErrorMessage(error, 'Не удалось обновить выбранные задачи.');
+      if (linkCheckRequested) setWriteError(message);
+      else setSelectionRefreshError(message);
       setSelectionToRefresh(null);
       setLinkCheckRequested(false);
     });
@@ -1149,6 +1153,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setSelectionToRefresh(ids.length || needsLinkCheck ? ids : null);
     setLinkCheckRequested(needsLinkCheck);
     setRefreshNotice('');
+    setSelectionRefreshError('');
     setWriteError(''); setResult(null); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
@@ -1156,6 +1161,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     if (taskActionsDisabled || saving.current || bulk.busy) return;
     const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
     setSelectionToRefresh(ids.length ? ids : null);
+    if (!ids.length) setSelectionRefreshError('');
     setRefreshNotice('');
     setTasks(null);
     setTaskListRetry(value => value + 1);
@@ -1230,7 +1236,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     }
   };
   const linkSelected = async () => {
-    if (saving.current || bulk.busy || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
+    if (saving.current || bulk.busy || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice)
+      || writeError || selectionRefreshError) return;
     const confirmation = new AbortController();
     pendingLinkConfirmation.current = confirmation;
     saving.current = true;
@@ -1463,7 +1470,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="font-semibold">Платные задачи без счёта{tasks ? ` (${tasks.total})` : ''}</h3>
               <button type="button" className="text-sm font-medium underline disabled:opacity-50"
-                disabled={taskActionsDisabled || bulk.busy || !tasks || Boolean(taskError) || Boolean(writeError)}
+                disabled={taskActionsDisabled || bulk.busy || !tasks || Boolean(taskError || writeError || selectionRefreshError)}
                 onClick={refreshTaskList}>Обновить задачи</button>
             </div>
             <form className="flex gap-2" onSubmit={event => {
@@ -1534,7 +1541,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             {matchingPageTasks.length > 0 ? (
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
-                  disabled={taskActionsDisabled || bulk.busy || !canAddMatchingPageTasks || Boolean(writeError)}
+                  disabled={taskActionsDisabled || bulk.busy || !canAddMatchingPageTasks || Boolean(writeError || selectionRefreshError)}
                   onClick={() => void selectMatchingTasks()}>
                   {onlyNamedMatches ? 'Отметить совпадения на странице' : 'Отметить по делу и правам'} ({matchingPageTasks.length})
                 </button>
@@ -1836,6 +1843,15 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             </button>}
           </div>
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
+        {selectionRefreshError && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-rose-700">
+            <p>{selectionRefreshError}</p>
+            <button type="button" disabled={taskActionsDisabled || bulk.busy}
+              onClick={refreshTaskList} className="rounded border px-2 py-1">
+              Повторить проверку выбранных задач
+            </button>
+          </div>
+        )}
         {removedQuickCount > 0 && <p role="status" className="text-sm text-slate-700">
           {`Сняты быстрые отметки по прежнему счёту: ${removedQuickCount}. Ручные отметки сохранены.`}
         </p>}
@@ -1936,7 +1952,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           {selected.length > 0 && <button type="button" disabled={taskActionsDisabled || bulk.busy} className="rounded border px-3 py-1.5"
             onClick={() => unselectTasks([...selection.keys()])}>Снять все отметки</button>}
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={busy || bulk.busy || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
+            disabled={billingActionsDisabled || bulk.busy || !canLinkSelection} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={billingActionsDisabled || bulk.busy || !tasks || !hasCases}
             onClick={() => void prepareDraft()}>{draftCheck.current ? 'Проверяем задачи для счёта…' : 'Подготовить новый счёт'}</button> : null}

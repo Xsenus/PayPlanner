@@ -1455,9 +1455,14 @@ describe('TaskJournal', () => {
       expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
       expect(link).toHaveProperty('disabled', true);
       expect(dialog.queryByText(/Сняты отметки с задач/)).toBeNull();
-      fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи и счёт' }));
+      fireEvent.click(dialog.getByRole('button', { name: 'Повторить проверку выбранных задач' }));
+      expect(dialog.getByText('Состав для сверки')).toBeTruthy();
       await dialog.findByText(/Сняты отметки с задач, которых больше нет в сверке: 1/);
       expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+      await waitFor(() => expect(link).toHaveProperty('disabled', false));
+      expect(dialog.queryByText('Получен неполный или неожиданный список выбранных задач.')).toBeNull();
+      expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
+      expect(apiMock.getInvoice).toHaveBeenCalledTimes(1);
       expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
       return;
     }
