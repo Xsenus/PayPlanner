@@ -1286,7 +1286,7 @@ export function ContractDetailPage({
   const invoicing = getContractInvoicingMetrics(contract);
   const effectiveAmount = getContractEffectiveAmount(contract);
   const reconciliationWarnings = getContractReconciliationWarnings(contract);
-  const lifecycle: { label: string; date?: string | null; target?: 'invoices' | 'acts' | 'money'; direction?: Invoice['type'] }[] = [
+  const lifecycle: { label: string; date?: string | null; target?: 'invoices' | 'acts' | 'money'; direction?: Invoice['type']; paymentId?: number | null }[] = [
     { label: 'Передан на подписание', date: contract.sentForSigningAt },
     { label: 'Договор заключён', date: contract.concludedAt },
     { label: 'Последнее поступление по счетам', date: settlementResult && !('error' in settlementResult)
@@ -1298,6 +1298,7 @@ export function ContractDetailPage({
       date: row.lastPaymentDate,
       target: 'money' as const,
       direction: row.type,
+      paymentId: row.lastPaymentId,
     })) : []),
     { label: 'Последний подписанный акт', date: signedActsResult?.date, target: 'acts' },
     { label: 'Договор расторгнут', date: contract.terminationDate },
@@ -1747,7 +1748,7 @@ export function ContractDetailPage({
             </div>
             {datedLifecycle.length > 0 ? (
               <ol className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                {datedLifecycle.map(({ label, date, target, direction }) => {
+                {datedLifecycle.map(({ label, date, target, direction, paymentId }) => {
                   const totals = target === 'invoices' && direction && settlementResult && !('error' in settlementResult)
                     ? (direction === 'Income' ? settlementResult.income : settlementResult.expense) : null;
                   const id = totals?.lastPaymentInvoiceId;
@@ -1772,6 +1773,13 @@ export function ContractDetailPage({
                         onClick={() => onOpenActEditor(actId, {
                           tab: 'acts', scope: actListScope, page: 1, relatedScope: 'contract', signedWithDateOnly: true,
                         })}>Открыть акт №{actNumber}</button>
+                    )}
+                    {canViewPayments && onOpenMoneyEditor && direction && typeof paymentId === 'number'
+                      && Number.isSafeInteger(paymentId) && paymentId > 0 && (
+                      <button type="button" className="mt-1 block break-words text-left text-blue-700 hover:underline"
+                        onClick={() => onOpenMoneyEditor(paymentId, direction, {
+                          scope: paymentListScope, page: 1, type: direction,
+                        })}>Открыть платёж №{paymentId}</button>
                     )}
                   </li>;
                 })}

@@ -1018,8 +1018,9 @@ describe('ContractDetailPage integration', () => {
   });
 
   it('opens recorded standalone payments from the overview and can return to all contract payments', async () => {
+    const openPayment = vi.fn<(id: number, type: Payment['type'], position: ContractPaymentListPosition) => void>();
     vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
-      { type: 'Expense', paid: 120, lastPaymentDate: '2026-11-07' },
+      { type: 'Expense', paid: 120, lastPaymentDate: '2026-11-07', lastPaymentId: 146 },
     ]);
     vi.mocked(apiService.getPaymentsV2).mockResolvedValueOnce({
       items: [{ id: 146, type: 'Expense', date: '2026-11-05', lastPaymentDate: '2026-11-07', amount: 500,
@@ -1027,7 +1028,11 @@ describe('ContractDetailPage integration', () => {
       total: 1, page: 1, pageSize: 10,
       summary: { income: 0, expense: 120, balance: -120, incomeCount: 0, expenseCount: 1, total: 1 },
     });
-    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenMoneyEditor={openPayment} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть платёж №146' }));
+    expect(openPayment).toHaveBeenCalledExactlyOnceWith(146, 'Expense',
+      expect.objectContaining({ page: 1, type: 'Expense' }));
+    expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть расходы вне счетов' }));
     const row = within((await screen.findByText('Отдельная оплата')).closest('tr')!);
     expect(row.getByText('120')).toBeTruthy();

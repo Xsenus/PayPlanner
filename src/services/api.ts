@@ -6221,7 +6221,7 @@ export class ApiService {
 
   // V2: пагинация
   async getStandaloneContractSettlement(contractId: number, signal: AbortSignal) {
-    return this.request<{ type: PaymentKind; paid: number; lastPaymentDate: string | null }[]>(
+    return this.request<{ type: PaymentKind; paid: number; lastPaymentDate: string | null; lastPaymentId?: number | null }[]>(
       `/v2/payments/standalone-contract-settlement${buildQuery({ contractId })}`, { signal, cache: 'no-store' },
     );
   }

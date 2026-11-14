@@ -293,16 +293,30 @@ public class PaymentsV2Controller : ControllerBase
         var visibility = await ResolvePaymentsVisibilityAsync(ct);
         if (visibility is null) return MissingPaymentsVisibilityResult();
         if (await RequireVisibleSettlementContractAsync(contractId, ct) is { } denied) return denied;
-        var totals = await FilterStandaloneContractPayments(_db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility), contractId)
+        var visiblePayments = FilterStandaloneContractPayments(_db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility), contractId);
+        var totals = await visiblePayments
             .GroupBy(payment => payment.Type)
             .Select(group => new StandaloneContractPaymentSummaryDto(group.Key,
                 group.Sum(payment => payment.PaidAmount > 0m && payment.PaidAmount < payment.Amount
                     ? payment.PaidAmount : payment.Amount),
                 group.Max(payment => payment.LastPaymentDate ?? payment.PaidDate)))
             .ToListAsync(ct);
+        var incomeDate = totals.FirstOrDefault(item => item.Type == PaymentType.Income)?.LastPaymentDate;
+        var expenseDate = totals.FirstOrDefault(item => item.Type == PaymentType.Expense)?.LastPaymentDate;
+        var latestPaymentIds = incomeDate.HasValue || expenseDate.HasValue
+            ? await visiblePayments
+                .Where(payment => (incomeDate.HasValue && payment.Type == PaymentType.Income
+                        && (payment.LastPaymentDate ?? payment.PaidDate) == incomeDate)
+                    || (expenseDate.HasValue && payment.Type == PaymentType.Expense
+                        && (payment.LastPaymentDate ?? payment.PaidDate) == expenseDate))
+                .GroupBy(payment => payment.Type)
+                .Select(group => new { Type = group.Key, Id = group.Max(payment => payment.Id) })
+                .ToDictionaryAsync(item => item.Type, item => (int?)item.Id, ct)
+            : new Dictionary<PaymentType, int?>();
         return Ok(totals.Select(item => item with
         {
             LastPaymentDate = PaymentDomainService.NormalizeLocalDate(item.LastPaymentDate),
+            LastPaymentId = latestPaymentIds.GetValueOrDefault(item.Type),
         }).ToList());
     }
 

@@ -90,7 +90,10 @@ public sealed class PaymentSummaryQueryTests
         var partial = Add(1, PaymentType.Income);
         partial.LastPaymentDate = new DateTime(2026, 7, 3);
         var completed = Add(2, PaymentType.Income, PaymentStatus.Completed);
-        Add(3, PaymentType.Expense).LastPaymentDate = new DateTime(2026, 7, 4);
+        var expense = Add(3, PaymentType.Expense);
+        expense.LastPaymentDate = new DateTime(2026, 7, 4);
+        var laterIdExpense = Add(4, PaymentType.Expense);
+        laterIdExpense.LastPaymentDate = expense.LastPaymentDate;
         Add(5, PaymentType.Income).InvoiceId = invoice.Id;
         Add(6, PaymentType.Income).Account = invoice.Number;
         Add(7, PaymentType.Income).LegacyAccountNumber = invoice.Number;
@@ -104,8 +107,8 @@ public sealed class PaymentSummaryQueryTests
         var totals = Assert.IsAssignableFrom<IReadOnlyList<StandaloneContractPaymentSummaryDto>>(
             Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(2, totals.Count);
-        Assert.Contains(new StandaloneContractPaymentSummaryDto(PaymentType.Income, 130m, new DateTime(2026, 7, 3)), totals);
-        Assert.Contains(new StandaloneContractPaymentSummaryDto(PaymentType.Expense, 30m, new DateTime(2026, 7, 4)), totals);
+        Assert.Contains(new StandaloneContractPaymentSummaryDto(PaymentType.Income, 130m, new DateTime(2026, 7, 3), partial.Id), totals);
+        Assert.Contains(new StandaloneContractPaymentSummaryDto(PaymentType.Expense, 60m, new DateTime(2026, 7, 4), laterIdExpense.Id), totals);
 
         async Task<PaymentsPageResponse> ReadPage(int page)
         {

@@ -2,7 +2,8 @@ using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Models.Responses;
 
-public sealed record StandaloneContractPaymentSummaryDto(PaymentType Type, decimal Paid, DateTime? LastPaymentDate);
+public sealed record StandaloneContractPaymentSummaryDto(PaymentType Type, decimal Paid, DateTime? LastPaymentDate,
+    int? LastPaymentId = null);
 
 public sealed class PaymentsListSummaryDto
 {
