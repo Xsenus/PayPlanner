@@ -3454,7 +3454,7 @@ export function TaskJournal({
   const canReadTaskAssignees = Boolean(currentUserId) && (isAdminUser || (shouldUseCalendarVisibility ? permissions.calendar.canView : permissions.tasks.canView));
   const assigneeSnapshot = useDictionarySnapshot(loadTaskAssignees, EMPTY_TASK_ASSIGNEES, {
     enabled: canReadTaskAssignees,
-    ownerScope: JSON.stringify([currentUserId, user?.role?.id, user?.departmentId, isAdminUser,
+    ownerScope: JSON.stringify([currentUserId, user?.role?.id, user?.departmentId, user?.department, isAdminUser,
       shouldUseCalendarVisibility, permissions.tasks, permissions.calendar]),
   }, false);
   const assignees = offlineCalendarSnapshot ? EMPTY_TASK_ASSIGNEES : assigneeSnapshot.value;
@@ -4381,6 +4381,9 @@ export function TaskJournal({
     ? assigneeById.get(requestedCalendarEmployeeId) : undefined;
   const calendarEmployeeUnresolved = requestedCalendarEmployeeId !== null && !selectedCalendarEmployee;
   const calendarSelectionUnresolved = calendarDepartmentUnresolved || calendarEmployeeUnresolved;
+  const departmentCalendarRosterPending = calendarLayout && !isAdminUser && taskCalendarViewScope === 'department'
+    && !calendarRosterReady && !offlineCalendarSnapshot;
+  const calendarScopeUnconfirmed = calendarSelectionUnresolved || departmentCalendarRosterPending;
   const selectedAssigneeTimeZoneId = useMemo(() => {
     if (!canViewEmployeeTaskCalendars || assigneeFilter === 'all' || !/^\d+$/.test(assigneeFilter)) {
       return null;
@@ -4401,11 +4404,11 @@ export function TaskJournal({
   const calendarResponsibleUserId = selectedCalendarEmployee?.id ?? null;
 
   const caseCalendarResponsibleIds = useMemo(() => {
-    if (calendarSelectionUnresolved) return [];
+    if (calendarScopeUnconfirmed) return [];
     if (calendarResponsibleUserId != null) return [calendarResponsibleUserId];
     const allowedIds = selectedCalendarDepartment?.ids ?? visibleTaskCalendarUserIds;
     return allowedIds ? Array.from(allowedIds).sort((left, right) => left - right) : null;
-  }, [calendarSelectionUnresolved, calendarResponsibleUserId, selectedCalendarDepartment, visibleTaskCalendarUserIds]);
+  }, [calendarScopeUnconfirmed, calendarResponsibleUserId, selectedCalendarDepartment, visibleTaskCalendarUserIds]);
   const canLoadCaseCalendar = canViewTaskCalendar && canViewCases && caseCalendarResponsibleIds?.length !== 0;
   const taskCalendarAssigneeIds = selectedCalendarDepartment
     ? Array.from(selectedCalendarDepartment.ids).sort((left, right) => left - right)
@@ -4423,7 +4426,7 @@ export function TaskJournal({
     calendarView: calendarLayout || undefined,
     assigneeUserIds: taskCalendarAssigneeIds,
   };
-  const canExportTaskCalendar = canExportTasks && !calendarSelectionUnresolved && !offlineCalendarSnapshot
+  const canExportTaskCalendar = canExportTasks && !calendarScopeUnconfirmed && !offlineCalendarSnapshot
     && (!calendarLayout || canViewTaskCalendar);
   const taskCalendarExportScope = JSON.stringify([
     caseReferenceScope, calendarDepartmentScope, permissions.tasks, permissions.calendar,
@@ -5030,7 +5033,7 @@ export function TaskJournal({
 
   const calendarTasks = useMemo(
     () => {
-      if (!canViewTaskCalendar || loadedCalendarTaskScope !== calendarTaskScope || calendarSelectionUnresolved) return [];
+      if (!canViewTaskCalendar || loadedCalendarTaskScope !== calendarTaskScope || calendarScopeUnconfirmed) return [];
       const scopeLimitedTasks = !visibleTaskCalendarUserIds
         ? filteredTasks
         : filteredTasks.filter((task) => taskTouchesCalendarUsers(task, visibleTaskCalendarUserIds, currentUserId, currentUserName));
@@ -5039,11 +5042,11 @@ export function TaskJournal({
         ? scopeLimitedTasks.filter((task) => isTaskJournalActive(task.status))
         : scopeLimitedTasks;
     },
-    [calendarSelectionUnresolved, calendarTaskScope, canViewTaskCalendar, completedTaskCalendarAction, currentUserId, currentUserName,
+    [calendarScopeUnconfirmed, calendarTaskScope, canViewTaskCalendar, completedTaskCalendarAction, currentUserId, currentUserName,
       filteredTasks, loadedCalendarTaskScope, visibleTaskCalendarUserIds],
   );
   const canExportTaskCsv = !calendarLayout || (canViewTaskCalendar
-    && loadedCalendarTaskScope === calendarTaskScope && !calendarSelectionUnresolved && !calendarLoadError && !loading);
+    && loadedCalendarTaskScope === calendarTaskScope && !calendarScopeUnconfirmed && !calendarLoadError && !loading);
 
   useEffect(() => {
     setSelectedTaskIds((previous) => {
@@ -6852,6 +6855,8 @@ export function TaskJournal({
         ) : calendarSelectionUnresolved ? (
           <p role="status" className="mb-3 text-sm text-slate-700">{assigneeSnapshot.loading
             ? 'Проверяем доступ к выбранному календарю…' : 'Выбранный календарь недоступен. Выберите другой календарь.'}</p>
+        ) : departmentCalendarRosterPending ? (
+          <p role="status" className="mb-3 text-sm text-slate-700">Проверяем список сотрудников отдела…</p>
         ) : null}
 
         {viewMode === 'list' && taskListLoadError ? (

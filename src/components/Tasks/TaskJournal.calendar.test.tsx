@@ -489,6 +489,38 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.downloadCaseCalendarIcs).toHaveBeenCalledWith(departmentParams, requestOptions));
   });
 
+  it('waits for the verified department roster before showing and exporting all available calendars', async () => {
+    authState.isAdmin = false;
+    authState.user = { id: 7, fullName: 'Секретарь', email: 'secretary@example.com', department: 'Офис' };
+    permissionsState.calendarViewScope = 'department';
+    const assignees = [
+      { id: 7, name: 'Секретарь', email: 'secretary@example.com', department: 'Офис' },
+      { id: 8, name: 'Сотрудник отдела', email: 'team@example.com', department: 'Офис' },
+    ];
+    let rejectRoster!: (reason: Error) => void;
+    apiMock.getTaskJournalAssignees.mockReturnValueOnce(new Promise((_, reject) => { rejectRoster = reject; }));
+    await renderJournal([createTask({
+      id: 101, title: 'Задача отдела', assigneeUserId: 8, assigneeName: 'Сотрудник отдела', dueAt: todayAt(11),
+    })], { initialView: 'calendar', assignees, waitForTitle: null });
+    await screen.findByText('Проверяем список сотрудников отдела…');
+    const csv = screen.getByRole('button', { name: 'CSV' });
+    const ics = within(csv.parentElement!).getByRole('button', { name: 'ICS' });
+    expect(csv).toHaveProperty('disabled', true);
+    expect(ics).toHaveProperty('disabled', true);
+    expect(screen.queryByTestId('task-calendar-task-101')).toBeNull();
+    expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
+    expect(apiMock.getCaseCalendarSummary).not.toHaveBeenCalled();
+    await act(async () => rejectRoster(new Error('HTTP 503')));
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку календарей' }));
+    expect(await screen.findByTestId('task-calendar-task-101')).toBeTruthy();
+    await waitFor(() => expect(csv).toHaveProperty('disabled', false));
+    expect(ics).toHaveProperty('disabled', false);
+    const departmentParams = expect.objectContaining({ responsibleUserIds: [7, 8] });
+    const requestOptions = { signal: expect.any(AbortSignal) };
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledExactlyOnceWith(departmentParams, requestOptions);
+    expect(apiMock.getCaseCalendarSummary).toHaveBeenCalledExactlyOnceWith(departmentParams, requestOptions);
+  });
+
   it('lets an administrator select a department or an individual calendar', async () => {
     permissionsState.calendarViewScope = 'own';
     window.localStorage.setItem('pp.task_journal.filters_panel.v1.user:7', 'collapsed');
