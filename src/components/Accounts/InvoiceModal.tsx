@@ -2641,6 +2641,11 @@ export function InvoiceModal({
       return;
     }
 
+    if (!draftAct.date) {
+      setCreateActError('Укажите дату акта.');
+      return;
+    }
+
     if (draftAct.date < '2027-01-01' && !draftAct.number.trim()) {
       setCreateActError(t('actNumber') ?? 'Номер акта обязателен');
       return;

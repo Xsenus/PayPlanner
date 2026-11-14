@@ -3536,7 +3536,7 @@ describe('InvoiceModal integration', () => {
     ]);
   });
 
-  it('creates a linked act from a saved invoice and reuses its line items', async () => {
+  it.each([false, true])('creates a linked act from its invoice positions (annual number: %s)', async annualNumber => {
     const createActLabel = '\u0421\u043e\u0437\u0434\u0430\u0442\u044c \u0430\u043a\u0442';
     const actNumberLabel = '\u041d\u043e\u043c\u0435\u0440 \u0430\u043a\u0442\u0430';
     const createActMock = vi.mocked(apiService.createAct);
@@ -3544,7 +3544,7 @@ describe('InvoiceModal integration', () => {
       id: 901,
       number: 'ACT-901',
       title: null,
-      date: '2026-04-10',
+      date: annualNumber ? '2027-01-01' : '2026-04-10',
       amount: 18_000,
       creationMode: 'Full',
       invoiceNumber: '36',
@@ -3589,12 +3589,29 @@ describe('InvoiceModal integration', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: createActLabel }));
-    fireEvent.change(screen.getByLabelText(actNumberLabel), { target: { value: 'ACT-901' } });
-    fireEvent.click(screen.getAllByRole('button', { name: createActLabel }).at(-1)!);
+    const actDate = screen.getByLabelText('Дата', { exact: true });
+    const actNumber = screen.getByLabelText(actNumberLabel);
+    const saveAct = screen.getAllByRole('button', { name: createActLabel }).at(-1)!;
+    fireEvent.change(actDate, { target: { value: '' } });
+    fireEvent.click(saveAct);
+    expect(screen.getByText('Укажите дату акта.')).toBeTruthy();
+    expect(createActMock).not.toHaveBeenCalled();
+    fireEvent.change(actDate, { target: { value: '2026-04-10' } });
+    fireEvent.click(saveAct);
+    expect(screen.getByText('Номер акта обязателен')).toBeTruthy();
+    expect(createActMock).not.toHaveBeenCalled();
+    if (annualNumber) {
+      fireEvent.change(actDate, { target: { value: '2027-01-01' } });
+      expect(actNumber).toHaveProperty('placeholder', 'Будет присвоен при сохранении');
+    } else {
+      fireEvent.change(actNumber, { target: { value: 'ACT-901' } });
+    }
+    fireEvent.click(saveAct);
 
       await waitFor(() => {
         expect(createActMock).toHaveBeenCalledWith(expect.objectContaining({
-          number: 'ACT-901',
+        number: annualNumber ? '' : 'ACT-901',
+        date: annualNumber ? '2027-01-01' : '2026-04-10',
         amount: 0,
         creationMode: 'Full',
         invoiceId: 618,
