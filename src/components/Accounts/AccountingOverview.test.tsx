@@ -1645,6 +1645,51 @@ describe('AccountingOverview', () => {
     ]);
   });
 
+  it('remembers the available recent invoice page after a document leaves the period', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    const totals = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: totals, pending: totals, paid: totals, overdue: totals });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    let total = 6;
+    vi.mocked(apiService.getInvoices).mockImplementation(async query => {
+      const page = Math.min(query?.page ?? 1, Math.ceil(total / 5));
+      const id = page === 1 ? 17 : 23;
+      return { total, page, pageSize: 5, items: [{
+        id, number: `Д-${id}`, date: '2026-11-12', createdAt: '2026-11-12', amount: 1250,
+        type: 'Income', status: 'Pending', isPaid: false,
+      }] };
+    });
+    function OverviewRoute() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [opened, setOpened] = useState(false);
+      return opened ? <button type="button" onClick={() => setOpened(false)}>Вернуться в обзор</button>
+        : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView} onOpenInvoice={() => setOpened(true)} />;
+    }
+    render(<OverviewRoute />);
+    fireEvent.click(await screen.findByText('Последние доходные счета'));
+    await screen.findByRole('button', { name: 'Счёт № Д-17' });
+    const pagination = within(screen.getByRole('navigation', { name: 'Страницы доходных счетов' }));
+    fireEvent.click(pagination.getByRole('button', { name: 'Следующая страница' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Счёт № Д-23' }));
+
+    total = 5;
+    const callsBeforeReturn = vi.mocked(apiService.getInvoices).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    await waitFor(() => expect(vi.mocked(apiService.getInvoices).mock.calls.slice(callsBeforeReturn)
+      .map(([query]) => query?.page)).toEqual([2, 1]));
+    fireEvent.click(await screen.findByRole('button', { name: 'Счёт № Д-17' }));
+    const readCount = vi.mocked(apiService.getInvoices).mock.calls.length;
+
+    total = 6;
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    expect(await screen.findByRole('button', { name: 'Счёт № Д-17' })).toBeTruthy();
+    expect(vi.mocked(apiService.getInvoices).mock.calls.slice(readCount)).toEqual([
+      [expect.objectContaining({ type: 'Income', page: 1 }), expect.anything()],
+    ]);
+  });
+
   it('loads annual totals for the chosen company and ignores a superseded response', async () => {
     vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValue([
       { id: 4, shortName: 'Первая компания', isDefault: false, branches: [] },

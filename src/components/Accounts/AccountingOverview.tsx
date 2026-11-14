@@ -479,6 +479,10 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
   const key = useMemo(() => ({ from, to, type, page, refreshCount, retry }), [from, to, type, page, refreshCount, retry]);
   const result = useOverviewData(expanded, key, loadRecentInvoices);
   const data = result && 'data' in result ? result.data : null;
+  const displayedPage = data?.page ?? page;
+  useEffect(() => {
+    if (displayedPage >= 1 && displayedPage < page) onPageChange(displayedPage);
+  }, [displayedPage, onPageChange, page]);
   return (
     <details className="mt-3 text-sm" open={expanded} onToggle={event => {
       if (event.currentTarget.open !== expanded) onExpandedChange(event.currentTarget.open);
@@ -524,7 +528,7 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
                   )}
                 </>}
           <OverviewPagination label={type === 'Income' ? 'Страницы доходных счетов' : 'Страницы расходных счетов'}
-            page={page} displayedPage={data?.page} total={data?.total ?? 0}
+            page={displayedPage} total={data?.total ?? 0}
             pageSize={data?.pageSize ?? recentInvoiceLimit} onPageChange={onPageChange} />
         </div>
       )}
