@@ -2344,9 +2344,10 @@ public partial class MoneyOperationsController : ControllerBase
             if (entity.InternalTransferId.HasValue)
                 return BadRequest("Списание и зачисление внутреннего перевода нельзя редактировать отдельно.");
             var originalCashAccount = lease.Accounts[entity.MoneyAccountId!.Value];
-            if (await _db.CashOrders.AsNoTracking().AnyAsync(order => order.MoneyOperationId == entity.Id
-                && order.Status != CashOrderStatus.Cancelled && (order.MoneyAccountId.HasValue || order.CompanyId.HasValue)
-                && (order.MoneyAccountId != originalCashAccount.Id || order.CompanyId != originalCashAccount.CompanyId), ct))
+            var activeOrders = await _db.CashOrders.Where(order => order.MoneyOperationId == entity.Id
+                && order.Status != CashOrderStatus.Cancelled).ToListAsync(ct);
+            if (activeOrders.Any(order => (order.MoneyAccountId.HasValue || order.CompanyId.HasValue)
+                && (order.MoneyAccountId != originalCashAccount.Id || order.CompanyId != originalCashAccount.CompanyId)))
                 return Conflict("Связанный кассовый ордер относится к другой кассе. Проверьте документы перед изменением операции.");
 
             var originalLinkedInvoiceId = entity.LinkedInvoiceId;
@@ -2404,6 +2405,9 @@ public partial class MoneyOperationsController : ControllerBase
             if (changesMoney && !await CompanyMoneyAccounts(moneyAccess!, forNewOperations: true).AnyAsync(account => account.Id == model.MoneyAccountId, ct))
                 return BadRequest("Денежный счёт недоступен для изменения финансовых данных операции.");
             if (!changesMoney) model.Date = entity.Date;
+            if (ShouldHaveCashOrder(model) && activeOrders.Any(order =>
+                CashOrderNumbering.ChangesAssignedSeries(order, CashOrderTypeFor(model), model.Date)))
+                return BadRequest(CashOrderNumbering.AssignedSeriesChangeMessage);
 
             var incomeTypeError = await ApplyIncomeTypeAsync(model, ct);
             if (incomeTypeError is not null)
@@ -2483,7 +2487,7 @@ public partial class MoneyOperationsController : ControllerBase
             entity.UpdatedAt = NextInvoiceReconciliationTime(entity.UpdatedAt);
 
             await _db.SaveChangesAsync(ct);
-            await SyncCashOrderAsync(entity, lease.Accounts[entity.MoneyAccountId!.Value], ct);
+            await SyncCashOrderAsync(entity, lease.Accounts[entity.MoneyAccountId!.Value], ct, activeOrders);
             if (await RefreshMoneyMutationAccessAsync(lease.Accounts.Values, static permission => permission.CanEdit, ct) is { } finalAccess)
                 return finalAccess;
             if (!preserveInvoiceLink && entity.LinkedInvoiceId.HasValue
@@ -2545,12 +2549,13 @@ public partial class MoneyOperationsController : ControllerBase
     private static bool IsAppliedToInvoice(MoneyOperation operation)
         => operation.LinkedInvoiceId.HasValue && operation.MatchStatus == MoneyOperationMatchStatus.Matched;
 
-    private async Task SyncCashOrderAsync(MoneyOperation operation, MoneyAccount account, CancellationToken ct)
+    private async Task SyncCashOrderAsync(MoneyOperation operation, MoneyAccount account, CancellationToken ct,
+        IReadOnlyList<CashOrder>? activeOrders = null)
     {
-        var existing = await _db.CashOrders
-            .Where(order => order.MoneyOperationId == operation.Id && order.Status != CashOrderStatus.Cancelled)
-            .OrderByDescending(order => order.Id)
-            .FirstOrDefaultAsync(ct);
+        var existing = activeOrders is null
+            ? await _db.CashOrders.Where(order => order.MoneyOperationId == operation.Id && order.Status != CashOrderStatus.Cancelled)
+                .OrderByDescending(order => order.Id).FirstOrDefaultAsync(ct)
+            : activeOrders.MaxBy(order => order.Id);
 
         if (!ShouldHaveCashOrder(operation))
         {
@@ -2567,9 +2572,7 @@ public partial class MoneyOperationsController : ControllerBase
         if (string.IsNullOrWhiteSpace(operation.Currency))
             throw new InvalidOperationException("Нельзя синхронизировать кассовый ордер без валюты операции.");
 
-        var type = operation.Direction == MoneyOperationDirection.Expense
-            ? CashOrderType.Outgoing
-            : CashOrderType.Incoming;
+        var type = CashOrderTypeFor(operation);
 
         if (existing is not null && existing.Type != type)
         {
@@ -2625,6 +2628,9 @@ public partial class MoneyOperationsController : ControllerBase
            operation.Amount > 0m &&
            (operation.Direction == MoneyOperationDirection.Income ||
             operation.Direction == MoneyOperationDirection.Expense);
+
+    private static CashOrderType CashOrderTypeFor(MoneyOperation operation)
+        => operation.Direction == MoneyOperationDirection.Expense ? CashOrderType.Outgoing : CashOrderType.Incoming;
 
     private static void ApplyVat(MoneyOperation operation)
     {

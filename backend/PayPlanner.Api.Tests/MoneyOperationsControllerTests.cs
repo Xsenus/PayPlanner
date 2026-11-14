@@ -2866,8 +2866,10 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(new[] { "Bank main", "Bank payment account" }, accounts);
     }
 
-    [Fact]
-    public async Task ManualCashOperation_CreatesAndSyncsCashOrder()
+    [Theory]
+    [InlineData(2026)]
+    [InlineData(2027)]
+    public async Task ManualCashOperation_CreatesAndSyncsCashOrder(int year)
     {
         await using var db = await CreateContextAsync();
         var companyId = await RegisterAccountCompanyAsync(db);
@@ -2877,10 +2879,10 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
 
         db.CashOrders.Add(new CashOrder
         {
-            Number = "ПКО-2026-0002",
+            Number = $"ПКО-{year}-0002",
             Type = CashOrderType.Incoming,
             Status = CashOrderStatus.Posted,
-            Date = new DateTime(2026, 4, 28),
+            Date = new DateTime(year, 4, 28),
             Amount = 100m,
         });
         await db.SaveChangesAsync();
@@ -2896,7 +2898,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             CategoryName = "Оплата наличными",
             Amount = 25_000m,
             Currency = "RUB",
-            Date = new DateTime(2026, 4, 29),
+            Date = new DateTime(year, 4, 29),
             Purpose = "Оплата по счету №33",
         });
 
@@ -2909,11 +2911,11 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(CashOrderType.Incoming, createdOrder.Type);
         Assert.Equal(CashOrderStatus.Posted, createdOrder.Status);
         Assert.Equal(25_000m, createdOrder.Amount);
-        Assert.Equal("ПКО-2026-0003", createdOrder.Number);
+        Assert.Equal($"ПКО-{year}-0003", createdOrder.Number);
 
         var pageAction = await controller.GetPaged(
-            from: new DateTime(2026, 1, 1),
-            to: new DateTime(2026, 12, 31),
+            from: new DateTime(year, 1, 1),
+            to: new DateTime(year, 12, 31),
             source: MoneyOperationSource.Cash,
             direction: null,
             accountingType: null,
@@ -2936,18 +2938,50 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             CategoryName = "Оплата наличными",
             Amount = 30_000m,
             Currency = "RUB",
-            Date = new DateTime(2026, 4, 30),
+            Date = new DateTime(year, 4, 30),
             Purpose = "Оплата по счету №33",
         });
         Assert.IsType<OkObjectResult>(updateAction);
 
         var syncedOrder = await db.CashOrders.SingleAsync(order => order.MoneyOperationId == operation.Id);
-        Assert.Equal("ПКО-2026-0003", syncedOrder.Number);
+        Assert.Equal($"ПКО-{year}-0003", syncedOrder.Number);
         Assert.Equal(30_000m, syncedOrder.Amount);
-        Assert.Equal(new DateTime(2026, 4, 30), syncedOrder.Date);
+        Assert.Equal(new DateTime(year, 4, 30), syncedOrder.Date);
         Assert.Equal("Основная касса", syncedOrder.Account);
         Assert.Equal(nextMoneyAccount.Id, syncedOrder.MoneyAccountId);
         Assert.Equal(companyId, syncedOrder.CompanyId);
+
+        var changedSeries = new MoneyOperation
+        {
+            MoneyAccountId = nextMoneyAccount.Id,
+            Source = MoneyOperationSource.Cash,
+            Direction = MoneyOperationDirection.Income,
+            AccountingType = MoneyOperationAccountingType.Fact,
+            Amount = 40_000m,
+            Currency = "RUB",
+            Date = new DateTime(year + 1, 1, 1),
+            Purpose = "Попытка смены года",
+        };
+        var rejection = Assert.IsType<BadRequestObjectResult>(await controller.Update(operation.Id, changedSeries));
+        Assert.Contains("У сохранённого кассового ордера нельзя менять год или вид", Assert.IsType<string>(rejection.Value));
+        if (year >= 2027)
+        {
+            changedSeries.Date = new DateTime(year, 4, 30);
+            changedSeries.Direction = MoneyOperationDirection.Expense;
+            var directionRejection = Assert.IsType<BadRequestObjectResult>(await controller.Update(operation.Id, changedSeries));
+            Assert.Equal(rejection.Value, directionRejection.Value);
+        }
+        db.ChangeTracker.Clear();
+
+        var unchangedOperation = await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == operation.Id);
+        var unchangedOrder = await db.CashOrders.AsNoTracking().SingleAsync(order => order.MoneyOperationId == operation.Id);
+        Assert.Equal(syncedOrder.Id, unchangedOrder.Id);
+        Assert.Equal(syncedOrder.Number, unchangedOrder.Number);
+        Assert.Equal(syncedOrder.Date, unchangedOrder.Date);
+        Assert.Equal(syncedOrder.Amount, unchangedOrder.Amount);
+        Assert.Equal(syncedOrder.Date, unchangedOperation.Date);
+        Assert.Equal(syncedOrder.Amount, unchangedOperation.Amount);
+        Assert.Equal("Оплата по счету №33", unchangedOperation.Purpose);
     }
 
     [Fact]
