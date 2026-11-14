@@ -5472,7 +5472,7 @@ export class ApiService {
     return this.request<TaskBillingContext>(`/tasks/billing-context${q}`, { ...options, cache: 'no-store' });
   }
 
-  async getTaskJournalSettings(options?: { fresh?: boolean }) {
+  async getTaskJournalSettings(options?: { fresh: true; signal?: AbortSignal }) {
     const normalize = (response: TaskJournalSettingsDto): TaskJournalSettingsDto => ({
       ...response,
       contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
@@ -5480,7 +5480,7 @@ export class ApiService {
         : 'retainContractTasks',
     });
     if (options?.fresh) {
-      return this.request<TaskJournalSettingsDto>('/tasks/settings', { cache: 'no-store' }).then(normalize);
+      return this.request<TaskJournalSettingsDto>('/tasks/settings', { cache: 'no-store', signal: options.signal }).then(normalize);
     }
     if (!this.taskJournalSettingsRequest) {
       const request = this.request<TaskJournalSettingsDto>('/tasks/settings').then(normalize);
@@ -5879,7 +5879,7 @@ export class ApiService {
     return this.request<void>(`/tasks/templates/${id}`, { method: 'DELETE' });
   }
 
-  async getTaskJournalItem(id: number, options?: { cache?: RequestCache }) {
+  async getTaskJournalItem(id: number, options?: Pick<RequestInit, 'cache' | 'signal'>) {
     return this.request<TaskJournalItem>(`/tasks/${id}`, options);
   }
 

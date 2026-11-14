@@ -49,26 +49,33 @@ export function useTaskBulkBilling(params: Params) {
   const mounted = useRef(false);
   const saving = useRef(false);
   const pendingConfirmation = useRef<AbortController | null>(null);
+  const pendingRefresh = useRef<AbortController | null>(null);
   const live = useRef(params);
   live.current = params;
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const operationId = useRef(0);
-  const policyRequest = useRef(0);
+  const policyRequest = useRef<AbortController | null>(null);
   const authority = JSON.stringify([params.identityKey, params.scopeKey, params.canEdit, Boolean(params.internalOnly)]);
   const authorityRef = useRef({ key: authority, revision: 0 });
   if (authorityRef.current.key !== authority) authorityRef.current = { key: authority, revision: authorityRef.current.revision + 1 };
-  useLayoutEffect(() => () => pendingConfirmation.current?.abort(), [authority]);
+  useLayoutEffect(() => () => {
+    pendingConfirmation.current?.abort();
+    pendingRefresh.current?.abort();
+    policyRequest.current?.abort();
+  }, [authority]);
   const loadPolicy = useCallback(async (owner: ActiveSnapshot): Promise<ContractPolicy | null> => {
-    const request = ++policyRequest.current;
+    policyRequest.current?.abort();
+    const request = new AbortController();
+    policyRequest.current = request;
     const revision = authorityRef.current.revision;
-    const isCurrent = () => mounted.current && request === policyRequest.current && revision === authorityRef.current.revision
+    const isCurrent = () => mounted.current && !request.signal.aborted && revision === authorityRef.current.revision
       && snapshotRef.current?.operationId === owner.operationId && live.current.identityKey === owner.identityKey
       && live.current.scopeKey === owner.scopeKey && live.current.canEdit;
     const pending: ContractPolicy = { operationId: owner.operationId, authorityRevision: revision, status: 'loading', mode: 'retainContractTasks', error: '' };
     setPolicy(pending);
     try {
-      const settings = await apiService.getTaskJournalSettings({ fresh: true });
+      const settings = await apiService.getTaskJournalSettings({ fresh: true, signal: request.signal });
       if (!isCurrent()) return null;
       if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('Не удалось подтвердить настройку учёта договорных задач.');
       const ready: ContractPolicy = { ...pending, status: 'ready', mode: settings.contractTaskBillingMode === 'allowFutureClassification'
@@ -85,8 +92,8 @@ export function useTaskBulkBilling(params: Params) {
   useEffect(() => {
     const owner = snapshotRef.current;
     if (open && owner && params.canEdit && params.identityKey === owner.identityKey && params.scopeKey === owner.scopeKey) void loadPolicy(owner);
-    return () => { policyRequest.current += 1; };
-  }, [open, snapshot?.operationId, params.identityKey, params.scopeKey, params.canEdit, loadPolicy]);
+    return () => policyRequest.current?.abort();
+  }, [open, snapshot?.operationId, params.identityKey, params.scopeKey, params.canEdit, authority, loadPolicy]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     if (!busy) return;
@@ -239,32 +246,35 @@ export function useTaskBulkBilling(params: Params) {
     saving.current = true; setBusy(true); setError('');
     setRefreshRequired(true);
     setFreshRetryIds(null);
+    const request = new AbortController();
+    pendingRefresh.current = request;
     const owner = snapshot!; const revision = authorityRef.current.revision;
+    const isCurrent = () => !request.signal.aborted && currentScope() && revision === authorityRef.current.revision;
     const ids = remaining.map((task) => task.id);
     const fetched = new Map<number, TaskJournalItem>();
     const failures: Record<number, string> = {};
     try {
       const freshPolicy = await loadPolicy(owner);
-      if (!freshPolicy || !currentScope() || revision !== authorityRef.current.revision) return;
+      if (!freshPolicy || !isCurrent()) return;
       if (allowContracts && freshPolicy.mode !== 'allowFutureClassification') {
         setError('Включение договорных задач отключено в настройках. Повтор не отправлен; параметры сохранены.'); return;
       }
       for (let start = 0; start < ids.length; start += retryReadBatchSize) {
-        if (!currentScope() || revision !== authorityRef.current.revision) return;
+        if (!isCurrent()) return;
         const taskIds = ids.slice(start, start + retryReadBatchSize);
         const requested = new Set(taskIds);
         try {
           let items: TaskJournalItem[];
           if (taskIds.length === 1) {
-            items = [await apiService.getTaskJournalItem(taskIds[0], { cache: 'no-store' })];
+            items = [await apiService.getTaskJournalItem(taskIds[0], { cache: 'no-store', signal: request.signal })];
           } else {
-            const page = await apiService.getTaskJournalItems({ taskIds, status: 'all', page: 1, pageSize: taskIds.length });
+            const page = await apiService.getTaskJournalItems({ taskIds, status: 'all', page: 1, pageSize: taskIds.length }, { signal: request.signal });
             if (!Array.isArray(page?.items) || page.total !== page.items.length || page.page !== 1 || page.pageSize !== taskIds.length) {
               throw new Error('Не удалось подтвердить свежие сведения выбранных задач.');
             }
             items = page.items;
           }
-          if (!currentScope() || revision !== authorityRef.current.revision) return;
+          if (!isCurrent()) return;
           if (!items.every(task => task && requested.delete(task.id))) {
             throw new Error('Не удалось подтвердить свежие сведения выбранных задач.');
           }
@@ -277,19 +287,20 @@ export function useTaskBulkBilling(params: Params) {
           }
           for (const id of requested) failures[id] = 'Задача недоступна для свежего чтения; в повтор не включена.';
         } catch (reason) {
+          if (!isCurrent()) return;
           const unavailable = isHttpErrorStatus(reason, 403) || isHttpErrorStatus(reason, 404);
           for (const id of taskIds) failures[id] = unavailable ? 'Задача недоступна для свежего чтения; в повтор не включена.' : 'Не удалось обновить сведения; в повтор не включена.';
           if (!unavailable || taskIds.length > 1) break;
         }
       }
-      if (!currentScope() || revision !== authorityRef.current.revision) return;
+      if (!isCurrent()) return;
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
       setFreshRetryIds([...fetched.keys()]); setReadErrors(failures); setRefreshRequired(fetched.size === 0);
       if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки; остальные сохранены в списке.`);
     } catch (reason) {
-      if (mounted.current) setError(`${extractDisplayErrorMessage(reason, 'Не удалось обновить выбранные задачи.')} Повтор не отправлен; набор сохранён.`);
-    } finally { saving.current = false; if (mounted.current) setBusy(false); }
+      if (isCurrent()) setError(`${extractDisplayErrorMessage(reason, 'Не удалось обновить выбранные задачи.')} Повтор не отправлен; набор сохранён.`);
+    } finally { pendingRefresh.current = null; saving.current = false; if (mounted.current) setBusy(false); }
   };
 
   const policyReady = policy?.status === 'ready' && policy.operationId === snapshot?.operationId
@@ -339,14 +350,14 @@ export function useTaskBulkBilling(params: Params) {
         // Reconciliation may change billing links before this draft is reopened.
         setRefreshRequired(true);
         setFreshRetryIds(null);
-        policyRequest.current += 1;
+        policyRequest.current?.abort();
         setPolicy(null);
         setOpen(false);
       } : undefined}
       onReplace={() => void replace()} onNarrowSelection={narrowSelection}
       originalSelectionSize={snapshot.originalTasks?.length} onRestoreSelection={restoreSelection} onClose={() => {
         if (saving.current) return;
-        policyRequest.current += 1; setPolicy(null); setOpen(false);
+        policyRequest.current?.abort(); setPolicy(null); setOpen(false);
         if (!params.keepUnresolvedOnClose) return;
         if (!attempted || remaining.length === 0) {
           setSnapshot(null);

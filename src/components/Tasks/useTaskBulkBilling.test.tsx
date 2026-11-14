@@ -555,7 +555,7 @@ describe('shared safe bulk billing dialog', () => {
     expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2, { cache: 'no-store' }); submit();
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2, { cache: 'no-store', signal: expect.any(AbortSignal) }); submit();
     await screen.findByText(/Изменено: 1.*Уже установлен нужный учёт: 1.*Конфликтов: 0/);
     expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: [2], billingClassification: 'internal', includeCompleted: false,
       expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' } });
@@ -622,7 +622,8 @@ describe('shared safe bulk billing dialog', () => {
     await screen.findByText(/Готово к повтору после свежего чтения: 1/);
     expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', false);
     expect(mocks.get).toHaveBeenCalledTimes(4);
-    expect(mocks.list).toHaveBeenLastCalledWith({ taskIds: [1, 2], status: 'all', page: 1, pageSize: 2 });
+    expect(mocks.list).toHaveBeenLastCalledWith({ taskIds: [1, 2], status: 'all', page: 1, pageSize: 2 },
+      { signal: expect.any(AbortSignal) });
     expect(mocks.bulk).toHaveBeenCalledOnce();
   });
   it('refreshes readable frozen rows even when another row disappears from the current page or returns 403', async () => {
@@ -779,7 +780,7 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
     submit(); await screen.findByText(/Запрос не отправлен; выбор и параметры сохранены/);
     expect(mocks.bulk).not.toHaveBeenCalled();
-    expect(mocks.settings).toHaveBeenNthCalledWith(2, { fresh: true });
+    expect(mocks.settings).toHaveBeenNthCalledWith(2, { fresh: true, signal: expect.any(AbortSignal) });
     expect((screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }) as HTMLInputElement).checked).toBe(true);
     expect(screen.getByLabelText('Построчный итог смены учёта').children).toHaveLength(2);
   });
@@ -824,7 +825,7 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
     submit(); await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
-    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2, { cache: 'no-store' });
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2, { cache: 'no-store', signal: expect.any(AbortSignal) });
     expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: [2], billingClassification: 'internal', includeCompleted: false,
       expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' }, allowContractClassification: true });
   });
@@ -867,6 +868,28 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.settings).toHaveBeenCalledOnce();
     expect((screen.getByRole('button', { name: 'Изменить учёт' }) as HTMLButtonElement).disabled).toBe(false);
     submit(); await waitFor(() => expect(mocks.bulk).toHaveBeenCalledOnce());
+  });
+
+  it('cancels a pending batch when the scope changes and requires another read on return', async () => {
+    mocks.bulk.mockResolvedValueOnce(result([1, 2], 'conflict'));
+    mocks.list.mockImplementationOnce((_query, { signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    const { rerender } = render(<Harness />);
+    await open(); submit(); await screen.findByText(/Конфликтов: 2/);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledOnce());
+    const signal = mocks.list.mock.lastCall?.[1].signal;
+    rerender(<Harness scope="company2:page1" />);
+    expect(signal.aborted).toBe(true);
+    rerender(<Harness />);
+    await screen.findByText('idle');
+    expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
+    expect(screen.queryByText(/Не удалось обновить сведения/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText('Готово к повтору после свежего чтения: 2.');
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(mocks.bulk).toHaveBeenCalledOnce();
   });
 
 });
