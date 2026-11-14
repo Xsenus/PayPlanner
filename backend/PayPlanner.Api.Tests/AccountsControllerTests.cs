@@ -1016,6 +1016,35 @@ public class AccountsControllerTests
     }
 
     [Fact]
+    public async Task GetPayablesDashboard_ChangesOnlyUpcomingHorizonAndIncludesLastDay()
+    {
+        await using var db = await CreateContextAsync();
+        var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(db, null, default);
+        var today = CalendarTimeZoneHelper.ToUserLocal(DateTime.UtcNow, zone).Date;
+        foreach (var (day, amount) in new[] { (-1, 1m), (0, 10m), (7, 20m), (30, 40m), (31, 80m) })
+        {
+            var payment = CreatePayment(today.AddDays(day), amount, $"Expense due in {day} days");
+            payment.Type = PaymentType.Expense;
+            payment.Status = PaymentStatus.Pending;
+            db.Payments.Add(payment);
+        }
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        foreach (var (days, count, amount) in new[] { (0, 1, 10m), (7, 2, 30m), (30, 3, 70m) })
+        {
+            var result = await controller.GetPayablesDashboard(null, null, null, upcomingDays: days);
+            var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.Equal(days, dashboard.UpcomingDays);
+            Assert.Equal(count, dashboard.UpcomingPaymentCount);
+            Assert.Equal(amount, dashboard.UpcomingOutstanding);
+            Assert.Equal(151m, dashboard.TotalOutstanding);
+            Assert.Equal(1m, dashboard.OverdueOutstanding);
+        }
+        Assert.IsType<BadRequestObjectResult>((await controller.GetPayablesDashboard(null, null, null, upcomingDays: 31)).Result);
+    }
+
+    [Fact]
     public async Task GetPayablesDashboard_PagesSupplierGroupsWithTheSameTotals()
     {
         await using var db = await CreateContextAsync();

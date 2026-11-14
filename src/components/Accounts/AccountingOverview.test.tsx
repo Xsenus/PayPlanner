@@ -692,6 +692,37 @@ describe('AccountingOverview', () => {
     expect(apiService.getPayablesDashboard).toHaveBeenCalledWith({ upcomingPage: 2, includeUpcomingPaymentAccess: true }, expect.anything());
   });
 
+  it('changes the upcoming horizon without altering the supplier debt and resets the page', async () => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockImplementation(async params => {
+      const days = params?.upcomingDays ?? 7;
+      return {
+        totalOutstanding: 8000, overdueOutstanding: 1000, upcomingOutstanding: days * 100,
+        supplierCount: 0, paymentCount: 8, dueBuckets: [], suppliers: [],
+        upcomingDays: days === 0 ? 7 : days,
+        upcomingPaymentPage: params?.upcomingPage ?? 1, upcomingPaymentCount: days === 30 ? 8 : 0,
+        upcomingPayments: [],
+      };
+    });
+    render(<AccountingOverview {...props} canViewAccounts />);
+    const horizon = screen.getByLabelText('Период ближайших платежей');
+    await screen.findByText('К оплате сегодня и в следующие 7 дней');
+    fireEvent.change(horizon, { target: { value: '30' } });
+    await screen.findByText('К оплате сегодня и в следующие 30 дней');
+    expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({ upcomingPage: 1, upcomingDays: 30 }, expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: 'Следующие платежи' }));
+    await waitFor(() => expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({ upcomingPage: 2, upcomingDays: 30 }, expect.anything()));
+    fireEvent.change(horizon, { target: { value: '0' } });
+    expect(await screen.findByText('Сервер не подтвердил выбранный период ближайших платежей.')).toBeTruthy();
+    expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({ upcomingPage: 1, upcomingDays: 0 }, expect.anything());
+    const debt = within(screen.getByRole('heading', { name: 'Мы должны' }).closest('section')!);
+    expect(debt.getByText('Всего к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(8000).full);
+    expect(screen.queryByText('К оплате сегодня и в следующие 30 дней')).toBeNull();
+    fireEvent.change(horizon, { target: { value: '7' } });
+    expect(await screen.findByText('К оплате сегодня и в следующие 7 дней')).toBeTruthy();
+  });
+
   it('shows supplier debt on the current date without loading a second payables report', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });

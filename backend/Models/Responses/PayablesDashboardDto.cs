@@ -7,6 +7,7 @@ public class PayablesDashboardDto
     public decimal OverdueOutstanding { get; set; }
 
     public decimal UpcomingOutstanding { get; set; }
+    public int UpcomingDays { get; set; }
 
     public int UpcomingPaymentCount { get; set; }
     public int UpcomingPaymentPage { get; set; }

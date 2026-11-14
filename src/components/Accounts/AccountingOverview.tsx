@@ -26,6 +26,12 @@ export type AccountingMoneyPeriod = Period & {
   moneyAccountId?: number;
 };
 type QuickPeriod = 'today' | 'current_week' | 'current_month';
+const upcomingPeriods = {
+  0: 'Сегодня',
+  7: 'Сегодня и следующие 7 дней',
+  30: 'Сегодня и следующие 30 дней',
+} as const;
+type UpcomingDays = keyof typeof upcomingPeriods;
 type TaxRegisterView = { companyId?: number; year?: string; expanded?: boolean; page?: number };
 export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
@@ -38,6 +44,7 @@ export type AccountingOverviewView = {
   movementCurrency?: string;
   expandedExpenseCategories?: boolean;
   upcomingPaymentPage?: number;
+  upcomingDays?: UpcomingDays;
   supplierPage?: number;
   debtorPage?: number;
   debtorDocuments?: Record<string, number>;
@@ -127,11 +134,17 @@ const loadRecentInvoices = ({ from, to, type, page }: Period & { type: Invoice['
 const loadPayables = ({ includeOutstandingPayments }: { includeOutstandingPayments: boolean }, signal: AbortSignal) =>
   apiService.getPayablesDashboard(includeOutstandingPayments
     ? { includeOutstandingPayments: true, includeUpcomingPaymentAccess: true } : undefined, { signal });
-const loadUpcomingPaymentsPage = ({ page, includeOutstandingPayments }: {
-  page: number; includeOutstandingPayments: boolean;
-}, signal: AbortSignal) => apiService.getPayablesDashboard({
-  upcomingPage: page, ...(includeOutstandingPayments && { includeUpcomingPaymentAccess: true }),
-}, { signal });
+const loadUpcomingPaymentsPage = async ({ page, includeOutstandingPayments, days }: {
+  page: number; includeOutstandingPayments: boolean; days: UpcomingDays;
+}, signal: AbortSignal) => {
+  const summary = await apiService.getPayablesDashboard({
+    upcomingPage: page, ...(days !== 7 && { upcomingDays: days }),
+    ...(includeOutstandingPayments && { includeUpcomingPaymentAccess: true }),
+  }, { signal });
+  if ((summary.upcomingDays ?? 7) !== days)
+    throw new Error('Сервер не подтвердил выбранный период ближайших платежей.');
+  return summary;
+};
 const loadSupplierPage = ({ page, includeOutstandingPayments, documents }: {
   page: number; includeOutstandingPayments: boolean; documents?: SupplierDocumentSelection & { page: number };
 }, signal: AbortSignal) => apiService.getPayablesDashboard({
@@ -1105,12 +1118,14 @@ export default function AccountingOverview({
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
   const payables = useOverviewData(canViewAccounts, payablesSnapshot, loadPayables);
   const upcomingPaymentPage = currentView.upcomingPaymentPage ?? 1;
+  const upcomingDays = currentView.upcomingDays ?? 7;
+  const useDefaultUpcoming = upcomingPaymentPage === 1 && upcomingDays === 7;
   const upcomingPaymentSnapshot = useMemo(
-    () => ({ ...currentSnapshot, page: upcomingPaymentPage, upcomingPaymentsRetry, includeOutstandingPayments }),
-    [currentSnapshot, upcomingPaymentPage, upcomingPaymentsRetry, includeOutstandingPayments],
+    () => ({ ...currentSnapshot, page: upcomingPaymentPage, days: upcomingDays, upcomingPaymentsRetry, includeOutstandingPayments }),
+    [currentSnapshot, upcomingPaymentPage, upcomingDays, upcomingPaymentsRetry, includeOutstandingPayments],
   );
-  const upcomingPayments = useOverviewData(canViewAccounts && upcomingPaymentPage > 1, upcomingPaymentSnapshot, loadUpcomingPaymentsPage);
-  const upcomingResult = upcomingPaymentPage === 1 ? payables : upcomingPayments;
+  const upcomingPayments = useOverviewData(canViewAccounts && !useDefaultUpcoming, upcomingPaymentSnapshot, loadUpcomingPaymentsPage);
+  const upcomingResult = useDefaultUpcoming ? payables : upcomingPayments;
   const displayedUpcomingPage = upcomingResult && 'data' in upcomingResult
     ? upcomingResult.data.upcomingPaymentPage ?? 1 : upcomingPaymentPage;
   const hasMoreUpcomingPayments = upcomingResult && 'data' in upcomingResult
@@ -1245,12 +1260,22 @@ export default function AccountingOverview({
           </Panel>
         )}
         {canViewAccounts && (
-          <Panel title="Предстоящие расходные платежи" result={upcomingResult} footer={
+          <Panel title="Предстоящие расходные платежи" result={upcomingResult} controls={
+            <label className="flex flex-wrap items-center gap-2 text-sm">
+              Период ближайших платежей
+              <select className="rounded border border-slate-300 px-2 py-1" value={upcomingDays} onChange={event => {
+                const days = Number(event.target.value);
+                if (days === 0 || days === 7 || days === 30) setView({ upcomingDays: days, upcomingPaymentPage: 1 });
+              }}>
+                {Object.entries(upcomingPeriods).map(([days, label]) => <option key={days} value={days}>{label}</option>)}
+              </select>
+            </label>
+          } footer={
             <>
             {upcomingResult && 'error' in upcomingResult && (
               <button type="button" className="mt-2 text-sm font-medium text-blue-700 underline"
                 onClick={() => {
-                  if (upcomingPaymentPage === 1) setPayablesRetry(value => value + 1);
+                  if (useDefaultUpcoming) setPayablesRetry(value => value + 1);
                   else setUpcomingPaymentsRetry(value => value + 1);
                 }}>Повторить загрузку ближайших платежей</button>
             )}
@@ -1269,7 +1294,7 @@ export default function AccountingOverview({
           }>{summary => (
             <>
               <Metrics rows={[
-                ['К оплате сегодня и в следующие 7 дней', money(summary.upcomingOutstanding, 'RUB')],
+                [upcomingDays === 0 ? 'К оплате сегодня' : `К оплате сегодня и в следующие ${upcomingDays} дней`, money(summary.upcomingOutstanding, 'RUB')],
               ]} />
               {summary.upcomingPayments && (
                 summary.upcomingPayments.length > 0 ? (
@@ -1310,7 +1335,7 @@ export default function AccountingOverview({
                       <p className="text-xs text-slate-600">Показано {summary.upcomingPayments.length} из {summary.upcomingPaymentCount} платежей.</p>
                     )}
                   </div>
-                ) : <p className="mt-3 text-sm text-slate-600">Нет платежей со сроком на ближайшие 7 дней, включая сегодня.</p>
+                ) : <p className="mt-3 text-sm text-slate-600">Нет платежей со сроком в выбранном периоде.</p>
               )}
             </>
           )}</Panel>

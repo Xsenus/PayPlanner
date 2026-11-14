@@ -603,13 +603,17 @@ public class AccountsController : ControllerBase
         [FromQuery] string? documentSupplierName = null,
         [FromQuery] int documentPage = 1,
         [FromQuery] string? documentSupplierGroup = null,
-        [FromQuery] bool includeUpcomingPaymentAccess = false)
+        [FromQuery] bool includeUpcomingPaymentAccess = false,
+        [FromQuery] int upcomingDays = 7)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null)
         {
             return MissingAccountsVisibilityResult();
         }
+
+        if (upcomingDays is not (0 or 7 or 30))
+            return BadRequest("Выберите период предстоящих платежей: сегодня, 7 или 30 дней.");
 
         var query = _db.Payments
             .AsNoTracking()
@@ -699,7 +703,7 @@ public class AccountsController : ControllerBase
             .ToList();
 
         var today = await ResolveAccountsTodayAsync(ct);
-        var upcomingLimit = today.AddDays(7);
+        var upcomingLimit = today.AddDays(upcomingDays);
         var rows = visiblePayments
             .Select(payment =>
             {
@@ -736,6 +740,7 @@ public class AccountsController : ControllerBase
             TotalOutstanding = rows.Sum(row => row.OutstandingAmount),
             OverdueOutstanding = rows.Where(row => row.DueDate < today).Sum(row => row.OutstandingAmount),
             UpcomingOutstanding = upcomingRows.Sum(row => row.OutstandingAmount),
+            UpcomingDays = upcomingDays,
             UpcomingPaymentCount = upcomingRows.Count,
             UpcomingPaymentPage = upcomingPage,
             UpcomingPayments = upcomingRows.OrderBy(row => row.DueDate).ThenBy(row => row.Id)

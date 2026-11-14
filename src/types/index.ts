@@ -4512,6 +4512,7 @@ export interface PayablesDashboard {
   totalOutstanding: number;
   overdueOutstanding: number;
   upcomingOutstanding: number;
+  upcomingDays?: number;
   upcomingPaymentCount?: number;
   upcomingPayments?: UpcomingPayable[];
   upcomingPaymentPage?: number;
