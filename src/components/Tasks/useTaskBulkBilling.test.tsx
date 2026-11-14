@@ -199,6 +199,29 @@ describe('shared safe bulk billing dialog', () => {
     expect(screen.queryByRole('button', { name: /Оставить только показанные/ })).toBeNull();
   });
 
+  it('keeps only visible tasks that can change under the selected contract', async () => {
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    const contract = { billingContractId: 12, billingMode: 'Actual' as const };
+    render(<Harness tasks={[
+      { ...rows[0], ...contract, title: 'Работа первая' },
+      { ...rows[1], ...contract, title: 'Другая операция' },
+      { ...rows[0], ...contract, id: 3, title: 'Работа в счёте', billingInvoiceId: 87 },
+      { ...rows[0], ...contract, id: 4, title: 'Работа учтена', clientBillingClassification: 'internal' },
+      { ...rows[0], ...contract, id: 5, billingContractId: 13, title: 'Работа по другому договору' },
+    ]} />);
+    await open();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
+    fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '12' } });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Работа' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Оставить подходящие из показанных (1)' }));
+    expect(screen.getByRole('button', { name: 'Вернуть исходный выбор (5)' })).toBeTruthy();
+    expect(mocks.bulk).not.toHaveBeenCalled();
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ids: [1], expectedUpdatedAtById: { '1': rows[0].updatedAt },
+    })));
+  });
+
   it('restores the original draft and versions after cancelling confirmation for a contract', async () => {
     const original = [
       { ...rows[0], billingContractId: 12, billingMode: 'Actual' as const },

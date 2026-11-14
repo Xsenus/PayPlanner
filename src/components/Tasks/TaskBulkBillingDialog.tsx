@@ -99,6 +99,8 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const matchesSearch = (task: typeof tasks[number]) => !query || (taskNumber !== undefined
     ? task.id === Number(taskNumber) : task.title.toLocaleLowerCase('ru-RU').includes(query));
   const visibleTasks = (candidateView ? tasks.filter(task => candidateIds.has(task.id)) : filteredTasks).filter(matchesSearch);
+  const eligibleIds = new Set(previewGroups.eligible.map(task => task.id));
+  const visibleEligibleTasks = visibleTasks.filter(task => eligibleIds.has(task.id));
   const hiddenCandidateCount = readyCount - visibleTasks.filter(task => candidateIds.has(task.id)).length;
   const visibleRefreshedIds = activeContract && activeContract !== 'unconfirmed'
     ? visibleTasks.filter(task => isRefreshed(task.id)).map(task => task.id)
@@ -219,6 +221,14 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             {activeContract && <p className="text-xs text-slate-600">
               Показано {visibleTasks.length} из {tasks.length} выбранных задач.
             </p>}
+            {activeContract && activeContract !== 'unconfirmed' && !selectedPreviewGroup && !refreshRequired && visibleEligibleTasks.length > 0
+              && visibleEligibleTasks.length < visibleTasks.length && (
+                <button type="button" disabled={busy || !policyReady}
+                  onClick={() => onNarrowSelection(visibleEligibleTasks.map(task => task.id))}
+                  className="block rounded border border-blue-200 px-2 py-1 text-sm font-medium text-blue-700 disabled:opacity-50">
+                  Оставить подходящие из показанных ({visibleEligibleTasks.length})
+                </button>
+              )}
             {activeContract && showPreview && !refreshRequired && activeContract !== 'unconfirmed'
               && visibleTasks.length > 0 && visibleTasks.length < tasks.length && (
                 <button type="button" disabled={busy} onClick={() => onNarrowSelection(visibleTasks.map(task => task.id))}
