@@ -2301,7 +2301,8 @@ public partial class NotificationServiceTests
         await db.SaveChangesAsync();
 
         var emailService = new RecordingEmailService();
-        var service = CreateService(db, emailService, new RecordingTelegramService());
+        var service = CreateService(db, emailService, new RecordingTelegramService(),
+            timeProvider: new FixedTimeProvider(dueAtUtc));
 
         await service.NotifyTaskReminderAsync(task, "atDue", dueAtUtc);
 
@@ -2341,7 +2342,8 @@ public partial class NotificationServiceTests
         await db.SaveChangesAsync();
 
         var emailService = new RecordingEmailService();
-        var service = CreateService(db, emailService, new RecordingTelegramService());
+        var service = CreateService(db, emailService, new RecordingTelegramService(),
+            timeProvider: new FixedTimeProvider(new DateTime(2026, 6, 4, 23, 30, 0, DateTimeKind.Utc)));
 
         var firstDeliveries = await service.NotifyTaskReminderAsync(
             task,
@@ -2386,13 +2388,16 @@ public partial class NotificationServiceTests
         await db.SaveChangesAsync();
 
         var email = new RecordingEmailService();
-        var service = CreateService(db, email, new RecordingTelegramService());
+        var service = CreateService(db, email, new RecordingTelegramService(),
+            timeProvider: new FixedTimeProvider(dueAt.AddHours(2)));
         var additionalDelivery = Assert.Single(await service.NotifyTaskReminderAsync(task, "dailyOverdue", dueAt.AddHours(2)));
         Assert.Equal(additional.Id, additionalDelivery.RecipientUserId);
         Assert.EndsWith(":20260605", additionalDelivery.EventKey, StringComparison.Ordinal);
         Assert.Empty(await service.NotifyTaskReminderAsync(task, "dailyOverdue", dueAt.AddHours(3)));
 
-        var primaryDelivery = Assert.Single(await service.NotifyTaskReminderAsync(task, "dailyOverdue", dueAt.AddHours(20)));
+        var laterService = CreateService(db, email, new RecordingTelegramService(),
+            timeProvider: new FixedTimeProvider(dueAt.AddHours(20)));
+        var primaryDelivery = Assert.Single(await laterService.NotifyTaskReminderAsync(task, "dailyOverdue", dueAt.AddHours(20)));
         Assert.Equal(primary.Id, primaryDelivery.RecipientUserId);
         Assert.EndsWith(":20260605", primaryDelivery.EventKey, StringComparison.Ordinal);
         Assert.Equal(2, email.Messages.Count);
@@ -2420,7 +2425,8 @@ public partial class NotificationServiceTests
         await db.SaveChangesAsync();
 
         var emailService = new RecordingEmailService();
-        var service = CreateService(db, emailService, new RecordingTelegramService());
+        var service = CreateService(db, emailService, new RecordingTelegramService(),
+            timeProvider: new FixedTimeProvider(firstDueAt.AddDays(1)));
 
         var firstDeliveries = await service.NotifyTaskReminderAsync(task, "atDue", firstDueAt);
         task.DueAt = firstDueAt.AddDays(1);
@@ -10971,6 +10977,46 @@ public partial class NotificationServiceTests
         Assert.Equal(shouldSend ? NotificationDeliveryStatus.Sent : NotificationDeliveryStatus.Skipped, delivery.Status);
         Assert.Equal(shouldSend ? 1 : 0, email.Messages.Count);
         Assert.Equal(NotificationDeliveryStatus.Failed, original.Status);
+    }
+
+    [Theory]
+    [InlineData("before15m", -10, 0, false)]
+    [InlineData("before15m", -10, -1, true)]
+    [InlineData("dailyOverdue", 1440, 1440, true)]
+    [InlineData("dailyOverdue", 1440, 2880, false)]
+    public async Task NotifyTaskReminderAsync_RechecksScheduleAtTransport(
+        string reminder, int scheduledMinutesFromDue, int transportMinutesFromDue, bool shouldSend)
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var user = await CreateUserAsync(db, "task-reminder-transport@example.com");
+        db.UserSettings.Add(new UserSetting
+        {
+            UserId = user.Id,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = "UTC",
+        });
+        var dueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело",
+            Title = "Напоминание",
+            AssigneeUserId = user.Id,
+            DueAt = dueAt,
+            Status = "new",
+            RemindersJson = JsonSerializer.Serialize(new[] { reminder }),
+            ChannelsJson = "[\"email\"]",
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var email = new RecordingEmailService();
+        var service = CreateService(db, email, new RecordingTelegramService(),
+            timeProvider: new FixedTimeProvider(dueAt.AddMinutes(transportMinutesFromDue)));
+
+        var delivery = Assert.Single(await service.NotifyTaskReminderAsync(task, reminder, dueAt.AddMinutes(scheduledMinutesFromDue)));
+
+        Assert.Equal(shouldSend ? NotificationDeliveryStatus.Sent : NotificationDeliveryStatus.Skipped, delivery.Status);
+        Assert.Equal(shouldSend ? 1 : 0, email.Messages.Count);
     }
 
     [Fact]

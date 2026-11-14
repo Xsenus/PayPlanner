@@ -4708,6 +4708,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         var parts = delivery.EventKey.Split(':', 6);
         if (parts.Length < 3 || parts[2] != "reminder") return true;
         if (parts.Length < 5 || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var taskId)
+            || (parts.Length == 6 && !parts[5].StartsWith("retry:", StringComparison.Ordinal))
             || delivery.RecipientUserId is not > 0)
             return false;
 
@@ -4719,17 +4720,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             || !DeserializeList(task.ChannelsJson).Contains(delivery.Channel, StringComparer.OrdinalIgnoreCase))
             return false;
 
-        var nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
-        if (parts.Length == 6)
-        {
-            return parts[5].StartsWith("retry:", StringComparison.Ordinal)
-                && await TaskReminderDeliveryGuard.MatchesCurrentScheduleAsync(_context,
-                    delivery.RecipientUserId.Value, task.DueAt, parts[3], parts[4], nowUtc, ct);
-        }
-
-        return parts[3] == "dailyOverdue"
-            ? task.DueAt < nowUtc
-            : task.DueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) == parts[4];
+        return await TaskReminderDeliveryGuard.MatchesCurrentScheduleAsync(_context,
+            delivery.RecipientUserId.Value, task.DueAt, parts[3], parts[4], _timeProvider.GetUtcNow().UtcDateTime, ct);
     }
 
     private static NotificationRecipient? BuildRetryRecipient(NotificationDelivery delivery, string channel)
