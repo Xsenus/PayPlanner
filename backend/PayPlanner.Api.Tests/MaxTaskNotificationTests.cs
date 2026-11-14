@@ -668,6 +668,10 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("change-observer", true)]
     [InlineData("change-explicit", true)]
     [InlineData("change-former-assignee", true)]
+    [InlineData("change-former-assignee-restored", false)]
+    [InlineData("change-former-assignee-co-assignee", false)]
+    [InlineData("change-former-assignee-closed", false)]
+    [InlineData("change-former-assignee-wrong-recipient", false)]
     [InlineData("comment-removed-recipient", false)]
     [InlineData("comment-current", true)]
     [InlineData("comment-deleted", false)]
@@ -687,8 +691,12 @@ public sealed partial class MaxOutboxServiceTests
             await fixture.Db.SaveChangesAsync();
             key = $"task:{task.Id}:comment:{comment.Id}";
         }
-        if (scenario == "change-former-assignee")
-            key = $"task:{task.Id}:reassigned-from:{fixture.UserId}:20261114044000000";
+        var isRemoval = scenario.StartsWith("change-former-assignee", StringComparison.Ordinal);
+        if (isRemoval)
+        {
+            var recipientInKey = scenario == "change-former-assignee-wrong-recipient" ? fixture.UserId + 1 : fixture.UserId;
+            key = $"task:{task.Id}:reassigned-from:{recipientInKey}:20261114044000000";
+        }
         if (scenario == "change-explicit")
         {
             fixture.Db.UserNotifications.Add(new UserNotification
@@ -703,9 +711,15 @@ public sealed partial class MaxOutboxServiceTests
             EventKey = key, TaskId = task.Id,
         }, CancellationToken.None);
 
-        if (scenario is not ("comment-current" or "comment-deleted")) task.AssigneeUserId = null;
-        if (scenario == "change-observer")
-            task.Participants.Add(new TaskJournalParticipant { UserId = fixture.UserId, Role = "observer", DisplayName = "Наблюдатель" });
+        if (scenario is not ("comment-current" or "comment-deleted" or "change-former-assignee-restored")) task.AssigneeUserId = null;
+        if (scenario is "change-observer" or "change-former-assignee-co-assignee" or "change-former-assignee-wrong-recipient")
+            task.Participants.Add(new TaskJournalParticipant
+            {
+                UserId = fixture.UserId,
+                Role = scenario == "change-former-assignee-co-assignee" ? "assignee" : "observer",
+                DisplayName = "Участник",
+            });
+        if (scenario == "change-former-assignee-closed") task.Status = "done";
         if (scenario == "comment-deleted") comment!.ExternalDeletedAt = fixture.Now;
         await fixture.Db.SaveChangesAsync();
 
@@ -714,7 +728,8 @@ public sealed partial class MaxOutboxServiceTests
 
         Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
-        Assert.Equal(shouldSend ? null : "task-discussion-no-longer-current", queued.LastErrorCode);
+        var cancellationCode = isRemoval ? "task-removal-no-longer-current" : "task-discussion-no-longer-current";
+        Assert.Equal(shouldSend ? null : cancellationCode, queued.LastErrorCode);
     }
 
     [Theory]

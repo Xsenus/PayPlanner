@@ -111,6 +111,7 @@ describe('журнал доставки', () => {
       ['cancelled', 'task-reminder-settings-changed'],
       ['cancelled', 'task-reminder-outside-current-schedule'],
       ['cancelled', 'task-due-at-no-longer-current'],
+      ['cancelled', 'task-removal-no-longer-current'],
       ['cancelled', 'task-reminder-schedule-unconfirmed'],
       ['cancelled', 'task-approval-no-longer-current'],
       ['failed', 'delivery-outcome-unknown'],
@@ -150,6 +151,9 @@ describe('журнал доставки', () => {
       const dueAtReason = 'Срок изменился, задача закрыта или получатель больше не участвует в задаче.';
       expect(screen.getByText(dueAtReason, { selector: 'span' }).getAttribute('title')).toBe('task-due-at-no-longer-current');
       expect(screen.getByText(dueAtReason, { selector: 'option' })).toHaveProperty('value', 'task-due-at-no-longer-current');
+      const removalReason = 'Задача закрыта или снятие с исполнителя больше не актуально.';
+      expect(screen.getByText(removalReason, { selector: 'span' }).getAttribute('title')).toBe('task-removal-no-longer-current');
+      expect(screen.getByText(removalReason, { selector: 'option' })).toHaveProperty('value', 'task-removal-no-longer-current');
       expect(screen.getByText('Не удалось подтвердить время или задачу исходного напоминания.')).toBeTruthy();
       expect(screen.getByText('Согласование, срок или получатель изменились либо задача недоступна.')).toBeTruthy();
       expect(screen.getByText('future-reason')).toBeTruthy();
