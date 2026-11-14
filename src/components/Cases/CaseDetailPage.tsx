@@ -9343,13 +9343,12 @@ function DocumentList({
     () => Array.from(new Set(documents.map((document) => document.status).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ru')),
     [documents],
   );
-  const visibleDocuments = useMemo(() => {
+  const matchingDocuments = useMemo(() => {
     const query = normalizeDocumentFilter(searchTerm);
     return documents.filter((document) => {
       if (latestOnly && !document.isLatestVersion) return false;
       if (typeFilter !== 'all' && document.documentType !== typeFilter) return false;
       if (statusFilter !== 'all' && document.status !== statusFilter) return false;
-      if (backupFilter !== 'all' && (getDocumentUploadTimestamp(document.s3CopyVerifiedAt) !== null) !== (backupFilter === 'verified')) return false;
       if (!query) return true;
 
       return [
@@ -9361,7 +9360,19 @@ function DocumentList({
         document.templateLabel,
       ].some((value) => normalizeDocumentFilter(value).includes(query));
     });
-  }, [backupFilter, documents, latestOnly, searchTerm, statusFilter, typeFilter]);
+  }, [documents, latestOnly, searchTerm, statusFilter, typeFilter]);
+
+  const backupGroups = useMemo(() => {
+    const verified: ClientCaseDocument[] = [];
+    const unconfirmed: ClientCaseDocument[] = [];
+    for (const document of matchingDocuments) {
+      const group = getDocumentUploadTimestamp(document.s3CopyVerifiedAt) !== null ? verified : unconfirmed;
+      group.push(document);
+    }
+    return { verified, unconfirmed };
+  }, [matchingDocuments]);
+  const visibleDocuments = backupFilter === 'verified' ? backupGroups.verified
+    : backupFilter === 'unconfirmed' ? backupGroups.unconfirmed : matchingDocuments;
 
   const sortedDocuments = useMemo(() => visibleDocuments
     .map((document) => ({ document, timestamp: getDocumentUploadTimestamp(document.uploadedAt) }))
@@ -9421,9 +9432,9 @@ function DocumentList({
             <SystemSelect aria-label="Фильтр документов по копии в S3" value={backupFilter}
               onChange={event => onFilterChange({ backupFilter: event.target.value })}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-              <option value="all">Все документы</option>
-              <option value="verified">Копия проверена</option>
-              <option value="unconfirmed">Без подтверждённой копии</option>
+              <option value="all">{`Все по текущим фильтрам (${matchingDocuments.length})`}</option>
+              <option value="verified">{`Копия проверена (${backupGroups.verified.length})`}</option>
+              <option value="unconfirmed">{`Без подтверждённой копии (${backupGroups.unconfirmed.length})`}</option>
             </SystemSelect>
           </label>
           <label className="flex items-end gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 lg:self-end">
