@@ -3,10 +3,34 @@ import { apiService } from '../../services/api';
 import type { MoneyOperationInvoiceAllocationHistory } from '../../types';
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { exactMoneyCents } from '../../utils/lineItemMoney';
 import { moneyBalanceCurrencyLabel } from '../../utils/moneyBalanceIdentity';
 import { formatMoneyOperationDate as formatDate } from './moneyOperationFormatters';
 
 const formatMoney = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format;
+const formatWholeAmount = new Intl.NumberFormat('ru-RU').format;
+
+function summarizeAllocations(items: MoneyOperationInvoiceAllocationHistory['items']) {
+  const totals = new Map<string, { invoiceId: number; invoiceNumber: string; currency: string; cents: bigint }>();
+  for (const item of items) {
+    const { invoiceId } = item;
+    const currency = item.currency?.trim().toUpperCase();
+    const cents = exactMoneyCents(item.amount);
+    if (typeof invoiceId !== 'number' || !Number.isSafeInteger(invoiceId) || invoiceId <= 0
+      || !currency || !/^[A-Z]{3}$/.test(currency) || cents === null || cents <= 0n) return [];
+
+    const key = `${invoiceId}:${currency}`;
+    const invoiceNumber = item.invoiceNumber?.trim() || '';
+    const total = totals.get(key);
+    if (total) {
+      total.cents += cents;
+      total.invoiceNumber ||= invoiceNumber;
+    } else {
+      totals.set(key, { invoiceId, invoiceNumber, currency, cents });
+    }
+  }
+  return [...totals.values()];
+}
 
 export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, reverseAllowed = false, reversalDisabled = false,
   onReverse, onOpenInvoice, getInvoiceHref }: {
@@ -27,6 +51,7 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
   } | null>(null);
   const currentResult = result?.key === requestKey ? result : null;
   const history = currentResult?.history ?? null;
+  const invoiceTotals = history && history.items.length > 1 ? summarizeAllocations(history.items) : [];
   const failed = currentResult !== null && history === null;
   const [reason, setReason] = useState<string | null>(null);
   const [reversalError, setReversalError] = useState<string | null>(null);
@@ -80,6 +105,16 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
       {history?.items.length === 0 && <p className="mt-1">По этой операции нет сохранённой разбивки по платежам.</p>}
       {history && history.items.length > 0 && (
         <>
+          {invoiceTotals.length > 0 && (
+            <dl aria-label="Зачтено по счетам" className="mt-2 space-y-1 rounded-md bg-slate-50 p-2">
+              {invoiceTotals.map(({ invoiceId, invoiceNumber, currency, cents }) => (
+                <div key={`${invoiceId}:${currency}`} className="flex flex-wrap justify-between gap-x-4">
+                  <dt>Счёт {invoiceNumber || `№${invoiceId}`}</dt>
+                  <dd className="font-medium tabular-nums">{`${formatWholeAmount(cents / 100n)},${String(cents % 100n).padStart(2, '0')} ${moneyBalanceCurrencyLabel(currency)}`}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
           <ul className="mt-2 max-h-56 divide-y divide-slate-100 overflow-auto">
             {history.items.map(item => {
               const id = item.invoiceId;

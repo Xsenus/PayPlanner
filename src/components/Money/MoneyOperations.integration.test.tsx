@@ -2889,8 +2889,8 @@ describe('MoneyOperations integration', () => {
     const history = within(await screen.findByRole('region', { name: 'История распределения' }));
     expect(await history.findByText(/Счёт А-33.*Платёж №101.*20\.04\.2026/)).toBeTruthy();
     expect(history.getByText(/Счёт А-34.*Платёж №102.*20\.05\.2026/)).toBeTruthy();
-    expect(history.getByText(/600,00 ₽/)).toBeTruthy();
-    expect(history.getByText(/400,00 ₽/)).toBeTruthy();
+    expect(within(history.getByRole('list')).getByText(/600,00 ₽/)).toBeTruthy();
+    expect(within(history.getByRole('list')).getByText(/400,00 ₽/)).toBeTruthy();
     expect(history.getByText(/переплата 50,00 ₽/)).toBeTruthy();
     expect(getMoneyOperationInvoiceAllocationsMock).toHaveBeenCalledExactlyOnceWith(8, expect.any(AbortSignal));
     expect(updateMoneyOperationMock).not.toHaveBeenCalled();
@@ -5171,7 +5171,8 @@ describe('MoneyOperations integration', () => {
       const date = '2026-04-29';
       getMoneyOperationInvoiceAllocationsMock.mockResolvedValue({
         invoiceId: 201, canReverse: true, items: [
-          { invoiceId: 201, invoiceNumber: 'А-201', paymentId: 10, amount: 10000, currency: 'RUB', plannedDate: date, createdAtUtc: date },
+          { invoiceId: 201, invoiceNumber: 'А-201', paymentId: 10, amount: 4000.01, currency: 'RUB', plannedDate: date, createdAtUtc: date },
+          { invoiceId: 201, invoiceNumber: 'А-201', paymentId: 12, amount: 5999.99, currency: 'RUB', plannedDate: date, createdAtUtc: date },
           { invoiceId: 202, invoiceNumber: 'А-202', paymentId: 11, amount: 15000, currency: 'RUB', plannedDate: date, createdAtUtc: date },
         ],
       });
@@ -5184,8 +5185,12 @@ describe('MoneyOperations integration', () => {
         expect(within(result).getByText('Распределение по счетам недоступно.')).toBeTruthy();
         expect(getMoneyOperationInvoiceAllocationsMock).not.toHaveBeenCalled();
       } else {
-        expect(await within(result).findByText(/Счёт А-201/)).toBeTruthy();
-        expect(within(result).getByText(/Счёт А-202/)).toBeTruthy();
+        const totals = within(await within(result).findByLabelText('Зачтено по счетам'));
+        expect(totals.getByText('Счёт А-201').nextElementSibling?.textContent).toMatch(/10\s000,00 ₽/);
+        expect(totals.getByText('Счёт А-202').nextElementSibling?.textContent).toMatch(/15\s000,00 ₽/);
+        const breakdown = within(within(result).getByRole('list'));
+        expect(breakdown.getByText(/Счёт А-201 · Платёж №10/)).toBeTruthy();
+        expect(breakdown.getByText(/Счёт А-201 · Платёж №12/)).toBeTruthy();
         expect(within(result).queryByRole('button', { name: 'Отменить распределение' })).toBeNull();
       }
       if (!isProtected && canViewInvoices) {
