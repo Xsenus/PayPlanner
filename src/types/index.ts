@@ -4533,9 +4533,11 @@ export interface UpcomingPayable {
   accountNumber?: string | null;
   dueDate: string;
   outstandingAmount: number;
+  overdueOutstanding?: number;
 }
 
 export interface PayablesDashboard {
+  asOfDate?: string;
   totalOutstanding: number;
   overdueOutstanding: number;
   upcomingOutstanding: number;

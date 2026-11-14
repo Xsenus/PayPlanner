@@ -1359,20 +1359,26 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getPayablesDashboard).mockImplementation(async params => {
       const page = params?.documentPage ?? 1;
       return {
-        totalOutstanding: 8000, overdueOutstanding: 0, upcomingOutstanding: 0,
+        asOfDate: '2026-11-18', totalOutstanding: 8000, overdueOutstanding: 1000, upcomingOutstanding: 0,
         supplierCount: 1, paymentCount: 8, dueBuckets: [],
         suppliers: [{ groupKey, supplierId: groupKey ? undefined : 12, supplierName: 'Поставщик', totalOutstanding: 8000,
-          overdueOutstanding: 0, paymentCount: 8, visiblePaymentCount: 6, caseCount: 0, documentPage: page,
+          overdueOutstanding: 1000, paymentCount: 8, visiblePaymentCount: 6, caseCount: 0, documentPage: page,
           outstandingPayments: [{ id: page === 1 ? 201 : 206, supplierName: 'Поставщик',
-            dueDate: '2026-11-18', outstandingAmount: 1000, expenseInvoiceId: page === 2 ? 307 : undefined }] }],
+            dueDate: page === 1 ? '2026-11-18' : '2026-11-17', outstandingAmount: 1000,
+            overdueOutstanding: page === 1 ? 0 : 1000, expenseInvoiceId: page === 2 ? 307 : undefined }] }],
       };
     });
     render(<AccountingOverview {...props} canViewAccounts onOpenPayment={onOpenPayment} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Платежи поставщику' }));
+    expect(screen.getByText(/доступным расходным платежам на 18.11.2026/)).toBeTruthy();
+    const today = screen.getByRole('button', { name: 'Платёж № 201' }).closest('li')!;
+    expect(within(today).queryByText(/^Просрочено/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Открыть счёт' })).toBeNull();
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Страницы документов: Платежи поставщику' }))
       .getByRole('button', { name: 'Следующая страница' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Платёж № 206' }));
+    const payment = await screen.findByRole('button', { name: 'Платёж № 206' });
+    expect(within(payment.closest('li')!).getByText(/^Просрочено/).textContent).toContain(formatCurrencySmart(1000).full);
+    fireEvent.click(payment);
     expect(onOpenPayment).toHaveBeenCalledWith(206, 'Expense');
     fireEvent.click(screen.getByRole('button', { name: 'Открыть счёт' }));
     expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(307, 'Expense');

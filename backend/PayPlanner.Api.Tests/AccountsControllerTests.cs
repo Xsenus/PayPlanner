@@ -901,6 +901,7 @@ public class AccountsControllerTests
         Assert.Equal(utilitySupplier.Name, nearest.SupplierName);
         Assert.Equal(DateOnly.FromDateTime(today.AddDays(5)), nearest.DueDate);
         Assert.Equal(3_000m, nearest.OutstandingAmount);
+        Assert.Equal(0m, nearest.OverdueOutstanding);
         Assert.Equal(2, dashboard.PaymentCount);
         Assert.Equal(2, dashboard.SupplierCount);
 
@@ -924,6 +925,7 @@ public class AccountsControllerTests
         var payment = Assert.Single(supplierDebt.OutstandingPayments);
         Assert.Equal(overdue.Id, payment.Id);
         Assert.Equal(4_000m, payment.OutstandingAmount);
+        Assert.Equal(4_000m, payment.OverdueOutstanding);
 
         var restricted = await CreateUserWithoutAccountsAccessAsync(db);
         db.RolePermissions.Add(new RolePermission
@@ -1128,6 +1130,7 @@ public class AccountsControllerTests
         var outstanding = Assert.Single(supplier.OutstandingPayments);
         Assert.Equal(payments[^1].Id, outstanding.Id);
         Assert.Equal(payments[^1].Id, outstanding.ExpenseInvoiceId);
+        Assert.Equal(100m, outstanding.OverdueOutstanding);
         var otherSupplier = Assert.Single(dashboard.Suppliers, row => row.SupplierName == "Other supplier");
         Assert.Equal(1, otherSupplier.DocumentPage);
         Assert.Null(Assert.Single(otherSupplier.OutstandingPayments).ExpenseInvoiceId);
@@ -1247,8 +1250,34 @@ public class AccountsControllerTests
         var dashboard = Assert.IsType<PayablesDashboardDto>(response.Value);
         var todayBucket = Assert.Single(dashboard.DueBuckets, bucket => bucket.Key == "today");
 
+        Assert.Equal(DateOnly.FromDateTime(profileToday), dashboard.AsOfDate);
         Assert.Equal(1_500m, todayBucket.Amount);
         Assert.Equal(1, todayBucket.Count);
+        Assert.Equal(0m, dashboard.OverdueOutstanding);
+        Assert.Equal(0m, Assert.Single(dashboard.UpcomingPayments).OverdueOutstanding);
+    }
+
+    [Fact]
+    public async Task GetPayablesDashboard_IncludesAllTimesOfTheLastRequestedDate()
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2026, 11, 12);
+        var planned = CreatePayment(date.AddHours(15), 100m, "Planned payment on the last date");
+        var legacy = CreatePayment(date.AddHours(20), 200m, "Legacy payment on the last date");
+        legacy.PlannedDate = default;
+        var followingDay = CreatePayment(date.AddDays(1), 400m, "Next date");
+        foreach (var payment in new[] { planned, legacy, followingDay }) payment.Type = PaymentType.Expense;
+        db.Payments.AddRange(planned, legacy, followingDay);
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        var action = await controller.GetPayablesDashboard(date, date, null, includeOutstandingPayments: true);
+        var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal(2, dashboard.PaymentCount);
+        Assert.Equal(300m, dashboard.TotalOutstanding);
+        var supplier = Assert.Single(dashboard.Suppliers);
+        Assert.Equal(new[] { planned.Id, legacy.Id }.OrderBy(id => id),
+            supplier.OutstandingPayments.Select(payment => payment.Id).OrderBy(id => id));
     }
 
     private static async Task<PaymentContext> CreateContextAsync()

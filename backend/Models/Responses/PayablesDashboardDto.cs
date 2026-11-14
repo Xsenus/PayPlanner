@@ -2,6 +2,8 @@ namespace PayPlanner.Api.Models.Responses;
 
 public class PayablesDashboardDto
 {
+    public DateOnly AsOfDate { get; set; }
+
     public decimal TotalOutstanding { get; set; }
 
     public decimal OverdueOutstanding { get; set; }
@@ -30,6 +32,7 @@ public sealed record UpcomingPayableDto(int Id, string SupplierName, string? Acc
 {
     public bool CanOpenPayment { get; init; }
     public int? ExpenseInvoiceId { get; init; }
+    public decimal OverdueOutstanding { get; init; }
 }
 
 public class PayablesDueBucketDto

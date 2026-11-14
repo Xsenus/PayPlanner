@@ -672,10 +672,10 @@ public class AccountsController : ControllerBase
             query = query.Where(payment => (payment.PlannedDate == default ? payment.Date : payment.PlannedDate) >= fromDate);
         }
 
-        if (to.HasValue)
+        if (to is { } endDate && endDate.Date < DateTime.MaxValue.Date)
         {
-            var toDate = to.Value.Date;
-            query = query.Where(payment => (payment.PlannedDate == default ? payment.Date : payment.PlannedDate) <= toDate);
+            var nextDate = endDate.Date.AddDays(1);
+            query = query.Where(payment => (payment.PlannedDate == default ? payment.Date : payment.PlannedDate) < nextDate);
         }
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -732,6 +732,7 @@ public class AccountsController : ControllerBase
                     payment.Account,
                     dueDate,
                     outstanding,
+                    dueDate < today ? outstanding : 0m,
                     payment.ClientCaseId,
                     payment.InvoiceClientCases.Select(link => link.ClientCaseId).ToList());
             })
@@ -748,11 +749,13 @@ public class AccountsController : ControllerBase
         }
         upcomingPage = Math.Clamp(upcomingPage, 1, Math.Max(1, (int)Math.Ceiling(upcomingRows.Count / (double)upcomingPageSize)));
         static UpcomingPayableDto ToPayable(PayablesDashboardPaymentRow row)
-            => new(row.Id, row.SupplierName, row.AccountNumber, DateOnly.FromDateTime(row.DueDate), row.OutstandingAmount);
+            => new(row.Id, row.SupplierName, row.AccountNumber, DateOnly.FromDateTime(row.DueDate), row.OutstandingAmount)
+            { OverdueOutstanding = row.OverdueOutstanding };
         var response = new PayablesDashboardDto
         {
+            AsOfDate = DateOnly.FromDateTime(today),
             TotalOutstanding = rows.Sum(row => row.OutstandingAmount),
-            OverdueOutstanding = rows.Where(row => row.DueDate < today).Sum(row => row.OutstandingAmount),
+            OverdueOutstanding = rows.Sum(row => row.OverdueOutstanding),
             UpcomingOutstanding = upcomingRows.Sum(row => row.OutstandingAmount),
             UpcomingDays = upcomingDays,
             UpcomingPaymentCount = upcomingRows.Count,
@@ -771,7 +774,7 @@ public class AccountsController : ControllerBase
                     GroupKey = group.Key,
                     SupplierName = group.Select(row => row.SupplierName).Min(StringComparer.Ordinal)!,
                     TotalOutstanding = group.Sum(row => row.OutstandingAmount),
-                    OverdueOutstanding = group.Where(row => row.DueDate < today).Sum(row => row.OutstandingAmount),
+                    OverdueOutstanding = group.Sum(row => row.OverdueOutstanding),
                     NearestDueDate = group.Min(row => row.DueDate),
                     PaymentCount = group.Count(),
                     CaseCount = group
@@ -2076,6 +2079,7 @@ public class AccountsController : ControllerBase
         string? AccountNumber,
         DateTime DueDate,
         decimal OutstandingAmount,
+        decimal OverdueOutstanding,
         int? LegacyCaseId,
         IReadOnlyCollection<int> InvoiceCaseIds)
     {

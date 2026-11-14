@@ -2024,7 +2024,11 @@ export default function AccountingOverview({
               onPageChange={page => setView({ supplierPage: page })} />
           }>{summary => (
             <>
-              <p className="mb-3 text-sm text-slate-600">Задолженность на сегодня по всем доступным расходным платежам.</p>
+              <p className="mb-3 text-sm text-slate-600">
+                {summary.asOfDate
+                  ? `Остаток по доступным расходным платежам на ${toRuDate(summary.asOfDate)}. Платежи со сроком на эту дату ещё не просрочены.`
+                  : 'Задолженность на сегодня по всем доступным расходным платежам.'}
+              </p>
               <Metrics rows={[
                 ['Всего к оплате', money(summary.totalOutstanding, 'RUB')],
                 ['Просрочено', money(summary.overdueOutstanding, 'RUB')],
