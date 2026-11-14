@@ -1993,6 +1993,8 @@ describe('ContractDetailPage integration', () => {
   });
 
   it.each([true, false])('shows saved termination terms and scopes reconciliation without export (%s)', async canViewInvoices => {
+    const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
+    const openPayment = vi.fn<(id: number, type: Payment['type'], position: ContractPaymentListPosition) => void>();
     rolePermissionsResult.contracts.canExport = false;
     rolePermissionsResult.accounts.canView = canViewInvoices;
     rolePermissionsResult.payments.canView = !canViewInvoices;
@@ -2011,7 +2013,18 @@ describe('ContractDetailPage integration', () => {
       terminationTerms: 'Условия прекращения договора',
       terminationFinancialTerms: 'Оплаты сверены.',
     } as Contract);
-    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    vi.mocked(apiService.getInvoices).mockResolvedValue({
+      items: [{ id: 87, number: 'Д-87', date: '2026-11-04', createdAt: '2026-11-04', amount: 900,
+        paidAmount: 650, outstandingAmount: 250, isPaid: false, status: 'Pending', type: 'Income' }],
+      total: 1, page: 1, pageSize: 10,
+    });
+    vi.mocked(apiService.getPaymentsV2).mockResolvedValue({
+      items: [{ id: 146, type: 'Income', date: '2026-11-05', amount: 120, paidAmount: 120 } as Payment],
+      total: 1, page: 1, pageSize: 10,
+      summary: { income: 120, expense: 0, balance: 120, incomeCount: 1, expenseCount: 0, total: 1 },
+    });
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()}
+      onOpenInvoiceEditor={openInvoice} onOpenMoneyEditor={openPayment} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть соглашение о расторжении' }));
     const documents = within(screen.getByRole('region', { name: 'Документы договора' }));
     const terms = documents.getByText('Сохранённые условия соглашения').closest('details')!;
@@ -2037,6 +2050,10 @@ describe('ContractDetailPage integration', () => {
         contractId: 77, type: 'Income', activeOnly: true, page: 1,
       })));
       expect(screen.getByText('Действующие доходные счета договора.')).toBeTruthy();
+      fireEvent.click(await screen.findByRole('button', { name: 'Д-87' }));
+      expect(openInvoice).toHaveBeenCalledWith(87, expect.objectContaining({
+        settlementType: 'Income', fromTerminationAgreement: true,
+      }));
     } else {
       expect(openInvoices).toBeNull();
       expect(openPayments).toBeTruthy();
@@ -2056,7 +2073,20 @@ describe('ContractDetailPage integration', () => {
         contractId: 77, excludeInvoiceDocuments: true, standalonePaidOnly: true, type: 'Income', page: 1,
       })));
       expect(apiService.getInvoices).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByRole('button', { name: '146' }));
+      expect(openPayment).toHaveBeenCalledWith(146, 'Income', expect.objectContaining({
+        type: 'Income', fromTerminationAgreement: true,
+      }));
     }
+    const returnLabel = 'Вернуться к соглашению о расторжении';
+    expect(screen.getByRole('button', { name: returnLabel })).toBeTruthy();
+    view.unmount();
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()}
+      initialDocumentListPosition={openInvoice.mock.calls[0]?.[1]}
+      initialPaymentListPosition={openPayment.mock.calls[0]?.[2]} />);
+    fireEvent.click(await screen.findByRole('button', { name: returnLabel }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
     expect(apiService.cancelInvoice).not.toHaveBeenCalled();
   });
 

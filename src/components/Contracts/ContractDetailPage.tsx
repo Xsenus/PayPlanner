@@ -41,14 +41,18 @@ import { ContractAddendumDialog, type UnconfirmedAddendum } from './ContractAdde
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 export type ContractPartiesPosition = { scope: string };
-export type ContractPaymentListPosition = { scope: string; page: number; type: Payment['type'] | null; returnTab?: 'chronology' };
+export type ContractPaymentListPosition = {
+  scope: string; page: number; type: Payment['type'] | null; returnTab?: 'chronology'; fromTerminationAgreement?: boolean;
+};
 export type ContractDocumentListPosition = {
   scope: string;
   page: number;
   relatedScope: RelatedDocumentsScope;
   search?: string;
   returnTab?: 'chronology';
-} & ({ tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type'] } | { tab: 'acts'; signedWithDateOnly?: boolean });
+} & ({
+  tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type']; fromTerminationAgreement?: boolean;
+} | { tab: 'acts'; signedWithDateOnly?: boolean });
 
 interface Props {
   contractId: number;
@@ -303,6 +307,18 @@ export function ContractDetailPage({
     && contract.terminationDate && contract.terminationTerms?.trim());
   const showAgreementSettlement = contract?.id === contractId && activeTab === 'documents'
     && canCreateTerminationAgreement && Boolean(contract?.terminationFinancialTerms?.trim());
+  const [agreementList, setAgreementList] = useState<{ tab: 'invoices' | 'money'; scope: string } | null>(() =>
+    paymentReturn?.fromTerminationAgreement ? { tab: 'money', scope: paymentListScope }
+      : invoiceReturn?.fromTerminationAgreement ? { tab: 'invoices', scope: invoiceListScope } : null);
+  const currentAgreementListScope = activeTab === 'invoices' && canViewInvoices ? invoiceListScope
+    : activeTab === 'money' && canViewPayments ? paymentListScope : null;
+  const isAgreementList = agreementList !== null && agreementList.tab === activeTab
+    && agreementList.scope === currentAgreementListScope;
+  const canReturnToAgreement = isAgreementList && contract?.id === contractId
+    && canCreateTerminationAgreement && Boolean(contract?.terminationFinancialTerms?.trim());
+  useEffect(() => {
+    if (agreementList && !isAgreementList) setAgreementList(null);
+  }, [agreementList, isAgreementList]);
   const showSettlement = showAccountingSummaries && canViewInvoices;
   const settlementResult = showSettlement && settlement?.key === settlementKey ? settlement.result : null;
   const [standaloneSettlement, setStandaloneSettlement] = useState<{ key: string; result: StandaloneSettlementResult } | null>(null);
@@ -673,6 +689,17 @@ export function ContractDetailPage({
     if (tab === 'invoices') showInvoices('contract', fromStage ? null : type, fromStage ? type : undefined);
     else if (tab === 'acts') showContractActs(fromStage);
     else showContractPayments(type);
+  };
+
+  const openTerminationAgreement = () => {
+    focusOpenedSection.current = 'documents';
+    setActiveTab('documents');
+  };
+
+  const openAgreementFinancialList = (tab: 'invoices' | 'money') => {
+    if (!showAgreementSettlement || !visibleTabs.includes(tab)) return;
+    setAgreementList({ tab, scope: tab === 'invoices' ? invoiceListScope : paymentListScope });
+    openFinancialList(tab, 'Income', tab === 'invoices');
   };
 
   useEffect(() => {
@@ -1881,10 +1908,7 @@ export function ContractDetailPage({
               </dl>
               {canCreateTerminationAgreement && (
                 <button type="button" className="mt-3 text-sm font-medium text-blue-700 hover:underline"
-                  onClick={() => {
-                    focusOpenedSection.current = 'documents';
-                    setActiveTab('documents');
-                  }}>
+                  onClick={openTerminationAgreement}>
                   Открыть соглашение о расторжении
                 </button>
               )}
@@ -2266,6 +2290,12 @@ export function ContractDetailPage({
 
       </section>
 
+      {canReturnToAgreement && (
+        <button type="button" onClick={openTerminationAgreement}
+          className="mb-3 text-sm font-medium text-blue-700 hover:underline">
+          Вернуться к соглашению о расторжении
+        </button>
+      )}
       {activeTab === 'invoices' && canViewInvoices && (
         <div className="rounded border bg-white">
           <div className="flex items-center justify-between border-b px-4 py-3">
@@ -2453,6 +2483,7 @@ export function ContractDetailPage({
                                 relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
                                 ...(settlementInvoiceType && { settlementType: settlementInvoiceType }),
                                 ...(invoiceSearch && { search: invoiceSearch }),
+                                ...(canReturnToAgreement && { fromTerminationAgreement: true }),
                               })}
                             >
                               {item.number}
@@ -2873,7 +2904,10 @@ export function ContractDetailPage({
                             onOpenMoneyEditor ? <button
                               type="button"
                               className="text-blue-700 hover:underline"
-                              onClick={() => onOpenMoneyEditor(item.id, item.type, { scope: paymentListScope, page: paymentPage, type: standalonePaymentType })}
+                              onClick={() => onOpenMoneyEditor(item.id, item.type, {
+                                scope: paymentListScope, page: paymentPage, type: standalonePaymentType,
+                                ...(canReturnToAgreement && { fromTerminationAgreement: true }),
+                              })}
                             >
                               {item.id}
                             </button> : item.id
@@ -3070,11 +3104,11 @@ export function ContractDetailPage({
                     ? <p role="status">Загрузка отдельных поступлений…</p>
                     : 'error' in standaloneResult && <p role="alert">{standaloneResult.error}</p>)}
                   <div className="flex flex-wrap gap-2">
-                    {canViewInvoices && <button type="button" onClick={() => openFinancialList('invoices', 'Income', true)}
+                    {canViewInvoices && <button type="button" onClick={() => openAgreementFinancialList('invoices')}
                       className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
                       Открыть доходные счета для сверки оплат
                     </button>}
-                    {canViewPayments && <button type="button" onClick={() => openFinancialList('money', 'Income')}
+                    {canViewPayments && <button type="button" onClick={() => openAgreementFinancialList('money')}
                       className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
                       Открыть поступления вне счетов
                     </button>}
