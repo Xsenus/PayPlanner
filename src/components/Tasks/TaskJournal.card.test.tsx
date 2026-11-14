@@ -9,13 +9,21 @@ describe('TaskJournal', () => {
 
   it.each(['legacy', 'modern'] as const)('opens the history from the MAX journal in the %s task card', async mode => {
     const previousUrl = window.location.href;
-    window.history.replaceState({}, '', '/tasks/101#task-activity-101');
+    const referenceTime = '2026-11-13T10:04:00.000Z';
+    window.history.replaceState({}, '', `/tasks/101#task-activity-101@${Date.parse(referenceTime)}`);
     const nextTask = createTask({ id: 102, title: 'Следующая задача' });
     apiMock.getTaskJournalItem.mockImplementation(async (id: number) => id === 102 ? nextTask : createTask());
-    apiMock.getTaskJournalComments.mockResolvedValueOnce([{
+    const assignmentChange = {
       id: 502, taskJournalItemId: 101, authorUserId: null, authorName: 'Система',
       kind: 'system', text: 'Изменился исполнитель задачи.', createdAt: '2026-11-13T10:03:12',
-    }]);
+    };
+    apiMock.getTaskJournalComments.mockResolvedValueOnce([
+      { ...assignmentChange, id: 503, text: 'Задача завершена.', createdAt: '2026-11-13T10:05:00Z' },
+      assignmentChange,
+      { ...assignmentChange, id: 501, text: 'Задача создана.', createdAt: '2026-11-13T10:00:00Z' },
+      { ...assignmentChange, id: 504, authorUserId: 7, authorName: 'Сотрудник',
+        kind: 'regular', text: 'Проверю задачу.', createdAt: '2026-11-13T10:03:59Z' },
+    ]);
     try {
       await renderJournal([createTask(), nextTask], {
         settings: { taskCardWindowMode: mode }, withRoute: true, initialTaskId: 101, nextRouteTaskId: 102,
@@ -27,11 +35,15 @@ describe('TaskJournal', () => {
         day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
       }).format(new Date('2026-11-13T10:03:12Z')));
       expect(screen.getByText('Время указано по часовому поясу браузера, как в журнале MAX.')).toBeTruthy();
-      if (mode === 'modern') expect(screen.getByRole('tab', { name: 'Активность 1' }).getAttribute('aria-selected')).toBe('true');
+      const marker = screen.getByText('Последнее изменение к этому времени');
+      expect(marker.closest('article')).toBe(change.closest('article'));
+      expect(screen.getByText('Время записи в журнале MAX:').querySelector('time')?.dateTime).toBe(referenceTime);
+      if (mode === 'modern') expect(screen.getByRole('tab', { name: 'Активность 3' }).getAttribute('aria-selected')).toBe('true');
       else expect(screen.getByRole('heading', { name: 'Комментарии и история' })).toBeTruthy();
 
       fireEvent.click(screen.getByRole('button', { name: 'Перейти в другую задачу' }));
       expect(await screen.findByDisplayValue('Следующая задача')).toBeTruthy();
+      expect(screen.queryByText('Время записи в журнале MAX:')).toBeNull();
       if (mode === 'modern') expect(screen.getByRole('tab', { name: /^Комментарии/ }).getAttribute('aria-selected')).toBe('true');
     } finally {
       window.history.replaceState({}, '', previousUrl);

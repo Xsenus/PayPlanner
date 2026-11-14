@@ -43,6 +43,7 @@ import { AppealDeadlineDialog } from './components/Cases/AppealDeadlineDialog';
 import type { User as AppUser } from './services/authService';
 import { apiService, type ContactScope } from './services/api';
 import { extractDisplayErrorMessage } from './utils/errorUtils';
+import { readTaskActivityRoute } from './utils/taskActivityRoute';
 import { ExternalWorkOrderApprovalPage } from './components/Public/ExternalWorkOrderApprovalPage';
 import { isExternalWorkOrderApprovalPath } from './utils/externalWorkOrderApprovalRoute';
 import { ClientPortalPage } from './components/Public/ClientPortalPage';
@@ -1157,7 +1158,7 @@ function AppContent() {
     }
 
     if (url.hash.startsWith('#task-activity-')
-      && (activeTab !== 'tasks' || selectedTaskId === null || url.hash !== `#task-activity-${selectedTaskId}`)) url.hash = '';
+      && (activeTab !== 'tasks' || selectedTaskId === null || !readTaskActivityRoute(url.hash, selectedTaskId))) url.hash = '';
     window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
   }, [
     activeTab,

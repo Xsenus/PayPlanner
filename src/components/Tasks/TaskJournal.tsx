@@ -111,6 +111,7 @@ import {
 import type { CaseCalendarEvent, CaseCalendarSummary, Client, ClientCase, LegalEntitySummary } from '../../types';
 import type { MenuSectionPermissions, TaskSectionPermissions } from '../../types/permissions';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { readTaskActivityRoute } from '../../utils/taskActivityRoute';
 import { formatCurrencySmart } from '../../utils/formatters';
 import {
   formatDateHeadingInTimeZone,
@@ -933,8 +934,8 @@ function formatDateTime(value: string) {
   return formatDateTimeInTimeZone(value, activeTaskJournalTimeZoneId);
 }
 
-function TaskHistoryTimestamp({ value, timeZoneId, className }: { value: string; timeZoneId?: string; className: string }) {
-  const instant = parseInstant(value);
+function TaskHistoryTimestamp({ value, timeZoneId, className }: { value: string | number; timeZoneId?: string; className?: string }) {
+  const instant = typeof value === 'number' ? new Date(value) : parseInstant(value);
   if (!Number.isFinite(instant.getTime())) return null;
   return <time dateTime={instant.toISOString()} className={className}>{formatDateTimeWithSecondsInTimeZone(instant, timeZoneId)}</time>;
 }
@@ -6838,6 +6839,8 @@ export function TaskJournal({
   }
 
   if (isRouteTaskPage) {
+    const activityRoute = !openRouteTaskChat && routeTaskId != null
+      ? readTaskActivityRoute(window.location.hash, routeTaskId) : null;
     return (
       <TaskStickerStylesProvider styles={taskSettings.stickerStyles}>
         <div className="min-h-screen bg-slate-50">
@@ -6846,7 +6849,8 @@ export function TaskJournal({
             key={`page-${routeTaskState.task!.id}-${routeTaskState.mode}-${currentUserId}`}
             presentation="page"
             openChatInitially={openRouteTaskChat}
-            openActivityInitially={!openRouteTaskChat && window.location.hash === `#task-activity-${routeTaskState.task!.id}`}
+            openActivityInitially={activityRoute !== null}
+            activityReferenceTime={activityRoute?.time}
             state={routeTaskState}
             calendarView={shouldUseCalendarVisibility}
             assignees={assignees}
@@ -12249,6 +12253,7 @@ type TaskModalProps = {
   presentation?: 'modal' | 'page';
   openChatInitially?: boolean;
   openActivityInitially?: boolean;
+  activityReferenceTime?: number;
   chrome?: TaskCardChrome;
   calendarView?: boolean;
   externalUploadStatusRevision?: number;
@@ -12345,6 +12350,7 @@ function TaskModal({
   presentation = 'modal',
   openChatInitially = false,
   openActivityInitially = false,
+  activityReferenceTime,
   chrome = 'legacy',
   calendarView = false,
   externalUploadStatusRevision = 0,
@@ -12545,6 +12551,8 @@ function TaskModal({
   const [legacyChatOpen, setLegacyChatOpen] = useState(openChatInitially);
   const initialChatPanel = useRef<HTMLDivElement>(null);
   const activityPanel = useRef<HTMLElement>(null);
+  const referenceActivity = useRef<HTMLElement>(null);
+  const scrolledToReference = useRef(false);
   const historyTimeZone = openActivityInitially ? undefined : userTimeZoneId;
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [cardLayoutMode, setCardLayoutMode] = useState<TaskCardLayoutMode>(() => readTaskCardLayoutMode(currentUserId));
@@ -12644,6 +12652,24 @@ function TaskModal({
     () => comments.filter((comment) => comment.kind === 'system'),
     [comments],
   );
+  const referenceActivityId = useMemo(() => {
+    if (activityReferenceTime === undefined) return undefined;
+    let latest = -Infinity;
+    let id: number | undefined;
+    for (const comment of activityComments) {
+      const time = parseInstant(comment.createdAt).getTime();
+      if (time <= activityReferenceTime && time > latest) {
+        latest = time;
+        id = comment.id;
+      }
+    }
+    return id;
+  }, [activityComments, activityReferenceTime]);
+  const activityReference = activityReferenceTime === undefined ? null : (
+    <p className="text-xs text-slate-600">
+      Время записи в журнале MAX: <TaskHistoryTimestamp value={activityReferenceTime} />
+    </p>
+  );
 
   useEffect(() => {
     setActiveDetailsTab(initialDetailsTab);
@@ -12656,6 +12682,11 @@ function TaskModal({
   useEffect(() => {
     if (taskId && openActivityInitially) activityPanel.current?.scrollIntoView?.({ block: 'start' });
   }, [openActivityInitially, taskId]);
+  useEffect(() => {
+    if (scrolledToReference.current || !referenceActivity.current) return;
+    scrolledToReference.current = true;
+    referenceActivity.current.scrollIntoView?.({ block: 'nearest' });
+  }, [referenceActivityId, activeDetailsTab, commentsLoading]);
   const caseReadOwner = useDocumentDeliveryOwner(JSON.stringify([caseReferenceScope, currentUserId, taskId,
     form.isInternal, form.clientId, form.legalEntityId, canViewCases]));
   const { cases: clientCases, loading: casesLoading, error: casesError, refresh: refreshCases } = useClientCases(form.clientId ?? undefined, {
@@ -14790,7 +14821,9 @@ function TaskModal({
                     </div>
                   ) : null}
                   {activeDetailsTab === 'activity' ? (
-                    !taskId ? (
+                    <>
+                    {activityReference}
+                    {!taskId ? (
                       <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-sm text-slate-500">История изменений появится после сохранения задачи.</div>
                     ) : commentsLoading ? (
                       <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">Загружаем активность...</div>
@@ -14800,14 +14833,17 @@ function TaskModal({
                       <div className="max-h-[300px] space-y-2 overflow-y-auto pr-1">
                         {openActivityInitially && <p className="text-xs text-slate-500">Время указано по часовому поясу браузера, как в журнале MAX.</p>}
                         {activityComments.map((comment) => (
-                          <article key={comment.id} className="rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600">
+                          <article key={comment.id} ref={comment.id === referenceActivityId ? referenceActivity : undefined}
+                            className="rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600">
+                            {comment.id === referenceActivityId && <p className="font-medium text-indigo-800">Последнее изменение к этому времени</p>}
                             <div className="font-semibold">{comment.authorName}</div>
                             <div className="mt-1 whitespace-pre-wrap">{comment.text}</div>
                             <TaskHistoryTimestamp value={comment.createdAt} timeZoneId={historyTimeZone} className="mt-1 block text-[11px] text-slate-500" />
                           </article>
                         ))}
                       </div>
-                    )
+                    )}
+                    </>
                   ) : null}
                 </div>
               </section>
@@ -16321,6 +16357,7 @@ function TaskModal({
                 ) : null}
 
                 <div className="mt-4 space-y-3">
+                  {activityReference}
                   {commentsLoading ? (
                     <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">Загружаем историю...</div>
                   ) : comments.length === 0 ? (
@@ -16331,12 +16368,14 @@ function TaskModal({
                     return (
                       <article
                         key={comment.id}
+                        ref={isSystem && comment.id === referenceActivityId ? referenceActivity : undefined}
                         className={`rounded-xl border px-4 py-3 ${
                           isSystem
                             ? 'border-blue-100 bg-blue-50/60'
                             : 'border-slate-200 bg-white'
                         }`}
                       >
+                        {isSystem && comment.id === referenceActivityId && <p className="mb-1 text-xs font-medium text-indigo-800">Последнее изменение к этому времени</p>}
                         <div className="flex flex-wrap items-center gap-2">
                           <span className={`inline-flex h-8 w-8 items-center justify-center rounded-full ${
                             isSystem ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-600'
