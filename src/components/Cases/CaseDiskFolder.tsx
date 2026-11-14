@@ -110,7 +110,7 @@ export function CaseDiskFolder({
         setRelativePath('');
         setOffset(0);
       }
-      verifiedBinding.current = { caseId, scope: ownerScope, version: value.version };
+      verifiedBinding.current = { caseId, scope: ownerScope, version: value.version ?? null };
       onBindingStatus({ kind: 'ready', folder: value });
       setConnectionId(value.connectionId ?? '');
       setFolderPath(value.path ?? '');
@@ -274,7 +274,7 @@ export function CaseDiskFolder({
           void run(async current => {
             const value = await apiService.setCaseDiskFolder(caseId, connectionId, folderPath, version);
             if (!current()) return;
-            verifiedBinding.current = { caseId, scope: ownerScope, version: value.version };
+            verifiedBinding.current = { caseId, scope: ownerScope, version: value.version ?? null };
             onBindingStatus({ kind: 'ready', folder: value });
             setConnectionId(value.connectionId ?? '');
             setFolderPath(value.path ?? '');

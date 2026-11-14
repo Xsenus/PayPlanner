@@ -684,11 +684,13 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getActs).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('button', { name: 'Д-87' }));
     const position = openInvoice.mock.calls[0][1];
-    expect(position).toMatchObject({ tab: 'invoices', page: 1, settlementType: 'Expense', outstandingType: null });
+    expect(position).toMatchObject({ tab: 'invoices', page: 1, settlementType: 'Expense', outstandingType: null, fromAccountingDocuments: true });
     view.unmount();
     const returned = render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
     expect(await screen.findByRole('button', { name: 'Д-87' })).toBeTruthy();
     expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ activeOnly: true, type: 'Expense' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к документам договора' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Документы договора' }));
 
     rolePermissionsResult.accounts.canView = false;
     rolePermissionsResult.acts.canView = true;
@@ -700,6 +702,7 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(updatedDocuments.getByRole('button', { name: 'Акты договора' }));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Акты в договоре' }));
     expect(apiService.getActs).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1 }));
+    expect(screen.getByRole('button', { name: 'Вернуться к документам договора' })).toBeTruthy();
   });
 
   it('retries a failed accounting count without loading the document lists', async () => {
@@ -2491,7 +2494,7 @@ describe('ContractDetailPage integration', () => {
       { expectedUnpaidInstallmentAmount: 250, expectedContractId: 77, expectedInstallmentCancellationVersion: 'fresh', installmentAmountToClose: 200 });
   });
 
-  it.each(['paid', 'unavailable', 'manual review'])('explains why an updated closure is unavailable (%s)', async outcome => {
+  it.each(['paid', 'unavailable', 'manual review'] as const)('explains why an updated closure is unavailable (%s)', async outcome => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, paid: 600, outstanding: 400,

@@ -50,6 +50,7 @@ export type ContractDocumentListPosition = {
   relatedScope: RelatedDocumentsScope;
   search?: string;
   returnTab?: 'chronology';
+  fromAccountingDocuments?: boolean;
 } & ({
   tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type']; fromTerminationAgreement?: boolean;
 } | { tab: 'acts'; signedWithDateOnly?: boolean });
@@ -298,6 +299,15 @@ export function ContractDetailPage({
   const restoreParties = canViewClients && initialPartiesPosition?.scope === partiesScope;
   const [activeTab, setActiveTab] = useState<Tab>(() => returnPosition?.returnTab === 'chronology' ? 'chronology'
     : paymentReturn ? 'money' : invoiceReturn ? 'invoices' : actReturn ? 'acts' : restoreParties ? 'clients' : 'overview');
+  const [accountingDocumentOrigin, setAccountingDocumentOrigin] = useState<{ tab: 'invoices' | 'acts'; scope: string } | null>(() =>
+    invoiceReturn?.fromAccountingDocuments ? { tab: 'invoices', scope: invoiceListScope }
+      : actReturn?.fromAccountingDocuments ? { tab: 'acts', scope: actListScope } : null);
+  const canReturnToAccountingDocuments = accountingDocumentOrigin?.tab === activeTab && (
+    (activeTab === 'invoices' && canViewInvoices && accountingDocumentOrigin.scope === invoiceListScope)
+    || (activeTab === 'acts' && canViewActs && accountingDocumentOrigin.scope === actListScope));
+  useEffect(() => {
+    if (accountingDocumentOrigin && !canReturnToAccountingDocuments) setAccountingDocumentOrigin(null);
+  }, [accountingDocumentOrigin, canReturnToAccountingDocuments]);
   const [settlementRevision, setSettlementRevision] = useState(0);
   const [settlement, setSettlement] = useState<{ key: string; result: SettlementResult } | null>(null);
   const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
@@ -631,7 +641,8 @@ export function ContractDetailPage({
   };
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
   const financialListHeading = useRef<HTMLHeadingElement>(null);
-  const focusOpenedSection = useRef<Tab | 'attachments' | null>(null);
+  const focusOpenedSection = useRef<Tab | 'attachments' | 'accountingDocuments' | null>(null);
+  const accountingDocumentsHeading = useRef<HTMLHeadingElement>(null);
   const terminationAgreementHeading = useRef<HTMLHeadingElement>(null);
   const terminationAgreementTerms = useRef<HTMLDetailsElement>(null);
   const attachmentsHeading = useRef<HTMLHeadingElement>(null);
@@ -655,7 +666,9 @@ export function ContractDetailPage({
   };
 
   useEffect(() => {
-    if (focusOpenedSection.current === 'attachments' && activeTab === 'documents') {
+    if (focusOpenedSection.current === 'accountingDocuments' && activeTab === 'documents') {
+      accountingDocumentsHeading.current?.focus();
+    } else if (focusOpenedSection.current === 'attachments' && activeTab === 'documents') {
       attachmentsHeading.current?.focus();
     } else if (focusOpenedSection.current === activeTab) {
       if (activeTab === 'documents') {
@@ -738,6 +751,12 @@ export function ContractDetailPage({
     if (tab === 'invoices') showInvoices('contract', fromStage ? null : type, fromStage ? type : undefined);
     else if (tab === 'acts') showContractActs(fromStage);
     else showContractPayments(type);
+  };
+
+  const openAccountingDocumentsList = (tab: 'invoices' | 'acts', type?: Invoice['type']) => {
+    if (!visibleTabs.includes(tab)) return;
+    setAccountingDocumentOrigin({ tab, scope: tab === 'invoices' ? invoiceListScope : actListScope });
+    openFinancialList(tab, type, Boolean(type));
   };
 
   const openTerminationAgreement = () => {
@@ -2346,6 +2365,14 @@ export function ContractDetailPage({
           Вернуться к соглашению о расторжении
         </button>
       )}
+      {canReturnToAccountingDocuments && !canReturnToAgreement && (
+        <button type="button" onClick={() => {
+          focusOpenedSection.current = 'accountingDocuments';
+          setActiveTab('documents');
+        }} className="mb-3 text-sm font-medium text-blue-700 hover:underline">
+          Вернуться к документам договора
+        </button>
+      )}
       {activeTab === 'invoices' && canViewInvoices && (
         <div className="rounded border bg-white">
           <div className="flex items-center justify-between border-b px-4 py-3">
@@ -2534,6 +2561,7 @@ export function ContractDetailPage({
                                 ...(settlementInvoiceType && { settlementType: settlementInvoiceType }),
                                 ...(invoiceSearch && { search: invoiceSearch }),
                                 ...(canReturnToAgreement && { fromTerminationAgreement: true }),
+                                ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
                               })}
                             >
                               {item.number}
@@ -2755,6 +2783,7 @@ export function ContractDetailPage({
                                 tab: 'acts', scope: actListScope, page: actPage, relatedScope: actScope,
                                 ...(signedActsOnly && { signedWithDateOnly: true }),
                                 ...(actSearch && { search: actSearch }),
+                                ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
                               })}
                             >
                               {item.number}
@@ -3005,12 +3034,12 @@ export function ContractDetailPage({
 
       {activeTab === 'documents' && (
         <section aria-labelledby="contract-documents-heading" className="space-y-3 rounded border bg-white p-3">
-          <h2 id="contract-documents-heading" className="font-semibold">Документы договора</h2>
+          <h2 id="contract-documents-heading" ref={accountingDocumentsHeading} tabIndex={-1} className="font-semibold">Документы договора</h2>
           {(canViewInvoices || canViewActs) && (
             <div role="group" aria-label="Связанные бухгалтерские документы" className="flex flex-wrap items-start gap-3">
               {canViewInvoices && (
                 <div>
-                  <button type="button" onClick={() => openFinancialList('invoices')}
+                  <button type="button" onClick={() => openAccountingDocumentsList('invoices')}
                     aria-describedby={accountingInvoiceCount !== null ? `${accountingCountId}-invoices` : undefined}
                     className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
                     Счета договора
@@ -3019,9 +3048,9 @@ export function ContractDetailPage({
                     <div className="mt-1 space-y-1 text-xs text-slate-600">
                       <p id={`${accountingCountId}-invoices`}>Действующих счетов: {accountingInvoiceCount}</p>
                       <div className="flex flex-wrap gap-x-3 gap-y-1">
-                        <button type="button" onClick={() => openFinancialList('invoices', 'Income', true)}
+                        <button type="button" onClick={() => openAccountingDocumentsList('invoices', 'Income')}
                           className="text-blue-700 underline">Доходные счета · действующих: {settlementResult.income.count}</button>
-                        <button type="button" onClick={() => openFinancialList('invoices', 'Expense', true)}
+                        <button type="button" onClick={() => openAccountingDocumentsList('invoices', 'Expense')}
                           className="text-blue-700 underline">Расходные счета · действующих: {settlementResult.expense.count}</button>
                       </div>
                     </div>
@@ -3033,7 +3062,7 @@ export function ContractDetailPage({
               )}
               {canViewActs && (
                 <div>
-                  <button type="button" onClick={() => openFinancialList('acts')}
+                  <button type="button" onClick={() => openAccountingDocumentsList('acts')}
                     aria-describedby={accountingActCount !== null ? `${accountingCountId}-acts` : undefined}
                     className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
                     Акты договора

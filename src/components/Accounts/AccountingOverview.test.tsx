@@ -1634,7 +1634,7 @@ describe('AccountingOverview', () => {
         { id: 4, shortName: 'Первая компания', isDefault: true, branches: [] },
         { id: 8, shortName: 'Вторая компания', isDefault: false, branches: [] },
       ]);
-      vi.mocked(apiService.getTaxRegisterBook).mockImplementation(async (legalEntityId, year, page, pageSize) => ({
+      vi.mocked(apiService.getTaxRegisterBook).mockImplementation(async (legalEntityId, year, page = 1, pageSize = 100) => ({
         legalEntityId, year, page, pageSize, isClosed: true, totals: { income: 0, expense: 0, taxBase: 0, entries: 0 }, entries: [],
       }));
       let finishOldExport!: (blob: Blob) => void;
