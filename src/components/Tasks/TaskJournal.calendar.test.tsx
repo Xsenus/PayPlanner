@@ -76,6 +76,32 @@ describe('TaskJournal', () => {
     await expect(loadAllTaskJournalItems()).rejects.toThrow('неполную выборку');
   });
 
+  it('restores the date and employee on return to the calendar and clears the date on Today', async () => {
+    vi.setSystemTime(new Date('2026-11-14T12:00:00Z'));
+    const key = 'pp.task_journal.filters.v1.calendar.user:7';
+    window.localStorage.setItem(key, JSON.stringify({
+      viewMode: 'calendar', periodMode: 'day', calendarAnchor: '2026-11-20', calendarEmployee: '8',
+    }));
+    apiMock.getTaskJournalAssignees.mockResolvedValue([
+      { id: 8, name: 'Анна', email: 'anna@example.com', department: 'Офис' },
+    ]);
+    const first = render(<TaskJournal initialView="calendar" calendarEntry />);
+    expect(await screen.findByTestId('task-calendar-day-2026-11-20')).toBeTruthy();
+    expect(screen.getByLabelText('Календарь сотрудника или отдела')).toHaveProperty('value', '8');
+    fireEvent.click(screen.getByRole('button', { name: 'Следующий период' }));
+    expect(await screen.findByTestId('task-calendar-day-2026-11-21')).toBeTruthy();
+    expect(JSON.parse(window.localStorage.getItem(key) ?? '{}')).toMatchObject({ calendarAnchor: '2026-11-21' });
+    first.unmount();
+
+    render(<TaskJournal initialView="calendar" calendarEntry />);
+    expect(await screen.findByTestId('task-calendar-day-2026-11-21')).toBeTruthy();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserId: 8 }), expect.anything()));
+    fireEvent.click(screen.getByRole('button', { name: 'Сегодня' }));
+    expect(await screen.findByTestId('task-calendar-day-2026-11-14')).toBeTruthy();
+    expect(JSON.parse(window.localStorage.getItem(key) ?? '{}').calendarAnchor).toBeUndefined();
+  });
+
   it('rejects a changing total and stops paging an aborted calendar request', async () => {
     apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask()], page: 1, pageSize: 200, total: 2 });
     apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [], page: 2, pageSize: 200, total: 1 });

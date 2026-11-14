@@ -272,6 +272,7 @@ type TaskJournalFilterPreferences = {
   assigneeFilter: string;
   calendarDepartment?: { scope: string; value: string } | null;
   calendarEmployee?: string;
+  calendarAnchor?: string;
   typeFilter: TaskJournalType | 'all';
   priorityFilter: TaskJournalPriority | 'all';
   periodMode: PeriodMode;
@@ -629,6 +630,11 @@ function isDateFilterValue(value: unknown): value is string {
   return typeof value === 'string' && (value === '' || /^\d{4}-\d{2}-\d{2}$/.test(value));
 }
 
+function readCalendarAnchor(value: unknown) {
+  if (!isDateFilterValue(value) || !value) return undefined;
+  return toLocalDateKey(dateKeyToCalendarDate(value)) === value ? value : undefined;
+}
+
 function getNextDateFilterKey(value: string) {
   const [year, month, day] = value.split('-').map(Number);
   const date = new Date(Date.UTC(year, month - 1, day + 1));
@@ -706,6 +712,7 @@ function normalizeTaskJournalFilterPreferences(
     calendarEmployee: parsed?.calendarEmployee === 'all' || (typeof parsed?.calendarEmployee === 'string' && /^[1-9]\d*$/.test(parsed.calendarEmployee))
       ? parsed.calendarEmployee
       : legacyCalendarEmployee ?? 'all',
+    calendarAnchor: readCalendarAnchor(parsed?.calendarAnchor),
     typeFilter: isTypeFilter(parsed?.typeFilter) ? parsed.typeFilter : defaults.typeFilter,
     priorityFilter: isPriorityFilter(parsed?.priorityFilter) ? parsed.priorityFilter : defaults.priorityFilter,
     periodMode: isPeriodMode(parsed?.periodMode) ? parsed.periodMode : defaults.periodMode,
@@ -2863,8 +2870,10 @@ export function TaskJournal({
     values: readForcedTaskSnoozes(currentUserId),
   }), [currentUserId, forcedDecisionSnoozeRevision]);
   const [highlightedTaskId, setHighlightedTaskId] = useState<number | null>(routeTaskId);
-  const [calendarAnchorDate, setCalendarAnchorDate] = useState(() => getCurrentCalendarDate());
-  const [calendarSelectedDate, setCalendarSelectedDate] = useState(() => getCurrentCalendarDate());
+  const [calendarAnchorPreference, setCalendarAnchorPreference] = useState(initialPreferences.calendarAnchor);
+  const [calendarAnchorDate, setCalendarAnchorDate] = useState(() => initialPreferences.calendarAnchor
+    ? dateKeyToCalendarDate(initialPreferences.calendarAnchor) : getCurrentCalendarDate());
+  const [calendarSelectedDate, setCalendarSelectedDate] = useState(() => calendarAnchorDate);
   const [calendarMovingTaskId, setCalendarMovingTaskId] = useState<number | null>(null);
   const [calendarResizingTaskId, setCalendarResizingTaskId] = useState<number | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(() => new Set());
@@ -3023,6 +3032,11 @@ export function TaskJournal({
     setCalendarDepartment(nextPreferences.calendarDepartment ?? null);
     setCalendarDepartmentReturn(null);
     setCalendarEmployee(nextPreferences.calendarEmployee ?? 'all');
+    setCalendarAnchorPreference(nextPreferences.calendarAnchor);
+    const nextCalendarDate = nextPreferences.calendarAnchor
+      ? dateKeyToCalendarDate(nextPreferences.calendarAnchor) : getCurrentCalendarDate();
+    setCalendarAnchorDate(nextCalendarDate);
+    setCalendarSelectedDate(nextCalendarDate);
     setTypeFilter(nextPreferences.typeFilter);
     setPriorityFilter(nextPreferences.priorityFilter);
     setPeriodMode(nextPreferences.periodMode);
@@ -3064,13 +3078,14 @@ export function TaskJournal({
       assigneeFilter,
       calendarDepartment,
       calendarEmployee,
+      calendarAnchor: calendarAnchorPreference,
       typeFilter,
       priorityFilter,
       periodMode,
       sortBy,
       sortDir,
     }, preferenceMode);
-  }, [assigneeFilter, calendarColorMode, calendarConflictPolicy, calendarDepartment, calendarEmployee, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, search, sortBy, sortDir, statusFilter, typeFilter, viewMode]);
+  }, [assigneeFilter, calendarAnchorPreference, calendarColorMode, calendarConflictPolicy, calendarDepartment, calendarEmployee, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, search, sortBy, sortDir, statusFilter, typeFilter, viewMode]);
 
   const captureSavedViewFilters = (): TaskJournalFilterPreferences => ({
     viewMode,
@@ -4526,10 +4541,12 @@ export function TaskJournal({
 
     const previousTodayKey = toTimeZoneDateKey(new Date(), previousTimeZoneId);
     const nextToday = getCurrentCalendarDate();
-    setCalendarAnchorDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
-    setCalendarSelectedDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
+    if (!calendarAnchorPreference) {
+      setCalendarAnchorDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
+      setCalendarSelectedDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
+    }
     previousCalendarTimeZoneRef.current = effectiveTaskJournalTimeZoneId;
-  }, [effectiveTaskJournalTimeZoneId]);
+  }, [calendarAnchorPreference, effectiveTaskJournalTimeZoneId]);
 
   const buildCaseCalendarParams = useCallback(() => {
     const range = getCaseCalendarRange(calendarAnchorDate, viewMode === 'timeline' ? 'week' : periodMode);
@@ -5412,18 +5429,21 @@ export function TaskJournal({
           : addMonths(calendarAnchorDate, direction);
     setCalendarAnchorDate(next);
     setCalendarSelectedDate(next);
+    setCalendarAnchorPreference(toLocalDateKey(next));
   };
 
   const shiftTimelineWeek = (direction: -1 | 1) => {
     const next = addDays(calendarAnchorDate, direction * 7);
     setCalendarAnchorDate(next);
     setCalendarSelectedDate(next);
+    setCalendarAnchorPreference(toLocalDateKey(next));
   };
 
   const resetCalendarPeriod = () => {
     const today = getCurrentCalendarDate();
     setCalendarAnchorDate(today);
     setCalendarSelectedDate(today);
+    setCalendarAnchorPreference(undefined);
   };
 
   const stats = useMemo(() => {
