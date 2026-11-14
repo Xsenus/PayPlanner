@@ -195,7 +195,7 @@ describe('StorageCapacityRecoverySettings', () => {
       caseDocumentS3Queue: { pending: 0, deadLetter: 0, workerEnabled: true } });
     mocks.getCoverage.mockResolvedValueOnce({ inspected: 200, verified: 180, unconfirmed: 20, nextAfterId: 250, throughId: 300,
       unconfirmedVersions: [{ id: 17, clientCaseId: 9, version: 2, queueState: 'pending' },
-        { id: 18, clientCaseId: 9, version: 1, queueState: 'stopped' },
+        { id: 18, clientCaseId: 9, version: 1, queueState: 'stopped', stopReason: 'sourceUnavailable' },
         { id: 19, clientCaseId: 9, version: 1, queueState: 'notQueued' }] })
       .mockRejectedValueOnce(new Error('Временно недоступно'))
       .mockResolvedValueOnce({ inspected: 5, verified: 2, unconfirmed: 3, nextAfterId: null, throughId: 300,
@@ -217,6 +217,7 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(versionLink).toHaveProperty('search', '?ppCaseTab=documents&ppCaseDocument=17');
     expect(screen.getByText('Операция в очереди', { selector: 'span' })).toBeTruthy();
     expect(screen.getByText('Операция остановлена', { selector: 'span' })).toBeTruthy();
+    expect(screen.getByText('Не удалось прочитать исходный файл')).toBeTruthy();
     expect(screen.getByText('Текущих операций нет', { selector: 'span' })).toBeTruthy();
     const next = screen.getByRole('button', { name: 'Проверить следующие версии' });
     fireEvent.change(caseNumber, { target: { value: '12' } });

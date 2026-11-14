@@ -35,7 +35,7 @@ public sealed class StorageAdminHealthTests
         });
         await db.SaveChangesAsync();
 
-        void AddCopyOperation(int documentId, string status, long generationNumber = 1, bool bound = false)
+        void AddCopyOperation(int documentId, string status, long generationNumber = 1, bool bound = false, string? error = null)
         {
             const string source = LegacyStorageSources.CaseDocuments;
             var storage = new StorageObject
@@ -48,13 +48,16 @@ public sealed class StorageAdminHealthTests
             {
                 StorageObject = storage, StorageObjectGeneration = generation, ProviderKey = "s3",
                 OperationType = StorageOperationTypes.Replicate, Status = status, IdempotencyKey = Guid.NewGuid().ToString("N"),
+                LastError = error,
             });
             if (bound) db.StorageProductBindings.Add(new StorageProductBinding { Source = source, SourceId = documentId, StorageObject = storage });
         }
 
         AddCopyOperation(2, StorageOperationStatuses.Pending, bound: true);
-        AddCopyOperation(3, StorageOperationStatuses.DeadLetter);
+        AddCopyOperation(3, StorageOperationStatuses.DeadLetter, error: StorageOperationProcessor.SourceProviderUnavailable);
         AddCopyOperation(4, StorageOperationStatuses.Pending, generationNumber: 2);
+        AddCopyOperation(5, StorageOperationStatuses.DeadLetter, error: StorageOperationProcessor.S3ReplicaMismatch);
+        AddCopyOperation(6, StorageOperationStatuses.DeadLetter, error: "Synthetic private locator: example-private-locator");
         await db.SaveChangesAsync();
 
         var settings = new StorageOrchestrationOptions { Enabled = true, ProductReadEnabledClasses = ["case-document"] };
@@ -74,6 +77,12 @@ public sealed class StorageAdminHealthTests
         Assert.Equal("pending", versions[0].GetProperty("queueState").GetString());
         Assert.Equal("stopped", versions[1].GetProperty("queueState").GetString());
         Assert.Equal("notQueued", versions[2].GetProperty("queueState").GetString());
+        Assert.Equal(JsonValueKind.Null, versions[0].GetProperty("stopReason").ValueKind);
+        Assert.Equal("sourceUnavailable", versions[1].GetProperty("stopReason").GetString());
+        Assert.Equal(JsonValueKind.Null, versions[2].GetProperty("stopReason").ValueKind);
+        Assert.Equal("copyMismatch", versions[3].GetProperty("stopReason").GetString());
+        Assert.Equal("requiresReview", versions[4].GetProperty("stopReason").GetString());
+        Assert.DoesNotContain("example-private-locator", body.RootElement.GetRawText());
 
         var upperId = body.RootElement.GetProperty("throughId").GetInt32();
         Assert.Equal(202, upperId);

@@ -41,6 +41,11 @@ const S3_QUEUE_STATE_LABELS = {
 };
 
 type S3CoveragePage = Awaited<ReturnType<typeof apiService.getCaseDocumentS3Coverage>>;
+const S3_STOP_REASON_LABELS = {
+  sourceUnavailable: 'Не удалось прочитать исходный файл',
+  copyMismatch: 'Размер или контрольная сумма копии не совпали',
+  requiresReview: 'Подробности нужно проверить в журнале операций хранилища',
+};
 type S3QueueFilter = 'all' | keyof typeof S3_QUEUE_STATE_LABELS;
 
 const coverageRows = (page: S3CoveragePage, filter: S3QueueFilter) =>
@@ -152,12 +157,13 @@ function CaseDocumentS3Coverage() {
         <details>
           <summary className="cursor-pointer font-medium">Версии без подтверждения в этой порции ({visibleRows.length})</summary>
           <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto">
-            {visibleRows.map(({ id, clientCaseId, version, queueState }) => (
+            {visibleRows.map(({ id, clientCaseId, version, queueState, stopReason }) => (
               <li key={id} className="flex flex-wrap items-baseline gap-x-2">
                 <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents&${CASE_DOCUMENT_QUERY_PARAM}=${id}`}
                   target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">Документ №{id} · версия {version}</a>
                 <span>Дело №{clientCaseId}</span>
                 {queueState && <span>{S3_QUEUE_STATE_LABELS[queueState]}</span>}
+                {queueState === 'stopped' && stopReason && <span>{S3_STOP_REASON_LABELS[stopReason]}</span>}
               </li>
             ))}
           </ul>

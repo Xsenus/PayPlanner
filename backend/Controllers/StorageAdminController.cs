@@ -338,7 +338,8 @@ public sealed class StorageAdminController(
         var unconfirmedVersions = unconfirmed.Select(document => new
         {
             document.Id, document.ClientCaseId, document.Version,
-            queueState = queueStates[document.Id],
+            queueState = queueStates[document.Id].State,
+            stopReason = queueStates[document.Id].StopReason,
         }).ToArray();
         return Ok(new
         {
@@ -352,8 +353,9 @@ public sealed class StorageAdminController(
     }
 
     private sealed record CaseDocumentS3Queue(long Pending, long DeadLetter, DateTime? OldestPendingAt, bool WorkerEnabled);
+    private sealed record CaseDocumentS3QueueState(string State, string? StopReason = null);
 
-    private async Task<Dictionary<int, string>> ReadS3QueueStatesAsync(ClientCaseDocument[] documents, CancellationToken ct)
+    private async Task<Dictionary<int, CaseDocumentS3QueueState>> ReadS3QueueStatesAsync(ClientCaseDocument[] documents, CancellationToken ct)
     {
         if (documents.Length == 0) return [];
         const string source = LegacyStorageSources.CaseDocuments;
@@ -370,11 +372,18 @@ public sealed class StorageAdminController(
             {
                 group.Key.StorageObjectId, group.Key.OwnerId,
                 Active = group.Count(operation => operation.Status != StorageOperationStatuses.DeadLetter),
+                Total = group.Count(),
+                SourceUnavailable = group.Count(operation => operation.LastError == StorageOperationProcessor.SourceProviderUnavailable
+                    || operation.LastError == StorageOperationProcessor.SourceObjectUnreadable),
+                CopyMismatch = group.Count(operation => operation.LastError == StorageOperationProcessor.S3ReplicaMismatch
+                    || operation.LastError == StorageOperationProcessor.ReplicaMismatch),
             }).ToListAsync(ct);
         var states = operations.ToDictionary(operation => (operation.StorageObjectId, operation.OwnerId),
-            operation => operation.Active > 0 ? "pending" : "stopped");
+            operation => operation.Active > 0 ? new CaseDocumentS3QueueState("pending")
+                : new CaseDocumentS3QueueState("stopped", operation.SourceUnavailable == operation.Total ? "sourceUnavailable"
+                    : operation.CopyMismatch == operation.Total ? "copyMismatch" : "requiresReview"));
         return documents.ToDictionary(document => document.Id, document => states.GetValueOrDefault(
-            (objectIds[document.Id], document.Id.ToString(CultureInfo.InvariantCulture)), "notQueued"));
+            (objectIds[document.Id], document.Id.ToString(CultureInfo.InvariantCulture)), new CaseDocumentS3QueueState("notQueued")));
     }
 
     private IQueryable<StorageOperation> CurrentCaseDocumentS3Operations() => db.StorageOperations.AsNoTracking()

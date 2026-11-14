@@ -4404,7 +4404,10 @@ export class ApiService {
     return this.request<{
       inspected: number; verified: number; unconfirmed: number; nextAfterId: number | null;
       throughId?: number;
-      unconfirmedVersions?: { id: number; clientCaseId: number; version: number; queueState?: 'pending' | 'stopped' | 'notQueued' }[];
+      unconfirmedVersions?: {
+        id: number; clientCaseId: number; version: number; queueState?: 'pending' | 'stopped' | 'notQueued';
+        stopReason?: 'sourceUnavailable' | 'copyMismatch' | 'requiresReview' | null;
+      }[];
     }>(
       `/storage/case-documents/s3-coverage?${query}`, { signal, cache: 'no-store' },
     );

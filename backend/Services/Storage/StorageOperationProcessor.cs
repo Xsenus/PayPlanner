@@ -31,6 +31,11 @@ public sealed class StorageOperationProcessor(
     IDbContextFactory<PaymentContext>? contextFactory = null,
     ICaseDocumentPublicationProcessor? casePublications = null) : IStorageOperationProcessor
 {
+    internal const string SourceProviderUnavailable = "Source provider or locator is unavailable.";
+    internal const string SourceObjectUnreadable = "Source object cannot be read.";
+    internal const string S3ReplicaMismatch = "Stored S3 replica does not match the expected size or checksum.";
+    internal const string ReplicaMismatch = "Replica checksum or size does not match the generation.";
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task<StorageOperationBatchResult> ProcessBatchAsync(string workerId, CancellationToken cancellationToken)
@@ -463,7 +468,7 @@ public sealed class StorageOperationProcessor(
 
         if (string.IsNullOrWhiteSpace(payload.SourceProviderKey) || string.IsNullOrWhiteSpace(payload.SourceLocator)
             || !providers.TryGet(payload.SourceProviderKey, out var source))
-            return new(StorageOperationStatus.Conflict, "Source provider or locator is unavailable.");
+            return new(StorageOperationStatus.Conflict, SourceProviderUnavailable);
         if (!repair && source is IStorageConnectedLocatorProvider sourceConnection
             && (!sourceConnection.TryGetConnectionId(payload.SourceLocator, out var actualSourceConnection)
                 || !await db.StorageReplicas.AsNoTracking().AnyAsync(r => r.StorageObjectGenerationId == generation.Id
@@ -476,7 +481,7 @@ public sealed class StorageOperationProcessor(
         await using var read = await source.OpenReadAsync(payload.SourceLocator, cancellationToken);
         if (read.Status != StorageOperationStatus.Succeeded || read.Content is null)
         {
-            return new OperationOutcome(read.Status, read.Error ?? "Source object cannot be read.");
+            return new OperationOutcome(read.Status, read.Error ?? SourceObjectUnreadable);
         }
         await using var verified = verifiedCopy ? await VerifyRepairSourceAsync(read, generation, operation.Id, cancellationToken) : null;
         if (verifiedCopy)
@@ -552,7 +557,7 @@ public sealed class StorageOperationProcessor(
 
     private static OperationOutcome DescribeUnverifiedS3Replica(StorageObjectMetadata metadata)
         => metadata.Status is StorageOperationStatus.Succeeded or StorageOperationStatus.Conflict
-            ? new(StorageOperationStatus.Conflict, "Stored S3 replica does not match the expected size or checksum.")
+            ? new(StorageOperationStatus.Conflict, S3ReplicaMismatch)
             : new(StorageOperationStatus.Unavailable, "Stored S3 replica could not be verified.");
 
     private static async Task<StorageObjectMetadata> ReadS3ReplicaProofAsync(IStorageProvider target, string locator,
@@ -792,7 +797,7 @@ public sealed class StorageOperationProcessor(
         if (metadata.Status == StorageOperationStatus.Succeeded)
         {
             UpsertReplica(operation, payload.TargetLocator, metadata, StorageReplicaStatuses.Corrupt);
-            return new OperationOutcome(StorageOperationStatus.Conflict, "Replica checksum or size does not match the generation.");
+            return new OperationOutcome(StorageOperationStatus.Conflict, ReplicaMismatch);
         }
         return new OperationOutcome(metadata.Status, metadata.Error ?? "Replica is unavailable.");
     }
