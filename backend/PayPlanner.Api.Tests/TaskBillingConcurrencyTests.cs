@@ -95,17 +95,19 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
         Assert.All(paymentLinks, payment => Assert.Equal(payment.CanonicalNumber, payment.Account));
     }
 
-    [Fact]
-    public async Task ConcurrentAutomaticContractsForDifferentClientsSaveDistinctNumbers()
+    [Theory]
+    [InlineData("numberContractSecondClient", "2-01/01-27")]
+    [InlineData("numberContractSecondClientNextDay", "2-02/01-27")]
+    public async Task ConcurrentAutomaticContractsForDifferentClientsSaveDistinctNumbers(string secondOperation, string expectedSecondNumber)
     {
         await using var fixture = await Fixture.CreateAsync(modelTemplate: modelTemplate);
         if (fixture is null) return;
 
-        var (first, second) = await fixture.RaceAsync("numberContractFirstClient", "numberContractSecondClient", expectRowLock: true);
+        var (first, second) = await fixture.RaceAsync("numberContractFirstClient", secondOperation, expectRowLock: true);
         var firstContract = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(first).Value);
         var secondContract = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(second).Value);
         Assert.Equal("1-01/01-27", firstContract.Number);
-        Assert.Equal("2-01/01-27", secondContract.Number);
+        Assert.Equal(expectedSecondNumber, secondContract.Number);
         await using var db = fixture.Open();
         Assert.Equal(2, await db.Contracts.CountAsync());
     }
@@ -379,20 +381,21 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
                 "create" => (await invoices.Create(InvoiceRequest(false, true), CancellationToken.None)).Result!,
                 "numberDecember" => (await invoices.Create(NumberedInvoiceRequest(new DateTime(2026, 12, 31), "500"), CancellationToken.None)).Result!,
                 "numberJanuary" => (await invoices.Create(NumberedInvoiceRequest(new DateTime(2027, 1, 1)), CancellationToken.None)).Result!,
-                "numberContractFirstClient" => await CreateNumberedContractAsync(db, context, OriginalClientId),
-                "numberContractSecondClient" => await CreateNumberedContractAsync(db, context, OtherClientId),
+                "numberContractFirstClient" => await CreateNumberedContractAsync(db, context, OriginalClientId, new DateTime(2027, 1, 1)),
+                "numberContractSecondClient" => await CreateNumberedContractAsync(db, context, OtherClientId, new DateTime(2027, 1, 1)),
+                "numberContractSecondClientNextDay" => await CreateNumberedContractAsync(db, context, OtherClientId, new DateTime(2027, 1, 2)),
                 "moveInvoice" => (await invoices.Update(InvoiceId, InvoiceRequest(true, false), CancellationToken.None)).Result!,
                 "deleteInvoice" => await invoices.Delete(InvoiceId, CancellationToken.None),
                 _ => throw new ArgumentOutOfRangeException(nameof(operation)),
             };
         }
 
-        private static async Task<IActionResult> CreateNumberedContractAsync(PaymentContext db, ControllerContext context, int clientId)
+        private static async Task<IActionResult> CreateNumberedContractAsync(PaymentContext db, ControllerContext context, int clientId, DateTime date)
         {
             var controller = new ContractsController(db, new NoRequiredFields()) { ControllerContext = context };
             return (await controller.Create(new UpsertContractRequest
             {
-                Date = new DateTime(2027, 1, 1),
+                Date = date,
                 Amount = 100m,
                 Clients = [new UpsertContractClientRequest { ClientId = clientId }],
             }, CancellationToken.None)).Result!;

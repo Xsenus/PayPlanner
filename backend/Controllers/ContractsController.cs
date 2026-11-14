@@ -2933,33 +2933,75 @@ public class ContractsController : ControllerBase
     }
     private async Task<ActionResult?> EnsureContractNumberIsUniqueAsync(string number, int? excludeId, CancellationToken ct)
     {
-        var exists = await _db.Contracts.AsNoTracking()
-            .AnyAsync(c => c.Number == number && (!excludeId.HasValue || c.Id != excludeId.Value), ct)
-            || await new GeneratedFinancialClaims(_db).PendingContractNumbers().AnyAsync(reserved => reserved == number, ct);
-
-        return exists
+        return await ContractNumberExistsAsync(number, excludeId, ct)
             ? ValidationError(nameof(UpsertContractRequest.Number), "Договор с таким номером уже существует.")
             : null;
     }
 
+    private IQueryable<Contract> ContractsForNumbering(int? excludeId)
+        => _db.Contracts.AsNoTracking().Where(contract => !excludeId.HasValue || contract.Id != excludeId.Value);
+
+    private async Task<bool> ContractNumberExistsAsync(string number, int? excludeId, CancellationToken ct)
+        => await ContractsForNumbering(excludeId).AnyAsync(contract => contract.Number == number, ct)
+            || await new GeneratedFinancialClaims(_db).PendingContractNumbers().AnyAsync(reserved => reserved == number, ct);
+
     private async Task<string> GenerateNextContractNumberAsync(DateTime date, int? excludeId, CancellationToken ct, ContractNumberingSettingsDto? settings = null)
     {
         settings ??= await GetContractNumberingSettingsAsync(ct);
-        var existingNumbers = await _db.Contracts.AsNoTracking()
-            .Where(c => !excludeId.HasValue || c.Id != excludeId.Value)
+        if (date.Year >= 2027) return await GenerateAnnualContractNumberAsync(date, excludeId, settings, ct);
+
+        var existingNumbers = await ContractsForNumbering(excludeId)
             .Select(c => c.Number)
             .Concat(new GeneratedFinancialClaims(_db).PendingContractNumbers())
             .ToListAsync(ct);
 
         var existingSequences = existingNumbers
-            .Select(number => TryParseGeneratedContractNumber(number, date, settings.Template, out var sequence) ? sequence : 0)
-            .Where(sequence => sequence > 0)
-            .Distinct()
-            .OrderBy(sequence => sequence)
-            .ToList();
+            .Select(number => ContractSequence(number, date, settings.Template));
 
         var nextSequence = ResolveNextSequence(existingSequences, settings.StartNumber, settings.AllocationStrategy);
         return FormatGeneratedContractNumber(nextSequence, date, settings.Template);
+    }
+
+    private async Task<string> GenerateAnnualContractNumberAsync(
+        DateTime date, int? excludeId, ContractNumberingSettingsDto settings, CancellationToken ct)
+    {
+        var yearStart = new DateTime(date.Year, 1, 1);
+        var contracts = ContractsForNumbering(excludeId).Where(contract => contract.Date >= yearStart);
+        if (date.Year < DateTime.MaxValue.Year)
+        {
+            var nextYear = yearStart.AddYears(1);
+            contracts = contracts.Where(contract => contract.Date < nextYear);
+        }
+        var issued = await contracts.Select(contract => new { contract.Number, contract.Date }).ToListAsync(ct);
+        var claims = new GeneratedFinancialClaims(_db);
+        var yearPrefix = date.ToString("yyyy-", CultureInfo.InvariantCulture);
+        var reserved = await claims.PendingContractNumberClaims()
+            .Where(claim => claim.DateKey.StartsWith(yearPrefix))
+            .Select(claim => new { claim.Number, claim.DateKey })
+            .ToListAsync(ct);
+        var sequences = issued.Select(contract => ContractSequence(contract.Number, contract.Date, settings.Template))
+            .Concat(reserved.Select(claim => DateTime.TryParseExact(claim.DateKey, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var claimDate) ? ContractSequence(claim.Number, claimDate, settings.Template) : 0))
+            .ToHashSet();
+
+        var nextSequence = ResolveNextSequence(sequences, settings.StartNumber, settings.AllocationStrategy);
+        var number = FormatGeneratedContractNumber(nextSequence, date, settings.Template);
+        if (!await ContractNumberExistsAsync(number, excludeId, ct)) return number;
+
+        // A custom template may print the same number for different years.
+        var (prefix, suffix) = ContractNumberAffixes(date, settings.Template);
+        var occupiedNumbers = (await ContractsForNumbering(excludeId).Select(contract => contract.Number)
+                .Concat(claims.PendingContractNumbers())
+                .Where(existing => existing.StartsWith(prefix) && existing.EndsWith(suffix))
+                .ToListAsync(ct))
+            .ToHashSet(StringComparer.Ordinal);
+        do
+        {
+            nextSequence++;
+            number = FormatGeneratedContractNumber(nextSequence, date, settings.Template);
+        } while (sequences.Contains(nextSequence) || occupiedNumbers.Contains(number));
+
+        return number;
     }
 
     private static int ResolveNextSequence(IEnumerable<int> existingSequences, int startNumber, string allocationStrategy)
@@ -3004,24 +3046,26 @@ public class ContractsController : ControllerBase
         return RenderContractTemplate(normalizedTemplate, date, sequenceText);
     }
 
-    private static bool TryParseGeneratedContractNumber(string? number, DateTime date, string template, out int sequence)
+    private static (string Prefix, string Suffix) ContractNumberAffixes(DateTime date, string template)
     {
-        sequence = 0;
-        if (string.IsNullOrWhiteSpace(number)) return false;
+        TryExtractSequenceToken(template, out var sequenceToken);
+        var tokenIndex = template.IndexOf(sequenceToken, StringComparison.Ordinal);
+        return (RenderContractTemplate(template[..tokenIndex], date, string.Empty),
+            RenderContractTemplate(template[(tokenIndex + sequenceToken.Length)..], date, string.Empty));
+    }
 
-        var normalizedTemplate = NormalizeContractTemplate(template);
-        if (!TryExtractSequenceToken(normalizedTemplate, out var sequenceToken)) return false;
+    private static int ContractSequence(string? number, DateTime date, string template)
+    {
+        if (string.IsNullOrWhiteSpace(number)) return 0;
 
-        var tokenIndex = normalizedTemplate.IndexOf(sequenceToken, StringComparison.Ordinal);
-        var prefix = RenderContractTemplate(normalizedTemplate[..tokenIndex], date, string.Empty);
-        var suffix = RenderContractTemplate(normalizedTemplate[(tokenIndex + sequenceToken.Length)..], date, string.Empty);
-        if (!number.StartsWith(prefix, StringComparison.Ordinal) || !number.EndsWith(suffix, StringComparison.Ordinal)) return false;
+        var (prefix, suffix) = ContractNumberAffixes(date, template);
+        if (!number.StartsWith(prefix, StringComparison.Ordinal) || !number.EndsWith(suffix, StringComparison.Ordinal)) return 0;
 
         var middleLength = number.Length - prefix.Length - suffix.Length;
-        if (middleLength <= 0) return false;
+        if (middleLength <= 0) return 0;
 
-        var middle = number.Substring(prefix.Length, middleLength);
-        return int.TryParse(middle, NumberStyles.None, CultureInfo.InvariantCulture, out sequence) && sequence > 0;
+        var middle = number.AsSpan(prefix.Length, middleLength);
+        return int.TryParse(middle, NumberStyles.None, CultureInfo.InvariantCulture, out var sequence) ? sequence : 0;
     }
 
     private async Task<ContractNumberingSettingsDto> GetContractNumberingSettingsAsync(CancellationToken ct)
@@ -3100,18 +3144,18 @@ public class ContractsController : ControllerBase
 
     private static string RenderContractTemplate(string template, DateTime date, string sequenceText)
     {
-        var normalizedTemplate = NormalizeContractTemplate(template)
+        var rendered = template
             .Replace("{YYYY}", date.ToString("yyyy", CultureInfo.InvariantCulture), StringComparison.Ordinal)
             .Replace("{YY}", date.ToString("yy", CultureInfo.InvariantCulture), StringComparison.Ordinal)
             .Replace("{DD}", date.ToString("dd", CultureInfo.InvariantCulture), StringComparison.Ordinal)
             .Replace("{MM}", date.ToString("MM", CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
-        if (TryExtractSequenceToken(normalizedTemplate, out var sequenceToken))
+        if (TryExtractSequenceToken(rendered, out var sequenceToken))
         {
-            normalizedTemplate = normalizedTemplate.Replace(sequenceToken, sequenceText, StringComparison.Ordinal);
+            rendered = rendered.Replace(sequenceToken, sequenceText, StringComparison.Ordinal);
         }
 
-        return normalizedTemplate;
+        return rendered;
     }
 
     private static string ParseContractAllocationStrategy(string? value)

@@ -171,7 +171,10 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
             && r.ActorId == c.Attempt.ActorId && r.UploadKey == c.Attempt.UploadKey));
 
     internal IQueryable<string> PendingContractNumbers()
-        => LiveNumberClaims().Where(claim => claim.Kind == "contract").Select(claim => claim.Number);
+        => PendingContractNumberClaims().Select(claim => claim.Number);
+
+    internal IQueryable<GeneratedFinancialNumberClaim> PendingContractNumberClaims()
+        => LiveNumberClaims().Where(claim => claim.Kind == "contract");
 
     private IQueryable<GeneratedFinancialNumberClaim> NumberClaims(GeneratedFinancialDocumentKind kind, DateTime date)
     {

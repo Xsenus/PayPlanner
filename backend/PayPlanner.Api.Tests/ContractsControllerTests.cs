@@ -27,6 +27,61 @@ namespace PayPlanner.Api.Tests;
 public class ContractsControllerTests
 {
     [Fact]
+    public async Task ContractNumbers_ContinueAcrossDaysAndMonthsAndRestartInJanuary()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = new ContractsController(db, new FormRequirementsService(db));
+
+        async Task CreateAndCheckNumber(DateTime date, string expectedNumber)
+        {
+            var preview = await controller.GetNextNumber(date, null, default);
+            Assert.Equal(expectedNumber, Assert.IsType<NextContractNumberDto>(Assert.IsType<OkObjectResult>(preview.Result).Value).Number);
+
+            var request = BuildContractRequest(client.Id, "");
+            request.Date = date;
+            var created = await controller.Create(request, default);
+            Assert.Equal(expectedNumber, Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(created.Result).Value).Number);
+        }
+
+        await CreateAndCheckNumber(new DateTime(2026, 12, 30), "1-30/12-26");
+        await CreateAndCheckNumber(new DateTime(2026, 12, 31), "1-31/12-26");
+        await CreateAndCheckNumber(new DateTime(2027, 1, 1), "1-01/01-27");
+        await CreateAndCheckNumber(new DateTime(2027, 1, 2), "2-02/01-27");
+        await CreateAndCheckNumber(new DateTime(2027, 12, 31), "3-31/12-27");
+        await CreateAndCheckNumber(new DateTime(2028, 1, 1), "1-01/01-28");
+    }
+
+    [Theory]
+    [InlineData("first-free")]
+    [InlineData("max-plus-one")]
+    public async Task ContractNumbers_KeepGlobalUniquenessForTemplatesWithoutYear(string strategy)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "contracts.numbering.template", Value = "{NN}-{DD}" },
+            new SystemSetting { Key = "contracts.numbering.strategy", Value = strategy });
+        await db.SaveChangesAsync();
+        var controller = new ContractsController(db, new FormRequirementsService(db));
+
+        async Task<string> CreateAsync(DateTime date, string number)
+        {
+            var request = BuildContractRequest(client.Id, number);
+            request.Date = date;
+            var created = await controller.Create(request, default);
+            return Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(created.Result).Value).Number;
+        }
+
+        var january = new DateTime(2027, 1, 1);
+        await CreateAsync(january.AddYears(-1), "01-01");
+        await CreateAsync(january.AddYears(-1), "99-01");
+        await CreateAsync(january.AddDays(1), "02-02");
+        Assert.Equal("03-01", await CreateAsync(january, ""));
+        Assert.Equal("02-01", await CreateAsync(january.AddYears(1), ""));
+    }
+
+    [Fact]
     public async Task ContractNumbers_ShareSavedNumbersAndPendingWorkOrderReservations()
     {
         await using var db = await CreateContextAsync();
@@ -34,7 +89,6 @@ public class ContractsControllerTests
         var january = new DateTime(2027, 1, 1);
         var clientCase = new ClientCase { ClientId = client.Id, Title = "Дело с заказ-нарядом" };
         db.ClientCases.Add(clientCase);
-        db.SystemSettings.Add(new SystemSetting { Key = "contracts.numbering.template", Value = "{N}/{YYYY}" });
         db.FormFieldRequirements.Add(new FormFieldRequirement { Section = "contracts", FieldKey = "Number", IsRequired = true });
         await db.SaveChangesAsync();
         var attempt = new GeneratedFinancialDocumentAttempt
@@ -54,7 +108,7 @@ public class ContractsControllerTests
         };
         db.GeneratedFinancialNumberClaims.Add(new GeneratedFinancialNumberClaim
         {
-            Attempt = attempt, Kind = "contract", DateKey = "2027-01-02", Number = "1/2027",
+            Attempt = attempt, Kind = "contract", DateKey = "2027-01-02", Number = "1-02/01-27",
         });
         await db.SaveChangesAsync();
         var controller = new ContractsController(db, new FormRequirementsService(db));
@@ -67,8 +121,8 @@ public class ContractsControllerTests
         }
 
         var preview = await controller.GetNextNumber(january, null, default);
-        Assert.Equal("2/2027", Assert.IsType<NextContractNumberDto>(Assert.IsType<OkObjectResult>(preview.Result).Value).Number);
-        var collision = await controller.Create(Request("1/2027", january), default);
+        Assert.Equal("2-01/01-27", Assert.IsType<NextContractNumberDto>(Assert.IsType<OkObjectResult>(preview.Result).Value).Number);
+        var collision = await controller.Create(Request("1-02/01-27", january), default);
         var problem = Assert.IsType<ValidationProblemDetails>(Assert.IsType<ObjectResult>(collision.Result).Value);
         Assert.Contains(nameof(UpsertContractRequest.Number), problem.Errors.Keys);
 
@@ -76,15 +130,15 @@ public class ContractsControllerTests
         var validation = new List<ValidationResult>();
         Assert.True(Validator.TryValidateObject(automatic, new ValidationContext(automatic), validation, validateAllProperties: true));
         var first = await controller.Create(automatic, default);
-        Assert.Equal("2/2027", Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(first.Result).Value).Number);
+        Assert.Equal("2-01/01-27", Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(first.Result).Value).Number);
         var nextYear = await controller.Create(Request("", january.AddYears(1)), default);
-        Assert.Equal("1/2028", Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(nextYear.Result).Value).Number);
+        Assert.Equal("1-01/01-28", Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(nextYear.Result).Value).Number);
 
         await using var transaction = await db.Database.BeginTransactionAsync();
         var claims = new GeneratedFinancialClaims(db);
         var number = await claims.NextNumberAsync(GeneratedFinancialDocumentKind.Contract, clientCase.Id, 1,
-            january.AddDays(3), "2/2027", default);
-        Assert.Equal("2/2027-2", number);
+            january.AddDays(3), "2-01/01-27", default);
+        Assert.Equal("2-01/01-27-2", number);
         await transaction.RollbackAsync();
     }
 
