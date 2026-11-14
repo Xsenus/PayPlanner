@@ -5369,6 +5369,66 @@ describe('CaseDetailPage', () => {
     expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['saved', 'retry', 'rebound'] as const)('copies a new case document into a confirmed subfolder: %s', async outcome => {
+    const binding = vi.mocked(apiService.getCaseDiskFolder);
+    binding.mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+    const list = vi.mocked(apiService.listCaseDiskFolder);
+    list.mockImplementation(async (_caseId, path) => ({
+      items: path ? [] : [
+        { name: 'Суд', isDirectory: true, size: null, modified: null },
+        { name: 'private.pdf', isDirectory: false, size: 10, modified: null },
+      ],
+      nextOffset: null, pageSize: 100,
+    }));
+    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+    copy.mockReset().mockResolvedValue({ success: true, path: 'Суд/claim.pdf' });
+    if (outcome === 'retry') copy.mockRejectedValueOnce(new ApiHttpFailure(502, 'Результат записи неизвестен.'));
+    if (outcome === 'rebound') copy.mockRejectedValueOnce(new ApiHttpFailure(412, 'Папка изменилась.'));
+
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+    const file = new File(['claim'], 'claim.pdf', { type: 'application/pdf' });
+    fireEvent.change(await screen.findByLabelText('Файл документа'), { target: { files: [file] } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Сохранить копию в папку дела на Яндекс.Диске' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать подпапку' }));
+    const picker = within(screen.getByRole('group', { name: 'Выбор папки на Яндекс.Диске' }));
+    const openFolder = await picker.findByRole('button', { name: 'Суд' });
+    expect(picker.queryByText('private.pdf')).toBeNull();
+    expect(list).toHaveBeenCalledWith(15, '', 0, '"bound"', expect.any(AbortSignal));
+    const upload = screen.getByRole('button', { name: /^Загрузить$/u });
+    expect(upload).toHaveProperty('disabled', true);
+
+    fireEvent.change(picker.getByLabelText('Открыть папку по пути'), { target: { value: '../Чужое дело' } });
+    fireEvent.click(picker.getByRole('button', { name: 'Перейти к папке' }));
+    expect(picker.getByRole('alert').textContent).toContain('Укажите путь внутри папки дела');
+    expect(list.mock.calls.some(([, path]) => path.startsWith('..'))).toBe(false);
+    fireEvent.click(openFolder);
+    fireEvent.click(await picker.findByRole('button', { name: 'Выбрать эту папку' }));
+    expect(list).toHaveBeenLastCalledWith(15, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+    expect(screen.getByText('Папка для копии: Суд')).toBeTruthy();
+    fireEvent.click(upload);
+    await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9, '"bound"', undefined, 'Суд'));
+
+    if (outcome === 'rebound') {
+      const pending = within(await screen.findByRole('region', { name: 'Копии на Яндекс.Диске' }));
+      binding.mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"replacement"' });
+      fireEvent.click(pending.getByRole('button', { name: 'Проверить папку ещё раз' }));
+      expect(await pending.findByText(/Привязка папки изменилась/)).toBeTruthy();
+      expect(pending.queryByRole('button', { name: /отправку|Отправить в текущую папку/ })).toBeNull();
+    } else {
+      if (outcome === 'retry') {
+        dialogMock.confirm.mockResolvedValueOnce(true);
+        fireEvent.click(await screen.findByRole('button', { name: 'Повторить отправку на Яндекс.Диск: claim.pdf' }));
+        expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('в подпапку «Суд»') }));
+        await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+        expect(copy).toHaveBeenLastCalledWith(15, 9, '"bound"', undefined, 'Суд');
+      }
+      expect(await screen.findByText('Копия в папке дела: Суд/claim.pdf')).toBeTruthy();
+    }
+    expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
+  });
+
   it.each([true, false])('recovers the upload destination after a failed binding check (administrator: %s)', async canConfigureCaseDiskFolder => {
     let rejectBinding!: (error: Error) => void;
     const binding = vi.mocked(apiService.getCaseDiskFolder);

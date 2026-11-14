@@ -5,15 +5,14 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 
 type Props = {
   caseId: number;
-  connectionId: string;
   initialPath: string;
   capture: CaseOperationParent['capture'];
   onSelect: (path: string) => void;
-};
+} & ({ connectionId: string; version?: never } | { version: string; connectionId?: never });
 
 const trimFolderPath = (value: string) => value.trim().replace(/^\/+|\/+$/g, '');
 
-export function CaseDiskFolderPicker({ caseId, connectionId, initialPath, capture, onSelect }: Props) {
+export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPath, capture, onSelect }: Props) {
   const [location, setLocation] = useState(() => ({ path: trimFolderPath(initialPath), offsets: [0] }));
   const [pathInput, setPathInput] = useState(() => trimFolderPath(initialPath));
   const [pathError, setPathError] = useState('');
@@ -22,19 +21,28 @@ export function CaseDiskFolderPicker({ caseId, connectionId, initialPath, captur
   const [result, setResult] = useState<{ page: CaseDiskFolderChoices } | { error: string } | null>(null);
   const { path, offsets } = location;
   const offset = offsets[offsets.length - 1];
+  const boundToCase = version !== undefined;
+  const rootLabel = boundToCase ? 'Папка дела' : 'Корень подключения';
+  const pathExample = boundToCase ? 'Документы/Приложения' : 'Клиенты/Папка дела';
 
   useEffect(() => {
     const operation = capture();
     if (!operation) return;
     const controller = new AbortController();
     const current = () => operation.isCurrent() && !controller.signal.aborted;
-    void apiService.listCaseDiskFolderChoices(caseId, connectionId, path, offset, controller.signal).then(page => {
+    const load = version !== undefined
+      ? apiService.listCaseDiskFolder(caseId, path, offset, version, controller.signal).then(page => ({
+        folders: page.items.filter(item => item.isDirectory).map(item => item.name),
+        nextOffset: page.nextOffset,
+      }))
+      : apiService.listCaseDiskFolderChoices(caseId, connectionId, path, offset, controller.signal);
+    void load.then(page => {
       if (current()) setResult({ page });
     }).catch(error => {
       if (current()) setResult({ error: extractDisplayErrorMessage(error, 'Не удалось загрузить папки.') });
     });
     return () => controller.abort();
-  }, [capture, caseId, connectionId, path, offset, retry]);
+  }, [capture, caseId, connectionId, version, path, offset, retry]);
 
   function browse(nextPath: string, nextOffsets = [0]) {
     setResult(null);
@@ -48,7 +56,7 @@ export function CaseDiskFolderPicker({ caseId, connectionId, initialPath, captur
     const nextPath = trimFolderPath(pathInput);
     if (nextPath.length > 1000 || /[\\:\p{Cc}]/u.test(nextPath)
       || (nextPath && nextPath.split('/').some(part => !part || part !== part.trim() || part === '.' || part === '..'))) {
-      setPathError('Укажите путь внутри подключения, например Клиенты/Папка дела.');
+      setPathError(`Укажите путь внутри ${boundToCase ? 'папки дела' : 'подключения'}, например ${pathExample}.`);
       return;
     }
     if (nextPath !== path) parentOffsets.current.clear();
@@ -73,7 +81,7 @@ export function CaseDiskFolderPicker({ caseId, connectionId, initialPath, captur
         <nav aria-label="Путь при выборе папки">
           <ol className="flex flex-wrap items-center gap-2 break-all">
             <li>{path ? <button type="button" className="text-indigo-700 underline"
-              onClick={() => returnToFolder('')}>Корень подключения</button> : <span aria-current="location">Корень подключения</span>}</li>
+              onClick={() => returnToFolder('')}>{rootLabel}</button> : <span aria-current="location">{rootLabel}</span>}</li>
             {segments.map((segment, index) => {
               const parent = segments.slice(0, index + 1).join('/');
               return <li key={parent} className="flex items-center gap-2">
@@ -87,14 +95,14 @@ export function CaseDiskFolderPicker({ caseId, connectionId, initialPath, captur
         </nav>
         {path && <button type="button" className="text-indigo-700 underline"
           onClick={() => returnToFolder(segments.slice(0, -1).join('/'))}>К родительской папке</button>}
-        {path && page && <button type="button" className="rounded-md border px-2 py-1"
+        {(boundToCase || path) && page && <button type="button" className="rounded-md border px-2 py-1"
           onClick={() => onSelect(path)}>Выбрать эту папку</button>}
       </div>
       <div className="flex flex-wrap items-end gap-2">
         <label className="grid min-w-0 flex-1 gap-1">
           Открыть папку по пути
           <input className="min-w-0 rounded-md border border-slate-300 px-2 py-1" value={pathInput}
-            maxLength={1000} placeholder="Клиенты/Папка дела" aria-invalid={Boolean(pathError)}
+            maxLength={1000} placeholder={pathExample} aria-invalid={Boolean(pathError)}
             onChange={event => { setPathInput(event.target.value); setPathError(''); }}
             onKeyDown={event => {
               if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
