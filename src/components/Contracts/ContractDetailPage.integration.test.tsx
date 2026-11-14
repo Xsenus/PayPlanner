@@ -871,13 +871,41 @@ describe('ContractDetailPage integration', () => {
 
     const documents = await openContractDocuments();
     fireEvent.click(await documents.findByRole('button', { name: 'Дело клиента · № 22' }));
-    expect(open).toHaveBeenCalledWith(42);
+    expect(open).toHaveBeenCalledWith(42, { scope: expect.any(String), page: 1, caseId: 42 });
     expect(apiService.getContractDocumentCases).toHaveBeenCalledWith(77, 1, { signal: expect.any(AbortSignal) });
 
     rolePermissionsResult.cases.canView = false;
     view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenCaseDocuments={open} />);
     expect(documents.queryByRole('heading', { name: 'Документы связанных дел' })).toBeNull();
     expect(apiService.getContractDocumentCases).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('restores the linked case page and focus from the contract documents (%s)', async (caseStillLinked) => {
+    rolePermissionsResult.cases.canView = true;
+    const cases = vi.mocked(apiService.getContractDocumentCases);
+    const linked = { id: 42, title: 'Дело клиента', caseNumber: '22' };
+    cases
+      .mockResolvedValueOnce({ items: [{ id: 41, title: 'Другое дело', caseNumber: '21' }], total: 26, page: 1, pageSize: 25 })
+      .mockResolvedValueOnce({ items: [linked], total: 26, page: 2, pageSize: 25 })
+      .mockResolvedValueOnce({ items: caseStillLinked ? [linked] : [], total: caseStillLinked ? 26 : 0,
+        page: caseStillLinked ? 2 : 1, pageSize: 25 });
+    const open = vi.fn();
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenCaseDocuments={open} />);
+    await screen.findByRole('heading', { name: 'Договор № CTR-77' });
+    const documents = await openContractDocuments();
+    const section = within((await documents.findByRole('heading', { name: 'Документы связанных дел' })).closest('section')!);
+    fireEvent.click(await section.findByRole('button', { name: 'Следующая' }));
+    fireEvent.click(await section.findByRole('button', { name: 'Дело клиента · № 22' }));
+    expect(open).toHaveBeenCalledWith(42, { scope: expect.any(String), page: 2, caseId: 42 });
+    const [, position] = open.mock.lastCall!;
+    view.unmount();
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenCaseDocuments={open}
+      initialCaseDocumentPosition={position} />);
+    const heading = await screen.findByRole('heading', { name: 'Документы связанных дел' });
+    expect(cases).toHaveBeenLastCalledWith(77, 2, { signal: expect.any(AbortSignal) });
+    const target = caseStillLinked ? await screen.findByRole('button', { name: 'Дело клиента · № 22' }) : heading;
+    await waitFor(() => expect(target).toHaveFocus());
   });
 
   it('opens contract tasks on demand and uses the existing task navigation', async () => {

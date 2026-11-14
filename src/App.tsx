@@ -21,6 +21,7 @@ import type { Act, ActCreateInitialValues, ClientCase, Invoice, PaymentKind } fr
 import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
+import type { ContractDocumentCasePosition } from './components/Contracts/ContractDocumentCases';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { ActsJournalPosition } from './components/Acts/Acts';
 import type { AccountsJournalPosition } from './components/Accounts/Accounts';
@@ -369,11 +370,14 @@ function AppContent() {
   const [contractPaymentReturn, setContractPaymentReturn] = useState<Extract<PaymentReturnContext, { tab: 'contractDetail' }> | null>(null);
   const [contractPartiesReturn, setContractPartiesReturn] = useState<{ contractId: number; position: ContractPartiesPosition } | null>(null);
   const [contractDocumentReturn, setContractDocumentReturn] = useState<{ contractId: number; position: ContractDocumentListPosition } | null>(null);
+  const [contractCaseDocumentReturn, setContractCaseDocumentReturn] = useState<{ contractId: number; position: ContractDocumentCasePosition } | null>(null);
+  const contractCaseDocumentOrigin = useRef<{ contractId: number; position: ContractDocumentCasePosition } | null>(null);
   useEffect(() => {
     if (activeTab !== 'contractDetail') {
       setContractPaymentReturn(null);
       setContractDocumentReturn(null);
       setContractPartiesReturn(null);
+      setContractCaseDocumentReturn(null);
     }
   }, [activeTab]);
   const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
@@ -763,6 +767,7 @@ function AppContent() {
   const openRelatedCase = useCallback(
     (caseId: number, clientId?: number | null) => {
       if (caseId > 0 && permissions.cases.canView) {
+        contractCaseDocumentOrigin.current = null;
         setSelectedCaseId(caseId);
         setCaseReturnTab(activeTab === 'caseDetail' ? 'cases' : activeTab);
         setActiveTab('caseDetail');
@@ -782,6 +787,7 @@ function AppContent() {
         return;
       }
 
+      contractCaseDocumentOrigin.current = null;
       setCaseNavigation({ caseId, view: { tab: section } });
       setSelectedCaseId(caseId);
       setCaseReturnTab(activeTab === 'caseDetail' ? 'cases' : activeTab);
@@ -956,6 +962,7 @@ function AppContent() {
       setOverviewActJournal(null);
       setOverviewMoneyJournal(null);
       setContractOrganization(null);
+      contractCaseDocumentOrigin.current = null;
 
       if (tab !== 'userDetail') {
         setSelectedUserId(null);
@@ -1025,6 +1032,7 @@ function AppContent() {
       setSelectedTaskId(null);
       setTaskChatEntryId(null);
       caseConversationReturn.current = null;
+      contractCaseDocumentOrigin.current = null;
       setSelectedLegalEntityId(null);
       setContractOrganization(null);
       setSelectedCaseId(null);
@@ -1655,11 +1663,19 @@ function AppContent() {
             canSendToYandexDisk={permissions.cases.canExport && permissions.yandexDisk.canCreate}
             canConfigureCaseDiskFolder={isAdminRole}
             onBack={() => {
+              const origin = contractCaseDocumentOrigin.current;
+              contractCaseDocumentOrigin.current = null;
+              if (caseReturnTab === 'contractDetail' && permissions.contracts.canView && origin && origin.position.caseId === selectedCaseId) {
+                setSelectedContractId(origin.contractId);
+                setContractCaseDocumentReturn(origin);
+              }
               setSelectedCaseId(null);
               setActiveTab(caseReturnTab === 'caseDetail' ? 'cases' : caseReturnTab);
               setCaseReturnTab('cases');
             }}
-            backLabel={caseReturnTab === 'accountsIncome' && taskBillingAnalysis?.open ? 'К анализу оплаты задач' : undefined}
+            backLabel={caseReturnTab === 'contractDetail' && permissions.contracts.canView
+              && contractCaseDocumentOrigin.current?.position.caseId === selectedCaseId ? 'К документам договора'
+              : caseReturnTab === 'accountsIncome' && taskBillingAnalysis?.open ? 'К анализу оплаты задач' : undefined}
             onOpenClient={(clientId, caseId) =>
               handleOpenClient(clientId, caseId, { returnTo: { tab: 'caseDetail' } })
             }
@@ -2199,6 +2215,7 @@ function AppContent() {
                 contractId={selectedContractId}
                 initialPaymentListPosition={contractPaymentReturn?.contractId === selectedContractId ? contractPaymentReturn.position : undefined}
                 initialDocumentListPosition={contractDocumentReturn?.contractId === selectedContractId ? contractDocumentReturn.position : undefined}
+                initialCaseDocumentPosition={contractCaseDocumentReturn?.contractId === selectedContractId ? contractCaseDocumentReturn.position : undefined}
                 initialPartiesPosition={contractPartiesReturn?.contractId === selectedContractId ? contractPartiesReturn.position : undefined}
                 onBack={() => {
                   closeContractOrganization();
@@ -2218,7 +2235,10 @@ function AppContent() {
                   void openPaymentPage(id, type, { returnTo: { tab: 'contractDetail', contractId: selectedContractId, position } });
                 } : undefined}
                 onOpenTask={permissions.tasks.canView ? (id) => openTaskDetail(id, { returnTo: 'contractDetail' }) : undefined}
-                onOpenCaseDocuments={permissions.cases.canView ? (id) => openCaseDetailSection(id, 'documents') : undefined}
+                onOpenCaseDocuments={permissions.cases.canView ? (id, position) => {
+                  openCaseDetailSection(id, 'documents');
+                  contractCaseDocumentOrigin.current = { contractId: selectedContractId, position };
+                } : undefined}
               />
               </div>
               {organizationId !== null && (

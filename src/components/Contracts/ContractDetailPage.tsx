@@ -35,7 +35,7 @@ import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog'
 import { ContractTerminationDialog, type ContractTerminationInput } from './ContractTerminationDialog';
 import { ContractTasksPanel } from './ContractTasksPanel';
 import { ContractCommentsPanel } from './ContractCommentsPanel';
-import { ContractDocumentCases } from './ContractDocumentCases';
+import { ContractDocumentCases, type ContractDocumentCasePosition } from './ContractDocumentCases';
 import { ContractAttachments } from './ContractAttachments';
 import { ContractAddendumDialog, type UnconfirmedAddendum } from './ContractAddendumDialog';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
@@ -70,7 +70,8 @@ interface Props {
   initialPaymentListPosition?: ContractPaymentListPosition;
   initialDocumentListPosition?: ContractDocumentListPosition;
   onOpenTask?: (taskId: number) => void;
-  onOpenCaseDocuments?: (caseId: number) => void;
+  initialCaseDocumentPosition?: ContractDocumentCasePosition;
+  onOpenCaseDocuments?: (caseId: number, position: ContractDocumentCasePosition) => void;
 }
 
 type Tab = 'overview' | 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'comments' | 'chronology' | 'analytics' | 'history';
@@ -238,6 +239,7 @@ export function ContractDetailPage({
   initialPaymentListPosition,
   initialDocumentListPosition,
   onOpenTask,
+  initialCaseDocumentPosition,
   onOpenCaseDocuments,
 }: Props) {
   const { user } = useAuth();
@@ -301,8 +303,12 @@ export function ContractDetailPage({
   const returnPosition = paymentReturn ?? invoiceReturn ?? actReturn;
   const partiesScope = JSON.stringify([detailScope, rolePermissions.clients]);
   const restoreParties = canViewClients && initialPartiesPosition?.scope === partiesScope;
+  const caseDocumentScope = JSON.stringify([editOwner.scope, rolePermissions.cases]);
+  const caseDocumentReturn = rolePermissions.cases?.canView && initialCaseDocumentPosition?.scope === caseDocumentScope
+    ? initialCaseDocumentPosition : undefined;
   const [activeTab, setActiveTab] = useState<Tab>(() => returnPosition?.returnTab === 'chronology' ? 'chronology'
-    : paymentReturn ? 'money' : invoiceReturn ? 'invoices' : actReturn ? 'acts' : restoreParties ? 'clients' : 'overview');
+    : paymentReturn ? 'money' : invoiceReturn ? 'invoices' : actReturn ? 'acts'
+      : restoreParties ? 'clients' : caseDocumentReturn ? 'documents' : 'overview');
   const [accountingDocumentOrigin, setAccountingDocumentOrigin] = useState<{ tab: 'invoices' | 'acts'; scope: string } | null>(() =>
     invoiceReturn?.fromAccountingDocuments ? { tab: 'invoices', scope: invoiceListScope }
       : actReturn?.fromAccountingDocuments ? { tab: 'acts', scope: actListScope } : null);
@@ -3389,8 +3395,10 @@ export function ContractDetailPage({
             savedAddendum={savedAddendum?.scope === printScope ? savedAddendum.attachment : undefined} />
           {rolePermissions.cases?.canView && onOpenCaseDocuments && (
             <ContractDocumentCases
-              key={JSON.stringify([editOwner.scope, rolePermissions.cases.viewScope])}
+              key={caseDocumentScope}
               contractId={contract.id}
+              viewScope={caseDocumentScope}
+              initialPosition={caseDocumentReturn}
               onOpenDocuments={onOpenCaseDocuments}
             />
           )}

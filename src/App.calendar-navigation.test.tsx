@@ -9,6 +9,7 @@ import { apiService } from './services/api';
 import { USER_NOTIFICATIONS_EVENT } from './utils/userNotifications';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
 import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
+import type { ContractDocumentCasePosition } from './components/Contracts/ContractDocumentCases';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { ActsJournalPosition } from './components/Acts/Acts';
 import type { AccountsJournalPosition } from './components/Accounts/Accounts';
@@ -332,11 +333,13 @@ vi.mock('./components/Acts/ActDetailPage', () => ({
 
 vi.mock('./components/Contracts/ContractDetailPage', () => ({
   ContractDetailPage: ({ contractId, onBack, onOpenMoneyEditor, onOpenCaseDocuments, initialPaymentListPosition,
-    onOpenActEditor, onOpenInvoiceEditor, initialDocumentListPosition, onOpenLegalEntity, onOpenClient, initialPartiesPosition }: {
+    onOpenActEditor, onOpenInvoiceEditor, initialDocumentListPosition, onOpenLegalEntity, onOpenClient, initialPartiesPosition,
+    initialCaseDocumentPosition }: {
     contractId: number;
     onBack: () => void;
     onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense', position: ContractPaymentListPosition) => void;
-    onOpenCaseDocuments?: (id: number) => void;
+    onOpenCaseDocuments?: (id: number, position: ContractDocumentCasePosition) => void;
+    initialCaseDocumentPosition?: ContractDocumentCasePosition;
     initialPaymentListPosition?: ContractPaymentListPosition;
     onOpenActEditor?: (id: number, position: ContractDocumentListPosition) => void;
     onOpenInvoiceEditor?: (id: number, position: ContractDocumentListPosition) => void;
@@ -361,7 +364,10 @@ vi.mock('./components/Contracts/ContractDetailPage', () => ({
       <button type="button" onClick={() => onOpenInvoiceEditor?.(87, { tab: 'invoices', scope: 'test', page: 1,
         relatedScope: 'contract', outstandingType: null, returnTab: 'chronology' })}>open chronology invoice</button>
       {(initialDocumentListPosition?.returnTab || initialPaymentListPosition?.returnTab) && <span>return to chronology</span>}
-      {onOpenCaseDocuments && <button type="button" onClick={() => onOpenCaseDocuments(42)}>open contract case documents</button>}
+      {onOpenCaseDocuments && <button type="button" onClick={() => onOpenCaseDocuments(42, { scope: 'cases', page: 2, caseId: 42 })}>
+        open contract case documents
+      </button>}
+      {initialCaseDocumentPosition && <span>restore contract case {initialCaseDocumentPosition.caseId} page {initialCaseDocumentPosition.page}</span>}
     </section>
   ),
 }));
@@ -1211,8 +1217,9 @@ describe('App calendar client navigation', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'open contract case documents' }));
     expect((await screen.findByTestId('case-detail')).textContent).toContain('case 42');
     expect(screen.getByTestId('case-navigation').textContent).toBe(JSON.stringify({ activeTab: 'documents' }));
-    fireEvent.click(screen.getByRole('button', { name: 'back from case' }));
+    fireEvent.click(screen.getByRole('button', { name: 'К документам договора' }));
     expect((await screen.findByTestId('contract-detail')).textContent).toContain('contract 77');
+    expect(await screen.findByText('restore contract case 42 page 2')).toBeTruthy();
   });
 
   it('clears stale settings section when opening the profile page', async () => {
