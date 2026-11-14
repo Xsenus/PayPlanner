@@ -4852,9 +4852,10 @@ describe('CaseDetailPage', () => {
       if (outcome === 'changed') {
         binding.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"replacement"' });
         expect(screen.queryByRole('button', { name: /Повторить отправку на Яндекс.Диск/ })).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку привязки' }));
+        const diskCopies = within(screen.getByRole('region', { name: 'Копии на Яндекс.Диске' }));
+        fireEvent.click(diskCopies.getByRole('button', { name: 'Проверить папку ещё раз' }));
         const send = await screen.findByRole('button', { name: 'Отправить в текущую папку на Яндекс.Диске: claim.pdf' });
+        expect(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }).getAttribute('aria-expanded')).toBe('false');
         expect(copy).toHaveBeenCalledTimes(1);
         fireEvent.click(send);
       } else {

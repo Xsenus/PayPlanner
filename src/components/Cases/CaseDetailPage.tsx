@@ -1829,6 +1829,10 @@ function CaseDetailScreen({
     setCaseDiskBindingStatus(status);
     setCopyUploadedDocumentToDisk(false);
   }, []);
+  const recheckCaseDiskFolder = () => {
+    handleCaseDiskBindingStatus({ kind: 'loading' });
+    setDiskBindingRevision(value => value + 1);
+  };
   const clearPendingDiskCopy = (documentId: number) =>
     setPendingDiskCopies(copies => copies.filter(copy => copy.id !== documentId));
   const [documentSourceType, setDocumentSourceType] = useState<DocumentSourceType>('case');
@@ -5402,35 +5406,42 @@ function CaseDetailScreen({
                         {caseDiskBindingStatus.kind === 'ready' && 'Папка на Яндекс.Диске не привязана. Документ будет сохранён в CRM.'}
                       </p>
                     )}
-                    {caseDiskBindingStatus.kind === 'unavailable' && (
+                    {caseDiskBindingStatus.kind === 'unavailable' && pendingDiskCopies.length === 0 && (
                       <button type="button" disabled={childCaseOwner.busy}
                         className="mt-1 font-medium text-indigo-700 underline disabled:opacity-50"
-                        onClick={() => {
-                          handleCaseDiskBindingStatus({ kind: 'loading' });
-                          setDiskBindingRevision(value => value + 1);
-                        }}>
+                        onClick={recheckCaseDiskFolder}>
                         Проверить папку ещё раз
                       </button>
                     )}
                   </div>
                 </fieldset>
               ) : null}
-              {canManageDocuments && pendingDiskCopies.map(copy => (
-                <div key={copy.id} className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-                  <p role="alert">Документ «{copy.fileName}» сохранён в CRM. Яндекс.Диск: {copy.error}</p>
-                  {diskCopyVersion ? (
-                    <button type="button" disabled={childCaseOwner.busy} onClick={() => void retryDiskCopy(copy.id)}
-                      aria-label={`${diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}: ${copy.fileName}`}
-                      className="font-semibold underline disabled:opacity-50">
-                      {diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}
-                    </button>
-                  ) : <p>
-                    {caseDiskBindingStatus.kind === 'loading' && 'Проверяем привязку папки перед повторной отправкой.'}
-                    {caseDiskBindingStatus.kind === 'unavailable' && 'Повторите проверку привязки в блоке папки ниже.'}
-                    {caseDiskBindingStatus.kind === 'ready' && 'Для повторной отправки привяжите папку дела на Яндекс.Диске.'}
-                  </p>}
-                </div>
-              ))}
+              {canManageDocuments && pendingDiskCopies.length > 0 && <section aria-label="Копии на Яндекс.Диске" className="space-y-2">
+                {pendingDiskCopies.map(copy => (
+                  <div key={copy.id} className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+                    <p role="alert">Документ «{copy.fileName}» сохранён в CRM. Яндекс.Диск: {copy.error}</p>
+                    {diskCopyVersion ? (
+                      <button type="button" disabled={childCaseOwner.busy} onClick={() => void retryDiskCopy(copy.id)}
+                        aria-label={`${diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}: ${copy.fileName}`}
+                        className="font-semibold underline disabled:opacity-50">
+                        {diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+                {caseDiskBindingStatus.kind === 'loading' && <p role="status" className="text-sm text-slate-700">Проверяем привязку папки перед повторной отправкой.</p>}
+                {caseDiskBindingStatus.kind === 'unavailable' && (
+                  <button type="button" disabled={childCaseOwner.busy} onClick={recheckCaseDiskFolder}
+                    className="text-sm font-medium text-indigo-700 underline disabled:opacity-50">
+                    Проверить папку ещё раз
+                  </button>
+                )}
+                {caseDiskBindingStatus.kind === 'ready' && !diskCopyVersion && (
+                  <p className="text-sm text-slate-700">{caseDiskFolderLinked
+                    ? 'Обновите страницу, чтобы подтвердить папку перед повторной отправкой.'
+                    : 'Для повторной отправки привяжите папку дела на Яндекс.Диске.'}</p>
+                )}
+              </section>}
               <CaseDiskFolder caseId={caseItem.id} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
                 documents={documents} owner={childCaseOwner} revision={diskFolderRevision} bindingRevision={diskBindingRevision}
                 bindingStatus={caseDiskBindingStatus} onBindingStatus={handleCaseDiskBindingStatus} onCopied={clearPendingDiskCopy} />
