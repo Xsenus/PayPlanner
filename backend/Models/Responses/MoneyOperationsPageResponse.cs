@@ -86,6 +86,8 @@ public sealed class MoneyOperationAccountSummaryDto
 
 public sealed class MoneyOperationDailyBalanceDto
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncludesOpeningAccounts { get; init; }
     public int? CompanyId { get; init; }
     public int? MoneyAccountId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]

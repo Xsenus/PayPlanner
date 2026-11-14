@@ -684,7 +684,8 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] DateTime? to,
         [FromQuery] MoneyOperationSource? source,
         [FromQuery] string? accountName,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] bool includeOpeningAccounts = false)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
@@ -695,7 +696,8 @@ public partial class MoneyOperationsController : ControllerBase
         try
         {
             var balances = await SqliteRetryHelper.ExecuteAsync(
-                cancellationToken => BuildDailyBalanceRowsAsync(from, to, source, accountName, visibility, cancellationToken),
+                cancellationToken => CreateMoneyJournalQuery().BuildDailyBalanceRowsAsync(
+                    from, to, source, accountName, visibility, cancellationToken, includeOpeningAccounts),
                 _logger, ct);
             Response.Headers.Append("Vary", CurrencyContractHeader);
             Response.Headers.CacheControl = "no-store";
@@ -831,15 +833,6 @@ public partial class MoneyOperationsController : ControllerBase
             return BadRequest(ex.Message);
         }
     }
-
-    private Task<List<MoneyOperationDailyBalanceDto>> BuildDailyBalanceRowsAsync(
-        DateTime? from,
-        DateTime? to,
-        MoneyOperationSource? source,
-        string? accountName,
-        DataVisibilityAccess visibility,
-        CancellationToken cancellationToken)
-        => CreateMoneyJournalQuery().BuildDailyBalanceRowsAsync(from, to, source, accountName, visibility, cancellationToken);
 
     private MoneyJournalQuery CreateMoneyJournalQuery(int? requestedInvoiceId = null)
         => new(_db, new MoneyJournalQuerySources(

@@ -46,12 +46,14 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
 
     public Task<List<MoneyOperationDailyBalanceDto>> BuildDailyBalanceRowsAsync(
         DateTime? from, DateTime? to, MoneyOperationSource? source, string? accountName,
-        DataVisibilityAccess visibility, CancellationToken cancellationToken)
-        => BuildDailyBalanceRowsAsync(from, to, source, accountName, MoneyJournalVisibility.FromUser(visibility), cancellationToken);
+        DataVisibilityAccess visibility, CancellationToken cancellationToken, bool includeOpeningAccounts = false)
+        => BuildDailyBalanceRowsAsync(from, to, source, accountName, MoneyJournalVisibility.FromUser(visibility), cancellationToken,
+            includeOpeningAccounts: includeOpeningAccounts);
 
     public async Task<List<MoneyOperationDailyBalanceDto>> BuildDailyBalanceRowsAsync(
         DateTime? from, DateTime? to, MoneyOperationSource? source, string? accountName,
-        MoneyJournalVisibility visibility, CancellationToken cancellationToken, MoneyReconciliationScope? scope = null, int? moneyAccountId = null)
+        MoneyJournalVisibility visibility, CancellationToken cancellationToken, MoneyReconciliationScope? scope = null, int? moneyAccountId = null,
+        bool includeOpeningAccounts = false)
     {
         const int maxBalanceRows = 25_000;
         IQueryable<MoneyOperationQueryRow> Rows(DateTime? start, DateTime? end)
@@ -118,9 +120,11 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
         var starting = opening.ToDictionary(item => item.Partition);
         var grouped = movements.GroupBy(item => item.Partition).ToDictionary(group => group.Key, group => group.ToList());
         var fillDays = from.HasValue && to.HasValue && (scope is not null || from.Value.Date == to.Value.Date);
-        var keys = (fillDays ? grouped.Keys.Union(starting.Keys) : grouped.Keys).ToArray();
+        var includeOpening = includeOpeningAccounts && from.HasValue && to.HasValue && from.Value.Date <= to.Value.Date;
+        var keys = (fillDays || includeOpening ? grouped.Keys.Union(starting.Keys) : grouped.Keys).ToArray();
         var days = fillDays ? Math.Max(0, (to!.Value.Date - from!.Value.Date).Days + 1) : 0;
-        if (fillDays && (long)keys.Length * days > maxBalanceRows)
+        var sparseOpeningCount = includeOpening && !fillDays ? starting.Keys.Count(key => !grouped.ContainsKey(key)) : 0;
+        if ((fillDays && (long)keys.Length * days > maxBalanceRows) || movements.Count + sparseOpeningCount > maxBalanceRows)
             throw new ArgumentException("Сократите период или выберите отдельный счёт для сверки.");
         var result = new List<MoneyOperationDailyBalanceDto>();
         foreach (var key in keys)
@@ -129,8 +133,9 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
             var byDate = grouped.TryGetValue(key, out var group) ? group.ToDictionary(item => item.Date) : new Dictionary<DateTime, MoneyDailyAggregate>();
             var label = group?.FirstOrDefault()?.Label ?? initial?.Label ?? "Счёт не определён";
             var running = (initial?.Income ?? 0m) - (initial?.Expense ?? 0m);
-            var dates = fillDays
+            IEnumerable<DateTime> dates = fillDays
                 ? Enumerable.Range(0, days).Select(offset => from!.Value.Date.AddDays(offset))
+                : includeOpening && group is null ? new[] { from!.Value.Date }
                 : byDate.Keys.Order();
             var parsedSource = ParseEnum<MoneyOperationSource>(key.Source);
             var balanceKey = MoneyBalanceIdentity.Create(key.CompanyId, key.AccountId, parsedSource, key.Currency, key.LegacyName);
@@ -146,6 +151,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                     MoneyAccountId = key.AccountId,
                     Currency = key.Currency,
                     BalanceKey = balanceKey,
+                    IncludesOpeningAccounts = includeOpening ? true : null,
                     Date = date,
                     Source = parsedSource,
                     AccountName = label,

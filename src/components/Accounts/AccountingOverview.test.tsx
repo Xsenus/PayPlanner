@@ -199,8 +199,10 @@ describe('AccountingOverview', () => {
         { ...row, date: '2026-01-08' },
       ])
       .mockResolvedValueOnce([
-        { ...row, externalIncome: 300, externalExpense: 0 },
-        { ...row, date: '2025-02-28', income: 725, expense: 715, externalIncome: 25, externalExpense: 15 },
+        { ...row, balanceKey: 'bank-1', includesOpeningAccounts: true, openingBalance: 100, closingBalance: 400, externalIncome: 300, externalExpense: 0 },
+        { ...row, balanceKey: 'bank-2', includesOpeningAccounts: true, openingBalance: 45, closingBalance: 45, income: 0, expense: 0, externalIncome: 0, externalExpense: 0 },
+        { ...row, balanceKey: 'bank-1', includesOpeningAccounts: true, openingBalance: 400, closingBalance: 410, date: '2025-02-28', income: 725, expense: 715, externalIncome: 25, externalExpense: 15 },
+        { ...row, balanceKey: 'bank-1', includesOpeningAccounts: true, openingBalance: 410, closingBalance: 390, date: '2025-04-08', income: 0, expense: 20, externalIncome: 0, externalExpense: 20 },
         { ...row, currency: 'USD', income: 12, expense: 2 },
         { ...row, currency: null, income: 999 },
       ])
@@ -224,6 +226,7 @@ describe('AccountingOverview', () => {
     const period = panel.getByLabelText('Период графика');
     fireEvent.click(await panel.findByText('Суммы по дням'));
     expect(panel.getByRole('rowheader', { name: '07.01.2026' })).toBeTruthy();
+    expect(panel.queryByRole('columnheader', { name: 'Остаток' })).toBeNull();
     fireEvent.click(panel.getByRole('button', { name: '07.01.2026' }));
     expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2026-01-07', to: '2026-01-07', turnoverCurrency: 'RUB' });
     fireEvent.click(panel.getByRole('button', { name: /^Поступления за 07.01.2026/ }));
@@ -235,12 +238,16 @@ describe('AccountingOverview', () => {
     fireEvent.change(period, { target: { value: 'annual' } });
     fireEvent.click(await panel.findByText('Суммы по месяцам'));
     expect(apiService.getMoneyOperationDailyBalances).toHaveBeenNthCalledWith(
-      2, { from: '2025-02-01', to: '2026-01-15' }, { signal: expect.any(AbortSignal) });
+      2, { from: '2025-02-01', to: '2026-01-15', includeOpeningAccounts: true }, { signal: expect.any(AbortSignal) });
     expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
     expect(panel.getAllByRole('rowheader')).toHaveLength(12);
     const february = () => within(panel.getByRole('rowheader', { name: '02.2025' }).closest('tr')!);
     expect(february().getAllByRole('cell').map(cell => cell.textContent)).toEqual(
-      [325, 15, 310].map(value => formatCurrencySmart(value, { currency: 'RUB' }).full));
+      [325, 15, 310, 455].map(value => formatCurrencySmart(value, { currency: 'RUB' }).full));
+    const periodBalance = (name: string) => within(panel.getByRole('rowheader', { name }).closest('tr')!).getAllByRole('cell').at(-1)?.textContent;
+    expect(periodBalance('03.2025')).toBe(formatCurrencySmart(455).full);
+    expect(periodBalance('04.2025')).toBe(formatCurrencySmart(435).full);
+    expect(periodBalance('01.2026')).toBe(formatCurrencySmart(435).full);
     expect(panel.getByRole('rowheader', { name: '01.2026' })).toBeTruthy();
     fireEvent.click(panel.getByRole('button', { name: '02.2025' }));
     expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2025-02-01', to: '2025-02-28', turnoverCurrency: 'RUB' });
@@ -252,6 +259,7 @@ describe('AccountingOverview', () => {
     expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2026-01-01', to: '2026-01-15', turnoverCurrency: 'RUB' });
     expect(panel.getByText(/без указанной валюты в график не входят/)).toBeTruthy();
     fireEvent.change(panel.getByLabelText('Валюта'), { target: { value: 'USD' } });
+    expect(panel.queryByRole('columnheader', { name: 'Остаток' })).toBeNull();
     expect(february().getAllByRole('cell').map(cell => cell.textContent)).toEqual(
       [12, 2, 10].map(value => formatCurrencySmart(value, { currency: 'USD' }).full));
     expect(february().queryByRole('button', { name: /^Расходы за/ })).toBeNull();
@@ -262,7 +270,7 @@ describe('AccountingOverview', () => {
     fireEvent.click(await panel.findByText('Суммы по дням'));
     expect(panel.getByRole('rowheader', { name: '07.01.2026' })).toBeTruthy();
     expect(apiService.getMoneyOperationDailyBalances).toHaveBeenNthCalledWith(
-      3, { from: '2026-01-01', to: '2026-01-15' }, { signal: expect.any(AbortSignal) });
+      3, { from: '2026-01-01', to: '2026-01-15', includeOpeningAccounts: true }, { signal: expect.any(AbortSignal) });
   });
 
   it('shows recent facts from the same request as the totals with their own currencies', async () => {

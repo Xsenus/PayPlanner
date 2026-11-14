@@ -1826,6 +1826,17 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
                 Source = MoneyOperationSource.Bank,
                 Direction = MoneyOperationDirection.Income,
                 AccountingType = MoneyOperationAccountingType.Fact,
+                AccountName = "Inactive bank",
+                Amount = 240m,
+                Currency = "RUB",
+                Date = new DateTime(2026, 4, 30),
+                CreatedAt = DateTime.UtcNow,
+            },
+            new MoneyOperation
+            {
+                Source = MoneyOperationSource.Bank,
+                Direction = MoneyOperationDirection.Income,
+                AccountingType = MoneyOperationAccountingType.Fact,
                 AccountName = "Main bank",
                 CounterpartyName = "Opening",
                 Amount = 1_000m,
@@ -1939,6 +1950,24 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
                 Assert.Equal(1, second.ExpenseCount);
                 Assert.True(second.IsBalanced);
             });
+
+        var chart = await controller.GetDailyBalances(
+            from: new DateTime(2026, 5, 1),
+            to: new DateTime(2026, 5, 5),
+            source: MoneyOperationSource.Bank,
+            accountName: null,
+            includeOpeningAccounts: true);
+        var chartOk = Assert.IsType<OkObjectResult>(chart.Result);
+        var chartBalances = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationDailyBalanceDto>>(chartOk.Value);
+        var inactive = Assert.Single(chartBalances.Where(item => item.AccountName == "Inactive bank"));
+        Assert.Equal(new DateTime(2026, 5, 1), inactive.Date);
+        Assert.Equal(240m, inactive.OpeningBalance);
+        Assert.Equal(240m, inactive.ClosingBalance);
+        Assert.Equal(0m, inactive.Income);
+        Assert.Equal(0m, inactive.Expense);
+        Assert.DoesNotContain(chartBalances, item => item.Source == MoneyOperationSource.Cash);
+        Assert.All(chartBalances, item => Assert.True(item.IncludesOpeningAccounts == true));
+        Assert.All(balances, item => Assert.Null(item.IncludesOpeningAccounts));
     }
 
     [Fact]

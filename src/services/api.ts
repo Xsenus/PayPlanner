@@ -9863,6 +9863,7 @@ export class ApiService {
     to?: string;
     source?: MoneyOperationSource;
     accountName?: string;
+    includeOpeningAccounts?: boolean;
   }, options?: { signal?: AbortSignal }) {
     const q = buildQuery(params ?? {});
     return this.request<MoneyOperationDailyBalance[]>(`/money-operations/daily-balances${q}`, {

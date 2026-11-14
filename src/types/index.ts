@@ -2282,6 +2282,7 @@ export interface MoneyOperationAccountSummary {
 }
 
 export interface MoneyOperationDailyBalance {
+  includesOpeningAccounts?: boolean | null;
   companyId?: number | null;
   moneyAccountId?: number | null;
   currency?: string | null;
