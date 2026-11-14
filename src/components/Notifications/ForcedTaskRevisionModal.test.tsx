@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -663,6 +664,39 @@ describe('ForcedTaskRevisionModal', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
     expect(onOpenTask.mock.calls).toEqual(action === 'К задаче' ? [[202]] : []);
+  });
+
+  it('keeps keyboard focus in the completion window and returns it after reading', async () => {
+    const keyboard = userEvent.setup();
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
+    mockNotificationPages([], [], [], [], [], [completion]);
+    render(<><button autoFocus>Действие в карточке</button><ForcedTaskRevisionModal onOpenTask={vi.fn()} /></>);
+    const modal = await screen.findByRole('dialog', { name: 'Задача выполнена' });
+    const dialog = within(modal);
+    const acknowledge = dialog.getByRole('button', { name: 'Понятно' });
+    const snooze = dialog.getByText('Отложить');
+    expect(document.activeElement).toBe(acknowledge);
+
+    await keyboard.tab();
+    expect(document.activeElement).toBe(snooze);
+    await keyboard.tab({ shift: true });
+    expect(document.activeElement).toBe(acknowledge);
+    await keyboard.tab();
+    expect(document.activeElement).toBe(snooze);
+    fireEvent.click(snooze);
+    expect(snooze.closest('details')?.open).toBe(true);
+    const firstOption = within(snooze.closest('details')!).getAllByRole('button')[0];
+    firstOption.focus();
+    expect(document.activeElement).toBe(firstOption);
+    await keyboard.keyboard('{Escape}');
+    expect(snooze.closest('details')?.open).toBe(false);
+    expect(document.activeElement).toBe(snooze);
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    await keyboard.tab({ shift: true });
+    await keyboard.keyboard('{Enter}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Действие в карточке' }));
   });
 
   it('opens a completed task notification while another notification type is unavailable', async () => {

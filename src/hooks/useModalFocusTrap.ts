@@ -6,12 +6,21 @@ const focusableSelector = [
   'input:not([disabled])',
   'select:not([disabled])',
   'textarea:not([disabled])',
+  'details > summary:first-of-type',
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+function isInsideClosedDetails(element: HTMLElement): boolean {
+  for (let details = element.closest('details'); details; details = details.parentElement?.closest('details') ?? null) {
+    if (!details.open && !details.querySelector(':scope > summary')?.contains(element)) return true;
+  }
+  return false;
+}
+
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(focusableSelector)).filter(
-    (element) => !element.hasAttribute('disabled') && element.getAttribute('aria-hidden') !== 'true',
+    (element) => !element.hasAttribute('disabled') && element.getAttribute('tabindex') !== '-1'
+      && element.getAttribute('aria-hidden') !== 'true' && !isInsideClosedDetails(element),
   );
 }
 

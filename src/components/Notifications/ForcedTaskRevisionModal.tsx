@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock3, Download, ExternalLink, FileText, Loader2, TimerReset, XCircle } from 'lucide-react';
 import { apiService, type PagedResult, type UserNotificationDto } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
+import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { isExpectedRealtimeStartupError, TASK_JOURNAL_REALTIME_EVENT } from '../../services/realtimeNotifications';
 import { emitUserNotificationsChanged, isTaskJournalRealtimeChange, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import { parseUserNotificationMetadata } from '../../utils/userNotificationMetadata';
@@ -89,6 +90,9 @@ function SnoozeMenu({
   return (
     <details className="relative">
       <summary
+        aria-disabled={disabled || undefined}
+        tabIndex={disabled ? -1 : undefined}
+        onClick={event => { if (disabled) event.preventDefault(); }}
         className={`inline-flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 ${
           disabled ? 'pointer-events-none opacity-60' : ''
         }`}
@@ -514,6 +518,15 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const current = currentItem?.notification ?? null;
   useEffect(() => { setSnoozeError(null); }, [current?.id]);
   const decisionKind = currentItem?.decisionKind ?? null;
+  const completionDialog = useRef<HTMLDivElement>(null);
+  const completionConfirm = useRef<HTMLButtonElement>(null);
+  const handleCompletionKeyDown = useModalFocusTrap(completionDialog, decisionKind === 'completion', () => {
+    const snoozeMenu = completionDialog.current?.querySelector('details[open]');
+    if (snoozeMenu instanceof HTMLDetailsElement) {
+      snoozeMenu.open = false;
+      snoozeMenu.querySelector('summary')?.focus();
+    }
+  }, completionConfirm);
   useEffect(() => {
     if (decisionKind !== 'completion') return;
 
@@ -816,6 +829,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     if (!current || acknowledgingId || acknowledgementPending.current) return;
 
     acknowledgementPending.current = true;
+    if (decisionKind === 'completion') completionDialog.current?.focus();
     setAcknowledgeError(null);
     setAcknowledgingId(current.id);
     try {
@@ -1485,7 +1499,13 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const queueCountText = items.length > 1 ? `Еще обязательных уведомлений: ${items.length - 1}` : null;
 
   return (
-    <div className={`fixed inset-0 z-[80] flex justify-center overflow-y-auto bg-slate-900/45 px-3 py-4 backdrop-blur-sm sm:px-4 sm:py-6 ${isCompletion ? 'items-center' : 'items-start sm:items-center'}`} role="dialog" aria-modal="true" aria-labelledby="forced-task-revision-title" data-testid="forced-task-action-queue">
+    <div className={`fixed inset-0 z-[80] flex justify-center overflow-y-auto bg-slate-900/45 px-3 py-4 backdrop-blur-sm sm:px-4 sm:py-6 ${isCompletion ? 'items-center' : 'items-start sm:items-center'}`}
+      role="dialog" aria-modal="true" aria-labelledby="forced-task-revision-title" data-testid="forced-task-action-queue"
+      ref={isCompletion ? completionDialog : undefined} tabIndex={isCompletion ? -1 : undefined}
+      onKeyDown={isCompletion ? event => {
+        if (event.key === 'Escape') event.stopPropagation();
+        handleCompletionKeyDown(event);
+      } : undefined}>
       <div className="max-h-[calc(100dvh-2rem)] w-full max-w-[min(42rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:max-h-[calc(100dvh-3rem)] sm:p-6">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
@@ -1531,6 +1551,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
             </button>
           ) : null}
           <button
+            ref={isCompletion ? completionConfirm : undefined}
             type="button"
             onClick={() => void acknowledge(false)}
             disabled={acknowledgingId === current.id}
