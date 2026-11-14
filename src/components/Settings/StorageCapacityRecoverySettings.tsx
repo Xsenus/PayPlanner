@@ -47,11 +47,12 @@ const S3_STOP_REASON_LABELS = {
   requiresReview: 'Подробности нужно проверить в журнале операций хранилища',
 };
 type S3QueueFilter = 'all' | keyof typeof S3_QUEUE_STATE_LABELS;
+type S3StopFilter = 'all' | keyof typeof S3_STOP_REASON_LABELS;
+type CoverageRow = NonNullable<S3CoveragePage['unconfirmedVersions']>[number];
 
-const coverageRows = (page: S3CoveragePage, filter: S3QueueFilter) =>
-  (page.unconfirmedVersions ?? []).filter(row => filter === 'all' || row.queueState === filter);
-const includesQueueState = (page: S3CoveragePage, filter: S3QueueFilter) =>
-  page.unconfirmedVersions?.some(row => row.queueState === filter) === true;
+const matchesCoverageFilter = (row: CoverageRow, state: S3QueueFilter, reason: S3StopFilter) =>
+  (state === 'all' || row.queueState === state)
+  && (state !== 'stopped' || reason === 'all' || (row.stopReason ?? 'requiresReview') === reason);
 
 function CaseDocumentS3Coverage() {
   const request = useRef<AbortController | null>(null);
@@ -62,6 +63,7 @@ function CaseDocumentS3Coverage() {
   const [pages, setPages] = useState<S3CoveragePage[]>([]);
   const [visiblePage, setVisiblePage] = useState(0);
   const [queueFilter, setQueueFilter] = useState<S3QueueFilter>('all');
+  const [stopFilter, setStopFilter] = useState<S3StopFilter>('all');
   const started = pages.length > 0;
   const lastPage = pages.at(-1);
   const result = pages.reduce((total, page) => ({
@@ -69,11 +71,13 @@ function CaseDocumentS3Coverage() {
     verified: total.verified + page.verified,
     unconfirmed: total.unconfirmed + page.unconfirmed,
   }), { inspected: 0, verified: 0, unconfirmed: 0 });
-  const filteredPages = pages.flatMap((page, index) => queueFilter === 'all' || includesQueueState(page, queueFilter) ? [index] : []);
+  const matchesPage = (page: S3CoveragePage, state: S3QueueFilter, reason: S3StopFilter) =>
+    state === 'all' || page.unconfirmedVersions?.some(row => matchesCoverageFilter(row, state, reason));
+  const filteredPages = pages.flatMap((page, index) => matchesPage(page, queueFilter, stopFilter) ? [index] : []);
   const pageIndex = filteredPages.includes(visiblePage) ? visiblePage : filteredPages[0];
   const position = filteredPages.indexOf(pageIndex);
   const currentPage = pages[pageIndex];
-  const visibleRows = currentPage ? coverageRows(currentPage, queueFilter) : [];
+  const visibleRows = (currentPage?.unconfirmedVersions ?? []).filter(row => matchesCoverageFilter(row, queueFilter, stopFilter));
   useEffect(() => () => request.current?.abort(), []);
 
   const scan = async (mode: 'restart' | 'next' | 'refresh') => {
@@ -113,8 +117,9 @@ function CaseDocumentS3Coverage() {
       setPages(previous => restart ? [page] : [...previous, page]);
       if (restart) {
         setQueueFilter('all');
+        setStopFilter('all');
         setVisiblePage(0);
-      } else if (queueFilter === 'all' || (position < 0 && includesQueueState(page, queueFilter))) {
+      } else if (queueFilter === 'all' || (position < 0 && matchesPage(page, queueFilter, stopFilter))) {
         setVisiblePage(pages.length);
       }
       if (restart) setScannedCaseId(caseId);
@@ -145,14 +150,30 @@ function CaseDocumentS3Coverage() {
           <select value={queueFilter} disabled={loading} className="rounded border px-2 py-1" onChange={event => {
             const filter = event.target.value as S3QueueFilter;
             setQueueFilter(filter);
-            setVisiblePage(filter === 'all' ? 0 : pages.findIndex(page => includesQueueState(page, filter)));
+            setStopFilter('all');
+            setVisiblePage(pages.findIndex(page => matchesPage(page, filter, 'all')));
           }}>
             <option value="all">Все состояния</option>
             {Object.entries(S3_QUEUE_STATE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
         </label>
       )}
-      {queueFilter !== 'all' && position < 0 && <p role="status">В проверенных порциях нет версий с таким состоянием очереди.</p>}
+      {queueFilter === 'stopped' && (
+        <label className="flex flex-wrap items-center gap-2">
+          Причина остановки копирования
+          <select value={stopFilter} disabled={loading} className="rounded border px-2 py-1" onChange={event => {
+            const filter = event.target.value as S3StopFilter;
+            setStopFilter(filter);
+            setVisiblePage(pages.findIndex(page => matchesPage(page, 'stopped', filter)));
+          }}>
+            <option value="all">Все причины</option>
+            {Object.entries(S3_STOP_REASON_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
+      )}
+      {queueFilter !== 'all' && position < 0 && <p role="status">{stopFilter === 'all'
+        ? 'В проверенных порциях нет версий с таким состоянием очереди.'
+        : 'В проверенных порциях нет версий с такой причиной остановки.'}</p>}
       {visibleRows.length > 0 && (
         <details>
           <summary className="cursor-pointer font-medium">Версии без подтверждения в этой порции ({visibleRows.length})</summary>
@@ -163,7 +184,7 @@ function CaseDocumentS3Coverage() {
                   target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">Документ №{id} · версия {version}</a>
                 <span>Дело №{clientCaseId}</span>
                 {queueState && <span>{S3_QUEUE_STATE_LABELS[queueState]}</span>}
-                {queueState === 'stopped' && stopReason && <span>{S3_STOP_REASON_LABELS[stopReason]}</span>}
+                {queueState === 'stopped' && <span>{S3_STOP_REASON_LABELS[stopReason ?? 'requiresReview']}</span>}
               </li>
             ))}
           </ul>

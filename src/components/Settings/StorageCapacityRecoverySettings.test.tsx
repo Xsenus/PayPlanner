@@ -260,7 +260,7 @@ describe('StorageCapacityRecoverySettings', () => {
       inspected: 200, verified: 181, unconfirmed: 19, nextAfterId: 249, throughId: 300, unconfirmedVersions: [],
     }).mockResolvedValueOnce({
       inspected: 200, verified: 181, unconfirmed: 19, nextAfterId: 250, throughId: 300,
-      unconfirmedVersions: [{ id: 18, clientCaseId: 9, version: 1, queueState: 'stopped' }],
+        unconfirmedVersions: [{ id: 18, clientCaseId: 9, version: 1, queueState: 'stopped', stopReason: 'sourceUnavailable' }],
     });
     const recheck = screen.getByRole('button', { name: 'Перепроверить эту порцию' });
     fireEvent.click(recheck);
@@ -276,6 +276,16 @@ describe('StorageCapacityRecoverySettings', () => {
     fireEvent.change(queueState, { target: { value: 'stopped' } });
     fireEvent.click(screen.getByRole('button', { name: 'Следующая проверенная порция' }));
     expect(screen.getByText('Документ №251 · версия 1')).toBeTruthy();
+    const stopReason = screen.getByLabelText('Причина остановки копирования');
+    fireEvent.change(stopReason, { target: { value: 'sourceUnavailable' } });
+    expect(screen.getByText('Документ №18 · версия 1')).toBeTruthy();
+    expect(screen.queryByText('Документ №251 · версия 1')).toBeNull();
+    fireEvent.change(stopReason, { target: { value: 'requiresReview' } });
+    expect(screen.getByText('Документ №251 · версия 1')).toBeTruthy();
+    expect(screen.queryByText('Документ №18 · версия 1')).toBeNull();
+    fireEvent.change(stopReason, { target: { value: 'copyMismatch' } });
+    expect(screen.getByText('В проверенных порциях нет версий с такой причиной остановки.')).toBeTruthy();
+    expect(mocks.getCoverage).toHaveBeenCalledTimes(5);
     mocks.getCoverage.mockResolvedValueOnce({ inspected: 3, verified: 3, unconfirmed: 0, nextAfterId: null, throughId: 310 });
     fireEvent.click(screen.getByRole('button', { name: 'Проверить заново' }));
     expect(await screen.findByText(/Просмотрено 3.*с подтверждённой копией 3.*без подтверждения 0/)).toBeTruthy();
