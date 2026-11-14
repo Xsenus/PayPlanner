@@ -714,6 +714,22 @@ describe('TaskJournal', () => {
     expect(selector).toHaveProperty('value', '7');
     expect(document.activeElement).toBe(screen.getByRole('combobox', { name: /^Календарь сотрудника или отдела/ }));
     expect(screen.queryByText('Сотрудники в календаре (1)')).toBeNull();
+    const backToOffice = screen.getByRole('button', { name: 'Вернуться к отделу «Офис»' });
+    expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
+
+    apiMock.getTaskJournalAssignees.mockImplementationOnce(() => new Promise(resolve => { resolveRoster = resolve; }));
+    fireEvent.click(refresh);
+    expect(screen.queryByRole('button', { name: 'Вернуться к отделу «Офис»' })).toBeNull();
+    await act(async () => resolveRoster([admin, colleague]));
+    expect(backToOffice.isConnected).toBe(false);
+    fireEvent.click(await screen.findByRole('button', { name: 'Вернуться к отделу «Офис»' }));
+    expect(selector).toHaveProperty('value', 'department:1');
+    expect(document.activeElement).toBe(screen.getByRole('combobox', { name: /^Календарь сотрудника или отдела/ }));
+    expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserIds: [7, 8] }), expect.anything()));
+    expect(screen.getByText('Сотрудники в календаре (2)')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Вернуться к отделу «Офис»' })).toBeNull();
   });
 
   it('retries court events for the selected calendar and ignores the previous department response', async () => {

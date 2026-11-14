@@ -2745,6 +2745,7 @@ export function TaskJournal({
   const [viewMode, setViewMode] = useState<ViewMode>(initialPreferences.viewMode);
   const calendarLayout = viewMode === 'calendar' || viewMode === 'timeline';
   const [calendarDepartment, setCalendarDepartment] = useState(initialPreferences.calendarDepartment ?? null);
+  const [calendarDepartmentReturn, setCalendarDepartmentReturn] = useState<typeof calendarDepartment>(null);
   const calendarSelectorContainer = useRef<HTMLDivElement>(null);
   const [calendarEmployee, setCalendarEmployee] = useState(initialPreferences.calendarEmployee ?? 'all');
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
@@ -3020,6 +3021,7 @@ export function TaskJournal({
     setCaseFilter(nextPreferences.caseFilter);
     setAssigneeFilter(nextPreferences.assigneeFilter);
     setCalendarDepartment(nextPreferences.calendarDepartment ?? null);
+    setCalendarDepartmentReturn(null);
     setCalendarEmployee(nextPreferences.calendarEmployee ?? 'all');
     setTypeFilter(nextPreferences.typeFilter);
     setPriorityFilter(nextPreferences.priorityFilter);
@@ -3110,6 +3112,7 @@ export function TaskJournal({
     setCaseFilter(filters.caseFilter);
     setAssigneeFilter(filters.assigneeFilter);
     setCalendarDepartment(filters.calendarDepartment ?? null);
+    setCalendarDepartmentReturn(null);
     setCalendarEmployee(filters.calendarEmployee ?? 'all');
     setTypeFilter(filters.typeFilter);
     setPriorityFilter(filters.priorityFilter);
@@ -4438,6 +4441,9 @@ export function TaskJournal({
     && (!visibleTaskCalendarUserIds || visibleTaskCalendarUserIds.has(requestedCalendarEmployeeId))
     ? assigneeById.get(requestedCalendarEmployeeId) : undefined;
   const calendarEmployeeUnresolved = requestedCalendarEmployeeId !== null && !selectedCalendarEmployee;
+  const returnDepartment = requestedCalendarEmployeeId !== null && calendarRosterReady
+    && calendarDepartmentReturn?.scope === calendarDepartmentScope
+    ? calendarDepartments.get(calendarDepartmentReturn.value) : undefined;
   const calendarSelectionUnresolved = calendarDepartmentUnresolved || calendarEmployeeUnresolved;
   const departmentCalendarRosterPending = calendarLayout && !isAdminUser && taskCalendarViewScope === 'department'
     && !calendarRosterReady && !offlineCalendarSnapshot;
@@ -6979,6 +6985,7 @@ export function TaskJournal({
                 const value = event.target.value;
                 const department = value.startsWith('department:') ? value.slice('department:'.length) : null;
                 setCalendarDepartment(department ? { scope: calendarDepartmentScope, value: department } : null);
+                setCalendarDepartmentReturn(null);
                 setCalendarEmployee(department ? 'all' : value);
               }}
               className="h-10 min-w-48 rounded-lg border border-slate-200 bg-white px-3 text-sm"
@@ -7027,7 +7034,16 @@ export function TaskJournal({
                 Обновить список календарей
               </button>
             )}
-            {selectedCalendarDepartment && (
+            {returnDepartment && calendarDepartmentReturn && (
+              <button type="button" className="font-semibold text-blue-700 underline"
+                onClick={() => {
+                  calendarSelectorContainer.current?.querySelector<HTMLButtonElement>('button[role="combobox"]')?.focus();
+                  setCalendarDepartment(calendarDepartmentReturn);
+                  setCalendarDepartmentReturn(null);
+                  setCalendarEmployee('all');
+                }}>Вернуться к отделу «{returnDepartment.label}»</button>
+            )}
+            {selectedCalendarDepartment && requestedCalendarDepartment && (
               <details key={requestedCalendarDepartment} className="basis-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
                 <summary className="cursor-pointer">Сотрудники в календаре ({selectedCalendarDepartment.ids.size})</summary>
                 <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-normal">
@@ -7036,6 +7052,7 @@ export function TaskJournal({
                       <button type="button" className="text-blue-700 underline" aria-label={`Открыть календарь: ${assignee.label}`}
                         onClick={() => {
                           calendarSelectorContainer.current?.querySelector<HTMLButtonElement>('button[role="combobox"]')?.focus();
+                          setCalendarDepartmentReturn({ scope: calendarDepartmentScope, value: requestedCalendarDepartment });
                           setCalendarDepartment(null);
                           setCalendarEmployee(String(assignee.id));
                         }}>{assignee.label}</button>
@@ -7060,6 +7077,7 @@ export function TaskJournal({
             {calendarRosterReady && (
               <button type="button" className="font-semibold text-blue-700 underline" onClick={() => {
                 setCalendarDepartment(null);
+                setCalendarDepartmentReturn(null);
                 setCalendarEmployee('all');
               }}>Показать все доступные календари</button>
             )}
