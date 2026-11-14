@@ -26,7 +26,7 @@ type LinkCheckResult = {
   invoiceNumber: string;
   linkedIds: number[];
   confirmedAtSave?: boolean;
-  remaining: number;
+  remainingIds: number[];
   elsewhereIds: number[];
   outsideSelectionIds: number[];
   unconfirmedIds: number[];
@@ -600,18 +600,18 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             throw new Error(`Не удалось проверить связи со счётом №${attempt.invoiceNumber}. Обновите задачи и счёт ещё раз.`);
           }
         }
-        const remaining = attempt.taskIds.length - taskIds.length;
+        const remainingIds = attempt.taskIds.filter(id => refreshed.has(id));
         const elsewhereIds: number[] = [];
         const outsideSelectionIds: number[] = [];
         if (unconfirmed.size > 0) {
-          const remainingIds = [...unconfirmed];
+          const idsToVerify = [...unconfirmed];
           try {
             const page = await apiService.getTaskJournalItems({
               clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
-              status: 'all', taskIds: remainingIds, page: 1, pageSize: remainingIds.length,
+              status: 'all', taskIds: idsToVerify, page: 1, pageSize: idsToVerify.length,
             }, { signal: controller.signal });
             if (controller.signal.aborted) return;
-            const requested = new Set(remainingIds);
+            const requested = new Set(idsToVerify);
             if (page.total === page.items.length && page.items.every(task => requested.delete(task.id)
               && (task.clientId ?? null) === (clientId ?? null)
               && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
@@ -636,7 +636,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         setLinkCheckResult({
           attempt: unconfirmed.size ? attempt : undefined,
           invoiceId: attempt.invoiceId, invoiceNumber: attempt.invoiceNumber,
-          linkedIds, remaining, elsewhereIds, outsideSelectionIds, unconfirmedIds: [...unconfirmed],
+          linkedIds, remainingIds, elsewhereIds, outsideSelectionIds, unconfirmedIds: [...unconfirmed],
         });
         if (linkedIds.length > 0) notifyChanged.current(linkedIds);
         pendingLinkCheck.current = null;
@@ -925,7 +925,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       pendingLinkCheck.current = null;
       setLinkCheckResult({
         invoiceId: invoice.id, invoiceNumber: invoice.number, linkedIds: selected.map(task => task.id), confirmedAtSave: true,
-        remaining: 0, elsewhereIds: [], outsideSelectionIds: [], unconfirmedIds: [],
+        remainingIds: [], elsewhereIds: [], outsideSelectionIds: [], unconfirmedIds: [],
       });
       reloadRows(linked.map(task => task.id));
     } catch (error) {
@@ -1366,7 +1366,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               {linkCheckResult.linkedIds.length > 0 && (
                 <ReconciliationInvoiceLink invoiceId={linkCheckResult.invoiceId}>Открыть счёт из итога в новой вкладке</ReconciliationInvoiceLink>
               )}
-              {linkCheckResult.remaining > 0 && <p>Задач без счёта среди проверенных: {linkCheckResult.remaining}.</p>}
+              {linkCheckResult.remainingIds.length > 0 && (
+                <div>
+                  <p>Задач без счёта среди проверенных: {linkCheckResult.remainingIds.length}.</p>
+                  <p>Остались без счёта: <CheckedTaskLinks ids={linkCheckResult.remainingIds} />.</p>
+                </div>
+              )}
               {linkCheckResult.elsewhereIds.length > 0 && (
                 <p>Уже включены в другой счёт задачи: <CheckedTaskLinks ids={linkCheckResult.elsewhereIds} />.</p>
               )}

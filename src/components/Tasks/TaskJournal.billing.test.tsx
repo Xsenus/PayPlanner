@@ -1476,7 +1476,10 @@ describe('TaskJournal', () => {
     }
     expect(ownerPicker.disabled).toBe(false);
     expect(recoveredNotice.textContent).toContain(`№${second.id}`);
-    expect(recoveredNotice.textContent?.includes(`№${first.id}`)).toBe(allLinked);
+    const firstTaskLink = within(recoveredNotice as HTMLElement).getByRole('link', { name: `Открыть задачу №${first.id} в новой вкладке` });
+    expect(firstTaskLink.getAttribute('href')).toBe(`/tasks/${first.id}`);
+    expect(firstTaskLink.getAttribute('target')).toBe('_blank');
+    expect(firstTaskLink.closest('p')?.textContent?.includes('Остались без счёта:')).toBe(!allLinked);
     expect(recoveredNotice.textContent?.includes('Задач без счёта среди проверенных: 1.')).toBe(!allLinked);
     expect(recoveredNotice.textContent?.includes('Уже включены в другой счёт задачи: №343.')).toBe(outcome === 'mixed');
     expect(recoveredNotice.textContent?.includes('Нужно проверить отдельно задачи: №343.')).toBe(outcome === 'other invoice check failed');
