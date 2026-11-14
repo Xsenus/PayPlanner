@@ -3692,7 +3692,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 : await IsUserNotificationChannelEnabledAsync(popupAuthorId, UserNotificationTypes.TaskCompleted, NotificationChannels.Toast, cancellationToken));
 
         var channels = ResolveTaskMessageChannels(task);
-        var eventKey = $"task:{task.Id}:approval-decision:{approver.Id}:{decision}:{DateTime.UtcNow:yyyyMMddHHmmssfff}";
+        var eventKey = FormattableString.Invariant($"task:{task.Id}:approval-decision:{approver.Id}:{decision}:{DateTime.UtcNow:yyyyMMddHHmmssfff}");
         var recipientTimeZones = await CalendarTimeZoneHelper.ResolveUserTimeZonesAsync(
             _context,
             recipients,
@@ -3757,6 +3757,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                         decision,
                         resolution,
                         resultingStatus = task.Status,
+                        statusTransitionToken = task.StatusTransitionToken,
                         completed = isCompletedApproval,
                         suppressApprovalPopup
                     },

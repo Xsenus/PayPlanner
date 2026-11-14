@@ -664,6 +664,85 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("done", "current", true)]
+    [InlineData("approved", "current", true)]
+    [InlineData("revision", "current", true)]
+    [InlineData("done", "observer", true)]
+    [InlineData("done", "reopened", false)]
+    [InlineData("done", "repeated-transition", false)]
+    [InlineData("revision", "repeated-transition", false)]
+    [InlineData("approved", "closed", false)]
+    [InlineData("revision", "closed", false)]
+    [InlineData("done", "removed-recipient", false)]
+    [InlineData("done", "approver-only", false)]
+    [InlineData("done", "reset-decision", false)]
+    [InlineData("revision", "newer-decision-same-status", false)]
+    [InlineData("done", "missing-source", false)]
+    [InlineData("done", "legacy", true)]
+    [InlineData("done", "legacy-new-decision", false)]
+    public async Task ApprovalDecisionDeliveryRechecksTheDecisionAndRecipient(string status, string scenario, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        task.Status = status;
+        var decision = status == "revision" ? "revisionRequested" : "approved";
+        var approver = new TaskJournalParticipant
+        {
+            UserId = scenario == "approver-only" ? fixture.UserId : null,
+            Role = "approver",
+            ApprovalStatus = decision,
+            RespondedAt = fixture.Now.AddSeconds(-1),
+        };
+        task.Participants.Add(approver);
+        if (scenario == "observer")
+        {
+            task.AssigneeUserId = null;
+            task.Participants.Add(new TaskJournalParticipant { UserId = fixture.UserId, Role = "observer" });
+        }
+        await fixture.Db.SaveChangesAsync();
+
+        var key = FormattableString.Invariant($"task:{task.Id}:approval-decision:{approver.Id}:{decision}:{fixture.Now:yyyyMMddHHmmssfff}");
+        var type = status == "revision" ? UserNotificationTypes.TaskRevisionRequested : UserNotificationTypes.TaskApproved;
+        if (scenario != "missing-source")
+        {
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId,
+                Type = type,
+                EventKey = key,
+                ObjectType = "task",
+                ObjectId = task.Id,
+                TaskJournalItemId = task.Id,
+                MetadataJson = scenario.StartsWith("legacy", StringComparison.Ordinal)
+                    ? JsonSerializer.Serialize(new { resultingStatus = status })
+                    : JsonSerializer.Serialize(new { resultingStatus = status, statusTransitionToken = task.StatusTransitionToken }),
+            });
+            await fixture.Db.SaveChangesAsync();
+        }
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type) with { EventKey = key, TaskId = task.Id }, default);
+
+        if (scenario is "removed-recipient" or "approver-only") task.AssigneeUserId = null;
+        if (scenario is "reopened" or "repeated-transition" or "legacy-new-decision") task.Status = "inProgress";
+        if (scenario == "closed") task.Status = "done";
+        if (scenario == "reset-decision") approver.ApprovalStatus = "pending";
+        if (scenario == "newer-decision-same-status") approver.RespondedAt = fixture.Now.AddSeconds(1);
+        await fixture.Db.SaveChangesAsync();
+        if (scenario is "repeated-transition" or "legacy-new-decision")
+        {
+            task.Status = status;
+            approver.RespondedAt = fixture.Now.AddSeconds(1);
+            await fixture.Db.SaveChangesAsync();
+        }
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
+        Assert.Equal(shouldSend ? null : "task-approval-decision-no-longer-current", message.LastErrorCode);
+        Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
+    }
+
+    [Theory]
     [InlineData("change-removed", false)]
     [InlineData("change-observer", true)]
     [InlineData("change-explicit", true)]

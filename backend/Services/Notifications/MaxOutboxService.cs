@@ -572,7 +572,9 @@ public sealed class MaxOutboxProcessor(
                             && (!notification.TaskJournalItemId.HasValue || notification.TaskJournalItemId == notification.ObjectId)
                                 ? notification.ObjectId : null,
                         ChangeMetadata = notification.Type == UserNotificationTypes.TaskChanged
-                            || notification.Type == UserNotificationTypes.TaskApprovalOverdue ? notification.MetadataJson : null,
+                            || notification.Type == UserNotificationTypes.TaskApprovalOverdue
+                            || notification.Type == UserNotificationTypes.TaskApproved
+                            || notification.Type == UserNotificationTypes.TaskRevisionRequested ? notification.MetadataJson : null,
                     })
                     .ToListAsync(ct))
                     .GroupBy(notification => (notification.RecipientUserId, notification.EventKey))
@@ -684,7 +686,8 @@ public sealed class MaxOutboxProcessor(
                         if (originalSourceKey is null && message.TaskId.HasValue
                             && (notificationType is UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskCompleted
                                 or UserNotificationTypes.TaskReminder or UserNotificationTypes.TaskApprovalRequested
-                                or UserNotificationTypes.TaskApprovalOverdue))
+                                or UserNotificationTypes.TaskApprovalOverdue or UserNotificationTypes.TaskApproved
+                                or UserNotificationTypes.TaskRevisionRequested))
                         {
                             message.Status = MaxOutboxStatuses.Cancelled;
                             message.LastErrorCode = "task-source-unresolved";
@@ -818,7 +821,8 @@ public sealed class MaxOutboxProcessor(
                             await CancelAsync(message, "task-reminder-link-invalid", ct);
                             continue;
                         }
-                        if ((notificationType is UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue)
+                        if ((notificationType is UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue
+                                or UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested)
                             && !hasTaskLink)
                         {
                             await CancelAsync(message, "task-link-invalid", ct);
@@ -1029,6 +1033,8 @@ public sealed class MaxOutboxProcessor(
             UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue =>
                 await ReadCurrentApprovalTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata,
                     timeProvider.GetUtcNow().UtcDateTime, ct),
+            UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested =>
+                await ReadCurrentApprovalDecisionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata, ct),
             _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
         };
         var cancellationCode = notificationType switch
@@ -1048,6 +1054,7 @@ public sealed class MaxOutboxProcessor(
         UserNotificationTypes.TaskAssigned => "task-assignment-no-longer-current",
         UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment => "task-discussion-no-longer-current",
         UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue => "task-approval-no-longer-current",
+        UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested => "task-approval-decision-no-longer-current",
         _ => "task-access-revoked",
     };
 
@@ -1202,6 +1209,60 @@ public sealed class MaxOutboxProcessor(
     private static IQueryable<TaskJournalItem> ForTaskParticipants(IQueryable<TaskJournalItem> tasks, int recipientId)
         => tasks.Where(task => task.AuthorUserId == recipientId || task.AssigneeUserId == recipientId
             || task.Participants.Any(participant => participant.UserId == recipientId));
+
+    private Task<string?> ReadCurrentApprovalDecisionTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,
+        int recipientId, string notificationType, string eventKey, string? metadata, CancellationToken ct)
+    {
+        var expectedDecision = notificationType == UserNotificationTypes.TaskApproved ? "approved" : "revisionrequested";
+        var keyParts = eventKey.Split(':');
+        if (metadata is null || keyParts.Length != 6
+            || MaxTaskNotificationPresentation.TaskIdFromEventKey(eventKey) != taskId
+            || keyParts[2] != "approval-decision"
+            || !int.TryParse(keyParts[3], NumberStyles.None, CultureInfo.InvariantCulture, out var approverId)
+            || approverId <= 0 || !string.Equals(keyParts[4], expectedDecision, StringComparison.OrdinalIgnoreCase)
+            || !DateTime.TryParseExact(keyParts[5], "yyyyMMddHHmmssfff", CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var queuedAt)
+            || queuedAt >= DateTime.MaxValue.AddMilliseconds(-1))
+            return Task.FromResult<string?>(null);
+
+        string expectedStatus;
+        string? transitionToken = null;
+        try
+        {
+            using var document = JsonDocument.Parse(metadata);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("resultingStatus", out var status) || status.ValueKind != JsonValueKind.String)
+                return Task.FromResult<string?>(null);
+
+            expectedStatus = status.GetString()!.ToLowerInvariant();
+            if (notificationType == UserNotificationTypes.TaskApproved
+                ? expectedStatus is not ("approved" or "done") : expectedStatus != "revision")
+                return Task.FromResult<string?>(null);
+
+            if (root.TryGetProperty("statusTransitionToken", out var token))
+            {
+                if (token.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(token.GetString()))
+                    return Task.FromResult<string?>(null);
+                transitionToken = token.GetString();
+            }
+        }
+        catch (JsonException)
+        {
+            return Task.FromResult<string?>(null);
+        }
+
+        // The event key stores milliseconds, so include responses within its last millisecond.
+        var responseCutoff = queuedAt.AddMilliseconds(1);
+        var tasks = visibleTasks.Where(task => task.Id == taskId && task.Status.Trim().ToLower() == expectedStatus
+            && (task.AuthorUserId == recipientId || task.AssigneeUserId == recipientId
+                || task.Participants.Any(participant => participant.UserId == recipientId && participant.Role.ToLower() != "approver"))
+            && task.Participants.Any(participant => participant.Id == approverId && participant.Role.ToLower() == "approver"
+                && participant.ApprovalStatus.ToLower() == expectedDecision && participant.RespondedAt < responseCutoff));
+        if (transitionToken is not null)
+            tasks = tasks.Where(task => task.StatusTransitionToken == transitionToken);
+        return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
+    }
 
     private static bool IsExplicitTaskChangeRecipient(string? metadata)
     {
