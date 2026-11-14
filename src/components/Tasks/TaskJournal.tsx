@@ -13379,26 +13379,38 @@ function TaskModal({
     const operation = caseFileCopyOwner.begin(String(file.id));
     if (!operation) return;
     try {
-      const folder = await apiService.getCaseDiskFolder(savedCaseId);
-      if (!operation.isCurrent()) return;
-      if (!folder.linked || !folder.version) {
-        toast.error('К делу пока не привязана папка на Яндекс.Диске.', 'Я.Диск');
-        return;
+      let previousVersion: string | undefined;
+      for (;;) {
+        const folder = await apiService.getCaseDiskFolder(savedCaseId);
+        if (!operation.isCurrent()) return;
+        if (!folder.linked || !folder.version) {
+          toast.error('К делу пока не привязана папка на Яндекс.Диске.', 'Я.Диск');
+          return;
+        }
+        if (folder.version === previousVersion) {
+          toast.error('Не удалось подтвердить текущую папку Яндекс.Диска. Проверьте привязку в карточке дела.', 'Я.Диск');
+          return;
+        }
+        const fileDescription = `Файл «${file.originalFileName}» (версия ${file.version}) будет скопирован на Яндекс.Диск в папку дела «${savedCaseTitle}».`;
+        const accepted = await confirm({
+          title: previousVersion ? 'Скопировать файл в обновлённую папку дела?' : 'Скопировать файл в папку дела?',
+          description: previousVersion ? `Привязка папки изменилась. ${fileDescription}` : fileDescription,
+          confirmLabel: 'Скопировать',
+          cancelLabel: 'Отмена',
+        });
+        if (!accepted || !operation.isCurrent()) return;
+        try {
+          const result = await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version);
+          if (!operation.isCurrent()) return;
+          if (result.success) toast.success('Файл скопирован в папку дела.', 'Я.Диск');
+          else toast.error('Яндекс.Диск не подтвердил запись. Проверьте папку дела перед повтором.', 'Я.Диск');
+          return;
+        } catch (error) {
+          if (!operation.isCurrent()) return;
+          if (previousVersion || !isHttpErrorStatus(error, 412)) throw error;
+          previousVersion = folder.version;
+        }
       }
-      const accepted = await confirm({
-        title: 'Скопировать файл в папку дела?',
-        description: `Файл «${file.originalFileName}» (версия ${file.version}) будет скопирован на Яндекс.Диск в папку дела «${savedCaseTitle}».`,
-        confirmLabel: 'Скопировать',
-        cancelLabel: 'Отмена',
-      });
-      if (!accepted || !operation.isCurrent()) return;
-      const result = await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version);
-      if (!operation.isCurrent()) return;
-      if (!result.success) {
-        toast.error('Яндекс.Диск не подтвердил запись. Проверьте папку дела перед повтором.', 'Я.Диск');
-        return;
-      }
-      toast.success('Файл скопирован в папку дела.', 'Я.Диск');
     } catch (error) {
       if (operation.isCurrent()) {
         toast.error(extractDisplayErrorMessage(error, 'Не удалось скопировать файл в папку дела.'), 'Я.Диск');

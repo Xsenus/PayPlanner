@@ -81,13 +81,41 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(copy.hasAttribute('disabled')).toBe(false));
     expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).not.toHaveBeenCalled();
 
+    apiMock.getCaseDiskFolder.mockResolvedValueOnce({ linked: true, version: 'old-binding' })
+      .mockResolvedValueOnce({ linked: true, version: 'new-binding' });
+    apiMock.uploadTaskFileToBoundCaseDiskFolder.mockRejectedValueOnce(new Error('HTTP 412 Precondition Failed'));
+    dialogMock.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    fireEvent.click(copy);
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Скопировать файл в обновлённую папку дела?',
+    })));
+    await waitFor(() => expect(copy.hasAttribute('disabled')).toBe(false));
+    expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).toHaveBeenCalledExactlyOnceWith(100, 101, 600, 'old-binding');
+    expect(toastMock.success).not.toHaveBeenCalled();
+    apiMock.uploadTaskFileToBoundCaseDiskFolder.mockClear();
+
+    const folderReads = apiMock.getCaseDiskFolder.mock.calls.length;
+    apiMock.uploadTaskFileToBoundCaseDiskFolder.mockRejectedValueOnce(new Error('HTTP 502 Bad Gateway - Проверьте содержимое папки перед повтором.'));
+    fireEvent.click(copy);
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('Проверьте содержимое папки перед повтором.', 'Я.Диск'));
+    await waitFor(() => expect(copy.hasAttribute('disabled')).toBe(false));
+    expect(apiMock.getCaseDiskFolder).toHaveBeenCalledTimes(folderReads + 1);
+    expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).toHaveBeenCalledTimes(1);
+    apiMock.uploadTaskFileToBoundCaseDiskFolder.mockClear();
+
+    apiMock.getCaseDiskFolder.mockResolvedValueOnce({ linked: true, version: 'old-binding' })
+      .mockResolvedValueOnce({ linked: true, version: 'new-binding' });
+    apiMock.uploadTaskFileToBoundCaseDiskFolder.mockRejectedValueOnce(new Error('HTTP 412 Precondition Failed'));
     fireEvent.click(copy);
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Файл скопирован в папку дела.', 'Я.Диск'));
     expect(apiMock.getCaseDiskFolder).toHaveBeenLastCalledWith(100);
     expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
       description: expect.stringContaining('БАНКРОТСТВО'),
     }));
-    expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).toHaveBeenCalledExactlyOnceWith(100, 101, 600, 'case-binding');
+    expect(apiMock.uploadTaskFileToBoundCaseDiskFolder.mock.calls).toEqual([
+      [100, 101, 600, 'old-binding'],
+      [100, 101, 600, 'new-binding'],
+    ]);
     expect(apiMock.uploadTaskJournalFileToYandexDisk).not.toHaveBeenCalled();
   });
 
