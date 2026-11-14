@@ -577,7 +577,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | GET | api/[controller]/registry | AccountsController | GetRegistry | backend/Controllers/AccountsController.cs:32 | [Authorize] | да | docs/invoice-cancellation-history-checkpoint-2026-10-31.md |
 | GET | api/[controller]/payables-dashboard | AccountsController | GetPayablesDashboard | backend/Controllers/AccountsController.cs:589 | [Authorize] | да | нет |
-| GET | api/[controller] | AccountsController | Get | backend/Controllers/AccountsController.cs:854 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md, docs/invoice-cancellation-history-checkpoint-2026-10-31.md |
+| GET | api/[controller] | AccountsController | Get | backend/Controllers/AccountsController.cs:863 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md, docs/invoice-cancellation-history-checkpoint-2026-10-31.md |
 | GET | api/[controller] | ActsController | Get | backend/Controllers/ActsController.cs:201 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
 | GET | api/[controller]/{id:int} | ActsController | GetById | backend/Controllers/ActsController.cs:546 | [Authorize] | да | нет |
 | POST | api/[controller]/{id:int}/send-to-signing | ActsController | SendToSigning | backend/Controllers/ActsController.cs:574 | [Authorize] | да | нет |

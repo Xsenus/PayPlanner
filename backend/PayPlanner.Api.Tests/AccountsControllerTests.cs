@@ -1043,7 +1043,7 @@ public class AccountsControllerTests
     public async Task GetPayablesDashboard_PagesPaymentsOnlyForTheRequestedSupplier()
     {
         await using var db = await CreateContextAsync();
-        var due = DateTime.UtcNow.Date.AddDays(3);
+        var due = DateTime.UtcNow.Date.AddDays(-3);
         var payments = Enumerable.Range(1, 6).Select(index =>
         {
             var payment = CreatePayment(due, 100m, $"Supplier payment {index}");
@@ -1051,9 +1051,13 @@ public class AccountsControllerTests
             payment.CounterpartyName = "Main supplier";
             return payment;
         }).ToArray();
+        payments[^1].DocumentKind = DocumentKind.Invoice;
+        payments[^1].Account = "EXP-06";
         var other = CreatePayment(due, 200m, "Other payment");
         other.Type = PaymentType.Expense;
         other.CounterpartyName = "Other supplier";
+        other.DocumentKind = DocumentKind.Payment;
+        other.Account = "EXP-06";
         db.Payments.AddRange(payments);
         db.Payments.Add(other);
         await db.SaveChangesAsync();
@@ -1063,11 +1067,16 @@ public class AccountsControllerTests
             documentSupplierName: "Main supplier", documentPage: 2);
         var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(800m, dashboard.TotalOutstanding);
+        Assert.Empty(dashboard.UpcomingPayments);
         var supplier = Assert.Single(dashboard.Suppliers, row => row.SupplierName == "Main supplier");
         Assert.Equal(2, supplier.DocumentPage);
         Assert.Equal(6, supplier.VisiblePaymentCount);
-        Assert.Equal(payments.Max(payment => payment.Id), Assert.Single(supplier.OutstandingPayments).Id);
-        Assert.Equal(1, Assert.Single(dashboard.Suppliers, row => row.SupplierName == "Other supplier").DocumentPage);
+        var outstanding = Assert.Single(supplier.OutstandingPayments);
+        Assert.Equal(payments[^1].Id, outstanding.Id);
+        Assert.Equal(payments[^1].Id, outstanding.ExpenseInvoiceId);
+        var otherSupplier = Assert.Single(dashboard.Suppliers, row => row.SupplierName == "Other supplier");
+        Assert.Equal(1, otherSupplier.DocumentPage);
+        Assert.Null(Assert.Single(otherSupplier.OutstandingPayments).ExpenseInvoiceId);
     }
 
     [Fact]

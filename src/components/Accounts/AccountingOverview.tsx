@@ -141,7 +141,7 @@ const loadReceivables = ({ page, documents }: {
   signal, ...(page > 1 && { debtorPage: page }),
   ...(documents && { debtorGroup: documents.groupKey, documentPage: documents.page }),
 });
-type DebtDocument = { id: number; title: string; date: string; outstandingAmount: number };
+type DebtDocument = { id: number; title: string; date: string; outstandingAmount: number; expenseInvoiceId?: number | null };
 type DebtDocumentPage = { rows: DebtDocument[]; total: number; page: number };
 type SupplierDocumentSelection = { supplierId?: number; supplierName: string; supplierGroup?: string };
 type DebtDocumentRequest = { groupPage: number; page: number } &
@@ -628,12 +628,13 @@ function RecentOperations({ rows, onOpenOperation, onOpenPayment }: {
   );
 }
 
-function DebtDocuments({ label, rows, total, onOpen, expanded, onToggle, page, onPageChange,
+function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expanded, onToggle, page, onPageChange,
   groupKey, supplierId, supplierName, supplierGroup, groupPage, snapshot }: {
   label: string;
-  rows: Array<{ id: number; title: string; date: string; outstandingAmount: number }>;
+  rows: DebtDocument[];
   total: number;
   onOpen: (id: number) => void;
+  onOpenExpenseInvoice?: (id: number) => void;
   expanded: boolean;
   onToggle: () => void;
   page?: number | null;
@@ -673,14 +674,23 @@ function DebtDocuments({ label, rows, total, onOpen, expanded, onToggle, page, o
           </div>}
           {loaded && displayedRows.length === 0 && <p>Доступных документов на этой странице нет.</p>}
           <ul className="mt-1 divide-y divide-slate-100 pl-3">
-            {displayedRows.map(row => (
-              <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-1.5">
-                <button type="button" className="text-left font-medium text-indigo-700 hover:underline" onClick={() => onOpen(row.id)}>
-                  {row.title}
-                </button>
-                <span className="text-slate-600">{toRuDate(row.date)} · {money(row.outstandingAmount, 'RUB')}</span>
-              </li>
-            ))}
+            {displayedRows.map(row => {
+              const invoiceId = row.expenseInvoiceId;
+              return (
+                <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-1.5">
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <button type="button" className="text-left font-medium text-indigo-700 hover:underline" onClick={() => onOpen(row.id)}>
+                      {row.title}
+                    </button>
+                    {onOpenExpenseInvoice && invoiceId != null && Number.isSafeInteger(invoiceId) && invoiceId > 0 && (
+                      <button type="button" className="text-sm font-medium text-indigo-700 hover:underline"
+                        onClick={() => onOpenExpenseInvoice(invoiceId)}>Открыть счёт</button>
+                    )}
+                  </div>
+                  <span className="text-slate-600">{toRuDate(row.date)} · {money(row.outstandingAmount, 'RUB')}</span>
+                </li>
+              );
+            })}
           </ul>
           {displayedTotal > displayedRows.length && <p className="mt-1 text-xs text-slate-600">Показано {displayedRows.length} из {displayedTotal}.</p>}
           {page != null && onPageChange && <OverviewPagination label={`Страницы документов: ${label}`}
@@ -710,11 +720,12 @@ function OverviewPagination({ label, page, displayedPage, total, pageSize = debt
   </nav>;
 }
 
-function SupplierDebts({ suppliers, total, onOpenPayment, expandedGroups, onToggle, onDocumentPage,
+function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, expandedGroups, onToggle, onDocumentPage,
   documentPages, groupPage, snapshot }: {
   suppliers: PayablesSupplierGroup[];
   total: number;
   onOpenPayment?: OverviewProps['onOpenPayment'];
+  onOpenInvoice: OverviewProps['onOpenInvoice'];
   expandedGroups: string[];
   onToggle: (groupKey: string) => void;
   onDocumentPage: (groupKey: string, page: number) => void;
@@ -748,7 +759,8 @@ function SupplierDebts({ suppliers, total, onOpenPayment, expandedGroups, onTogg
                   groupPage={groupPage} snapshot={snapshot}
                   expanded={expandedGroups.includes(groupKey)} onToggle={() => onToggle(groupKey)}
                   rows={mapSupplierPayments(supplier)}
-                  onOpen={id => onOpenPayment(id, 'Expense')} />}
+                  onOpen={id => onOpenPayment(id, 'Expense')}
+                  onOpenExpenseInvoice={id => onOpenInvoice(id, 'Expense')} />}
               </li>
           );
         })}
@@ -1275,7 +1287,7 @@ export default function AccountingOverview({
                 ['Просрочено', money(summary.overdueOutstanding, 'RUB')],
               ]} />
               <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} total={summary.supplierGroupCount ?? summary.suppliers.length}
-                onOpenPayment={onOpenPayment}
+                onOpenPayment={onOpenPayment} onOpenInvoice={onOpenInvoice}
                 documentPages={currentView.supplierDocuments} groupPage={summary.supplierPage ?? supplierPage}
                 snapshot={currentSnapshot} onDocumentPage={(key, page) => setDebtDocumentPage('supplierDocuments', key, page)}
                 expandedGroups={expandedDebtDocuments?.Expense ?? []} onToggle={ids => toggleDebtDocuments('Expense', ids)} /></div>

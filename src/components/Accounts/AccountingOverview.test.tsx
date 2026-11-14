@@ -740,15 +740,18 @@ describe('AccountingOverview', () => {
         suppliers: [{ groupKey, supplierId: groupKey ? undefined : 12, supplierName: 'Поставщик', totalOutstanding: 8000,
           overdueOutstanding: 0, paymentCount: 8, visiblePaymentCount: 6, caseCount: 0, documentPage: page,
           outstandingPayments: [{ id: page === 1 ? 201 : 206, supplierName: 'Поставщик',
-            dueDate: '2026-11-18', outstandingAmount: 1000 }] }],
+            dueDate: '2026-11-18', outstandingAmount: 1000, expenseInvoiceId: page === 2 ? 307 : undefined }] }],
       };
     });
     render(<AccountingOverview {...props} canViewAccounts onOpenPayment={onOpenPayment} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Платежи поставщику' }));
+    expect(screen.queryByRole('button', { name: 'Открыть счёт' })).toBeNull();
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Страницы документов: Платежи поставщику' }))
       .getByRole('button', { name: 'Следующая страница' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Платёж № 206' }));
     expect(onOpenPayment).toHaveBeenCalledWith(206, 'Expense');
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть счёт' }));
+    expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(307, 'Expense');
     expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({
       supplierPage: 1, includeOutstandingPayments: true, documentPage: 2,
       ...(groupKey ? { documentSupplierGroup: groupKey } : { documentSupplierId: 12, documentSupplierName: 'Поставщик' }),

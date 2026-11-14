@@ -769,26 +769,6 @@ public class AccountsController : ControllerBase
                 .ToList(),
         };
 
-        var upcomingIdsForInvoices = response.UpcomingPayments.Select(row => row.Id).ToHashSet();
-        var upcomingSources = visiblePayments.Where(payment => upcomingIdsForInvoices.Contains(payment.Id)).ToArray();
-        var upcomingInvoiceIds = upcomingSources.Where(payment => payment.InvoiceId.HasValue)
-            .Select(payment => payment.InvoiceId!.Value).Distinct().ToArray();
-        var linkedInvoices = upcomingInvoiceIds.Length == 0 ? new Dictionary<int, int>() : await _db.Payments.AsNoTracking()
-            .ApplyPaymentVisibility(visibility)
-            .ApplyUnambiguousInvoiceLinks()
-            .ApplyInvoiceRepresentativeFilter(_db.Payments)
-            .Where(payment => payment.Type == PaymentType.Expense && payment.DocumentKind == DocumentKind.Invoice
-                && payment.InvoiceId.HasValue && upcomingInvoiceIds.Contains(payment.InvoiceId.Value))
-            .ToDictionaryAsync(payment => payment.InvoiceId!.Value, payment => payment.Id, ct);
-        var invoiceByPayment = upcomingSources.ToDictionary(payment => payment.Id, payment =>
-            payment.InvoiceId is int invoiceId
-                ? linkedInvoices.TryGetValue(invoiceId, out var representativeId) ? (int?)representativeId : null
-                : payment.DocumentKind == DocumentKind.Invoice && !string.IsNullOrWhiteSpace(payment.Account) ? payment.Id : null);
-        response.UpcomingPayments = response.UpcomingPayments.Select(row => row with
-        {
-            ExpenseInvoiceId = invoiceByPayment.GetValueOrDefault(row.Id),
-        }).ToList();
-
         const int supplierPageSize = 5;
         response.SupplierCount = response.Suppliers.Count;
         response.SupplierGroupCount = response.Suppliers.Count;
@@ -844,6 +824,35 @@ public class AccountsController : ControllerBase
                     candidate.Supplier.OutstandingPayments = allowed.OrderBy(row => row.DueDate).ThenBy(row => row.Id)
                         .Skip((page - 1) * supplierPageSize).Take(supplierPageSize).Select(ToPayable).ToList();
                 }
+            }
+        }
+
+        var displayedPaymentIds = response.UpcomingPayments.Select(row => row.Id)
+            .Concat(response.Suppliers.SelectMany(supplier => supplier.OutstandingPayments).Select(row => row.Id))
+            .ToHashSet();
+        if (displayedPaymentIds.Count > 0)
+        {
+            var displayedPayments = visiblePayments.Where(payment => displayedPaymentIds.Contains(payment.Id)).ToArray();
+            var invoiceIdsOnPage = displayedPayments.Where(payment => payment.InvoiceId.HasValue)
+                .Select(payment => payment.InvoiceId!.Value).Distinct().ToArray();
+            var linkedInvoices = invoiceIdsOnPage.Length == 0 ? new Dictionary<int, int>() : await _db.Payments.AsNoTracking()
+                .ApplyPaymentVisibility(visibility)
+                .ApplyUnambiguousInvoiceLinks()
+                .ApplyInvoiceRepresentativeFilter(_db.Payments)
+                .Where(payment => payment.Type == PaymentType.Expense && payment.DocumentKind == DocumentKind.Invoice
+                    && payment.InvoiceId.HasValue && invoiceIdsOnPage.Contains(payment.InvoiceId.Value))
+                .ToDictionaryAsync(payment => payment.InvoiceId!.Value, payment => payment.Id, ct);
+            var invoiceByPayment = displayedPayments.ToDictionary(payment => payment.Id, payment =>
+                payment.InvoiceId is int invoiceId
+                    ? linkedInvoices.TryGetValue(invoiceId, out var representativeId) ? (int?)representativeId : null
+                    : payment.DocumentKind == DocumentKind.Invoice && !string.IsNullOrWhiteSpace(payment.Account) ? payment.Id : null);
+            UpcomingPayableDto WithExpenseInvoice(UpcomingPayableDto row) =>
+                row with { ExpenseInvoiceId = invoiceByPayment.GetValueOrDefault(row.Id) };
+
+            response.UpcomingPayments = response.UpcomingPayments.Select(WithExpenseInvoice).ToList();
+            foreach (var supplier in response.Suppliers.Where(supplier => supplier.OutstandingPayments.Count > 0))
+            {
+                supplier.OutstandingPayments = supplier.OutstandingPayments.Select(WithExpenseInvoice).ToList();
             }
         }
 
