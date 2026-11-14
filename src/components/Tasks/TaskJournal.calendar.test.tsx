@@ -439,11 +439,11 @@ describe('TaskJournal', () => {
     apiMock.getCaseCalendarEvents.mockImplementation(async ({ responsibleUserId } = {}) => responsibleUserId === 8 ? [
       deadline,
       { ...deadline, id: 'court:2', kind: 'court', title: 'Заседание по времени', allDay: false,
-        startAt: '2026-06-04T00:30:00Z', endAt: '2026-06-04T01:30:00Z' },
+        startAt: '2026-06-04T15:30:00Z', endAt: '2026-06-04T16:30:00Z' },
     ] : []);
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', timeZoneId: 'Europe/Moscow' },
-      { id: 8, name: 'Сотрудник', email: 'assignee@example.com', timeZoneId: 'America/New_York' },
+      { id: 8, name: 'Сотрудник', email: 'assignee@example.com', timeZoneId: 'Asia/Kamchatka' },
     ];
     await renderJournal([], { initialView: 'calendar', assignees, waitForTitle: null });
     const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
@@ -452,7 +452,7 @@ describe('TaskJournal', () => {
     const allDay = await screen.findByText('Срок на весь день');
     const timed = screen.getByText('Заседание по времени');
     expect(allDay.closest('article')?.textContent).toMatch(/04 июня 2026/);
-    expect(timed.closest('article')?.textContent).toMatch(/03 июня 2026.*20:30/);
+    expect(timed.closest('article')?.textContent).toMatch(/05 июня 2026.*03:30/);
   });
 
   it('limits task calendar rows to the current user when the calendar role scope is own', async () => {
@@ -742,7 +742,8 @@ describe('TaskJournal', () => {
     expect(screen.queryByText('Заседание отдела')).toBeNull();
     fireEvent.click(retry);
     expect(await screen.findByText('Заседание юриста')).toBeTruthy();
-    const courtCase = events.getByRole('link', { name: 'Открыть дело «Дело юриста» в новой вкладке' });
+    const courtCase = within(events.getByText('Заседание юриста').closest('article')!)
+      .getByRole('link', { name: 'Открыть дело «Дело юриста» в новой вкладке' });
     expect(courtCase.getAttribute('href')).toBe('/cases/100?ppCaseTab=court');
     expect(courtCase.getAttribute('target')).toBe('_blank');
     expect(events.getByRole('link', { name: 'Открыть дело «Другое дело» в новой вкладке' }).getAttribute('href')).toBe('/cases/101');

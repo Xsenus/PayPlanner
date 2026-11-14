@@ -1686,7 +1686,7 @@ describe('TaskJournal', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     fireEvent.click(await dialog.findByRole('button', { name: 'Следующие задачи' }));
-    fireEvent.click(await dialog.findByRole('checkbox', { name: /Работа очереди 101$/ }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: /^Работа очереди 101\b/ }));
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
     const link = await dialog.findByRole('button', { name: 'Привязать к счёту' });
@@ -1698,9 +1698,9 @@ describe('TaskJournal', () => {
     });
     fireEvent.click(link);
     await dialog.findByText('К счёту №СВ-987 привязано задач: 1.');
-    const remainingTitle = count === 102 ? /Работа очереди 102$/ : /Работа очереди 100$/;
+    const remainingTitle = count === 102 ? /^Работа очереди 102\b/ : /^Работа очереди 100\b/;
     expect(await dialog.findByRole('checkbox', { name: remainingTitle })).toHaveProperty('checked', false);
-    expect(dialog.queryByRole('checkbox', { name: /Работа очереди 101$/ })).toBeNull();
+    expect(dialog.queryByRole('checkbox', { name: /^Работа очереди 101\b/ })).toBeNull();
     expect(dialog.getByText('Выбрано задач: 0')).toBeTruthy();
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledOnce();
   });

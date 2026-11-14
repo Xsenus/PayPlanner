@@ -61,7 +61,7 @@ describe('TaskJournal', () => {
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     if (taskCardWindowMode === 'modern') fireEvent.click(within(card).getByRole('tab', { name: 'Файлы 1' }));
     if (taskCardWindowMode === 'modern') fireEvent.click(await within(card).findByText('Предыдущие версии'));
-    expect((await within(card).findAllByText('late-case.pdf')).length).toBeGreaterThan(0);
+    expect((await within(card).findAllByText(/^late-case\.pdf(?: · v2)?$/)).length).toBeGreaterThan(0);
     const copyAction = { name: 'Скопировать в папку дела на Яндекс.Диске: late-case.pdf, версия 2' };
     if (caseDocumentId === null) {
       expect(within(card).queryByText(/Документ дела #/u)).toBeNull();
