@@ -425,6 +425,16 @@ public class InvoicesControllerCoverageTests
         var remaining = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(listResult.Value, "items"));
         Assert.Equal("SUM-ACTUAL-DEBT", remaining.Number);
         Assert.Equal(100m, remaining.OutstandingAmount);
+
+        var closed = await CreateController(db, isAdmin: true, userId: null).Get(
+            from: null, to: null, status: null, clientId: null, clientIds: null, contractId: contract.Id,
+            caseId: null, responsibleId: null, search: "SUM-DIRECT-CLOSURE", type: PaymentType.Income,
+            sortBy: "date", sortDir: "desc", pageSize: 1, closedRemainderOnly: true);
+        var closedResult = Assert.IsType<OkObjectResult>(closed);
+        Assert.Equal(1, GetAnonymousProperty<int>(closedResult.Value, "total"));
+        var closedInvoice = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(closedResult.Value, "items"));
+        Assert.Equal(directId, closedInvoice.Id);
+        Assert.Equal(100m, closedInvoice.ClosedRemainderAmount);
     }
 
     [Fact]

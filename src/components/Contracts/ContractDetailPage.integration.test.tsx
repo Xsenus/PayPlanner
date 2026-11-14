@@ -2109,7 +2109,7 @@ describe('ContractDetailPage integration', () => {
     } as Contract);
     vi.mocked(apiService.getInvoices).mockResolvedValue({
       items: [{ id: 87, number: 'Д-87', date: '2026-11-04', createdAt: '2026-11-04', amount: 900,
-        paidAmount: 650, outstandingAmount: 250, isPaid: false, status: 'Pending', type: 'Income' }],
+        paidAmount: 650, outstandingAmount: 250, closedRemainderAmount: 85, isPaid: false, status: 'Pending', type: 'Income' }],
       total: 1, page: 1, pageSize: 10,
     });
     vi.mocked(apiService.getPaymentsV2).mockResolvedValue({
@@ -2143,7 +2143,17 @@ describe('ContractDetailPage integration', () => {
       expect(reconciliation.getByText('Доходных счетов с остатком').nextElementSibling?.textContent).toBe('1');
       expect(reconciliation.queryByText('Получено вне счетов')).toBeNull();
       expect(apiService.getStandaloneContractSettlement).not.toHaveBeenCalled();
-      fireEvent.click(openOutstandingInvoices!);
+      fireEvent.click(reconciliation.getByRole('button', { name: 'Открыть счета с закрытым долгом' }));
+      expect(await screen.findByText('Закрыто 85 ₽')).toBeTruthy();
+      expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+        contractId: 77, type: 'Income', activeOnly: true, closedRemainderOnly: true, page: 1,
+      }));
+      fireEvent.click(screen.getByRole('button', { name: 'Д-87' }));
+      expect(openInvoice).toHaveBeenLastCalledWith(87, expect.objectContaining({
+        closedRemainderOnly: true, fromTerminationAgreement: true,
+      }));
+      fireEvent.click(screen.getByRole('button', { name: 'Вернуться к соглашению о расторжении' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Открыть доходные счета с остатком' }));
       const outstandingHeading = await screen.findByRole('heading', { name: 'Счета в договоре' });
       expect(document.activeElement).toBe(outstandingHeading);
       await waitFor(() => expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -2169,6 +2179,7 @@ describe('ContractDetailPage integration', () => {
     } else {
       expect(openInvoices).toBeNull();
       expect(openOutstandingInvoices).toBeNull();
+      expect(reconciliation.queryByRole('button', { name: 'Открыть счета с закрытым долгом' })).toBeNull();
       expect(openPayments).toBeTruthy();
       expect(await reconciliation.findByText('120 ₽')).toBeTruthy();
       expect(reconciliation.queryByText('300 ₽')).toBeNull();

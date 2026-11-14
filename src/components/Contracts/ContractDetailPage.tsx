@@ -54,6 +54,7 @@ export type ContractDocumentListPosition = {
   openedDocumentId?: number;
 } & ({
   tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type']; fromTerminationAgreement?: boolean;
+  closedRemainderOnly?: boolean;
   settlementOrigin?: 'overview' | 'analytics';
 } | { tab: 'acts'; signedWithDateOnly?: boolean });
 
@@ -603,6 +604,7 @@ export function ContractDetailPage({
     relatedScope: invoiceReturn?.relatedScope ?? 'contract' as RelatedDocumentsScope,
     outstandingType: invoiceReturn?.outstandingType ?? null,
     settlementType: invoiceReturn?.settlementType,
+    closedRemainderOnly: invoiceReturn?.closedRemainderOnly ?? false,
     search: invoiceReturn?.search ?? '',
   }));
   const invoicePage = invoicePosition.scope === invoiceListScope ? invoicePosition.page : 1;
@@ -616,20 +618,22 @@ export function ContractDetailPage({
     if (settlementOrigin && !returnToSettlement) setSettlementOrigin(null);
   }, [settlementOrigin, returnToSettlement]);
   const settlementInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.settlementType : undefined;
+  const closedRemainderOnly = invoicePosition.scope === invoiceListScope && invoicePosition.closedRemainderOnly;
   const invoiceSearch = invoicePosition.scope === invoiceListScope ? invoicePosition.search : '';
   const setInvoicePage = (page: number) => setInvoicePosition({
     scope: invoiceListScope, page, relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
-    settlementType: settlementInvoiceType,
+    settlementType: settlementInvoiceType, closedRemainderOnly,
     search: invoiceSearch,
   });
   const [invoiceState, setInvoiceState] = useState<TabListState<Invoice>>(() => createTabListState());
 
-  const showInvoices = (scope: RelatedDocumentsScope, outstandingType: Invoice['type'] | null = null, settlementType?: Invoice['type']) => {
+  const showInvoices = (scope: RelatedDocumentsScope, outstandingType: Invoice['type'] | null = null,
+    settlementType?: Invoice['type'], closedRemainder = false) => {
     if (invoiceScope !== scope || invoicePage !== 1 || outstandingInvoiceType !== outstandingType
-      || settlementInvoiceType !== settlementType || invoiceSearch || activeTab !== 'invoices') {
+      || settlementInvoiceType !== settlementType || closedRemainderOnly !== closedRemainder || invoiceSearch || activeTab !== 'invoices') {
       setInvoiceState({ ...createTabListState<Invoice>(), loading: true });
     }
-    setInvoicePosition({ scope: invoiceListScope, page: 1, relatedScope: scope, outstandingType, settlementType, search: '' });
+    setInvoicePosition({ scope: invoiceListScope, page: 1, relatedScope: scope, outstandingType, settlementType, closedRemainderOnly: closedRemainder, search: '' });
     setActiveTab('invoices');
   };
 
@@ -799,10 +803,15 @@ export function ContractDetailPage({
     setActiveTab('documents');
   };
 
-  const openAgreementFinancialList = (tab: 'invoices' | 'money', outstandingOnly = false) => {
+  const openAgreementFinancialList = (tab: 'invoices' | 'money', filter?: 'outstanding' | 'closedRemainder') => {
     if (!showAgreementSettlement || !visibleTabs.includes(tab)) return;
     setAgreementList({ tab, scope: tab === 'invoices' ? invoiceListScope : paymentListScope });
-    openFinancialList(tab, 'Income', tab === 'invoices' && !outstandingOnly);
+    if (filter === 'closedRemainder') {
+      focusOpenedSection.current = 'invoices';
+      showInvoices('contract', null, 'Income', true);
+    } else {
+      openFinancialList(tab, 'Income', tab === 'invoices' && filter !== 'outstanding');
+    }
   };
 
   useEffect(() => {
@@ -895,6 +904,7 @@ export function ContractDetailPage({
             : { clientIds: contractClientIdsQuery }),
           ...(outstandingInvoiceType ? { type: outstandingInvoiceType, outstandingOnly: true } : {}),
           ...(settlementInvoiceType ? { type: settlementInvoiceType, activeOnly: true } : {}),
+          ...(closedRemainderOnly && { closedRemainderOnly: true }),
           ...(invoiceSearch && { search: invoiceSearch }),
           page: invoicePage,
           pageSize: invoicePageSize,
@@ -903,12 +913,15 @@ export function ContractDetailPage({
         });
 
         if (cancel) return;
+        if (closedRemainderOnly && response.items.some(item => !(Number(item.closedRemainderAmount) > 0))) {
+          throw new Error('Не удалось подтвердить суммы закрытого долга по счетам.');
+        }
 
         const lastPage = Math.max(1, Math.ceil(response.total / invoicePageSize));
         if (invoicePage > lastPage) {
           setInvoicePosition({
             scope: invoiceListScope, page: lastPage, relatedScope: invoiceScope,
-            outstandingType: outstandingInvoiceType, settlementType: settlementInvoiceType, search: invoiceSearch,
+            outstandingType: outstandingInvoiceType, settlementType: settlementInvoiceType, closedRemainderOnly, search: invoiceSearch,
           });
           return;
         }
@@ -937,7 +950,7 @@ export function ContractDetailPage({
       cancel = true;
     };
   }, [activeTab, canViewInvoices, contract?.id, contractClientIdsQuery, invoiceListScope, invoicePage, invoicePageSize,
-    invoiceScope, outstandingInvoiceType, settlementInvoiceType, invoiceSearch]);
+    invoiceScope, outstandingInvoiceType, settlementInvoiceType, closedRemainderOnly, invoiceSearch]);
 
   useEffect(() => {
     if (activeTab !== 'acts' || !canViewActs) {
@@ -2434,7 +2447,8 @@ export function ContractDetailPage({
                 {invoiceScope === 'contract' ? 'Счета в договоре' : 'Счета клиентов договора'}
               </h3>
               <p className="mt-1 text-sm text-slate-500">
-                {invoiceScope === 'contract'
+                {closedRemainderOnly ? 'Доходные счета договора, по которым закрыли неоплаченный остаток.'
+                  : invoiceScope === 'contract'
                   ? outstandingInvoiceType === 'Income'
                     ? 'Доходные счета договора с остатком к получению.'
                     : outstandingInvoiceType === 'Expense'
@@ -2518,12 +2532,12 @@ export function ContractDetailPage({
               />
             </div>
           ) : null}
-          <ContractDocumentSearch key={JSON.stringify([invoiceListScope, invoiceScope, outstandingInvoiceType, settlementInvoiceType])}
+          <ContractDocumentSearch key={JSON.stringify([invoiceListScope, invoiceScope, outstandingInvoiceType, settlementInvoiceType, closedRemainderOnly])}
             label="Поиск счетов" search={invoiceSearch} onSearch={search => {
               if (search === invoiceSearch) return;
               setInvoiceState({ ...createTabListState<Invoice>(), loading: true });
               setInvoicePosition({ scope: invoiceListScope, page: 1, relatedScope: invoiceScope,
-                outstandingType: outstandingInvoiceType, settlementType: settlementInvoiceType, search });
+                outstandingType: outstandingInvoiceType, settlementType: settlementInvoiceType, closedRemainderOnly, search });
             }} />
           <div className="overflow-x-auto">
             <table
@@ -2606,21 +2620,27 @@ export function ContractDetailPage({
                           }`}
                         >
                           {column.key === 'number' ? (
-                            <button
-                              ref={item.id === focusDocumentId ? financialDocumentButton : undefined}
-                              className="text-blue-700 hover:underline"
-                              onClick={() => canViewInvoices && onOpenInvoiceEditor?.(item.id, {
-                                tab: 'invoices', scope: invoiceListScope, page: invoicePage, openedDocumentId: item.id,
-                                relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
-                                ...(settlementInvoiceType && { settlementType: settlementInvoiceType }),
-                                ...(invoiceSearch && { search: invoiceSearch }),
-                                ...(canReturnToAgreement && { fromTerminationAgreement: true }),
-                                ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
-                                ...(returnToSettlement && { settlementOrigin: returnToSettlement }),
-                              })}
-                            >
-                              {item.number}
-                            </button>
+                            <>
+                              <button
+                                ref={item.id === focusDocumentId ? financialDocumentButton : undefined}
+                                className="text-blue-700 hover:underline"
+                                onClick={() => canViewInvoices && onOpenInvoiceEditor?.(item.id, {
+                                  tab: 'invoices', scope: invoiceListScope, page: invoicePage, openedDocumentId: item.id,
+                                  relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
+                                  ...(settlementInvoiceType && { settlementType: settlementInvoiceType }),
+                                  ...(closedRemainderOnly && { closedRemainderOnly: true }),
+                                  ...(invoiceSearch && { search: invoiceSearch }),
+                                  ...(canReturnToAgreement && { fromTerminationAgreement: true }),
+                                  ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
+                                  ...(returnToSettlement && { settlementOrigin: returnToSettlement }),
+                                })}
+                              >
+                                {item.number}
+                              </button>
+                              {closedRemainderOnly && item.closedRemainderAmount != null && (
+                                <span className="block text-xs text-slate-600">Закрыто {formatAmount(item.closedRemainderAmount)} ₽</span>
+                              )}
+                            </>
                           ) : column.key === 'client' ? (
                             item.type === 'Expense'
                               ? item.counterpartyName || item.expenseLegalEntityName || item.expenseClientName || item.legalEntityName || item.clientName || '—'
@@ -3272,9 +3292,16 @@ export function ContractDetailPage({
                   <div className="flex flex-wrap gap-2">
                     {canViewInvoices && settlementResult && !('error' in settlementResult)
                       && settlementResult.income.outstanding > 0 && (
-                        <button type="button" onClick={() => openAgreementFinancialList('invoices', true)}
+                        <button type="button" onClick={() => openAgreementFinancialList('invoices', 'outstanding')}
                           className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
                           Открыть доходные счета с остатком
+                        </button>
+                    )}
+                    {canViewInvoices && settlementResult && !('error' in settlementResult)
+                      && (settlementResult.income.cancelledOutstanding ?? 0) > 0 && (
+                        <button type="button" onClick={() => openAgreementFinancialList('invoices', 'closedRemainder')}
+                          className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
+                          Открыть счета с закрытым долгом
                         </button>
                     )}
                     {canViewInvoices && <button type="button" onClick={() => openAgreementFinancialList('invoices')}

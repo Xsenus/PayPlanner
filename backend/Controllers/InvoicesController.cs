@@ -274,7 +274,8 @@ public class InvoicesController : ControllerBase
         [FromQuery] int? paymentId = null,
         [FromQuery] bool installmentsOnly = false,
         [FromQuery] bool outstandingOnly = false,
-        [FromQuery] bool activeOnly = false)
+        [FromQuery] bool activeOnly = false,
+        [FromQuery] bool closedRemainderOnly = false)
     {
         page = page <= 0 ? 1 : page;
         pageSize = pageSize <= 0 ? 20 : Math.Min(pageSize, 200);
@@ -296,7 +297,12 @@ public class InvoicesController : ControllerBase
             return BadRequest("Укажите договор или период и направление счетов для отбора по остатку.");
         }
 
-        if (status.HasValue || outstandingOnly || activeOnly)
+        if (closedRemainderOnly && contractId is not > 0)
+        {
+            return BadRequest("Укажите договор для отбора счетов с закрытым неоплаченным остатком.");
+        }
+
+        if (status.HasValue || outstandingOnly || activeOnly || closedRemainderOnly)
         {
             var requiresMetadataBeforePagination = string.Equals(sortBy, "responsible", StringComparison.OrdinalIgnoreCase);
             var invoiceItems = await QueryInvoiceDtosAsync(
@@ -318,11 +324,12 @@ public class InvoicesController : ControllerBase
                 ct,
                 visibility,
                 installmentsOnly,
-                activeOnly);
+                activeOnly || closedRemainderOnly);
 
             var filteredItems = invoiceItems.Where(item =>
                 (!status.HasValue || item.Status == status.Value)
                 && (!activeOnly || IsActiveForContractSettlement(item))
+                && (!closedRemainderOnly || (item.SettlementCancelledOutstanding > 0m && IsActiveForContractSettlement(item)))
                 && (!outstandingOnly || (contractId.HasValue
                     ? item.OutstandingAmount > 0m && IsActiveForContractSettlement(item)
                     : HasOutstandingSummaryBalance(item))));
@@ -341,6 +348,14 @@ public class InvoicesController : ControllerBase
             if (!requiresMetadataBeforePagination)
             {
                 await EnrichInvoiceMetadataAsync(filteredPageItems, ct);
+            }
+
+            if (closedRemainderOnly)
+            {
+                foreach (var item in filteredPageItems)
+                {
+                    item.ClosedRemainderAmount = item.SettlementCancelledOutstanding;
+                }
             }
 
             return Ok(new { items = filteredPageItems, total = filteredTotal, page, pageSize });

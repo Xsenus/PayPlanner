@@ -4321,6 +4321,7 @@ export interface Invoice {
   amount: number;
   paidAmount?: number | null;
   outstandingAmount?: number | null;
+  closedRemainderAmount?: number | null;
   type: 'Income' | 'Expense';
   status: PaymentStatus;
   workflowStatus?: InvoiceWorkflowStatus;
