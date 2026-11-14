@@ -37,12 +37,19 @@ public sealed class StorageAdminHealthTests
         Assert.Equal(200, body.RootElement.GetProperty("inspected").GetInt32());
         Assert.Equal(1, body.RootElement.GetProperty("verified").GetInt32());
         Assert.Equal(199, body.RootElement.GetProperty("unconfirmed").GetInt32());
+        var versions = body.RootElement.GetProperty("unconfirmedVersions");
+        Assert.Equal(199, versions.GetArrayLength());
+        Assert.Equal(2, versions[0].GetProperty("Id").GetInt32());
+        Assert.Equal(2, versions[0].GetProperty("Version").GetInt32());
+        Assert.Equal(clientCase.Id, versions[0].GetProperty("ClientCaseId").GetInt32());
+        Assert.False(versions[0].TryGetProperty("OriginalFileName", out _));
 
         var last = Assert.IsType<OkObjectResult>((await controller.GetCaseDocumentS3Coverage(
             body.RootElement.GetProperty("nextAfterId").GetInt32())).Result);
         using var final = JsonDocument.Parse(JsonSerializer.Serialize(last.Value));
         Assert.Equal(1, final.RootElement.GetProperty("inspected").GetInt32());
         Assert.Equal(0, final.RootElement.GetProperty("verified").GetInt32());
+        Assert.Equal(201, final.RootElement.GetProperty("unconfirmedVersions")[0].GetProperty("Id").GetInt32());
         Assert.Equal(JsonValueKind.Null, final.RootElement.GetProperty("nextAfterId").ValueKind);
         Assert.IsType<BadRequestResult>((await controller.GetCaseDocumentS3Coverage(-1)).Result);
         settings.ProductReadEnabledClasses.Clear();

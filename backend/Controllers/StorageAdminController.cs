@@ -316,6 +316,8 @@ public sealed class StorageAdminController(
             .Select(document => new ClientCaseDocument
             {
                 Id = document.Id,
+                ClientCaseId = document.ClientCaseId,
+                Version = document.Version,
                 OriginalFileName = document.OriginalFileName,
                 ContentType = document.ContentType,
                 SizeBytes = document.SizeBytes,
@@ -326,11 +328,14 @@ public sealed class StorageAdminController(
         if (!ReferenceEquals(settings, storageOptions!.CurrentValue))
             return Conflict(new { message = "Настройки хранилища изменились. Повторите проверку." });
 
+        var unconfirmedVersions = documents.Where(document => !verified.ContainsKey(document.Id))
+            .Select(document => new { document.Id, document.ClientCaseId, document.Version }).ToArray();
         return Ok(new
         {
             inspected = documents.Count,
-            verified = verified.Count,
-            unconfirmed = documents.Count - verified.Count,
+            verified = documents.Count - unconfirmedVersions.Length,
+            unconfirmed = unconfirmedVersions.Length,
+            unconfirmedVersions,
             nextAfterId = hasMore ? (int?)documents[^1].Id : null,
         });
     }

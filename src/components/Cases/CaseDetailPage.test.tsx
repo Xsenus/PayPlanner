@@ -2280,6 +2280,9 @@ describe('CaseDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Открыть предпросмотр документа Ёлка.pdf' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Открыть предпросмотр документа Е\u0308лка.docx' })).toBeTruthy();
     expect(screen.getByText('Показано 2 из 3')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Поиск документов дела'), { target: { value: '№ 72' } });
+    expect(screen.getByRole('button', { name: 'Открыть предпросмотр документа Е\u0308лка.docx' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Открыть предпросмотр документа Ёлка.pdf' })).toBeNull();
     expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(1);
   });
 

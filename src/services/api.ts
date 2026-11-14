@@ -4396,7 +4396,10 @@ export class ApiService {
 
   async getCaseDocumentS3Coverage(afterId: number, signal?: AbortSignal) {
     const query = new URLSearchParams({ afterId: String(afterId) });
-    return this.request<{ inspected: number; verified: number; unconfirmed: number; nextAfterId: number | null }>(
+    return this.request<{
+      inspected: number; verified: number; unconfirmed: number; nextAfterId: number | null;
+      unconfirmedVersions?: { id: number; clientCaseId: number; version: number }[];
+    }>(
       `/storage/case-documents/s3-coverage?${query}`, { signal, cache: 'no-store' },
     );
   }

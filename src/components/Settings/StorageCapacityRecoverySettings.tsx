@@ -5,6 +5,7 @@ import { useToast } from '../../hooks/useToast';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
+import { CASE_DETAIL_TAB_QUERY_PARAM } from '../../appRouting';
 
 const STATUS_LABELS: Record<string, string> = {
   eligible: 'Полный файл — можно подтвердить',
@@ -39,6 +40,7 @@ function CaseDocumentS3Coverage() {
   const [started, setStarted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState<Awaited<ReturnType<typeof apiService.getCaseDocumentS3Coverage>> | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
   const scan = async (restart = false) => {
@@ -51,6 +53,7 @@ function CaseDocumentS3Coverage() {
     try {
       const page = await apiService.getCaseDocumentS3Coverage(afterId, controller.signal);
       if (controller.signal.aborted) return;
+      setCurrentPage(page);
       setResult(previous => ({
         inspected: (restart ? 0 : previous.inspected) + page.inspected,
         verified: (restart ? 0 : previous.verified) + page.verified,
@@ -73,6 +76,21 @@ function CaseDocumentS3Coverage() {
       {started && <p role="status">Просмотрено {result.inspected} · с подтверждённой копией {result.verified} · без подтверждения {result.unconfirmed}
         {result.nextAfterId === null ? '. Просмотр завершён.' : '. Остались следующие версии.'}</p>}
       {error && <p role="alert" className="text-amber-900">{error}</p>}
+      {currentPage?.unconfirmedVersions && currentPage.unconfirmedVersions.length > 0 && (
+        <details>
+          <summary className="cursor-pointer font-medium">Версии без подтверждения в последней проверенной порции ({currentPage.unconfirmedVersions.length})</summary>
+          <p className="mt-1">В документах дела введите номер с символом № и при необходимости снимите фильтр «Только актуальные версии».</p>
+          <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto">
+            {currentPage.unconfirmedVersions.map(({ id, clientCaseId, version }) => (
+              <li key={id} className="flex flex-wrap items-baseline gap-x-2">
+                <span>Документ №{id} · версия {version}</span>
+                <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents`} target="_blank" rel="noopener noreferrer"
+                  className="font-medium text-blue-700 underline">Документы дела №{clientCaseId}</a>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={loading} onClick={() => void scan(started)} className="rounded border px-2 py-1 font-medium disabled:opacity-50">
           {started ? 'Проверить заново' : 'Проверить наличие копий'}

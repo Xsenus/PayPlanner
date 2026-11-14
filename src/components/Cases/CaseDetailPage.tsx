@@ -9578,11 +9578,13 @@ function DocumentList({
   );
   const matchingDocuments = useMemo(() => {
     const query = normalizeDocumentFilter(searchTerm);
+    const exactId = /^№\s*([1-9]\d*)$/.exec(query)?.[1];
     return documents.filter((document) => {
       if (latestOnly && !document.isLatestVersion) return false;
       if (typeFilter !== 'all' && document.documentType !== typeFilter) return false;
       if (statusFilter !== 'all' && document.status !== statusFilter) return false;
       if (!query) return true;
+      if (exactId) return String(document.id) === exactId;
 
       return [
         document.originalFileName,
@@ -9629,7 +9631,7 @@ function DocumentList({
               value={searchTerm}
               onChange={event => onFilterChange({ searchTerm: event.target.value })}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-              placeholder="Файл, тип, статус, шаблон, автор"
+              placeholder="Файл, тип, статус, автор, № документа"
             />
           </label>
           <label className="text-sm font-medium text-slate-700">
