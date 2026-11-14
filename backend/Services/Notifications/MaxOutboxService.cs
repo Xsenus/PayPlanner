@@ -739,8 +739,7 @@ public sealed class MaxOutboxProcessor(
             var taskDeliveryStarted = false;
             try
             {
-                IQueryable<TaskJournalItem>? reminderTasks = null;
-                int reminderTaskId = 0;
+                int? reminderTaskId = null;
                 if (lastSendByRecipient.TryGetValue(recipientId, out var lastSend))
                 {
                     var remaining = TimeSpan.FromMilliseconds(500) - (timeProvider.GetUtcNow().UtcDateTime - lastSend);
@@ -753,23 +752,13 @@ public sealed class MaxOutboxProcessor(
                     : new Uri(_protector.Unprotect(message.ProtectedActionUrl));
                 // Порция могла ждать провайдера: запрет, отвязку и доступ проверяем
                 // свежими запросами после ожидания, а не по отслеживаемым сущностям.
-                var linkValid = await db.MaxRecipientLinks.AsNoTracking().AnyAsync(link => link.Id == message.RecipientLinkId
-                    && link.Status == MaxRecipientLinkStatuses.Verified && link.MaxUserId == recipientId
-                    && link.UserId == message.RecipientUserId, ct);
-                if (!linkValid)
+                if (await ReadRecipientCancellationAsync(message, recipientId, notificationType, ct) is { } recipientCancellation)
                 {
-                    await CancelAsync(message, "recipient-unlinked", ct);
+                    await CancelAsync(message, recipientCancellation, ct);
                     continue;
                 }
                 if (notificationType is not null)
                 {
-                    var current = await MaxNotificationRecipientPolicy.LoadAsync(db, [message.RecipientUserId!.Value], ct);
-                    if (!current.TryGetValue(message.RecipientUserId.Value, out var preference)
-                        || !UserNotificationPreferenceSettings.IsChannelEnabled(preference, notificationType, NotificationChannels.Max))
-                    {
-                        await CancelAsync(message, "recipient-preference-disabled", ct);
-                        continue;
-                    }
                     if (UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task)
                     {
                         var frontend = MaxTaskNotificationPresentation.FrontendUri(configuration);
@@ -825,14 +814,11 @@ public sealed class MaxOutboxProcessor(
                                 continue;
                             }
                             var taskId = expectedTaskId ?? linkedTaskId;
-                            var principal = new ClaimsPrincipal(new ClaimsIdentity(
-                                [new Claim(ClaimTypes.NameIdentifier, message.RecipientUserId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))], "MAX"));
-                            var access = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
+                            var tasks = await ReadVisibleTasksAsync(message.RecipientUserId!.Value, ct);
                             string? title = null;
                             string? reminder = null;
-                            if (access?.Permission?.CanView == true)
+                            if (tasks is not null)
                             {
-                                var tasks = db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(access.Visibility, db);
                                 if (notificationType == UserNotificationTypes.TaskReminder)
                                 {
                                     var current = await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db,
@@ -844,7 +830,6 @@ public sealed class MaxOutboxProcessor(
                                     }
                                     title = current.Title;
                                     reminder = current.Reminder;
-                                    reminderTasks = tasks;
                                     reminderTaskId = taskId;
                                 }
                                 else title = notificationType switch
@@ -924,12 +909,23 @@ public sealed class MaxOutboxProcessor(
                     var errorCode = entry.Property(item => item.LastErrorCode);
                     errorCode.OriginalValue = errorCode.CurrentValue = MaxOutboxService.UnknownDeliveryError;
                     errorCode.IsModified = false;
-                    if (reminderTasks is not null)
+                    if (reminderTaskId is int currentTaskId)
                     {
                         // The lease write can wait behind another transaction. Recheck the task
                         // and rebuild its text after the write, immediately before calling MAX.
+                        if (await ReadRecipientCancellationAsync(message, recipientId, notificationType, ct) is { } lateRecipientCancellation)
+                        {
+                            await CancelAsync(message, lateRecipientCancellation, ct);
+                            continue;
+                        }
+                        var reminderTasks = await ReadVisibleTasksAsync(message.RecipientUserId!.Value, ct);
+                        if (reminderTasks is null)
+                        {
+                            await CancelAsync(message, "task-access-revoked", ct);
+                            continue;
+                        }
                         var current = await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db,
-                            reminderTasks, reminderTaskId, message.RecipientUserId!.Value, sourceEventKey,
+                            reminderTasks, currentTaskId, message.RecipientUserId.Value, sourceEventKey,
                             timeProvider.GetUtcNow().UtcDateTime, ct);
                         if (current.CancellationCode is { } cancellationCode)
                         {
@@ -937,7 +933,7 @@ public sealed class MaxOutboxProcessor(
                             continue;
                         }
                         text = MaxTaskNotificationPresentation.Render(current.Title!, notificationType!, actionUrl!,
-                            source?.TaskId == reminderTaskId ? source?.ChangeMetadata : null, current.Reminder);
+                            source?.TaskId == currentTaskId ? source?.ChangeMetadata : null, current.Reminder);
                         if (text.Length > MaxApiClient.MaxTextLength)
                         {
                             await CancelAsync(message, "message-too-long", ct);
@@ -983,6 +979,32 @@ public sealed class MaxOutboxProcessor(
             await db.SaveChangesAsync(ct);
         }
         return messages.Count;
+    }
+
+    private async Task<string?> ReadRecipientCancellationAsync(MaxOutboxMessage message, long recipientId,
+        string? notificationType, CancellationToken ct)
+    {
+        var linkValid = await db.MaxRecipientLinks.AsNoTracking().AnyAsync(link => link.Id == message.RecipientLinkId
+            && link.Status == MaxRecipientLinkStatuses.Verified && link.MaxUserId == recipientId
+            && link.UserId == message.RecipientUserId, ct);
+        if (!linkValid) return "recipient-unlinked";
+        if (notificationType is null) return null;
+
+        var userId = message.RecipientUserId!.Value;
+        var current = await MaxNotificationRecipientPolicy.LoadAsync(db, [userId], ct);
+        return current.TryGetValue(userId, out var preference)
+            && UserNotificationPreferenceSettings.IsChannelEnabled(preference, notificationType, NotificationChannels.Max)
+            ? null : "recipient-preference-disabled";
+    }
+
+    private async Task<IQueryable<TaskJournalItem>?> ReadVisibleTasksAsync(int userId, CancellationToken ct)
+    {
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, userId.ToString(System.Globalization.CultureInfo.InvariantCulture))], "MAX"));
+        var access = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
+        return access?.Permission?.CanView == true
+            ? db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(access.Visibility, db)
+            : null;
     }
 
     private string? ReadNotificationSourceKey(MaxOutboxMessage message)

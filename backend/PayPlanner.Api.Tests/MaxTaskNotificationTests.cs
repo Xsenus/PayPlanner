@@ -209,11 +209,13 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
-    [InlineData(true, "task-reminder-task-closed")]
-    [InlineData(false, "task-reminder-recipient-not-assigned")]
-    public async Task TaskReminder_RechecksTaskAfterDeliveryLeaseWrite(bool closeTask, string expectedCode)
+    [InlineData("closed", "task-reminder-task-closed")]
+    [InlineData("unassigned", "task-reminder-recipient-not-assigned")]
+    [InlineData("access-revoked", "task-access-revoked")]
+    [InlineData("max-unlinked", "recipient-unlinked")]
+    public async Task TaskReminder_RechecksTaskAfterDeliveryLeaseWrite(string changeKind, string expectedCode)
     {
-        var change = new ChangeTaskAfterDeliveryLease(closeTask);
+        var change = new ChangeTaskAfterDeliveryLease(changeKind);
         await using var fixture = await Fixture.CreateAsync(interceptor: change);
         var task = await AddMaxTaskAsync(fixture);
         task.DueAt = fixture.Now.AddMinutes(-1);
@@ -224,6 +226,7 @@ public sealed partial class MaxOutboxServiceTests
         var message = await fixture.Outbox.QueueAsync(
             TaskRequest(fixture, task, UserNotificationTypes.TaskReminder), CancellationToken.None);
         change.TaskId = task.Id;
+        change.UserId = fixture.UserId;
 
         var api = new RecordingApiClient();
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
@@ -235,9 +238,10 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Null(message.SentAt);
     }
 
-    private sealed class ChangeTaskAfterDeliveryLease(bool closeTask) : DbCommandInterceptor
+    private sealed class ChangeTaskAfterDeliveryLease(string changeKind) : DbCommandInterceptor
     {
         public int TaskId { get; set; }
+        public int UserId { get; set; }
         public bool Triggered { get; private set; }
 
         public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
@@ -251,12 +255,18 @@ public sealed partial class MaxOutboxServiceTests
                 Triggered = true;
                 using var update = command.Connection!.CreateCommand();
                 update.Transaction = command.Transaction;
-                update.CommandText = closeTask
-                    ? """UPDATE "TaskJournalItems" SET "Status" = 'done' WHERE "Id" = @taskId"""
-                    : """UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @taskId""";
+                var (sql, targetId) = changeKind switch
+                {
+                    "closed" => ("""UPDATE "TaskJournalItems" SET "Status" = 'done' WHERE "Id" = @id""", TaskId),
+                    "unassigned" => ("""UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""", TaskId),
+                    "access-revoked" => ("""UPDATE "RolePermissions" SET "CanView" = 0 WHERE "RoleId" = (SELECT "RoleId" FROM "Users" WHERE "Id" = @id) AND "Section" = 'tasks'""", UserId),
+                    "max-unlinked" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'opted-out' WHERE "UserId" = @id""", UserId),
+                    _ => throw new ArgumentOutOfRangeException(nameof(changeKind)),
+                };
+                update.CommandText = sql;
                 var parameter = update.CreateParameter();
-                parameter.ParameterName = "@taskId";
-                parameter.Value = TaskId;
+                parameter.ParameterName = "@id";
+                parameter.Value = targetId;
                 update.Parameters.Add(parameter);
                 Assert.Equal(1, await update.ExecuteNonQueryAsync(cancellationToken));
             }
