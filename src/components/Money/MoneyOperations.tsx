@@ -1876,6 +1876,7 @@ function MoneyOperationModal({
   const timeZoneId = useUserTimeZone();
   const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData));
   const dateHelpId = useId();
+  const [showRecognitionDate, setShowRecognitionDate] = useState(Boolean(initialData?.recognitionDate));
   const [error, setError] = useState<string | null>(null);
   const [invoiceCandidates, setInvoiceCandidates] = useState<MoneyOperationInvoiceCandidate[]>([]);
   const [selectedInvoiceCandidate, setSelectedInvoiceCandidate] = useState<MoneyOperationInvoiceCandidate | null>(null);
@@ -1920,7 +1921,10 @@ function MoneyOperationModal({
   const appliedInvoiceLocked = Boolean(initialData && (isAppliedToInvoice(initialData) || initialData.isInvoiceLinkProtected));
   const financialFieldsLocked = appliedInvoiceLocked || Boolean(initialData && !matchingAccountAvailable);
   const bankFactFieldsLocked = financialFieldsLocked || preserveBankFact;
-  const operationDateLabel = form.accountingType === 'Plan' ? 'Плановая дата операции' : 'Дата движения денег';
+  const isPlannedOperation = form.accountingType === 'Plan';
+  const operationDateLabel = isPlannedOperation ? 'Плановая дата операции' : 'Дата движения денег';
+  const recognitionDateLabel = form.direction === 'Transfer' ? 'Дата признания'
+    : `Дата признания ${form.direction === 'Income' ? 'дохода' : 'расхода'}`;
   const operationCurrency = form.currency?.trim().toUpperCase() || null;
   const invoiceCurrencyConfirmed = operationCurrency === 'RUB';
   const invoiceMatchingLocked = financialFieldsLocked || !invoiceCurrencyConfirmed;
@@ -1983,6 +1987,7 @@ function MoneyOperationModal({
       editorSession.current = { source, initialData };
       const nextForm = mapMoneyOperationToForm(source, initialData);
       openedForm.current = nextForm;
+      setShowRecognitionDate(Boolean(nextForm.recognitionDate));
       const defaultAccount = initialMoneyAccount(sourceMoneyAccounts, preferredMoneyAccountId);
       setForm(
         !initialData && defaultAccount
@@ -2524,24 +2529,36 @@ function MoneyOperationModal({
               <SystemDateInput
                 type="date"
                 aria-label={operationDateLabel}
+                aria-describedby={`${dateHelpId}-operation`}
                 value={form.date}
                 disabled={bankFactFieldsLocked}
                 onChange={(event) => setField('date', event.target.value)}
                 className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none"
               />
+              <span id={`${dateHelpId}-operation`} className="text-xs text-slate-500">{preserveBankFact
+                ? 'Фактическая дата из банковской выписки.'
+                : isPlannedOperation ? 'Когда ожидается поступление или списание.' : 'Когда деньги поступили или были списаны.'}</span>
             </label>
-            <label className="flex flex-col gap-1 text-sm text-slate-600">
-              Дата признания {form.direction === 'Income' ? 'дохода' : 'расхода'}
-              <SystemDateInput
-                type="date"
-                value={form.recognitionDate ?? ''}
-                onChange={(event) => setField('recognitionDate', event.target.value)}
-                aria-label={`Дата признания ${form.direction === 'Income' ? 'дохода' : 'расхода'}`}
-                aria-describedby={dateHelpId}
-                className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none"
-              />
-              <span id={dateHelpId} className="text-xs text-slate-500">День, к которому относится доход или расход в учёте.</span>
-            </label>
+            {showRecognitionDate ? (
+              <label className="flex flex-col gap-1 text-sm text-slate-600">
+                {recognitionDateLabel}
+                <SystemDateInput
+                  type="date"
+                  autoFocus={!initialData?.recognitionDate}
+                  value={form.recognitionDate ?? ''}
+                  onChange={(event) => setField('recognitionDate', event.target.value)}
+                  aria-label={recognitionDateLabel}
+                  aria-describedby={dateHelpId}
+                  className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none"
+                />
+                <span id={dateHelpId} className="text-xs text-slate-500">Необязательно. Укажите, к какому дню относится операция в учёте.</span>
+              </label>
+            ) : (
+              <button type="button" onClick={() => setShowRecognitionDate(true)}
+                className="self-start justify-self-start text-left text-sm font-medium text-blue-700 underline">
+                Указать дату признания
+              </button>
+            )}
             <label className="flex items-center gap-2 text-sm text-slate-600">
               <SystemCheckbox
                 type="checkbox"

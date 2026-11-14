@@ -2975,6 +2975,30 @@ describe('MoneyOperations integration', () => {
     await screen.findByText('Обновлённое назначение');
   }, 15000);
 
+  it('keeps the recognition date optional and independent of the operation date', async () => {
+    const user = userEvent.setup();
+    operations = [{ ...createOperation({
+      moneyAccountId: 101, accountingType: 'Plan', date: '2026-04-20',
+      purpose: 'Запланированное списание с отдельной датой признания',
+    }), recognitionDate: null }];
+    render(<MoneyOperations source="Bank" />);
+    await screen.findByText('Запланированное списание с отдельной датой признания');
+    await user.click(screen.getByRole('button', { name: 'Изменить' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' }));
+    expect(dialog.getByLabelText('Плановая дата операции')).toHaveProperty('value', '2026-04-20');
+    expect(dialog.queryByLabelText('Дата признания расхода')).toBeNull();
+    await user.click(dialog.getByRole('button', { name: 'Указать дату признания' }));
+    const recognition = dialog.getByLabelText('Дата признания расхода');
+    expect(recognition).toHaveProperty('value', '');
+    fireEvent.change(recognition, { target: { value: '2026-04-18' } });
+    fireEvent.change(dialog.getByLabelText('Плановая дата операции'), { target: { value: '2026-04-22' } });
+    expect(recognition).toHaveProperty('value', '2026-04-18');
+    await user.click(dialog.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(
+      1, expect.objectContaining({ accountingType: 'Plan', date: '2026-04-22', recognitionDate: '2026-04-18' }),
+    ));
+  }, 15000);
+
   it('previews an invoice found by ID before linking it to a bank operation', async () => {
     const user = userEvent.setup();
     operations = [
