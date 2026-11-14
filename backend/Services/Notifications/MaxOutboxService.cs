@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Claims;
 using System.Text;
@@ -143,11 +144,14 @@ public sealed class MaxOutboxService(
     PaymentContext db,
     IMaxNotificationService settingsService,
     IDataProtectionProvider dataProtectionProvider,
-    TimeProvider timeProvider) : IMaxOutboxService
+    TimeProvider timeProvider,
+    IConfiguration? configuration = null) : IMaxOutboxService
 {
     internal const string ProtectorPurpose = "PayPlanner.Notifications.Max.Outbox.v1";
     internal const string UnknownDeliveryError = "delivery-outcome-unknown";
     internal const string TaskDeliveryNotStarted = "task-delivery-not-started";
+    private static readonly string[] AmbiguousProviderErrors =
+        [UnknownDeliveryError, "provider-timeout", "invalid-response", "provider-error", "service-unavailable"];
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector(ProtectorPurpose);
 
     public async Task<MaxOutboxMessage> QueueAsync(MaxQueueRequest request, CancellationToken ct)
@@ -194,9 +198,50 @@ public sealed class MaxOutboxService(
             ?? throw new InvalidOperationException("Получатель не привязал MAX или отозвал согласие.");
 
         var normalizedEventKey = NormalizeEventKey(request.EventKey);
-        var idempotencyKey = Sha256($"{normalizedEventKey}|{scenario}|{link.Id}|{Sha256(text)}|{actionUri?.AbsoluteUri}");
+        var hasReminderIdentity = notificationType == UserNotificationTypes.TaskReminder
+            && request.TaskId is int reminderTaskId
+            && MaxTaskNotificationPresentation.TryTaskId(actionUri, MaxTaskNotificationPresentation.FrontendUri(configuration), out var linkedTaskId)
+            && linkedTaskId == reminderTaskId && IsScheduledReminderKey(normalizedEventKey, reminderTaskId);
+        var legacyIdempotencyKey = Sha256($"{normalizedEventKey}|{scenario}|{link.Id}|{Sha256(text)}|{actionUri?.AbsoluteUri}");
+        var idempotencyKey = hasReminderIdentity ? Sha256($"task-reminder:v1|{link.Id}|{normalizedEventKey}") : legacyIdempotencyKey;
         var existing = await db.MaxOutboxMessages.FirstOrDefaultAsync(item => item.IdempotencyKey == idempotencyKey, ct);
-        if (existing is not null) return existing;
+        if (existing is not null)
+        {
+            if (hasReminderIdentity && existing.Status == MaxOutboxStatuses.Queued && existing.AttemptCount == 0)
+            {
+                // A queued reminder can follow the new address until the worker claims it.
+                var previousUrl = existing.ProtectedActionUrl;
+                var currentUrl = actionUri!.AbsoluteUri;
+                if (previousUrl is null || !MatchesProtectedUrl(previousUrl, currentUrl))
+                {
+                    var protectedUrl = _protector.Protect(currentUrl);
+                    await db.MaxOutboxMessages.Where(item => item.Id == existing.Id
+                            && item.Status == MaxOutboxStatuses.Queued && item.AttemptCount == 0
+                            && item.ProtectedActionUrl == previousUrl)
+                        .ExecuteUpdateAsync(set => set.SetProperty(item => item.ProtectedActionUrl, protectedUrl), ct);
+                    await db.Entry(existing).ReloadAsync(ct);
+                }
+            }
+            return existing;
+        }
+
+        if (hasReminderIdentity)
+        {
+            existing = await db.MaxOutboxMessages.FirstOrDefaultAsync(item => item.IdempotencyKey == legacyIdempotencyKey, ct);
+            if (existing is not null) return existing;
+
+            // A previous frontend address may have produced a different key for a delivery that reached MAX.
+            var previousDeliveries = await db.MaxOutboxMessages
+                .Where(item => item.RecipientLinkId == link.Id && item.Scenario == scenario
+                    && item.EventKey == normalizedEventKey
+                    && (item.Status == MaxOutboxStatuses.Sent || item.Status == MaxOutboxStatuses.Processing
+                        || (item.LastErrorCode != null && AmbiguousProviderErrors.Contains(item.LastErrorCode))))
+                .OrderByDescending(item => item.Status == MaxOutboxStatuses.Sent)
+                .ThenBy(item => item.Id)
+                .ToListAsync(ct);
+            existing = previousDeliveries.FirstOrDefault(IsTaskReminder);
+            if (existing is not null) return existing;
+        }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var timeZone = TimeZoneInfo.FindSystemTimeZoneById(runtime.QuietHoursTimeZone);
@@ -319,8 +364,7 @@ public sealed class MaxOutboxService(
         _ => false
     };
 
-    internal static bool HasAmbiguousProviderError(string? code) => code is UnknownDeliveryError
-        or "provider-timeout" or "invalid-response" or "provider-error" or "service-unavailable";
+    internal static bool HasAmbiguousProviderError(string? code) => code is not null && AmbiguousProviderErrors.Contains(code);
 
     internal static bool IsTaskDelivery(MaxOutboxMessage message, IDataProtector protector)
     {
@@ -342,6 +386,38 @@ public sealed class MaxOutboxService(
         var normalized = value?.Trim() ?? string.Empty;
         if (normalized.Length == 0) throw new InvalidOperationException("Event key MAX обязателен.");
         return normalized.Length <= 64 ? normalized : $"sha256:{Sha256(normalized)[..57]}";
+    }
+
+    private static bool IsScheduledReminderKey(string key, int taskId)
+    {
+        var parts = key.Split(':', 6);
+        return parts.Length == 5 && parts[0] == "task" && parts[1] == taskId.ToString(CultureInfo.InvariantCulture)
+            && parts[2] == "reminder" && (parts[3] switch
+            {
+                "dailyOverdue" => DateOnly.TryParseExact(parts[4], "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+                "before7d" or "before3d" or "before1d" or "before1h" or "before15m" or "atDue" =>
+                    DateTime.TryParseExact(parts[4], "yyyyMMddHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+                _ => false
+            });
+    }
+
+    private bool MatchesProtectedUrl(string protectedUrl, string url)
+    {
+        try { return string.Equals(_protector.Unprotect(protectedUrl), url, StringComparison.Ordinal); }
+        catch (CryptographicException) { return false; }
+    }
+
+    private bool IsTaskReminder(MaxOutboxMessage message)
+    {
+        try
+        {
+            return MaxMessageTemplateCatalog.ResolveNotificationType(_protector.Unprotect(message.ProtectedText), null)
+                == UserNotificationTypes.TaskReminder;
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
     }
 
     private static string Sha256(string value) =>

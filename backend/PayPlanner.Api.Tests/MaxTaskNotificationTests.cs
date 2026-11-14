@@ -48,6 +48,47 @@ public sealed partial class MaxOutboxServiceTests
         };
 
     [Theory]
+    [InlineData(null, true)]
+    [InlineData("sent", true)]
+    [InlineData("processing", true)]
+    [InlineData("unknown-outcome", true)]
+    [InlineData("cancelled", false)]
+    public async Task TaskReminder_QueueKeepsOneDeliveryAcrossFrontendAddressChanges(string? legacyState, bool reuseOriginal)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with { TaskId = task.Id };
+        var original = await fixture.QueueForFrontend(TaskFrontend).QueueAsync(legacyState is null ? request : request with { TaskId = null },
+            CancellationToken.None);
+        var originalProtectedUrl = original.ProtectedActionUrl;
+        if (legacyState is not null)
+        {
+            original.Status = legacyState == "unknown-outcome" ? MaxOutboxStatuses.Failed : legacyState;
+            if (legacyState == "sent") original.SentAt = fixture.Now;
+            if (legacyState == "unknown-outcome") original.LastErrorCode = "delivery-outcome-unknown";
+            await fixture.Db.SaveChangesAsync();
+            fixture.Db.ChangeTracker.Clear();
+        }
+
+        var changedAddress = request with { ActionUrl = $"https://new-crm.example.test/tasks/{task.Id}" };
+        var newFrontend = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://new-crm.example.test/" }).Build();
+        var queue = fixture.QueueForFrontend(newFrontend);
+        var queued = await queue.QueueAsync(changedAddress, CancellationToken.None);
+        Assert.Equal(reuseOriginal, queued.Id == original.Id);
+        if (legacyState is null) Assert.NotEqual(originalProtectedUrl, queued.ProtectedActionUrl);
+        else if (reuseOriginal) Assert.Equal(originalProtectedUrl, queued.ProtectedActionUrl);
+        Assert.Equal(queued.Id, (await queue.QueueAsync(changedAddress, CancellationToken.None)).Id);
+
+        var anotherReminder = await queue.QueueAsync(changedAddress with
+        {
+            EventKey = FormattableString.Invariant($"task:{task.Id}:reminder:dailyOverdue:20260801"),
+        }, CancellationToken.None);
+        Assert.NotEqual(queued.Id, anotherReminder.Id);
+        Assert.Equal(reuseOriginal ? 2 : 3, await fixture.Db.MaxOutboxMessages.CountAsync());
+    }
+
+    [Theory]
     [InlineData(" done ", "assignee", true, false)]
     [InlineData("CANCELLED", "assignee", true, false)]
     [InlineData("new", "observer", false, false)]

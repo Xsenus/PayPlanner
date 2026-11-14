@@ -581,6 +581,9 @@ public sealed partial class MaxOutboxServiceTests
         public MaxOutboxProcessor Processor(IMaxApiClient api, Microsoft.Extensions.Configuration.IConfiguration? configuration = null) => new(
             Db, _settings, api, _protection, _time, NullLogger<MaxOutboxProcessor>.Instance, configuration);
 
+        public MaxOutboxService QueueForFrontend(Microsoft.Extensions.Configuration.IConfiguration configuration) =>
+            new(Db, _settings, _protection, _time, configuration);
+
         public async Task ConfigureLimitsAsync(bool quietHoursEnabled, int dailyLimit, string timeZone = "Asia/Novosibirsk") => await _settings.UpdateSettingsAsync(new UpdateMaxNotificationSettingsRequest
         {
             Enabled = true,
