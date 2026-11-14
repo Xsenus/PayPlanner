@@ -10746,14 +10746,12 @@ public partial class CasesV2Controller : ControllerBase
             var isCourtCase = shouldCloseLinkedTasks && (ClientCaseFinalReportTaskService.HasCourtFields(model)
                 || (await ClientCaseFinalReportTaskService.FilterCourtCaseIdsAsync(_db, [e], ct)).Contains(e.Id));
             var finalReportAssignee = isCourtCase
-                ? await ClientCaseFinalReportTaskService.ResolveAssigneeAsync(_db, ct)
+                ? await ClientCaseFinalReportTaskService.ResolveAssigneeForClosureAsync(_db, User.GetUserId(), ct)
                 : null;
             if (isCourtCase && finalReportAssignee is null)
             {
                 return BadRequest("Перед закрытием дела выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.");
             }
-            if (finalReportAssignee is not null && finalReportAssignee.Id != User.GetUserId())
-                await CaseEditTransaction.LockUserAccessAsync(_db, finalReportAssignee.Id, ct);
             previousNextHearingAt = e.NextHearingAt;
             previousCourtDecisionAt = e.CourtDecisionAt;
             var previousWritSubmittedAt = e.ExecutiveWritSubmittedAt;
@@ -11013,16 +11011,13 @@ public partial class CasesV2Controller : ControllerBase
                 : [];
             var requiresFinalReportAssignee = request.Status.HasValue && IsFinishedCaseStatus(request.Status.Value)
                 && cases.Any(item => !IsFinishedCaseStatus(item.Status) && courtCaseIds.Contains(item.Id));
-            var finalReportAssignee = request.Status.HasValue && IsFinishedCaseStatus(request.Status.Value)
-                && requiresFinalReportAssignee
-                    ? await ClientCaseFinalReportTaskService.ResolveAssigneeAsync(_db, ct)
-                    : null;
+            var finalReportAssignee = requiresFinalReportAssignee
+                ? await ClientCaseFinalReportTaskService.ResolveAssigneeForClosureAsync(_db, User.GetUserId(), ct)
+                : null;
             if (requiresFinalReportAssignee && finalReportAssignee is null)
             {
                 return BadRequest("Перед закрытием дел выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.");
             }
-            if (finalReportAssignee is not null && finalReportAssignee.Id != User.GetUserId())
-                await CaseEditTransaction.LockUserAccessAsync(_db, finalReportAssignee.Id, ct);
 
             var actorUserId = User.GetUserId();
             var actorName = User.GetDisplayName();

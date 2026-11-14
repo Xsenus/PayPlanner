@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Cases;
 
 namespace PayPlanner.Api.Services;
 
@@ -41,7 +42,21 @@ public static class ClientCaseFinalReportTaskService
             || !string.IsNullOrWhiteSpace(item.CourtUrl)
             || item.NextHearingAt.HasValue;
 
-    public static async Task<Assignee?> ResolveAssigneeAsync(PaymentContext db, CancellationToken ct)
+    public static Task<Assignee?> ResolveAssigneeAsync(PaymentContext db, CancellationToken ct)
+        => ResolveAssigneeAsync(db, null, ct, lockAccess: false);
+
+    internal static async Task<Assignee?> ResolveAssigneeForClosureAsync(PaymentContext db, int? actorId, CancellationToken ct)
+    {
+        if (db.Database.IsNpgsql())
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT \"Key\" FROM \"SystemSettings\" WHERE \"Key\" = {AssigneeUserIdSettingKey} FOR SHARE NOWAIT", ct);
+        }
+
+        return await ResolveAssigneeAsync(db, actorId, ct, lockAccess: true);
+    }
+
+    private static async Task<Assignee?> ResolveAssigneeAsync(PaymentContext db, int? actorId, CancellationToken ct, bool lockAccess)
     {
         var raw = await db.SystemSettings.AsNoTracking()
             .Where(setting => setting.Key == AssigneeUserIdSettingKey)
@@ -51,6 +66,9 @@ public static class ClientCaseFinalReportTaskService
         {
             return null;
         }
+
+        if (lockAccess && userId != actorId)
+            await CaseEditTransaction.LockUserAccessAsync(db, userId, ct);
 
         return (await GetEligibleAssigneesAsync(db, ct, userId)).SingleOrDefault();
     }
