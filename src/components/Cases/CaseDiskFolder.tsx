@@ -437,9 +437,11 @@ export function CaseDiskFolder({
                   savedPath = result.path;
                 } catch (failure) {
                   if (!current()) return;
-                  if (failure instanceof ApiHttpFailure && failure.status === 404) {
+                  if (failure instanceof ApiHttpFailure && (failure.status === 404 || failure.status === 409)) {
                     setCopySelection(null);
-                    setError('Не удалось сохранить копию. Проверьте исходный документ и открытую папку.');
+                    setError(failure.status === 409
+                      ? 'Копия не сохранена. Папка могла измениться, или в ней уже есть файл с таким именем. Проверьте список перед новой попыткой.'
+                      : 'Не удалось сохранить копию. Проверьте исходный документ и открытую папку.');
                     setListingRevision(value => value + 1);
                     return;
                   }
