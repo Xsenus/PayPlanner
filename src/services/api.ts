@@ -4427,6 +4427,12 @@ export class ApiService {
       { method: 'POST', body: JSON.stringify({ runId, preview }), signal, expectedStatus: 200 });
   }
 
+  async registerLegacyCaseDocument(documentId: number, preview: string | null, signal: AbortSignal) {
+    return this.request<{ documentId: number; status: string; preview: string | null }>(
+      `/storage/legacy-replicas/case-documents/${documentId}/registration`,
+      { method: 'POST', body: JSON.stringify({ preview }), signal, expectedStatus: 200 });
+  }
+
   async getStorageCasePublicationQueue(params: { status?: StorageOperationStatus | null; after?: string | null; signal?: AbortSignal } = {}) {
     const query = new URLSearchParams({ limit: '50' });
     if (params.status) query.set('status', params.status);

@@ -65,7 +65,8 @@ public sealed class LegacyStorageReplicaMigrationService(PaymentContext db,
                 .Select(d => new { d.ClientCaseId, d.StoragePath, d.OriginalFileName, d.ContentType, d.SizeBytes, d.Version })
                 .SingleOrDefaultAsync(ct)
             : null;
-        var verification = await backfill.RunAsync(new(source, request.AfterId, request.BatchSize, Apply: false, EndId: request.EndId), ct);
+        var verification = await backfill.RunAsync(new(source, request.AfterId, request.BatchSize, Apply: false, EndId: request.EndId)
+            { ValidateLocalSource = documentId.HasValue }, ct);
         var sourceItem = documentId.HasValue ? verification.Items.SingleOrDefault() : null;
         var approval = documentId.HasValue
             ? Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new

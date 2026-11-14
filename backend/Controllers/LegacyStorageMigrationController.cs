@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using PayPlanner.Api.Services.Storage;
 
@@ -9,15 +10,48 @@ namespace PayPlanner.Api.Controllers;
 [Route("api/storage/legacy-replicas")]
 [Authorize(Policy = "Admin")]
 public sealed class LegacyStorageMigrationController(ILegacyStorageReplicaMigrationService migration,
-    IOptionsMonitor<StorageOrchestrationOptions> options) : ControllerBase
+    IOptionsMonitor<StorageOrchestrationOptions> options, ILegacyStorageCatalogBackfillService backfill) : ControllerBase
 {
     public sealed record CaseDocumentS3CopyRequest(Guid RunId, string? Preview = null);
+    public sealed record CaseDocumentRegistrationRequest(string? Preview = null);
+
+    [HttpPost("case-documents/{documentId:int}/registration")]
+    public async Task<ActionResult> RegisterCaseDocument(int documentId, [FromBody] CaseDocumentRegistrationRequest request, CancellationToken ct)
+    {
+        if (documentId <= 0 || !IsValidPreview(request.Preview)) return BadRequest();
+        var settings = options.CurrentValue;
+        if (!settings.Enabled || !settings.ProductReadEnabledClasses.Contains("case-document", StringComparer.Ordinal))
+            return Conflict(new { message = "Регистрация документов дела в каталоге выключена." });
+
+        LegacyStorageBackfillReport report;
+        try
+        {
+            report = await backfill.RunAsync(new(LegacyStorageSources.CaseDocuments, AfterId: documentId - 1,
+                BatchSize: 1, Apply: request.Preview is not null, EndId: documentId)
+            {
+                CaseDocumentRegistrationId = documentId,
+                CaseDocumentRegistrationPreview = request.Preview,
+            }, ct);
+        }
+        catch (Exception ex) when (StorageCapacityAdmission.IsConcurrentBudgetWrite(ex) ||
+            ex is DbUpdateException { InnerException: Npgsql.PostgresException { SqlState: "23505" }
+                or Microsoft.Data.Sqlite.SqliteException { SqliteExtendedErrorCode: 1555 or 2067 } })
+        {
+            return Conflict(new { message = "Каталог изменился во время регистрации. Подготовьте проверку заново." });
+        }
+        var status = report.RegistrationConflict ? "sourceConflict" : report.Items.SingleOrDefault()?.Status switch
+        {
+            "ready" => "ready",
+            "alreadyRegistered" or "registered" => "registered",
+            _ => "sourceConflict",
+        };
+        return Ok(new { documentId, status, preview = status == "ready" ? report.RegistrationPreview : null });
+    }
 
     [HttpPost("case-documents/{documentId:int}/s3")]
     public async Task<ActionResult> QueueCaseDocumentS3Copy(int documentId, [FromBody] CaseDocumentS3CopyRequest request, CancellationToken ct)
     {
-        if (documentId <= 0 || request.RunId == Guid.Empty
-            || (request.Preview is string preview && (preview.Length != 64 || !preview.All(Uri.IsHexDigit))))
+        if (documentId <= 0 || request.RunId == Guid.Empty || !IsValidPreview(request.Preview))
             return BadRequest();
         var settings = options.CurrentValue;
         if (!settings.Enabled || !settings.WorkerEnabled
@@ -39,6 +73,9 @@ public sealed class LegacyStorageMigrationController(ILegacyStorageReplicaMigrat
             preview = status == "planned" ? report.PolicyFingerprint : null,
         });
     }
+
+    private static bool IsValidPreview(string? preview)
+        => preview is null || (preview.Length == 64 && preview.All(Uri.IsHexDigit));
 
     [HttpPost]
     public async Task<ActionResult<LegacyStorageReplicaMigrationReport>> Run(

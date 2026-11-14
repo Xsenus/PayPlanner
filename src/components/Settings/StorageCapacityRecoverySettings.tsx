@@ -153,9 +153,36 @@ function CaseDocumentS3Coverage() {
       const runId = retry ? null : crypto.randomUUID();
       let preview: string | null = null;
       if (runId) {
-        const plan = await apiService.queueLegacyCaseDocumentS3Copy(id, runId, null, controller.signal);
+        let plan = await apiService.queueLegacyCaseDocumentS3Copy(id, runId, null, controller.signal);
         if (controller.signal.aborted) return;
         if (plan.documentId !== id || plan.runId !== runId) throw new Error();
+        if (plan.status === 'registrationRequired') {
+          const registration = await apiService.registerLegacyCaseDocument(id, null, controller.signal);
+          if (controller.signal.aborted) return;
+          if (registration.documentId !== id) throw new Error();
+          if (registration.status === 'ready' && registration.preview && /^[a-f0-9]{64}$/.test(registration.preview)) {
+            const approved = await confirm({
+              title: 'Зарегистрировать исходный файл?',
+              description: `Версия ${version} документа №${id} будет добавлена в каталог хранилища. Затем можно подтвердить копирование в S3.`,
+              confirmLabel: 'Зарегистрировать', cancelLabel: 'Отмена', signal: controller.signal,
+            });
+            if (!approved || controller.signal.aborted) return;
+            const receipt = await apiService.registerLegacyCaseDocument(id, registration.preview, controller.signal);
+            if (controller.signal.aborted) return;
+            if (receipt.documentId !== id) throw new Error();
+            if (receipt.status !== 'registered') {
+              setError('Исходный файл изменился. Подготовьте копирование заново.');
+              return;
+            }
+            toast.success('Исходный файл зарегистрирован.', 'Хранилище');
+          } else if (registration.status !== 'registered') {
+            setError('Не удалось зарегистрировать исходный файл. Проверьте документ.');
+            return;
+          }
+          plan = await apiService.queueLegacyCaseDocumentS3Copy(id, runId, null, controller.signal);
+          if (controller.signal.aborted) return;
+          if (plan.documentId !== id || plan.runId !== runId) throw new Error();
+        }
         if (plan.status === 'planned' && plan.preview && /^[a-f0-9]{64}$/.test(plan.preview)) {
           preview = plan.preview;
         } else if (plan.status !== 'pending') {

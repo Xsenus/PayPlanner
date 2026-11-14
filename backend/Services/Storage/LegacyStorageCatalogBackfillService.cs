@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -47,7 +48,12 @@ public sealed record LegacyStorageBackfillRequest(
     long AfterId = 0,
     int BatchSize = 100,
     bool Apply = false,
-    long? EndId = null);
+    long? EndId = null)
+{
+    internal int? CaseDocumentRegistrationId { get; init; }
+    internal string? CaseDocumentRegistrationPreview { get; init; }
+    internal bool ValidateLocalSource { get; init; }
+}
 
 public sealed record LegacyStorageBackfillItem(
     long SourceId,
@@ -80,6 +86,8 @@ public sealed record LegacyStorageBackfillReport(
     IReadOnlyList<LegacyStorageBackfillItem> Items)
 {
     public long? EndId { get; init; }
+    internal string? RegistrationPreview { get; init; }
+    internal bool RegistrationConflict { get; init; }
 }
 
 public interface ILegacyStorageCatalogBackfillService
@@ -103,6 +111,13 @@ public sealed class LegacyStorageCatalogBackfillService(
         if (request.EndId is < 0 || request.EndId < Math.Max(0, request.AfterId))
             throw new ArgumentException("End ID must not precede the requested cursor.", nameof(request));
         var batchSize = Math.Clamp(request.BatchSize, 1, 500);
+        var documentId = request.CaseDocumentRegistrationId;
+        var validateLocalSource = request.ValidateLocalSource || documentId.HasValue;
+        var document = documentId.HasValue
+            ? await db.ClientCaseDocuments.AsNoTracking().Where(d => d.Id == documentId.Value)
+                .Select(d => new { d.ClientCaseId, d.StoragePath, d.OriginalFileName, d.ContentType, d.SizeBytes, d.Version })
+                .SingleOrDefaultAsync(cancellationToken)
+            : null;
         var candidates = await LoadCandidatesAsync(source, Math.Max(0, request.AfterId), request.EndId, batchSize + 1, cancellationToken);
         var hasMore = candidates.Count > batchSize;
         if (hasMore) candidates.RemoveAt(candidates.Count - 1);
@@ -127,8 +142,13 @@ public sealed class LegacyStorageCatalogBackfillService(
                 fullPath = ResolveCandidatePath(candidate);
                 if (!locator.TryCreateLocator(fullPath, out legacyLocator))
                     throw new InvalidOperationException("The file is outside configured persistent storage roots.");
+                if (validateLocalSource)
+                    fullPath = locator is LegacyLocalStorageProvider legacy
+                        ? legacy.ResolveValidatedPath(legacyLocator)
+                        : throw new InvalidOperationException("The legacy provider cannot validate the source path.");
             }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
+            catch (Exception ex) when (ex is (ArgumentException or InvalidOperationException or NotSupportedException)
+                || (validateLocalSource && ex is (IOException or UnauthorizedAccessException)))
             {
                 invalid++;
                 items.Add(ToItem(candidate, "invalid", null, null, null, ex.Message));
@@ -142,7 +162,20 @@ public sealed class LegacyStorageCatalogBackfillService(
                 continue;
             }
 
-            var (size, sha256) = await HashFileAsync(fullPath, cancellationToken);
+            long size;
+            string sha256;
+            try
+            {
+                if (validateLocalSource && (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("The source must be a regular file.");
+                (size, sha256) = await HashFileAsync(fullPath, cancellationToken);
+            }
+            catch (Exception ex) when (validateLocalSource && ex is (IOException or UnauthorizedAccessException))
+            {
+                missing++;
+                items.Add(ToItem(candidate, "missing", null, null, null, "File is unavailable."));
+                continue;
+            }
             verifiedBytes += size;
             if (candidate.ExpectedChecksum is not null
                 && !string.Equals(candidate.ExpectedChecksum, sha256, StringComparison.OrdinalIgnoreCase))
@@ -157,6 +190,37 @@ public sealed class LegacyStorageCatalogBackfillService(
                 ? $"Stored size {candidate.ExpectedSize} differs from actual size {size}."
                 : null;
             items.Add(ToItem(candidate, "ready", legacyLocator, objectId, sha256, sizeDetail, size));
+        }
+
+        string? registrationPreview = null;
+        LegacyStorageBackfillReport Report(bool conflict = false) => new(source, request.Apply, request.AfterId,
+            candidates.Count == 0 ? null : candidates[^1].SourceId, hasMore, candidates.Count, registered, existingCount,
+            missing, invalid, verifiedBytes, items)
+            { EndId = request.EndId, RegistrationPreview = registrationPreview, RegistrationConflict = conflict };
+
+        // Hash before locking the case. Deletion and publication acquire the same row before changing document authority.
+        await using var transaction = documentId.HasValue && request.Apply
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        if (documentId is int caseDocumentId)
+        {
+            var item = items.SingleOrDefault();
+            if (document is null || item is not { Status: "ready" } || candidates[0].StoredPath != document.StoragePath
+                || candidates[0].LogicalName != document.OriginalFileName || candidates[0].ContentType != document.ContentType
+                || item.SizeBytes != document.SizeBytes)
+                return Report(conflict: true);
+            registrationPreview = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { document, item })))
+                .ToLowerInvariant();
+            if (request.Apply && (!string.Equals(request.CaseDocumentRegistrationPreview, registrationPreview, StringComparison.Ordinal)
+                || await db.ClientCases.Where(c => c.Id == document.ClientCaseId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(c => c.Title, c => c.Title), cancellationToken) != 1))
+                return Report(conflict: true);
+            if (!await db.ClientCaseDocuments.AsNoTracking().AnyAsync(d => d.Id == caseDocumentId
+                    && d.ClientCaseId == document.ClientCaseId && d.StoragePath == document.StoragePath
+                    && d.OriginalFileName == document.OriginalFileName && d.ContentType == document.ContentType
+                    && d.SizeBytes == document.SizeBytes && d.Version == document.Version, cancellationToken)
+                || await db.StorageProductBindings.AsNoTracking().AnyAsync(b => b.Source == source && b.SourceId == caseDocumentId,
+                    cancellationToken))
+                return Report(conflict: true);
         }
 
         // Hash the bounded batch first, then read current catalogue authority once.
@@ -213,21 +277,8 @@ public sealed class LegacyStorageCatalogBackfillService(
 
         if (request.Apply && registered > 0)
             await db.SaveChangesAsync(cancellationToken);
-
-        return new LegacyStorageBackfillReport(
-            source,
-            request.Apply,
-            request.AfterId,
-            candidates.Count == 0 ? null : candidates[^1].SourceId,
-            hasMore,
-            candidates.Count,
-            registered,
-            existingCount,
-            missing,
-            invalid,
-            verifiedBytes,
-            items)
-        { EndId = request.EndId };
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return Report();
     }
 
     private async Task<List<LegacyCandidate>> LoadCandidatesAsync(

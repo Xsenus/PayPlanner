@@ -7,8 +7,8 @@
 
 - Разделов frontend: 56.
 - Backend-контроллеров: 114.
-- HTTP endpoints: 1009; с прямой тестовой связью: 727.
-- HTTP endpoints с точной ссылкой из документации: 286; критичных без такой ссылки: 544.
+- HTTP endpoints: 1010; с прямой тестовой связью: 728.
+- HTTP endpoints с точной ссылкой из документации: 287; критичных без такой ссылки: 544.
 - Критичных endpoints без прямой тестовой связи: 239.
 - Реальных HTML-форм: 42; с найденной тестовой связью: 32.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -237,7 +237,7 @@
 | InternalChatController | backend/Controllers/InternalChatManagedSendController.cs | 0 | не задано | да |
 | InternalChatController | backend/Controllers/InternalChatSendController.cs | 3 | не задано | да |
 | InvoicesController | backend/Controllers/InvoicesController.cs | 40 | [Authorize] | да |
-| LegacyStorageMigrationController | backend/Controllers/LegacyStorageMigrationController.cs | 2 | [Authorize(Policy = "Admin")] | да |
+| LegacyStorageMigrationController | backend/Controllers/LegacyStorageMigrationController.cs | 3 | [Authorize(Policy = "Admin")] | да |
 | LegalEntitiesController | backend/Controllers/LegalEntitiesController.cs | 19 | [Authorize] | да |
 | LegalEntityBalancesController | backend/Controllers/LegalEntityBalancesController.cs | 6 | не задано | да |
 | MaxMessengerController | backend/Controllers/MaxMessengerController.cs | 8 | [Authorize] | да |
@@ -544,7 +544,7 @@
 | POST | api/sticky-notes/boards | StickyNotesController.CreateBoard | изменение данных | backend/Controllers/StickyNotesController.cs:100 |
 | POST | api/storage/capacity/stages/markers/reconcile | StorageAdminController.ReconcileStageMarkers | изменение данных | backend/Controllers/StorageAdminController.cs:236 |
 | POST | api/storage/legacy-backfill | StorageAdminController.BackfillLegacyStorage | изменение данных | backend/Controllers/StorageAdminController.cs:258 |
-| POST | api/storage/legacy-replicas | LegacyStorageMigrationController.Run | изменение данных | backend/Controllers/LegacyStorageMigrationController.cs:43 |
+| POST | api/storage/legacy-replicas | LegacyStorageMigrationController.Run | изменение данных | backend/Controllers/LegacyStorageMigrationController.cs:80 |
 | DELETE | api/storage/objects/{id:guid} | StorageAdminController.DeleteObject | изменение данных | backend/Controllers/StorageAdminController.cs:80 |
 | POST | api/storage/reconcile | StorageAdminController.Reconcile | изменение данных | backend/Controllers/StorageAdminController.cs:209 |
 | GET | api/tax-register/book/export.csv | TaxRegisterController.ExportCsv | чувствительные данные или операция | backend/Controllers/TaxRegisterController.cs:187 |
@@ -981,8 +981,9 @@
 | POST | api/[controller]/{id:int}/print | InvoicesController | PreparePrintDocument | backend/Controllers/InvoicesController.cs:3602 | [Authorize] | да | docs/payplanner-company-roadmap-2026-10-14.md |
 | POST | api/[controller]/{id:int}/yandex-disk | InvoicesController | UploadDocumentToYandexDisk | backend/Controllers/InvoicesController.cs:3679 | [Authorize] | да | нет |
 | POST | api/[controller]/{id:int}/send-email | InvoicesController | SendInvoiceEmail | backend/Controllers/InvoicesController.cs:3838 | [Authorize] | да | нет |
-| POST | api/storage/legacy-replicas/case-documents/{documentId:int}/s3 | LegacyStorageMigrationController | QueueCaseDocumentS3Copy | backend/Controllers/LegacyStorageMigrationController.cs:16 | [Authorize(Policy = "Admin")] | да | docs/storage-resilience-runbook.md |
-| POST | api/storage/legacy-replicas | LegacyStorageMigrationController | Run | backend/Controllers/LegacyStorageMigrationController.cs:43 | [Authorize(Policy = "Admin")] | нет | docs/storage-resilience-runbook.md |
+| POST | api/storage/legacy-replicas/case-documents/{documentId:int}/registration | LegacyStorageMigrationController | RegisterCaseDocument | backend/Controllers/LegacyStorageMigrationController.cs:18 | [Authorize(Policy = "Admin")] | да | docs/storage-resilience-runbook.md |
+| POST | api/storage/legacy-replicas/case-documents/{documentId:int}/s3 | LegacyStorageMigrationController | QueueCaseDocumentS3Copy | backend/Controllers/LegacyStorageMigrationController.cs:51 | [Authorize(Policy = "Admin")] | да | docs/storage-resilience-runbook.md |
+| POST | api/storage/legacy-replicas | LegacyStorageMigrationController | Run | backend/Controllers/LegacyStorageMigrationController.cs:80 | [Authorize(Policy = "Admin")] | нет | docs/storage-resilience-runbook.md |
 | POST | api/legal-entities/clean/address | LegalEntitiesController | CleanAddress | backend/Controllers/LegalEntitiesController.cs:908 | [Authorize] | да | нет |
 | POST | api/legal-entities/clean/email | LegalEntitiesController | CleanEmail | backend/Controllers/LegalEntitiesController.cs:942 | [Authorize] | да | нет |
 | POST | api/legal-entities/clean/phone | LegalEntitiesController | CleanPhone | backend/Controllers/LegalEntitiesController.cs:965 | [Authorize] | да | нет |

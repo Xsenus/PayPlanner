@@ -57,7 +57,7 @@ public sealed class LegacyStorageBackfillTests(ITestOutputHelper output, Postgre
         var registry = new StorageProviderRegistry([fixture.Provider, local, new NamedLocalProvider("s3", local)]);
         var service = new LegacyStorageReplicaMigrationService(fixture.Db, fixture.Service,
             new StoragePolicyService(monitor, registry), registry, monitor);
-        var controller = new LegacyStorageMigrationController(service, monitor);
+        var controller = new LegacyStorageMigrationController(service, monitor, fixture.Service);
         var selected = documents[1];
         var request = new LegacyStorageMigrationController.CaseDocumentS3CopyRequest(Guid.NewGuid());
         async Task<JsonElement> SubmitAsync(LegacyStorageMigrationController.CaseDocumentS3CopyRequest command)
@@ -68,14 +68,33 @@ public sealed class LegacyStorageBackfillTests(ITestOutputHelper output, Postgre
         var registrationRequired = await SubmitAsync(request);
         Assert.Equal("registrationRequired", registrationRequired.GetProperty("status").GetString());
         Assert.Empty(await fixture.Db.StorageOperations.ToListAsync());
-        await fixture.Service.RunAsync(new(LegacyStorageSources.CaseDocuments, Apply: true), default);
+        async Task<JsonElement> RegisterAsync(string? fingerprint = null)
+        {
+            var response = Assert.IsType<OkObjectResult>(
+                await controller.RegisterCaseDocument(selected.Id, new(fingerprint), default));
+            return JsonSerializer.SerializeToElement(response.Value);
+        }
+        var registration = await RegisterAsync();
+        Assert.Equal("ready", registration.GetProperty("status").GetString());
+        Assert.DoesNotContain(selected.StoragePath, registration.GetRawText());
+        Assert.Empty(await fixture.Db.StorageObjects.ToListAsync());
+        var fingerprint = registration.GetProperty("preview").GetString();
+        var filePath = Path.Combine(root, selected.StoragePath);
+        await File.WriteAllBytesAsync(filePath, [4, 3, 2, 1]);
+        Assert.Equal("sourceConflict", (await RegisterAsync(fingerprint)).GetProperty("status").GetString());
+        Assert.Empty(await fixture.Db.StorageObjects.ToListAsync());
+        await File.WriteAllBytesAsync(filePath, bytes);
+        Assert.Equal("registered", (await RegisterAsync(fingerprint)).GetProperty("status").GetString());
+        Assert.Equal("registered", (await RegisterAsync(fingerprint)).GetProperty("status").GetString());
+        var registered = await fixture.Db.StorageObjects.AsNoTracking().SingleAsync();
+        Assert.Equal(LegacyStorageSources.GetObjectId(LegacyStorageSources.CaseDocuments, selected.Id), registered.Id);
+        Assert.Empty(await fixture.Db.StorageOperations.ToListAsync());
         var preview = await SubmitAsync(request);
         Assert.Equal("planned", preview.GetProperty("status").GetString());
         Assert.Equal(selected.Id, preview.GetProperty("documentId").GetInt32());
         Assert.DoesNotContain(selected.StoragePath, preview.GetRawText());
         Assert.Empty(await fixture.Db.StorageOperations.ToListAsync());
         var apply = request with { Preview = preview.GetProperty("preview").GetString() };
-        var filePath = Path.Combine(root, selected.StoragePath);
         await File.WriteAllBytesAsync(filePath, [4, 3, 2, 1]);
         Assert.Equal("requiresReview", (await SubmitAsync(apply)).GetProperty("status").GetString());
         Assert.Empty(await fixture.Db.StorageOperations.ToListAsync());
