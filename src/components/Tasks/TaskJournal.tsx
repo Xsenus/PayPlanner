@@ -4326,21 +4326,50 @@ export function TaskJournal({
       return { id: assignee.id, label: `${assignee.name} (${suffix})` };
     });
   }, [calendarAssignees]);
-  const calendarDepartments = useMemo(() => {
+  const { groups: calendarDepartments, legacyGroups: legacyCalendarDepartments } = useMemo(() => {
+    const departmentIdsByName = new Map<string, Set<number>>();
+    for (const assignee of calendarAssignees) {
+      const name = normalizeDepartmentName(assignee.department);
+      if (!name || !assignee.departmentId) continue;
+      const ids = departmentIdsByName.get(name) ?? new Set<number>();
+      ids.add(assignee.departmentId);
+      departmentIdsByName.set(name, ids);
+    }
+
     const groups = new Map<string, { label: string; ids: Set<number> }>();
+    const legacyGroups = new Map<string, string>();
     for (const assignee of calendarAssignees) {
       const label = assignee.department?.trim();
       if (!label) continue;
-      const key = assignee.departmentId ? String(assignee.departmentId) : normalizeDepartmentName(label);
+      const name = normalizeDepartmentName(label);
+      const departmentIds = departmentIdsByName.get(name);
+      const departmentId = assignee.departmentId ?? (
+        !visibleTaskCalendarUserIds && departmentIds?.size === 1 ? departmentIds.values().next().value : undefined
+      );
+      const key = departmentId ? String(departmentId) : name;
       const group = groups.get(key) ?? { label, ids: new Set<number>() };
       group.ids.add(assignee.id);
       groups.set(key, group);
     }
-    return groups;
-  }, [calendarAssignees]);
+    for (const [key, group] of groups) {
+      const name = normalizeDepartmentName(group.label);
+      const departmentIds = departmentIdsByName.get(name);
+      if (departmentIds && (departmentIds.size > 1 || groups.has(name))) {
+        group.label += key === name ? ' · без номера отдела' : ` · №${key}`;
+      }
+    }
+    for (const [name, ids] of departmentIdsByName) {
+      if (visibleTaskCalendarUserIds || ids.size !== 1 || groups.has(name)) continue;
+      const key = String(ids.values().next().value);
+      if (groups.has(key)) legacyGroups.set(name, key);
+    }
+    return { groups, legacyGroups };
+  }, [calendarAssignees, visibleTaskCalendarUserIds]);
   const calendarDepartmentScope = JSON.stringify([currentUserId, user?.role?.id, taskCalendarViewScope, isAdminUser, calendarVisibleUserIds]);
-  const requestedCalendarDepartment = calendarLayout && canViewEmployeeTaskCalendars && calendarDepartment?.scope === calendarDepartmentScope
+  const storedCalendarDepartment = calendarLayout && canViewEmployeeTaskCalendars && calendarDepartment?.scope === calendarDepartmentScope
     ? calendarDepartment.value : null;
+  const requestedCalendarDepartment = storedCalendarDepartment
+    ? legacyCalendarDepartments.get(storedCalendarDepartment) ?? storedCalendarDepartment : null;
   const calendarRosterReady = !assigneeSnapshot.loading && !assigneeSnapshot.error && !offlineCalendarSnapshot;
   const selectedCalendarDepartment = requestedCalendarDepartment && calendarRosterReady
     ? calendarDepartments.get(requestedCalendarDepartment) : undefined;
