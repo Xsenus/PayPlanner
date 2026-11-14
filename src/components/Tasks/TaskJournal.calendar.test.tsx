@@ -799,6 +799,32 @@ describe('TaskJournal', () => {
     expect(employeeParams).not.toHaveProperty('responsibleUserIds');
   });
 
+  it('cancels an in-flight case calendar export when the reminder preset changes', async () => {
+    let finishExport!: (result: { blob: Blob; fileName: string }) => void;
+    const download = apiMock.downloadCaseCalendarIcs;
+    download.mockReturnValueOnce(new Promise(resolve => { finishExport = resolve; }));
+    await renderJournal([], { initialView: 'calendar', waitForTitle: null });
+    const panel = within(screen.getByRole('region', { name: 'Календарь дел' }));
+    const exportButton = panel.getByRole('button', { name: 'ICS' });
+    await waitFor(() => expect(exportButton).toHaveProperty('disabled', false));
+    const calendarReads = apiMock.getCaseCalendarEvents.mock.calls.length;
+    fireEvent.click(exportButton);
+    const [originalParams, originalRequest] = download.mock.calls[0];
+    expect(originalParams).toMatchObject({ reminderMinutes: [60, 15] });
+
+    fireEvent.change(panel.getByTestId('case-calendar-ics-reminder-preset'), { target: { value: 'day' } });
+    expect(originalRequest.signal.aborted).toBe(true);
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledTimes(calendarReads);
+    await act(async () => { finishExport({ blob: new Blob(['old']), fileName: 'old.ics' }); });
+    expect(toastMock.success).not.toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел');
+
+    await waitFor(() => expect(exportButton).toHaveProperty('disabled', false));
+    fireEvent.click(exportButton);
+    expect(download).toHaveBeenLastCalledWith({ ...originalParams, reminderMinutes: [1440] },
+      { signal: expect.any(AbortSignal) });
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел'));
+  });
+
   it('checks a saved employee calendar before requesting case events and restores it after retry', async () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com' },

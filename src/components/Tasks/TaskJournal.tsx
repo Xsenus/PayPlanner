@@ -4542,17 +4542,18 @@ export function TaskJournal({
   const caseCalendarLoading = caseCalendarRequest !== null && currentCaseCalendar === null;
   const caseCalendarFailed = currentCaseCalendar !== null && currentCaseCalendar.data === null;
   const caseCalendarData = currentCaseCalendar?.data;
+  const canExportCaseCalendar = canExportCases && caseCalendarData != null;
 
   useLayoutEffect(() => {
     return () => {
       caseCalendarExportRequest.current?.abort();
       caseCalendarExportRequest.current = null;
     };
-  }, [buildCaseCalendarParams, calendarDepartmentScope, caseReferenceScope, canViewCases, canExportCases]);
+  }, [caseCalendarRequest, canExportCases, icsReminderMinutes]);
 
   useEffect(() => {
     setCaseCalendarExporting(false);
-  }, [buildCaseCalendarParams, calendarDepartmentScope, caseReferenceScope, canViewCases, canExportCases]);
+  }, [caseCalendarRequest, canExportCases, icsReminderMinutes]);
 
   useEffect(() => {
     if (!caseCalendarRequest) return;
@@ -6569,24 +6570,14 @@ export function TaskJournal({
   };
 
   const handleCaseCalendarExport = async () => {
-    if (caseCalendarExportRequest.current || caseCalendarLoading || caseCalendarFailed) return;
-
-    if (!canExportCases) {
-      toast.error('У роли нет права на выгрузку календаря дел.', 'Календарь дел');
-      return;
-    }
-
-    if (!canLoadCaseCalendar) {
-      toast.error('У роли нет доступа к календарю дел.', 'Календарь дел');
-      return;
-    }
+    if (caseCalendarExportRequest.current || !canExportCaseCalendar || !caseCalendarRequest) return;
 
     const controller = new AbortController();
     caseCalendarExportRequest.current = controller;
     setCaseCalendarExporting(true);
     try {
       const response = await apiService.downloadCaseCalendarIcs({
-        ...buildCaseCalendarParams(),
+        ...caseCalendarRequest.params,
         reminderMinutes: icsReminderMinutes,
       }, { signal: controller.signal });
       if (controller.signal.aborted) return;
