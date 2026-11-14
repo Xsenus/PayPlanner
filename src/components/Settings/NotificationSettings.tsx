@@ -2774,7 +2774,8 @@ export function MaxDiagnosticsPanel({
           {deliveries.map((item) => {
             const reminderKey = maxReminderGroupKey(item);
             const taskId = maxDeliveryTaskId(item);
-            const reminderLabel = maxReminderLabel(item);
+            const reminder = maxReminderSchedule(item);
+            const reminderLabel = reminder?.label;
             const recipientUserId = item.recipientUserId;
             const counts = item.reminderCounts === undefined && reminderKey
               ? reminderDeliveryCounts.get(reminderKey) : item.reminderCounts;
@@ -2786,6 +2787,9 @@ export function MaxDiagnosticsPanel({
                 <span className="font-semibold text-gray-800">{reminderLabel || item.taskEventLabel || item.scenario}</span>
                 {taskId != null && <span>Задача №{taskId}</span>}
                 {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
+                {reminder && <span>{reminder.recipientDay
+                  ? `День напоминания у получателя ${reminder.recipientDay}`
+                  : `Исходный срок по времени браузера ${formatDeliveryDate(reminder.dueAt, true)}`}</span>}
                 <span>Создано {formatDeliveryDate(item.createdAt, true)}</span>
                 <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
                 {item.status === 'sent' && item.sentAt && <span>Отправлено {formatDeliveryDate(item.sentAt, true)}</span>}
@@ -2864,13 +2868,18 @@ const maxReminderLabels: ReadonlyMap<string, string> = new Map([
   ['dailyOverdue', 'Ежедневное напоминание о просрочке'],
 ]);
 
-function maxReminderLabel(item: MaxOutboxMessageDto) {
+function maxReminderSchedule(item: MaxOutboxMessageDto) {
   if (item.scenario !== 'notifications') return undefined;
-  const key = /^task:(\d+):reminder:([A-Za-z0-9]+):(\d{8}|\d{14})$/.exec(item.eventKey);
-  if (!key || (item.taskId != null && item.taskId !== Number(key[1]))) return undefined;
-  const [, , reminder, dateKey] = key;
-  if (dateKey.length !== (reminder === 'dailyOverdue' ? 8 : 14)) return undefined;
-  return maxReminderLabels.get(reminder);
+  const key = /^task:([1-9]\d*):reminder:([A-Za-z0-9]+):(\d{4})(\d{2})(\d{2})(?:(\d{2})(\d{2})(\d{2}))?$/.exec(item.eventKey);
+  if (!key || Number(key[1]) > 2147483647 || (item.taskId != null && item.taskId !== Number(key[1]))) return undefined;
+  const [, , kind, year, month, day, hour, minute, second] = key;
+  const label = maxReminderLabels.get(kind);
+  const daily = kind === 'dailyOverdue';
+  if (!label || year === '0000' || daily === Boolean(hour)) return undefined;
+  const iso = `${year}-${month}-${day}T${hour ?? '00'}:${minute ?? '00'}:${second ?? '00'}.000Z`;
+  const parsed = new Date(iso);
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString() !== iso) return undefined;
+  return daily ? { label, recipientDay: `${day}.${month}.${year}` } : { label, dueAt: iso };
 }
 
 function maxDeliveryTaskId(item: MaxOutboxMessageDto) {
@@ -2882,7 +2891,7 @@ function maxDeliveryTaskId(item: MaxOutboxMessageDto) {
 }
 
 function maxReminderGroupKey(item: MaxOutboxMessageDto) {
-  return item.recipientUserId != null && maxReminderLabel(item)
+  return item.recipientUserId != null && maxReminderSchedule(item)
     ? `${item.recipientUserId}:${item.eventKey}`
     : undefined;
 }

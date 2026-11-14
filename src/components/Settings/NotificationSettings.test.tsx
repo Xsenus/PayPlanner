@@ -138,10 +138,10 @@ describe('журнал доставки', () => {
 
       const reason = await screen.findByText('Назначение устарело, задача закрыта или получатель потерял доступ.');
       expect(reason.getAttribute('title')).toBe('task-assignment-no-longer-current');
-      expect(screen.getByText('Задача завершена или отменена.').getAttribute('title')).toBe('task-reminder-task-closed');
-      expect(screen.getByText('Получатель больше не указан исполнителем задачи.')).toBeTruthy();
-      expect(screen.getByText('Этот вид напоминания или уведомления в CRM выключены в задаче.')).toBeTruthy();
-      expect(screen.getByText('Напоминание не соответствует текущему сроку или времени отправки.')).toBeTruthy();
+      expect(screen.getByText('Задача завершена или отменена.', { selector: 'span' }).getAttribute('title')).toBe('task-reminder-task-closed');
+      expect(screen.getByText('Получатель больше не указан исполнителем задачи.', { selector: 'span' })).toBeTruthy();
+      expect(screen.getByText('Этот вид напоминания или уведомления в CRM выключены в задаче.', { selector: 'span' })).toBeTruthy();
+      expect(screen.getByText('Напоминание не соответствует текущему сроку или времени отправки.', { selector: 'span' })).toBeTruthy();
       expect(screen.getByText('Не удалось подтвердить время или задачу исходного напоминания.')).toBeTruthy();
       expect(screen.getByText('Согласование, срок или получатель изменились либо задача недоступна.')).toBeTruthy();
       expect(screen.getByText('future-reason')).toBeTruthy();
@@ -161,6 +161,7 @@ describe('журнал доставки', () => {
         { ...sent, publicId: 'other-schedule', eventKey: 'task:71:reminder:atDue:20261112090000', taskEventLabel: 'Напоминание по задаче' },
         { ...sent, publicId: 'legacy-comment', eventKey: 'task:71:comment:10', taskId: null, taskEventLabel: 'Комментарий по задаче' },
         { ...sent, publicId: 'hashed-assignment', eventKey: 'sha256:assignment', taskEventLabel: 'Новая задача' },
+        { ...sent, publicId: 'invalid-reminder', eventKey: 'task:71:reminder:dailyOverdue:20260230', taskEventLabel: 'Старое напоминание' },
       ]);
       fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер сотрудника' }), { target: { value: '4' } });
       fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер задачи' }), { target: { value: '71' } });
@@ -168,14 +169,20 @@ describe('журнал доставки', () => {
       fireEvent.click(screen.getByRole('combobox', { name: /^Статус доставки/ }));
       fireEvent.click(screen.getByRole('option', { name: 'Отправлено' }));
       fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
-      expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(5);
-      expect(screen.getAllByText('Задача №71')).toHaveLength(5);
+      expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(6);
+      expect(screen.getAllByText('Задача №71')).toHaveLength(6);
       expect(screen.getByText('Комментарий по задаче').parentElement?.textContent).toContain('Задача №71');
       expect(screen.getByText('Новая задача').parentElement?.textContent).toContain('Задача №71');
       expect(screen.queryByText('Напоминание по задаче')).toBeNull();
       expect(screen.getAllByText('Ежедневное напоминание о просрочке')).toHaveLength(2);
-      expect(screen.getAllByText(/^Отправлено \d/)).toHaveLength(5);
-      expect(screen.getAllByText(/^Отправлено \d.*:\d{2}:\d{2}$/)).toHaveLength(5);
+      expect(screen.getAllByText('День напоминания у получателя 13.11.2026')).toHaveLength(2);
+      const originalDue = new Intl.DateTimeFormat('ru-RU', {
+        day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+      }).format(new Date('2026-11-12T09:00:00Z'));
+      expect(screen.getByText(`Исходный срок по времени браузера ${originalDue}`)).toBeTruthy();
+      expect(screen.getByText('Старое напоминание').parentElement?.textContent).not.toContain('День напоминания у получателя');
+      expect(screen.getAllByText(/^Отправлено \d/)).toHaveLength(6);
+      expect(screen.getAllByText(/^Отправлено \d.*:\d{2}:\d{2}$/)).toHaveLength(6);
       expect(screen.getAllByText('По этому напоминанию на странице 2 · отправлено 2')).toHaveLength(2);
       expect(screen.getByText('Напоминание в срок').parentElement?.textContent).not.toContain('По этому напоминанию');
       expect(getMessages).toHaveBeenLastCalledWith(21, {
@@ -268,10 +275,10 @@ describe('журнал доставки', () => {
 
       const closed = { ...older, publicId: 'closed', lastErrorCode: 'task-reminder-task-closed' };
       getMessages.mockResolvedValueOnce([closed]);
-      fireEvent.click(screen.getByRole('combobox', { name: 'Причина отмены' }));
+      fireEvent.click(screen.getByRole('combobox', { name: /^Причина отмены/ }));
       fireEvent.click(screen.getByRole('option', { name: 'Задача завершена или отменена.' }));
       fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
-      expect(await screen.findByText('Задача завершена или отменена.')).toBeTruthy();
+      expect(await screen.findByText('Задача завершена или отменена.', { selector: 'span' })).toBeTruthy();
       expect(getMessages).toHaveBeenLastCalledWith(21, { ...cancelledFilters, cancellationCode: closed.lastErrorCode });
 
       getMessages.mockResolvedValueOnce([older]);
