@@ -646,6 +646,18 @@ describe('InvoiceModal integration', () => {
     fireEvent.submit(document.getElementById('invoice-edit-form')!); await waitFor(() => expect(props.onSubmit).toHaveBeenCalledOnce());
     expect(apiService.getMoneyOperationsPaged).not.toHaveBeenCalled();
   });
+  it('preserves the linked act without saving a historical number match as a link', async () => {
+    const props = paymentReadProps();
+    const linked = { id: 31, number: 'ACT-LINKED', date: '2026-01-01', amount: 100, status: 'Created' } as const;
+    const historical = { ...linked, id: 32, number: 'ACT-HISTORY', isHistoricalNumberMatch: true };
+    render(<InvoiceModal {...props} invoice={{ ...props.invoice, acts: [historical, linked], actId: linked.id, actIds: [linked.id] }} />);
+
+    expect(await screen.findByText(/Найдены по старому номеру счёта: №ACT-HISTORY/)).toBeTruthy();
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      actId: linked.id, actIds: [linked.id],
+    })));
+  });
   it('invoice payments read: the page summary displays denial instead of claiming there are no payments', async () => {
     const props = paymentReadProps(); render(<InvoiceModal {...props} presentation="page" paymentsError="Платежи недоступны" onRetryPayments={vi.fn()} />);
     expect(await screen.findByText('Платежи недоступны')).toBeTruthy(); expect(screen.queryByText('Связанные оплаты пока не добавлены.')).toBeNull();

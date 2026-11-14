@@ -4034,7 +4034,8 @@ function ClientDetailScreen({
   const invoicesByActId = useMemo(() => {
     const links = new Map<number, Invoice | null>();
     for (const invoice of relatedInvoiceOptions) {
-      const actIds = new Set([...(invoice.actIds ?? []), ...(invoice.acts ?? []).map(act => act.id)]);
+      const actIds = new Set([...(invoice.actIds ?? []), ...(invoice.acts ?? [])
+        .filter(act => !act.isHistoricalNumberMatch).map(act => act.id)]);
       for (const id of actIds) links.set(id, links.has(id) ? null : invoice);
     }
     return links;

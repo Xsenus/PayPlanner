@@ -496,7 +496,7 @@ function filterClientCaseIdsForOwner(
 
 function normalizeInvoiceActs(invoice: Invoice | null): ActOption[] {
   if (invoice?.acts?.length) {
-    return invoice.acts.map((item) => ({
+    return invoice.acts.filter(item => !item.isHistoricalNumberMatch).map((item) => ({
       id: item.id,
       number: item.number,
       title: item.title ?? undefined,
@@ -1006,6 +1006,7 @@ export function InvoiceModal({
   const [clientPickerMode, setClientPickerMode] = useState<InvoiceCounterpartyPickerMode>('main');
   const canSelectCounterparty = allowedCounterpartyScopes === undefined || allowedCounterpartyScopes.length > 0;
   const [selectedActs, setSelectedActs] = useState<ActOption[]>(() => normalizeInvoiceActs(invoice));
+  const historicalActs = invoice?.acts?.filter(item => item.isHistoricalNumberMatch);
   const [actOptions, setActOptions] = useState<ActOption[]>(() => normalizeInvoiceActs(invoice));
   const [clientCaseOptions, setClientCaseOptions] = useState<ClientCaseOption[]>(() => normalizeInvoiceClientCases(invoice));
   const [selectedClientCaseIds, setSelectedClientCaseIds] = useState<number[]>(() => normalizeInvoiceClientCaseIds(invoice, defaultClientCaseId));
@@ -3986,6 +3987,11 @@ export function InvoiceModal({
             </div>
           </div>
 
+          {historicalActs && historicalActs.length > 0 && (
+            <p className="text-xs text-slate-600">
+              Найдены по старому номеру счёта: {historicalActs.map(item => `№${item.number}`).join(', ')}. Для привязки выберите акт вручную.
+            </p>
+          )}
           <div className="min-h-[136px] rounded-xl border border-slate-200 bg-slate-50/70 p-3">
             {!form.clientId && !form.legalEntityId ? (
               <div className="flex min-h-[108px] items-center justify-center text-center text-xs text-slate-500">

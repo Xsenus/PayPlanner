@@ -4933,11 +4933,11 @@ public class InvoicesController : ControllerBase
         Description = x.Payment.Description,
         IsNotForAccounting = x.Payment.IsNotForAccounting,
         ActReference = x.Payment.Notes,
-        ActId = x.Act != null ? x.Act.Id : (int?)null,
-        ActNumber = x.Act != null ? x.Act.Number : null,
-        ActTitle = x.Act != null ? x.Act.Title : null,
-        ActStatus = x.Act != null ? x.Act.Status : null,
-        ActWorkflowStatus = x.Act != null ? x.Act.WorkflowStatus : null,
+        ActId = x.Act != null && x.Act.InvoiceId == x.Payment.Id ? x.Act.Id : (int?)null,
+        ActNumber = x.Act != null && x.Act.InvoiceId == x.Payment.Id ? x.Act.Number : null,
+        ActTitle = x.Act != null && x.Act.InvoiceId == x.Payment.Id ? x.Act.Title : null,
+        ActStatus = x.Act != null && x.Act.InvoiceId == x.Payment.Id ? x.Act.Status : null,
+        ActWorkflowStatus = x.Act != null && x.Act.InvoiceId == x.Payment.Id ? x.Act.WorkflowStatus : null,
         ResponsibleId = x.Act != null ? x.Act.ResponsibleId : null,
         ResponsibleName = x.Act != null && x.Act.Responsible != null
             ? (string.IsNullOrWhiteSpace(x.Act.Responsible.FullName)
@@ -5246,14 +5246,24 @@ public class InvoicesController : ControllerBase
             }
 
             item.Acts = actsMap.GetValueOrDefault(item.Id, new List<InvoiceActDto>());
-            item.ActIds = item.Acts.Select(x => x.Id).ToList();
-            if (item.Acts.Count > 0 && !item.ActId.HasValue)
+            var linkedActs = item.Acts.Where(act => !act.IsHistoricalNumberMatch).ToList();
+            item.ActIds = linkedActs.Select(act => act.Id).ToList();
+            item.ActId = linkedActs.FirstOrDefault()?.Id;
+            if (linkedActs.Count > 0)
             {
-                var primaryAct = item.Acts[0];
+                var primaryAct = linkedActs[0];
                 item.ActId = primaryAct.Id;
                 item.ActNumber = primaryAct.Number;
                 item.ActTitle = primaryAct.Title;
                 item.ActStatus = primaryAct.Status;
+                item.ActWorkflowStatus = primaryAct.WorkflowStatus;
+            }
+            else
+            {
+                item.ActNumber = null;
+                item.ActTitle = null;
+                item.ActStatus = null;
+                item.ActWorkflowStatus = null;
             }
 
             item.ClientCases = clientCasesMap.GetValueOrDefault(item.Id, new List<InvoiceClientCaseDto>());
@@ -6523,6 +6533,7 @@ public class InvoicesController : ControllerBase
                 Act = new InvoiceActDto
                 {
                     Id = a.Id,
+                    IsHistoricalNumberMatch = !a.InvoiceId.HasValue,
                     Number = a.Number,
                     Title = a.Title,
                     Date = a.Date,

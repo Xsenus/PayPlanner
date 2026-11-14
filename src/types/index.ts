@@ -4295,6 +4295,7 @@ export interface InvoiceResponsible {
 
 export interface InvoiceActLink {
   id: number;
+  isHistoricalNumberMatch?: boolean;
   number: string;
   title?: string | null;
   date: string;

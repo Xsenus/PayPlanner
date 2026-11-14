@@ -100,6 +100,7 @@ public class InvoiceClientCaseDto
 public class InvoiceActDto
 {
     public int Id { get; set; }
+    public bool IsHistoricalNumberMatch { get; set; }
     public string Number { get; set; } = string.Empty;
     public string? Title { get; set; }
     public DateTime Date { get; set; }

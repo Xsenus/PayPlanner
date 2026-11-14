@@ -1387,6 +1387,7 @@ public class AccountsController : ControllerBase
             Acts = acts.Select(act => new InvoiceActDto
             {
                 Id = act.Id,
+                IsHistoricalNumberMatch = !act.InvoiceId.HasValue,
                 Number = act.Number,
                 Title = act.Title,
                 Date = act.Date,
@@ -1406,7 +1407,8 @@ public class AccountsController : ControllerBase
         };
 
         invoice.ClientCaseIds = invoice.ClientCases.Select(item => item.Id).ToList();
-        invoice.ActIds = invoice.Acts.Select(item => item.Id).ToList();
+        var linkedActs = invoice.Acts.Where(act => !act.IsHistoricalNumberMatch).ToList();
+        invoice.ActIds = linkedActs.Select(item => item.Id).ToList();
 
         if (invoice.Responsibles.Count > 0)
         {
@@ -1420,13 +1422,14 @@ public class AccountsController : ControllerBase
             invoice.ClientCaseTitle = invoice.ClientCases[0].Title;
         }
 
-        if (invoice.Acts.Count > 0)
+        if (linkedActs.Count > 0)
         {
-            invoice.ActId = invoice.Acts[0].Id;
-            invoice.ActNumber = invoice.Acts[0].Number;
-            invoice.ActTitle = invoice.Acts[0].Title;
-            invoice.ActStatus = invoice.Acts[0].Status;
-            invoice.ActWorkflowStatus = invoice.Acts[0].WorkflowStatus;
+            var primaryAct = linkedActs[0];
+            invoice.ActId = primaryAct.Id;
+            invoice.ActNumber = primaryAct.Number;
+            invoice.ActTitle = primaryAct.Title;
+            invoice.ActStatus = primaryAct.Status;
+            invoice.ActWorkflowStatus = primaryAct.WorkflowStatus;
         }
 
         return invoice;

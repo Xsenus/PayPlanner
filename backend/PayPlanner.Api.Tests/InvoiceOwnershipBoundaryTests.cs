@@ -166,12 +166,20 @@ public partial class InvoicesControllerListTests
         var json = JsonSerializer.Serialize(detail.Value);
         Assert.Contains("OWN-LEGACY-ACT", json);
         Assert.DoesNotContain("FOREIGN-", json);
+        var invoice = Assert.IsType<InvoiceDto>(detail.Value);
+        Assert.True(Assert.Single(invoice.Acts).IsHistoricalNumberMatch);
+        Assert.Empty(invoice.ActIds);
+        Assert.Null(invoice.ActId);
         var registry = new AccountsController(db) { ControllerContext = controller.ControllerContext };
         var rows = Assert.IsType<OkObjectResult>((await registry.GetRegistry(null, null, null, null, null, null, null)).Result);
         var registryJson = JsonSerializer.Serialize(rows.Value, new JsonSerializerOptions
         { ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles });
         Assert.Contains("OWN-LEGACY-ACT", registryJson);
         Assert.DoesNotContain("FOREIGN-", registryJson);
+        var registryInvoice = Assert.Single(Assert.IsType<AccountsPageResponse>(rows.Value).Items).Invoice!;
+        Assert.True(Assert.Single(registryInvoice.Acts).IsHistoricalNumberMatch);
+        Assert.Empty(registryInvoice.ActIds);
+        Assert.Null(registryInvoice.ActId);
     }
 
     [Fact]
