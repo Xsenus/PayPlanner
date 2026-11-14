@@ -207,6 +207,12 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     scope: direct > 0 ? 'DirectInvoiceRemainder' as const : installment > 0 ? 'InstallmentRemainders' as const : 'UnpaidInstallmentsOnly' as const,
   } : null;
   const standalonePayments = check?.standalonePayments ?? [];
+  const hasPaymentsToReview = standalonePayments.some(payment => payment.requiresInvoiceLinkReview);
+  const reviewCurrentCheck = () => {
+    if (submitting.current || !owner.isCurrent()) return;
+    rememberSettlement();
+    refreshCheck();
+  };
   const canCalculate = Boolean(check?.settlementVersion) && invoices.length > 0 && invoices.length === check?.invoiceCount && check.hasStandalonePayments === false
     && !check.hasStandaloneOutstanding && !check.requiresSettlementReconciliation
     && invoices.every(invoice => invoice.direction === 'Income' && invoice.ownershipConfirmed && Number.isFinite(invoice.paid));
@@ -304,11 +310,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 <span>{check.hasUnpaidInvoices
                   ? `Счетов с неоплаченным остатком: ${check.unpaidInvoiceCount}. Остаток: ${formatCurrencySmart(check.unpaidInvoiceAmount).full}.`
                   : 'По договору нет счетов с неоплаченным остатком.'}</span>
-                <button type="button" className="font-medium underline" onClick={() => {
-                  if (submitting.current || !owner.isCurrent()) return;
-                  rememberSettlement();
-                  refreshCheck();
-                }}>Обновить счета и платежи</button>
+                <button type="button" className="font-medium underline" onClick={reviewCurrentCheck}>Обновить счета и платежи</button>
               </div>
             ) : checkError ? (
               <div className="space-y-1 text-sm">
@@ -661,7 +663,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                     <th scope="col" className="px-3 py-2 text-left">Платёж</th>
                     <th scope="col" className="px-3 py-2">Срок</th>
                     <th scope="col" className="px-3 py-2">Оплачено</th>
-                    <th scope="col" className="px-3 py-2">Остаток</th>
+                    <th scope="col" className="px-3 py-2">Остаток по платежу</th>
                   </tr></thead>
                   <tbody>{standalonePayments.map(payment => (
                     <tr key={payment.id} className="border-t border-slate-100">
@@ -679,6 +681,12 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                     </tr>
                   ))}</tbody>
                 </table>
+                {hasPaymentsToReview && (
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-slate-200 px-3 py-2 text-sm text-amber-900">
+                    <p>У отмеченных платежей проверьте связь со счётом перед тем, как учитывать их отдельно.</p>
+                    <button type="button" className="font-medium underline" onClick={reviewCurrentCheck}>Перепроверить после сверки</button>
+                  </div>
+                )}
               </div>
             )}
             {!canCalculate && agreedAmount.trim() && check && (

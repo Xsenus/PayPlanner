@@ -342,7 +342,7 @@ export function ContractDetailPage({
     void apiService.getContractTerminationCheck(contractId, controller.signal).then(check => {
       if (!controller.signal.aborted) {
         setOutstandingPayments({ key: standaloneKey,
-          result: (check.standalonePayments ?? []).filter(payment => payment.outstanding > 0) });
+          result: (check.standalonePayments ?? []).filter(payment => payment.outstanding > 0 || payment.requiresInvoiceLinkReview) });
       }
     }).catch(error => {
       if (!controller.signal.aborted) setOutstandingPayments({ key: standaloneKey,
@@ -3157,13 +3157,13 @@ export function ContractDetailPage({
                         setOutstandingPaymentsScope(showOutstandingPayments ? null : paymentListScope);
                       }}
                       className="rounded border border-slate-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-slate-50">
-                      {showOutstandingPayments ? 'Скрыть остатки платежей вне счетов' : 'Проверить остатки платежей вне счетов'}
+                      {showOutstandingPayments ? 'Скрыть платежи для сверки' : 'Проверить платежи вне счетов'}
                     </button>}
                   </div>
                   {showOutstandingPayments && (!outstandingPaymentsResult
                     ? <p role="status">Загрузка остатков платежей вне счетов…</p>
                     : 'error' in outstandingPaymentsResult ? <p role="alert">{outstandingPaymentsResult.error}</p>
-                      : outstandingPaymentsResult.length === 0 ? <p>У доступных платежей вне счетов нет неоплаченного остатка.</p>
+                      : outstandingPaymentsResult.length === 0 ? <p>Среди доступных платежей вне счетов нет остатков и связей, требующих проверки.</p>
                         : <ul className="divide-y divide-slate-100 rounded border border-slate-200">
                           {outstandingPaymentsResult.map(payment => (
                             <li key={payment.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1 p-2">
@@ -3172,7 +3172,10 @@ export function ContractDetailPage({
                                 {payment.reference || `Платёж №${payment.id}`}
                               </a>
                               {payment.requiresInvoiceLinkReview ? (
-                                <span className="text-amber-900">Проверьте связь со счётом · остаток {formatAmount(payment.outstanding)} ₽</span>
+                                <span className="text-amber-900">
+                                  Проверьте связь со счётом{payment.paid > 0 ? ` · оплачено ${formatAmount(payment.paid)} ₽` : ''}
+                                  {payment.outstanding > 0 ? ` · остаток ${formatAmount(payment.outstanding)} ₽` : ''}
+                                </span>
                               ) : (
                                 <span>{payment.direction === 'Expense' ? 'Осталось оплатить' : 'Осталось получить'}{' '}
                                   {formatAmount(payment.outstanding)} ₽</span>
