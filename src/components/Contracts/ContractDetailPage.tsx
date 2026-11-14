@@ -42,7 +42,7 @@ import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 export type ContractPartiesPosition = { scope: string };
 export type ContractPaymentListPosition = {
-  scope: string; page: number; type: Payment['type'] | null; returnTab?: 'chronology'; fromTerminationAgreement?: boolean;
+  scope: string; page: number; type: Payment['type'] | null; search?: string; returnTab?: 'chronology'; fromTerminationAgreement?: boolean;
 };
 export type ContractDocumentListPosition = {
   scope: string;
@@ -701,10 +701,15 @@ export function ContractDetailPage({
     paymentReturn ?? { scope: paymentListScope, page: 1, type: null });
   const paymentPage = paymentPosition.scope === paymentListScope ? paymentPosition.page : 1;
   const standalonePaymentType = paymentPosition.scope === paymentListScope ? paymentPosition.type : null;
-  const setPaymentPage = (page: number) => setPaymentPosition({ scope: paymentListScope, page, type: standalonePaymentType });
+  const paymentSearch = paymentPosition.scope === paymentListScope ? paymentPosition.search ?? '' : '';
+  const setPaymentPage = (page: number, search = paymentSearch) => {
+    if (page === paymentPage && search === paymentSearch) return;
+    setPaymentState({ ...createTabListState<Payment>(), loading: true });
+    setPaymentPosition({ scope: paymentListScope, page, type: standalonePaymentType, search });
+  };
 
   const showContractPayments = (type: Payment['type'] | null = null) => {
-    if (activeTab !== 'money' || paymentPage !== 1 || standalonePaymentType !== type) {
+    if (activeTab !== 'money' || paymentPage !== 1 || standalonePaymentType !== type || paymentSearch) {
       setPaymentState({ ...createTabListState<Payment>(), loading: true });
     }
     setPaymentPosition({ scope: paymentListScope, page: 1, type });
@@ -944,6 +949,7 @@ export function ContractDetailPage({
           contractId: contract.id,
           excludeInvoiceDocuments: true,
           ...(standalonePaymentType ? { standalonePaidOnly: true, type: standalonePaymentType } : {}),
+          ...(paymentSearch && { search: paymentSearch }),
           page: paymentPage,
           pageSize: paymentPageSize,
           sortBy: 'date',
@@ -954,7 +960,7 @@ export function ContractDetailPage({
 
         const lastPage = Math.max(1, Math.ceil(response.total / paymentPageSize));
         if (paymentPage > lastPage) {
-          setPaymentPosition({ scope: paymentListScope, page: lastPage, type: standalonePaymentType });
+          setPaymentPosition({ scope: paymentListScope, page: lastPage, type: standalonePaymentType, search: paymentSearch });
           return;
         }
 
@@ -980,7 +986,7 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, canViewPayments, contract?.id, paymentListScope, paymentPage, paymentPageSize, standalonePaymentType]);
+  }, [activeTab, canViewPayments, contract?.id, paymentListScope, paymentPage, paymentPageSize, standalonePaymentType, paymentSearch]);
 
   const selectedPickerValue = useMemo<CounterpartySelection[]>(
     () => [
@@ -2809,6 +2815,10 @@ export function ContractDetailPage({
               </div>
             ) : 'Здесь показаны только платежи, связанные с договором. Счета-документы остаются в отдельной вкладке счетов.'}
           </div>
+          <ContractDocumentSearch key={JSON.stringify([paymentListScope, standalonePaymentType])}
+            label="Поиск платежей" search={paymentSearch} onSearch={search => {
+              if (search !== paymentSearch) setPaymentPage(1, search);
+            }} />
           {settingsOpen ? (
             <div className="border-b border-slate-100 p-4">
               <TableColumnSettings
@@ -2934,6 +2944,7 @@ export function ContractDetailPage({
                               className="text-blue-700 hover:underline"
                               onClick={() => onOpenMoneyEditor(item.id, item.type, {
                                 scope: paymentListScope, page: paymentPage, type: standalonePaymentType,
+                                ...(paymentSearch && { search: paymentSearch }),
                                 ...(canReturnToAgreement && { fromTerminationAgreement: true }),
                               })}
                             >

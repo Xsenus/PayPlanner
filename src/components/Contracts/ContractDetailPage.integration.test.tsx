@@ -1312,24 +1312,35 @@ describe('ContractDetailPage integration', () => {
     const payment = { id: 146, type: 'Expense', date: '2026-11-05', amount: 500, paidAmount: 120 } as Payment;
     const summary = { income: 0, expense: 120, balance: -120, incomeCount: 0, expenseCount: 11, total: 11 };
     vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([{ type: 'Expense', paid: 120, lastPaymentDate: null }]);
-    vi.mocked(apiService.getPaymentsV2).mockResolvedValue({ items: [payment], total: 11, page: 1, pageSize: 10, summary });
+    const payments = vi.mocked(apiService.getPaymentsV2);
+    payments.mockResolvedValue({ items: [payment], total: 11, page: 1, pageSize: 10, summary });
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenMoneyEditor={openPayment} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть расходы вне счетов' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск платежей' }), { target: { value: '  госпошлина  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({
+      contractId: 77, excludeInvoiceDocuments: true, standalonePaidOnly: true, type: 'Expense', page: 1, search: 'госпошлина',
+    }));
     fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
     const paymentButton = await screen.findByRole('button', { name: '146' });
     fireEvent.click(paymentButton);
     const position = openPayment.mock.calls[0][2];
-    expect(position).toMatchObject({ type: 'Expense', page: 2 });
+    expect(position).toMatchObject({ type: 'Expense', page: 2, search: 'госпошлина' });
     view.unmount();
 
-    const payments = vi.mocked(apiService.getPaymentsV2);
     payments.mockClear().mockResolvedValueOnce({ items: [], total: 10, page: 2, pageSize: 10, summary })
       .mockResolvedValueOnce({ items: [payment], total: 10, page: 1, pageSize: 10, summary });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenMoneyEditor={openPayment}
       initialPaymentListPosition={position} />);
     await screen.findByRole('button', { name: '146' });
-    expect(payments).toHaveBeenNthCalledWith(1, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 2 }));
-    expect(payments).toHaveBeenNthCalledWith(2, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 1 }));
+    expect(payments).toHaveBeenNthCalledWith(1, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 2, search: 'госпошлина' }));
+    expect(payments).toHaveBeenNthCalledWith(2, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 1, search: 'госпошлина' }));
+    expect(screen.getByRole('searchbox', { name: 'Поиск платежей' })).toHaveProperty('value', 'госпошлина');
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить поиск' }));
+    expect(payments.mock.lastCall?.[0]).not.toHaveProperty('search');
+    expect(payments.mock.lastCall?.[0]).toMatchObject({ contractId: 77, standalonePaidOnly: true, type: 'Expense', page: 1 });
+    await screen.findByRole('button', { name: '146' });
   });
 
   it('opens only expense invoices with an outstanding balance and clears the filter on scope changes', async () => {
