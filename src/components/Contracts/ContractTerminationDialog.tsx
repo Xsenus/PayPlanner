@@ -87,7 +87,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [cancellationInvoiceId, setCancellationInvoiceId] = useState<number | null>(null);
-  const [reviewedCancellationVersion, setReviewedCancellationVersion] = useState<string | null>(null);
+  const [reviewedCancellation, setReviewedCancellation] = useState<{ version: string; paid: number; outstanding: number } | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
   const [cancellationAmount, setCancellationAmount] = useState('');
   const [unconfirmedCancellation, setUnconfirmedCancellation] = useState<{
@@ -262,7 +262,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const validCancellationAmount = Number.isSafeInteger(amountToClose) && amountToClose > 0 && amountToClose <= cancellationLimit;
   const partialClose = validCancellationAmount && amountToClose < cancellationCents;
   const cancellationConflict = cancellationLimit === 0;
-  const cancellationNeedsReview = cancellation !== null && cancellation.version !== reviewedCancellationVersion;
+  const cancellationNeedsReview = cancellation !== null && cancellation.version !== reviewedCancellation?.version;
   const installmentPreview = selectedInvoice && cancellation && validCancellationAmount && cancellation.scope !== 'DirectInvoiceRemainder'
     ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
     : [];
@@ -493,7 +493,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                                 const version = invoice.installmentCancellationVersion;
                                 if (!version) return;
                                 setCancellationInvoiceId(invoice.id);
-                                setReviewedCancellationVersion(version);
+                                setReviewedCancellation({ version, paid: invoice.paid, outstanding: invoice.outstanding });
                                 setCancellationAmount(String(limitCents / 100));
                                 setCancellationReason(reason);
                                 setSubmitError('');
@@ -604,8 +604,16 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 {cancellationNeedsReview && (
                   <div className="space-y-1">
                     <p role="status">Данные счёта изменились. Проверьте, сколько останется к оплате.</p>
+                    {reviewedCancellation && (
+                      <dl className="grid grid-cols-2 gap-x-3 tabular-nums">
+                        <dt>Оплачено до и после обновления</dt>
+                        <dd>{money(reviewedCancellation.paid)} → {money(cancellation.paid)}</dd>
+                        <dt>Остаток до и после обновления</dt>
+                        <dd>{money(reviewedCancellation.outstanding)} → {money(cancellation.outstanding)}</dd>
+                      </dl>
+                    )}
                     <button type="button" className="font-semibold underline disabled:opacity-50" disabled={!validCancellationAmount}
-                      onClick={() => setReviewedCancellationVersion(cancellation.version)}>Подтвердить расчёт по счёту</button>
+                      onClick={() => setReviewedCancellation(cancellation)}>Подтвердить расчёт по счёту</button>
                   </div>
                 )}
                 {!cancellationConflict && <label className="grid gap-1">Сумма к закрытию по счёту {cancellation.number}

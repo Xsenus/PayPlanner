@@ -2423,6 +2423,8 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
 
     await dialog.findByText(/Введите сумму больше нуля и не больше 250 ₽/);
+    expect(dialog.getByText('Оплачено до и после обновления').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('600₽→750₽');
+    expect(dialog.getByText('Остаток до и после обновления').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('400₽→250₽');
     expect(dialog.getByLabelText(amountLabel)).toHaveProperty('value', '300');
     expect(dialog.getByLabelText(reasonLabel)).toHaveProperty('value', 'Согласовано с клиентом');
     expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' })).toHaveProperty('disabled', true);
@@ -2439,6 +2441,7 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByText('Оплата останется на счёте').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('750₽');
     expect(dialog.getByText('Остаток по счёту после закрытия').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('50₽');
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить расчёт по счёту' }));
+    expect(dialog.queryByText('Остаток до и после обновления')).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }));
     expect(await dialog.findByText('По счёту Д-41 закрыто 200 ₽ задолженности.')).toBeTruthy();
     expect(apiService.cancelInvoice).toHaveBeenLastCalledWith(41, 'Согласовано с клиентом', 'Reject', null, null, null, 'DirectInvoiceRemainder',
