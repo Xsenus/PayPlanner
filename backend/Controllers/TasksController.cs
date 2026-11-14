@@ -71,10 +71,6 @@ public class TasksController : ControllerBase
     {
         "none", "caseStage", "caseType"
     };
-    private static readonly string[] ActiveTaskStatuses =
-    [
-        "new", "inProgress", "waiting", "onApproval", "approved", "revision", "overdueApproval"
-    ];
     private static readonly HashSet<string> AllowedAutomationPreviewCategories = new(StringComparer.Ordinal)
     {
         "candidate", "criticalCandidate", "activeTask", "unassigned", "recentActivity", "excludedStatus", "disabled", "vacation"
@@ -407,7 +403,7 @@ public class TasksController : ControllerBase
             .AsNoTracking()
             .CountAsync(task =>
                 task.AssigneeUserId == access.UserId &&
-                ActiveTaskStatuses.Contains(task.Status) &&
+                TaskScheduleConflicts.ActiveTaskStatuses.Contains(task.Status) &&
                 task.DueAt < now,
                 ct);
 
@@ -1911,7 +1907,7 @@ public class TasksController : ControllerBase
             .AsNoTracking()
             .Where(task =>
                 task.ClientCaseId == clientCase.Id &&
-                ActiveTaskStatuses.Contains(task.Status))
+                TaskScheduleConflicts.ActiveTaskStatuses.Contains(task.Status))
             .OrderBy(task => task.DueAt)
             .FirstOrDefaultAsync(ct);
         if (existingActiveTask is not null)
@@ -2158,7 +2154,7 @@ public class TasksController : ControllerBase
                 .Where(task =>
                     task.ClientCaseId.HasValue &&
                     candidateCaseIds.Contains(task.ClientCaseId.Value) &&
-                    ActiveTaskStatuses.Contains(task.Status))
+                    TaskScheduleConflicts.ActiveTaskStatuses.Contains(task.Status))
                 .Select(task => task.ClientCaseId!.Value)
                 .Distinct()
                 .ToHashSetAsync(ct);
@@ -2361,7 +2357,7 @@ public class TasksController : ControllerBase
             TaskDescription = NormalizeOptional(request.TaskDescription),
             Type = NormalizeEnumValue(request.Type, AllowedTypes, "task"),
             Priority = NormalizeEnumValue(request.Priority, AllowedPriorities, "normal"),
-            PlannedDurationMinutes = NormalizeTaskDuration(request.PlannedDurationMinutes),
+            PlannedDurationMinutes = TaskScheduleConflicts.NormalizeTaskDuration(request.PlannedDurationMinutes),
             DueOffsetMinutes = NormalizeTemplateDueOffsetMinutes(request.DueOffsetMinutes),
             AssigneeUserId = assignee.UserId,
             AssigneeName = assignee.Name,
@@ -2432,7 +2428,7 @@ public class TasksController : ControllerBase
         entity.TaskDescription = NormalizeOptional(request.TaskDescription);
         entity.Type = NormalizeEnumValue(request.Type, AllowedTypes, "task");
         entity.Priority = NormalizeEnumValue(request.Priority, AllowedPriorities, "normal");
-        entity.PlannedDurationMinutes = NormalizeTaskDuration(request.PlannedDurationMinutes);
+        entity.PlannedDurationMinutes = TaskScheduleConflicts.NormalizeTaskDuration(request.PlannedDurationMinutes);
         entity.DueOffsetMinutes = NormalizeTemplateDueOffsetMinutes(request.DueOffsetMinutes);
         entity.AssigneeUserId = assignee.UserId;
         entity.AssigneeName = assignee.Name;
@@ -3616,7 +3612,7 @@ public class TasksController : ControllerBase
             AuthorName = access.DisplayName,
             DueAt = normalizedDueAt,
             ApprovalDueAt = approvalDueAt,
-            PlannedDurationMinutes = NormalizeTaskDuration(request.PlannedDurationMinutes),
+            PlannedDurationMinutes = TaskScheduleConflicts.NormalizeTaskDuration(request.PlannedDurationMinutes),
             ContractorPaymentEnabled = request.ContractorPaymentEnabled,
             ContractorPaymentAmount = NormalizeMoneyAmount(request.ContractorPaymentAmount),
             ContractorPaymentDueDate = NormalizeDateOnly(request.ContractorPaymentDueDate),
@@ -4321,7 +4317,7 @@ public class TasksController : ControllerBase
         entity.AuthorName = nextAuthorName;
         entity.DueAt = requestDueAt;
         entity.ApprovalDueAt = approvalDueAt;
-        entity.PlannedDurationMinutes = NormalizeTaskDuration(request.PlannedDurationMinutes);
+        entity.PlannedDurationMinutes = TaskScheduleConflicts.NormalizeTaskDuration(request.PlannedDurationMinutes);
         entity.ContractorPaymentEnabled = request.ContractorPaymentEnabled;
         entity.ContractorPaymentAmount = NormalizeMoneyAmount(request.ContractorPaymentAmount);
         entity.ContractorPaymentDueDate = NormalizeDateOnly(request.ContractorPaymentDueDate);
@@ -5848,12 +5844,12 @@ public class TasksController : ControllerBase
 
     private async Task NotifyTaskScheduleConflictIfNeededAsync(TaskJournalItem entity, TaskAccess access, CancellationToken ct)
     {
-        if (!ActiveTaskStatuses.Contains(entity.Status, StringComparer.OrdinalIgnoreCase))
+        if (!TaskScheduleConflicts.ActiveTaskStatuses.Contains(entity.Status, StringComparer.OrdinalIgnoreCase))
         {
             return;
         }
 
-        var conflicts = await FindTaskScheduleConflictsAsync(entity, ct);
+        var conflicts = await TaskScheduleConflicts.FindAsync(_db, entity, ct);
         if (conflicts.Count == 0)
         {
             return;
@@ -5891,109 +5887,6 @@ public class TasksController : ControllerBase
             Console.Error.WriteLine($"[ExternalCalendar] Task sync failed for task {taskId}: {ex.Message}");
         }
     }
-
-    private async Task<IReadOnlyList<TaskJournalItem>> FindTaskScheduleConflictsAsync(TaskJournalItem entity, CancellationToken ct)
-    {
-        var assigneeUserIds = GetTaskAssigneeUserIds(entity);
-        var assigneeNames = GetTaskAssigneeNames(entity);
-        if (assigneeUserIds.Count == 0 && assigneeNames.Count == 0)
-        {
-            return Array.Empty<TaskJournalItem>();
-        }
-
-        var start = entity.DueAt;
-        var end = GetTaskEndAt(entity);
-        var windowStart = start.Date.AddDays(-1);
-        var windowEnd = end.Date.AddDays(1);
-
-        var candidates = await _db.TaskJournalItems
-            .Include(task => task.Participants)
-            .Where(task =>
-                task.Id != entity.Id &&
-                ActiveTaskStatuses.Contains(task.Status) &&
-                task.DueAt >= windowStart &&
-                task.DueAt < windowEnd)
-            .ToListAsync(ct);
-
-        return candidates
-            .Where(candidate =>
-                SharesTaskAssignee(candidate, assigneeUserIds, assigneeNames) &&
-                IntervalsOverlap(start, end, candidate.DueAt, GetTaskEndAt(candidate)))
-            .OrderBy(candidate => candidate.DueAt)
-            .ThenBy(candidate => candidate.Id)
-            .ToList();
-    }
-
-    private static IReadOnlyList<int> GetTaskAssigneeUserIds(TaskJournalItem entity)
-    {
-        var ids = new HashSet<int>();
-        if (entity.AssigneeUserId is { } assigneeUserId && assigneeUserId > 0)
-        {
-            ids.Add(assigneeUserId);
-        }
-
-        foreach (var participant in entity.Participants)
-        {
-            if (participant.Role == "assignee" && participant.UserId is { } userId && userId > 0)
-            {
-                ids.Add(userId);
-            }
-        }
-
-        return ids.ToList();
-    }
-
-    private static IReadOnlyList<string> GetTaskAssigneeNames(TaskJournalItem entity)
-    {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(entity.AssigneeName))
-        {
-            names.Add(entity.AssigneeName.Trim().ToLowerInvariant());
-        }
-
-        foreach (var participant in entity.Participants)
-        {
-            if (participant.Role == "assignee" && !string.IsNullOrWhiteSpace(participant.DisplayName))
-            {
-                names.Add(participant.DisplayName.Trim().ToLowerInvariant());
-            }
-        }
-
-        return names.ToList();
-    }
-
-    private static bool SharesTaskAssignee(
-        TaskJournalItem candidate,
-        IReadOnlyCollection<int> assigneeUserIds,
-        IReadOnlyCollection<string> assigneeNames)
-    {
-        if (candidate.AssigneeUserId is { } assigneeUserId &&
-            assigneeUserId > 0 &&
-            assigneeUserIds.Contains(assigneeUserId))
-        {
-            return true;
-        }
-
-        if (!string.IsNullOrWhiteSpace(candidate.AssigneeName) &&
-            assigneeNames.Contains(candidate.AssigneeName.Trim().ToLowerInvariant()))
-        {
-            return true;
-        }
-
-        return candidate.Participants.Any(participant =>
-            participant.Role == "assignee" &&
-            ((participant.UserId is { } participantUserId &&
-              participantUserId > 0 &&
-              assigneeUserIds.Contains(participantUserId)) ||
-             (!string.IsNullOrWhiteSpace(participant.DisplayName) &&
-              assigneeNames.Contains(participant.DisplayName.Trim().ToLowerInvariant()))));
-    }
-
-    private static DateTime GetTaskEndAt(TaskJournalItem entity)
-        => entity.DueAt.AddMinutes(NormalizeTaskDuration(entity.PlannedDurationMinutes));
-
-    private static bool IntervalsOverlap(DateTime firstStart, DateTime firstEnd, DateTime secondStart, DateTime secondEnd)
-        => firstStart < secondEnd && secondStart < firstEnd;
 
     /// <summary>
     /// Собирает единый запрос списка и сводки задач. Все ограничения применяются
@@ -8130,7 +8023,7 @@ public class TasksController : ControllerBase
     private static bool IsTaskDueOverdue(TaskJournalItem entity, DateTime asOfUtc)
     {
         var status = ResolveTaskStatus(entity);
-        return ActiveTaskStatuses.Contains(status)
+        return TaskScheduleConflicts.ActiveTaskStatuses.Contains(status)
             && entity.DueAt < asOfUtc;
     }
 
@@ -8247,13 +8140,6 @@ public class TasksController : ControllerBase
 
         return allowedValues.FirstOrDefault(allowed => string.Equals(allowed, normalized, StringComparison.OrdinalIgnoreCase))
             ?? fallback;
-    }
-
-    private static int NormalizeTaskDuration(int? value)
-    {
-        var minutes = value.GetValueOrDefault(60);
-        minutes = Math.Clamp(minutes, 15, 8 * 60);
-        return (int)Math.Round(minutes / 15m, MidpointRounding.AwayFromZero) * 15;
     }
 
     private static int NormalizeTemplateDueOffsetMinutes(int? value)
@@ -8571,7 +8457,7 @@ public class TasksController : ControllerBase
         foreach (var task in tasks)
         {
             var start = CalendarTimeZoneHelper.ToExternalUtc(task.DueAt, calendarTimeZone);
-            var end = start.AddMinutes(NormalizeTaskDuration(task.PlannedDurationMinutes));
+            var end = start.AddMinutes(TaskScheduleConflicts.NormalizeTaskDuration(task.PlannedDurationMinutes));
             var description = string.Join("\\n", new[]
             {
                 task.Client?.Name,
@@ -9857,7 +9743,7 @@ public class TasksController : ControllerBase
         {
             changes.Add($"Срок согласования: {FormatOptionalDateTime(entity.ApprovalDueAt)} -> {FormatOptionalDateTime(nextApprovalDueAt)}");
         }
-        var nextDuration = NormalizeTaskDuration(request.PlannedDurationMinutes);
+        var nextDuration = TaskScheduleConflicts.NormalizeTaskDuration(request.PlannedDurationMinutes);
         if (entity.PlannedDurationMinutes != nextDuration)
         {
             changes.Add($"Длительность: {FormatDurationMinutes(entity.PlannedDurationMinutes)} -> {FormatDurationMinutes(nextDuration)}");

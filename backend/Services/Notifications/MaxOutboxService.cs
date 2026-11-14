@@ -10,6 +10,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Tasks;
 
 namespace PayPlanner.Api.Services.Notifications;
 
@@ -808,7 +809,7 @@ public sealed class MaxOutboxProcessor(
                             && actionUrl?.AbsoluteUri == frontend.AbsoluteUri
                             && (IsTaskDeadlineChangeNotification(notificationType)
                                 || notificationType is UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskChanged
-                                or UserNotificationTypes.TaskComment))
+                                or UserNotificationTypes.TaskComment or UserNotificationTypes.TaskScheduleConflict))
                         {
                             actionUrl = MaxTaskNotificationPresentation.TaskUri(frontend, legacyTaskId);
                             hasTaskLink = true;
@@ -1036,6 +1037,8 @@ public sealed class MaxOutboxProcessor(
                 await ReadCurrentDeadlineChangeRequestTitleAsync(tasks, taskId, recipientId, eventKey, ct),
             UserNotificationTypes.TaskDeadlineChangeApproved or UserNotificationTypes.TaskDeadlineChangeRejected =>
                 await ReadCurrentDeadlineChangeDecisionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, ct),
+            UserNotificationTypes.TaskScheduleConflict =>
+                await ReadCurrentScheduleConflictTitleAsync(tasks, taskId, recipientId, eventKey, ct),
             _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
         };
         var cancellationCode = notificationType switch
@@ -1059,6 +1062,7 @@ public sealed class MaxOutboxProcessor(
         UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested => "task-approval-decision-no-longer-current",
         UserNotificationTypes.TaskDeadlineChangeRequested => "task-deadline-request-no-longer-current",
         UserNotificationTypes.TaskDeadlineChangeApproved or UserNotificationTypes.TaskDeadlineChangeRejected => "task-deadline-decision-no-longer-current",
+        UserNotificationTypes.TaskScheduleConflict => "task-schedule-conflict-no-longer-current",
         _ => "task-access-revoked",
     };
 
@@ -1218,6 +1222,36 @@ public sealed class MaxOutboxProcessor(
     private static IQueryable<TaskJournalItem> ForTaskParticipants(IQueryable<TaskJournalItem> tasks, int recipientId)
         => tasks.Where(task => task.AuthorUserId == recipientId || task.AssigneeUserId == recipientId
             || task.Participants.Any(participant => participant.UserId == recipientId));
+
+    private async Task<string?> ReadCurrentScheduleConflictTitleAsync(IQueryable<TaskJournalItem> visibleTasks,
+        int taskId, int recipientId, string eventKey, CancellationToken ct)
+    {
+        var parts = eventKey.Split(':', 6);
+        if (parts.Length != 6 || parts[2] != "schedule-conflict"
+            || MaxTaskNotificationPresentation.TaskIdFromEventKey(eventKey) != taskId
+            || !DateTime.TryParseExact(parts[3], "yyyyMMddHHmm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)
+            || !int.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out var duration))
+            return null;
+
+        var ids = parts[5].Split('-', TaskScheduleConflicts.MaxNotifiedConflicts + 1);
+        if (ids.Length > TaskScheduleConflicts.MaxNotifiedConflicts) return null;
+        var candidateIds = new int[ids.Length];
+        for (var index = 0; index < ids.Length; index++)
+        {
+            if (!int.TryParse(ids[index], NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0 || id == taskId)
+                return null;
+            candidateIds[index] = id;
+        }
+
+        var current = await ForTaskParticipants(visibleTasks, recipientId)
+            .Where(task => task.Id == taskId && TaskScheduleConflicts.ActiveTaskStatuses.Contains(task.Status)
+                && task.PlannedDurationMinutes == duration)
+            .Include(task => task.Participants).SingleOrDefaultAsync(ct);
+        if (current is null || current.DueAt < start || current.DueAt - start >= TimeSpan.FromMinutes(1))
+            return null;
+
+        return (await TaskScheduleConflicts.FindAsync(db, current, ct, candidateIds)).Count > 0 ? current.Title : null;
+    }
 
     private Task<string?> ReadCurrentApprovalDecisionTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,
         int recipientId, string notificationType, string eventKey, string? metadata, CancellationToken ct)

@@ -3421,7 +3421,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             .Where(item => item.Id != task.Id)
             .OrderBy(item => item.DueAt)
             .ThenBy(item => item.Id)
-            .Take(5)
+            .Take(TaskScheduleConflicts.MaxNotifiedConflicts)
             .ToList();
         if (effectiveConflicts.Count == 0)
         {
@@ -3437,7 +3437,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         var channels = ResolveTaskMessageChannels(task);
         var conflictSubject = $"Конфликт расписания: {task.Title}";
         var conflictKey = string.Join('-', effectiveConflicts.Select(item => item.Id).OrderBy(id => id));
-        var eventKey = $"task:{task.Id}:schedule-conflict:{task.DueAt:yyyyMMddHHmm}:{task.PlannedDurationMinutes}:{conflictKey}";
+        var eventKey = FormattableString.Invariant($"task:{task.Id}:schedule-conflict:{task.DueAt:yyyyMMddHHmm}:{task.PlannedDurationMinutes}:{conflictKey}");
         var recipientTimeZones = await CalendarTimeZoneHelper.ResolveUserTimeZonesAsync(
             _context,
             recipients,

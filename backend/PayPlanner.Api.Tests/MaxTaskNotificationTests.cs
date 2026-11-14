@@ -1160,6 +1160,102 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("current", true)]
+    [InlineData("legacy-link", true)]
+    [InlineData("co-assignee", true)]
+    [InlineData("closed-task", false)]
+    [InlineData("closed-conflict", false)]
+    [InlineData("shifted-task", false)]
+    [InlineData("different-duration", false)]
+    [InlineData("touching-boundaries", false)]
+    [InlineData("other-conflict-only", false)]
+    [InlineData("no-shared-assignee", false)]
+    [InlineData("recipient-removed", false)]
+    [InlineData("malformed-key", false)]
+    public async Task ScheduleConflictDeliveryRechecksOriginalOverlapAndAudience(string scenario, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        var conflict = new TaskJournalItem
+        {
+            Title = "Другая задача",
+            ObjectName = "Synthetic object",
+            AssigneeUserId = fixture.UserId,
+            Status = "new",
+            DueAt = task.DueAt.AddMinutes(30),
+            PlannedDurationMinutes = 60,
+        };
+        fixture.Db.TaskJournalItems.Add(conflict);
+        await fixture.Db.SaveChangesAsync();
+
+        var eventKey = FormattableString.Invariant(
+            $"task:{task.Id}:schedule-conflict:{task.DueAt:yyyyMMddHHmm}:{task.PlannedDurationMinutes}:{conflict.Id}");
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskScheduleConflict) with
+        {
+            EventKey = scenario == "malformed-key" ? eventKey + "-invalid" : eventKey,
+            TaskId = scenario == "legacy-link" ? null : task.Id,
+            ActionUrl = scenario == "legacy-link" ? "https://crm.example.test/" : $"https://crm.example.test/tasks/{task.Id}",
+        };
+        var queued = await fixture.Outbox.QueueAsync(request, default);
+
+        switch (scenario)
+        {
+            case "co-assignee":
+                conflict.AssigneeUserId = null;
+                conflict.Participants.Add(new TaskJournalParticipant { Role = "assignee", UserId = fixture.UserId, DisplayName = "Исполнитель" });
+                break;
+            case "closed-task":
+                task.Status = "done";
+                break;
+            case "closed-conflict":
+                conflict.Status = "cancelled";
+                break;
+            case "shifted-task":
+                task.DueAt = task.DueAt.AddMinutes(10);
+                break;
+            case "different-duration":
+                task.PlannedDurationMinutes += 15;
+                break;
+            case "touching-boundaries":
+                conflict.DueAt = task.DueAt.AddMinutes(task.PlannedDurationMinutes);
+                break;
+            case "other-conflict-only":
+                conflict.Status = "done";
+                fixture.Db.TaskJournalItems.Add(new TaskJournalItem
+                {
+                    Title = "Новое пересечение",
+                    ObjectName = "Synthetic object",
+                    Status = "new",
+                    DueAt = conflict.DueAt,
+                    AssigneeUserId = fixture.UserId,
+                });
+                break;
+            case "no-shared-assignee":
+                conflict.AssigneeUserId = null;
+                break;
+            case "recipient-removed":
+                task.AssigneeUserId = null;
+                task.AssigneeName = conflict.AssigneeName = "Другой исполнитель";
+                break;
+        }
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal(shouldSend ? null : "task-schedule-conflict-no-longer-current", queued.LastErrorCode);
+        if (shouldSend)
+        {
+            var message = Assert.Single(api.Messages);
+            Assert.Equal($"https://crm.example.test/tasks/{task.Id}", message.Url?.AbsoluteUri);
+            Assert.Equal($"Задача: {task.Title}\nКонфликт расписания\nhttps://crm.example.test/tasks/{task.Id}", message.Text);
+        }
+        else Assert.Empty(api.Messages);
+    }
+
+    [Theory]
     [InlineData("initial", "author", "new", true)]
     [InlineData("initial", "observer", "new", true)]
     [InlineData("initial", "unrelated", "new", false)]

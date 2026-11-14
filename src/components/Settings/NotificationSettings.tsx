@@ -3004,6 +3004,7 @@ const maxDeliveryCancellationCodes = [
   'task-due-at-no-longer-current',
   'task-removal-no-longer-current',
   'task-source-unresolved',
+  'task-schedule-conflict-no-longer-current',
   'task-access-revoked',
   'recipient-unlinked',
   'recipient-preference-disabled',
@@ -3049,6 +3050,8 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'Решение по переносу срока устарело, получатель больше не участвует или задача недоступна.';
     case 'task-source-unresolved':
       return 'Не удалось подтвердить задачу или событие уведомления.';
+    case 'task-schedule-conflict-no-longer-current':
+      return 'Пересечение задач больше не актуально или задача недоступна получателю.';
     case 'task-link-invalid':
     case 'task-reminder-link-invalid':
     case 'task-completion-link-invalid':
