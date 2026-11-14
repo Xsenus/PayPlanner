@@ -934,10 +934,11 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
 }) {
   const byCurrency = useMemo(() => {
     const grouped = new Map<string, Map<string, {
-      income: number; expense: number; incomeConfirmed: boolean; expenseConfirmed: boolean; balanceChange: number;
+      income: number; expense: number; externalIncome: number; externalExpense: number; balanceChange: number;
     }>>();
     const openingByAccount = new Map<string, { date: string; currency: string; amount: number }>();
     const incompleteCurrencies = new Set<string>();
+    const unconfirmedTurnoverCurrencies = new Set<string>();
     for (const row of rows) {
       if (!row.currency || !/^[A-Z]{3}$/.test(row.currency)) continue;
       let days = grouped.get(row.currency);
@@ -946,11 +947,16 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
         grouped.set(row.currency, days);
       }
       const day = monthly ? `${row.date.slice(0, 7)}-01` : row.date.slice(0, 10);
-      const totals = days.get(day) ?? { income: 0, expense: 0, incomeConfirmed: true, expenseConfirmed: true, balanceChange: 0 };
-      totals.income += row.externalIncome ?? row.income;
-      totals.expense += row.externalExpense ?? row.expense;
-      totals.incomeConfirmed &&= Number.isFinite(row.externalIncome);
-      totals.expenseConfirmed &&= Number.isFinite(row.externalExpense);
+      const totals = days.get(day) ?? { income: 0, expense: 0, externalIncome: 0, externalExpense: 0, balanceChange: 0 };
+      totals.income += row.income;
+      totals.expense += row.expense;
+      if (row.externalIncome != null && Number.isFinite(row.externalIncome)
+        && row.externalExpense != null && Number.isFinite(row.externalExpense)) {
+        totals.externalIncome += row.externalIncome;
+        totals.externalExpense += row.externalExpense;
+      } else {
+        unconfirmedTurnoverCurrencies.add(row.currency);
+      }
       if (row.includesOpeningAccounts !== true || !row.balanceKey
         || !Number.isFinite(row.openingBalance) || !Number.isFinite(row.closingBalance)) {
         incompleteCurrencies.add(row.currency);
@@ -967,25 +973,29 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
     for (const { currency, amount } of openingByAccount.values()) {
       openingByCurrency.set(currency, (openingByCurrency.get(currency) ?? 0) + amount);
     }
-    return { grouped, openingByCurrency, incompleteCurrencies };
+    return { grouped, openingByCurrency, incompleteCurrencies, unconfirmedTurnoverCurrencies };
   }, [monthly, rows]);
   const currencies = Array.from(byCurrency.grouped.keys()).sort();
   const currency = selectedCurrency && byCurrency.grouped.has(selectedCurrency) ? selectedCurrency : currencies[0];
   const totals = byCurrency.grouped.get(currency);
+  const externalTurnover = Boolean(currency && !byCurrency.unconfirmedTurnoverCurrencies.has(currency));
+  const canOpenTurnover = Boolean(onOpen && externalTurnover);
   const showBalance = Boolean(currency && !byCurrency.incompleteCurrencies.has(currency));
   const dates = totals && monthly
     ? Array.from({ length: 12 }, (_, index) => monthOffset(period.from, index))
     : Array.from(new Set([...(showBalance ? [period.from, period.to] : []), ...(totals?.keys() ?? [])])).sort();
   let balance = byCurrency.openingByCurrency.get(currency) ?? 0;
   const chart = dates.map(day => {
-    const amounts = totals?.get(day) ?? { income: 0, expense: 0, incomeConfirmed: false, expenseConfirmed: false, balanceChange: 0 };
-    balance += amounts.balanceChange;
-    return { day, ...amounts, net: amounts.income - amounts.expense, balance: showBalance ? balance : null };
+    const amounts = totals?.get(day);
+    const income = (externalTurnover ? amounts?.externalIncome : amounts?.income) ?? 0;
+    const expense = (externalTurnover ? amounts?.externalExpense : amounts?.expense) ?? 0;
+    balance += amounts?.balanceChange ?? 0;
+    return { day, income, expense, net: income - expense, balance: showBalance ? balance : null };
   });
   const hasUnclassified = rows.some(row => !row.currency || !/^[A-Z]{3}$/.test(row.currency));
   const formatDate = (date: string) => monthly ? toRuDate(date).slice(3) : toRuDate(date);
   const openDate = (day: string, direction?: AccountingMoneyPeriod['direction']) => {
-    if (!onOpen || !currency) return;
+    if (!onOpen || !currency || !externalTurnover) return;
     const filters = { turnoverCurrency: currency, ...(direction && { direction }) };
     if (!monthly) {
       onOpen({ from: day, to: day, ...filters });
@@ -996,8 +1006,8 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
     const lastDay = nextMonth.toISOString().slice(0, 10);
     onOpen({ from: day < period.from ? period.from : day, to: lastDay > period.to ? period.to : lastDay, ...filters });
   };
-  const turnoverAmount = (day: string, value: number, direction: NonNullable<AccountingMoneyPeriod['direction']>, confirmed: boolean) =>
-    onOpen && confirmed && value !== 0 ? (
+  const turnoverAmount = (day: string, value: number, direction: NonNullable<AccountingMoneyPeriod['direction']>) =>
+    canOpenTurnover && value !== 0 ? (
       <button type="button" className="font-medium text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
         aria-label={`${direction === 'Income' ? 'Поступления' : 'Расходы'} за ${formatDate(day)} · ${money(value, currency)}`}
         onClick={() => openDate(day, direction)}>
@@ -1016,6 +1026,9 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
         </label>
       )}
       {hasUnclassified && <p className="mb-3 text-sm text-amber-800">Операции без указанной валюты в график не входят.</p>}
+      {totals && !externalTurnover && (
+        <p className="mb-3 text-sm text-amber-800">За выбранный период показаны общие обороты. В них могут учитываться внутренние переводы.</p>
+      )}
       {chart.length === 0 ? <p className="text-sm text-slate-500">Нет операций для графика за выбранный период.</p> : (
         <>
           <div className="h-56 min-w-0" aria-hidden="true">
@@ -1036,18 +1049,18 @@ function Movements({ rows, period, monthly, selectedCurrency, onCurrencyChange, 
           <details className="mt-2 text-sm">
             <summary className="cursor-pointer font-medium text-slate-700">{monthly ? 'Суммы по месяцам' : 'Суммы по дням'}</summary>
             <p className="mt-2 text-slate-600">С {toRuDate(period.from)} по {toRuDate(period.to)}</p>
-            {onOpen && <p className="mt-1 text-slate-600">Нажмите дату для просмотра всех оборотов или сумму для просмотра поступлений либо расходов. Журнал откроется в выбранной валюте без внутренних переводов.</p>}
+            {canOpenTurnover && <p className="mt-1 text-slate-600">Нажмите дату для просмотра всех оборотов или сумму для просмотра поступлений либо расходов. Журнал откроется в выбранной валюте без внутренних переводов.</p>}
             <div className="overflow-x-auto">
               <table className="mt-2 w-full text-right tabular-nums">
               <thead><tr><th className="text-left" scope="col">{monthly ? 'Месяц' : 'Дата'}</th><th scope="col">Поступления</th><th scope="col">Расходы</th><th scope="col">Чистый поток</th>{showBalance && <th scope="col">Остаток</th>}</tr></thead>
               <tbody>{chart.map(day => (
                 <tr key={day.day} className="border-t border-slate-100">
                   <th className="text-left font-normal" scope="row">
-                    {onOpen ? <button type="button" className="font-medium text-indigo-700 hover:underline"
+                    {canOpenTurnover ? <button type="button" className="font-medium text-indigo-700 hover:underline"
                       onClick={() => openDate(day.day)}>{formatDate(day.day)}</button> : formatDate(day.day)}
                   </th>
-                  <td>{turnoverAmount(day.day, day.income, 'Income', day.incomeConfirmed)}</td>
-                  <td>{turnoverAmount(day.day, day.expense, 'Expense', day.expenseConfirmed)}</td>
+                  <td>{turnoverAmount(day.day, day.income, 'Income')}</td>
+                  <td>{turnoverAmount(day.day, day.expense, 'Expense')}</td>
                   <td>{money(day.net, currency)}</td>
                   {showBalance && <td>{money(day.balance, currency)}</td>}
                 </tr>

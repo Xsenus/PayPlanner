@@ -196,7 +196,7 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getMoneyOperationDailyBalances)
       .mockResolvedValueOnce([
         { ...row, date: '2026-01-07', externalIncome: 300, externalExpense: 0 },
-        { ...row, date: '2026-01-08' },
+        { ...row, date: '2026-01-08', externalIncome: 0, externalExpense: 0 },
       ])
       .mockResolvedValueOnce([
         { ...row, balanceKey: 'bank-1', includesOpeningAccounts: true, openingBalance: 100, closingBalance: 400, externalIncome: 300, externalExpense: 0 },
@@ -206,7 +206,11 @@ describe('AccountingOverview', () => {
         { ...row, currency: 'USD', income: 12, expense: 2 },
         { ...row, currency: null, income: 999 },
       ])
-      .mockResolvedValueOnce([{ ...row, date: '2026-01-07' }]);
+      .mockResolvedValueOnce([
+        { ...row, date: '2026-01-07', income: 650, expense: 120, externalIncome: 300, externalExpense: 0 },
+        { ...row, date: '2026-01-07', income: 20, expense: 5 },
+        { ...row, date: '2026-01-08', income: 320, expense: 300, externalIncome: 20, externalExpense: 0 },
+      ]);
     const onOpenMoneyJournal = vi.fn();
     render(<AccountingOverview {...props} canViewMoney onOpenMoneyJournal={onOpenMoneyJournal} />);
     const turnover = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
@@ -259,16 +263,21 @@ describe('AccountingOverview', () => {
     expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2026-01-01', to: '2026-01-15', turnoverCurrency: 'RUB' });
     expect(panel.getByText(/без указанной валюты в график не входят/)).toBeTruthy();
     fireEvent.change(panel.getByLabelText('Валюта'), { target: { value: 'USD' } });
+    expect(panel.getByText(/могут учитываться внутренние переводы/)).toBeTruthy();
     expect(panel.queryByRole('columnheader', { name: 'Остаток' })).toBeNull();
     expect(february().getAllByRole('cell').map(cell => cell.textContent)).toEqual(
       [12, 2, 10].map(value => formatCurrencySmart(value, { currency: 'USD' }).full));
     expect(february().queryByRole('button', { name: /^Расходы за/ })).toBeNull();
-    fireEvent.click(panel.getByRole('button', { name: '02.2025' }));
-    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal', { from: '2025-02-01', to: '2025-02-28', turnoverCurrency: 'USD' });
+    expect(panel.queryByRole('button', { name: '02.2025' })).toBeNull();
 
     fireEvent.change(period, { target: { value: 'selected' } });
     fireEvent.click(await panel.findByText('Суммы по дням'));
-    expect(panel.getByRole('rowheader', { name: '07.01.2026' })).toBeTruthy();
+    const dayAmounts = (name: string) => within(panel.getByRole('rowheader', { name }).closest('tr')!)
+      .getAllByRole('cell').map(cell => cell.textContent);
+    expect(dayAmounts('07.01.2026')).toEqual([670, 125, 545].map(value => formatCurrencySmart(value).full));
+    expect(dayAmounts('08.01.2026')).toEqual([320, 300, 20].map(value => formatCurrencySmart(value).full));
+    expect(panel.queryByRole('button', { name: '08.01.2026' })).toBeNull();
+    expect(panel.queryByRole('button', { name: /^Поступления за/ })).toBeNull();
     expect(apiService.getMoneyOperationDailyBalances).toHaveBeenNthCalledWith(
       3, { from: '2026-01-01', to: '2026-01-15', includeOpeningAccounts: true }, { signal: expect.any(AbortSignal) });
   });
