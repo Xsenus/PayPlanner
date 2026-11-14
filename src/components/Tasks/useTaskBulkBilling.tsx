@@ -221,6 +221,8 @@ export function useTaskBulkBilling(params: Params) {
   const refresh = async () => {
     if (saving.current || !remaining.length || !currentScope()) return;
     saving.current = true; setBusy(true); setError('');
+    setRefreshRequired(true);
+    setFreshRetryIds(null);
     const owner = snapshot!; const revision = authorityRef.current.revision;
     const ids = remaining.map((task) => task.id);
     const fetched = new Map<number, TaskJournalItem>();
@@ -233,13 +235,13 @@ export function useTaskBulkBilling(params: Params) {
       if (allowContracts && freshPolicy.mode !== 'allowFutureClassification') {
         setError('Включение договорных задач отключено в настройках. Повтор не отправлен; параметры сохранены.'); return;
       }
-      // Existing API has no exact-ID batch read. Bound fresh reads to four in flight and the frozen remainder.
+      // Check the frozen remainder through the task detail permissions, with at most four requests in flight.
       const reads = await Promise.allSettled(Array.from({ length: Math.min(4, ids.length) }, async () => {
         while (cursor < ids.length) {
           if (!currentScope() || revision !== authorityRef.current.revision || stopReads) return;
           const id = ids[cursor++];
           try {
-            const task = await apiService.getTaskJournalItem(id);
+            const task = await apiService.getTaskJournalItem(id, { cache: 'no-store' });
             if (!task || task.id !== id) throw new Error('Не удалось подтвердить свежие сведения выбранной задачи.');
             if (live.current.canRetryTask && !live.current.canRetryTask(task)) {
               failures[id] = 'Задача больше не относится к этому клиенту или недоступна для редактирования. В повтор не включена.';

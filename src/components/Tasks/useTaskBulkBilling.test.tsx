@@ -545,7 +545,7 @@ describe('shared safe bulk billing dialog', () => {
     expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2); submit();
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2, { cache: 'no-store' }); submit();
     await screen.findByText(/Изменено: 1.*Уже установлен нужный учёт: 1.*Конфликтов: 0/);
     expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: [2], billingClassification: 'internal', includeCompleted: false,
       expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' } });
@@ -587,6 +587,32 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
     await screen.findByText(/Обновлены сведения 0 из 2/);
     expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+  });
+  it('requires fresh task reads again if a second refresh fails while checking policy', async () => {
+    mocks.bulk.mockResolvedValueOnce(result([1, 2], 'conflict'));
+    mocks.get.mockImplementation(async (id: number) => {
+      if (id === 1) throw new Error('HTTP 403 - Forbidden');
+      return { ...rows[1], updatedAt: '2026-10-24T03:04:05.1111111Z' };
+    });
+    render(<Harness />); await open(); submit(); await screen.findByText(/Конфликтов: 2/);
+    const refresh = screen.getByRole('button', { name: 'Обновить оставшиеся задачи' });
+    fireEvent.click(refresh);
+    await screen.findByText(/Готово к повтору после свежего чтения: 1/);
+
+    mocks.settings.mockRejectedValueOnce(new Error('Настройка временно недоступна'));
+    fireEvent.click(refresh);
+    const retryPolicy = await screen.findByRole('button', { name: 'Повторить проверку настройки' });
+    fireEvent.click(retryPolicy);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Повторить проверку настройки' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
+    expect(mocks.get).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(refresh);
+    await screen.findByText(/Готово к повтору после свежего чтения: 1/);
+    expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', false);
+    expect(mocks.get).toHaveBeenCalledTimes(4);
+    expect(mocks.get).toHaveBeenLastCalledWith(2, { cache: 'no-store' });
     expect(mocks.bulk).toHaveBeenCalledOnce();
   });
   it('refreshes readable frozen rows even when another row disappears from the current page or returns 403', async () => {
@@ -765,7 +791,7 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
     submit(); await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
-    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2);
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2, { cache: 'no-store' });
     expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: [2], billingClassification: 'internal', includeCompleted: false,
       expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' }, allowContractClassification: true });
   });
