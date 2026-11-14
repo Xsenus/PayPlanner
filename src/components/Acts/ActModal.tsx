@@ -794,7 +794,7 @@ export function ActModal({
           page, pageSize,
           clientId: selectedCounterpartyOwner.clientId ?? undefined,
           legalEntityId: selectedCounterpartyOwner.legalEntityId ?? undefined,
-          search: historicalNumber,
+          exactNumber: historicalNumber,
         }, { signal: controller.signal });
         const responseItems = response.items ?? [];
         for (const invoice of responseItems) {

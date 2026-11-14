@@ -4829,6 +4829,7 @@ export class ApiService {
     caseId?: number;
     responsibleId?: number;
     search?: string;
+    exactNumber?: string;
     type?: 'Income' | 'Expense';
     installmentsOnly?: boolean;
     outstandingOnly?: boolean;

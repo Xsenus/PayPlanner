@@ -275,7 +275,8 @@ public class InvoicesController : ControllerBase
         [FromQuery] bool installmentsOnly = false,
         [FromQuery] bool outstandingOnly = false,
         [FromQuery] bool activeOnly = false,
-        [FromQuery] bool closedRemainderOnly = false)
+        [FromQuery] bool closedRemainderOnly = false,
+        [FromQuery] string? exactNumber = null)
     {
         page = page <= 0 ? 1 : page;
         pageSize = pageSize <= 0 ? 20 : Math.Min(pageSize, 200);
@@ -324,7 +325,8 @@ public class InvoicesController : ControllerBase
                 ct,
                 visibility,
                 installmentsOnly,
-                activeOnly || closedRemainderOnly);
+                activeOnly || closedRemainderOnly,
+                exactNumber: exactNumber);
 
             var filteredItems = invoiceItems.Where(item =>
                 (!status.HasValue || item.Status == status.Value)
@@ -377,6 +379,7 @@ public class InvoicesController : ControllerBase
             ParseIntList(clientIds));
         query = ApplyRelatedDocumentFilters(query, actId, paymentId);
         query = ApplyInstallmentsFilter(query, installmentsOnly);
+        query = await ApplyExactInvoiceNumberFilterAsync(query, exactNumber, ct);
 
         if (normalizedWorkflowStatus is not null)
         {
@@ -4201,6 +4204,47 @@ public class InvoicesController : ControllerBase
         return matches.ToArray();
     }
 
+    private async Task<IQueryable<InvoiceQueryItem>> ApplyExactInvoiceNumberFilterAsync(
+        IQueryable<InvoiceQueryItem> query, string? exactNumber, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(exactNumber))
+        {
+            return query;
+        }
+
+        var number = exactNumber.Trim();
+        if (_db.Database.IsNpgsql())
+        {
+            var pattern = number.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
+            return query.Where(x => EF.Functions.ILike(
+                (x.Payment.Invoice != null ? x.Payment.Invoice.Number : (x.Payment.Account ?? string.Empty)).Trim(),
+                pattern, @"\"));
+        }
+
+        if (number.All(character => char.IsAscii(character)))
+        {
+            var lowerNumber = number.ToLowerInvariant();
+            return query.Where(x =>
+                (x.Payment.Invoice != null ? x.Payment.Invoice.Number : (x.Payment.Account ?? string.Empty))
+                    .Trim().ToLower() == lowerNumber);
+        }
+
+        // SQLite LOWER does not fold Cyrillic. Read only the identity and number of visible invoices.
+        var matchingIds = new List<int>();
+        await foreach (var candidate in query.Select(x => new
+        {
+            x.Payment.Id,
+            Number = x.Payment.Invoice != null ? x.Payment.Invoice.Number : x.Payment.Account,
+        }).AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (string.Equals(candidate.Number?.Trim(), number, StringComparison.OrdinalIgnoreCase))
+            {
+                matchingIds.Add(candidate.Id);
+            }
+        }
+        return query.Where(x => matchingIds.Contains(x.Payment.Id));
+    }
+
     private async Task<IQueryable<InvoiceQueryItem>> ApplyInvoiceSearchAsync(
         IQueryable<InvoiceQueryItem> query, string? search, CancellationToken ct)
     {
@@ -5166,12 +5210,14 @@ public class InvoicesController : ControllerBase
         DataVisibilityAccess? visibility = null,
         bool installmentsOnly = false,
         bool activeOnly = false,
-        DateTime? receivablesToday = null)
+        DateTime? receivablesToday = null,
+        string? exactNumber = null)
     {
         var query = BuildInvoiceQuery(visibility);
         query = ApplyFilters(query, from, to, null, clientId, legalEntityId, contractId, caseId, responsibleId, type, clientRole, clientIds);
         query = ApplyRelatedDocumentFilters(query, actId, paymentId);
         query = ApplyInstallmentsFilter(query, installmentsOnly);
+        query = await ApplyExactInvoiceNumberFilterAsync(query, exactNumber, ct);
         if (activeOnly)
         {
             query = query.Where(x => x.Payment.Status != PaymentStatus.Cancelled

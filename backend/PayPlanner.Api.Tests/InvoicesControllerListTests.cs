@@ -153,6 +153,58 @@ public partial class InvoicesControllerListTests
         Assert.Equal(by == "legacy-line" ? 5 : 4, await db.Invoices.IgnoreQueryFilters().CountAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Get_ExactNumberFiltersVisibleInvoicesBeforePagination(bool activeOnly)
+    {
+        await using var db = await CreateContextAsync();
+        var role = new Role { Name = "exact-number-own", Description = "Exact number fixture" };
+        role.Permissions.Add(new RolePermission { Section = RolePermissionCatalog.Accounts, CanView = true, ViewScope = DataVisibilityScope.Own });
+        var user = new User { Email = "exact-number@fixture.local", FullName = "Lookup", PasswordHash = "unused", Role = role, IsActive = true, IsApproved = true };
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+        var client = await CreateClientAsync(db, "Visible client");
+        client.ResponsibleUserId = user.Id;
+        var foreignClient = await CreateClientAsync(db, "Foreign client");
+        const string number = @"А_24%\п";
+        async Task<Payment> AddInvoice(string invoiceNumber, DateTime date, int clientId)
+        {
+            var payment = await CreateInvoiceDocumentAsync(db, invoiceNumber, date, 100m);
+            payment.ClientId = clientId;
+            return payment;
+        }
+
+        var first = await AddInvoice(number, new DateTime(2025, 6, 7), client.Id);
+        first.Account = "OLD-ALIAS";
+        var second = CreatePayment(new DateTime(2026, 6, 7), 100m, "Legacy invoice");
+        second.DocumentKind = DocumentKind.Invoice;
+        second.Account = number;
+        second.ClientId = client.Id;
+        db.Payments.Add(second);
+        await AddInvoice(number + "-extra", new DateTime(2024, 6, 7), client.Id);
+        await AddInvoice(@"Аб24в\п", new DateTime(2024, 6, 8), client.Id);
+        var descriptionMatch = await AddInvoice("OTHER-1", new DateTime(2024, 6, 9), client.Id);
+        descriptionMatch.Description = number;
+        await AddInvoice(number, new DateTime(2024, 6, 10), foreignClient.Id);
+        var archived = await AddInvoice(number, new DateTime(2024, 6, 11), client.Id);
+        db.Entry(archived).Property<bool>("IsDeleted").CurrentValue = true;
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db);
+        controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, user.Id.ToString())], "Fixture"));
+        async Task<OkObjectResult> GetPage(string exactNumber, int page) => Assert.IsType<OkObjectResult>(
+            await controller.Get(null, null, null, null, null, null, null, null, null, null, "date", "asc",
+                page: page, pageSize: 1, activeOnly: activeOnly, exactNumber: exactNumber));
+
+        var firstPage = await GetPage(@"  а_24%\П  ", 1);
+        Assert.Equal(2, Assert.IsType<int>(firstPage.Value!.GetType().GetProperty("total")!.GetValue(firstPage.Value)));
+        Assert.Equal(first.Id, Assert.Single(ExtractInvoiceItems(firstPage)).Id);
+        Assert.Equal(second.Id, Assert.Single(ExtractInvoiceItems(await GetPage(number, 2))).Id);
+        Assert.Empty(ExtractInvoiceItems(await GetPage("OLD-ALIAS", 1)));
+    }
+
     [Fact]
     public async Task Get_ReturnsSingleInvoiceRow_WhenInvoiceHasInstallmentPayments()
     {

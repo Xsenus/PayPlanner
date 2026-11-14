@@ -922,7 +922,7 @@ describe('ActModal integration', () => {
     }))];
     getActMock.mockResolvedValue(historicalAct);
     getInvoicesMock.mockImplementation(async (params) => ({
-      items: !params.search ? [] : params.page === 1 ? firstPage : [invoice, otherYear],
+      items: !params.exactNumber ? [] : params.page === 1 ? firstPage : [invoice, otherYear],
       total: 202,
     }));
     getInvoiceMock.mockResolvedValue(invoice);
@@ -933,7 +933,7 @@ describe('ActModal integration', () => {
 
     expect(await screen.findByText(/Совпадений по номеру у этого контрагента: 2/)).toBeTruthy();
     expect(getInvoicesMock).toHaveBeenCalledWith(expect.objectContaining({
-      page: 2, pageSize: 200, clientId: 7, search: '24',
+      page: 2, pageSize: 200, clientId: 7, exactNumber: '24',
     }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(getInvoiceMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Справочник' }));
@@ -958,7 +958,7 @@ describe('ActModal integration', () => {
     getActMock.mockResolvedValue(historicalAct);
     let completeSearch!: (result: { items: Invoice[]; total: number }) => void;
     const pending = new Promise<{ items: Invoice[]; total: number }>(resolve => { completeSearch = resolve; });
-    getInvoicesMock.mockImplementation(params => params.search ? pending : Promise.resolve({ items: [], total: 0 }));
+    getInvoicesMock.mockImplementation(params => params.exactNumber ? pending : Promise.resolve({ items: [], total: 0 }));
     const props = {
       open: true, mode: 'edit' as const, act: historicalAct, onClose: vi.fn(), onSubmit: vi.fn(),
       submitting: false, clients: [createClient(7, 'Иван Иванов')], responsibles: [], lookupsLoading: false,
@@ -966,7 +966,7 @@ describe('ActModal integration', () => {
     const view = render(<ActModal {...props} />);
 
     await screen.findByText('Ищем счета по сохранённому номеру…');
-    const searchSignal = getInvoicesMock.mock.calls.find(([params]) => params.search === '24')?.[1].signal;
+    const searchSignal = getInvoicesMock.mock.calls.find(([params]) => params.exactNumber === '24')?.[1].signal;
     expect(searchSignal?.aborted).toBe(false);
     view.rerender(<ActModal {...props} canViewInvoices={false} />);
     expect(searchSignal?.aborted).toBe(true);
