@@ -3213,7 +3213,17 @@ describe('MoneyOperations integration', () => {
     expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(1);
     await user.click(refreshSecond());
     expect(await screen.findByText('Останется к оплате 9,90 ₽')).toBeTruthy();
+    expect(screen.getByText('До обновления 75,00 ₽')).toBeTruthy();
+    const refreshedCandidate = screen.getByRole('button', { name: /Счёт А-34/ });
+    expect(refreshedCandidate.textContent).toContain('Остаток 70,00 ₽');
+    expect(refreshedCandidate.textContent).toContain('Уже оплачено 5,00 ₽');
+    await user.click(refreshedCandidate);
+    expect(screen.getByText('Останется к оплате 9,90 ₽')).toBeTruthy();
     expect(second).toHaveProperty('value', '60,10');
+    await user.click(screen.getByRole('button', { name: 'Убрать счёт А-34' }));
+    await user.click(screen.getByRole('button', { name: /Счёт А-34/ }));
+    await user.type(screen.getByLabelText('Сумма для счёта А-34'), '60,10');
+    expect(screen.getByText('Останется к оплате 9,90 ₽')).toBeTruthy();
     await waitFor(() => expect(submit()).toHaveProperty('disabled', false));
     await user.click(submit());
     expect(getMoneyOperationInvoiceCandidatePageMock.mock.calls.map(call => call[1]).filter(Boolean))

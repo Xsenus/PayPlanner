@@ -1814,7 +1814,12 @@ function CashOrdersPanel({
 
 type InvoiceCandidatePagePosition = { operation: MoneyOperation | null; cursor: string | null; previousCursors: (string | null)[] };
 type InvoiceDistributionShare = { invoiceId: number; amount: number; expectedOutstanding: number };
-type InvoiceDistributionRow = { candidate: MoneyOperationInvoiceCandidate; amount: string; needsReview?: boolean };
+type InvoiceDistributionRow = {
+  candidate: MoneyOperationInvoiceCandidate;
+  amount: string;
+  needsReview?: boolean;
+  previousOutstanding?: number;
+};
 type MoneyOperationDraft = MoneyOperation & {
   expectedInvoiceOutstanding?: number;
   invoiceDistribution?: InvoiceDistributionShare[];
@@ -2132,11 +2137,14 @@ function MoneyOperationModal({
       const candidate = page.items[0];
       if (!candidate || !Number.isFinite(candidate.outstandingAmount) || candidate.outstandingAmount <= 0
         || exactMoneyCents(candidate.outstandingAmount) === null) {
+        if (!candidate) setInvoiceCandidates(items => items.filter(item => item.invoiceId !== invoiceId));
         setDistributionRefreshErrors(previous => ({ ...previous, [invoiceId]: 'Счёт больше недоступен для сверки. Уберите его и выберите другой.' }));
         return;
       }
+      setInvoiceCandidates(items => items.map(item => item.invoiceId === invoiceId
+        ? { ...candidate, matchReason: item.matchReason, score: item.score } : item));
       setDistribution(rows => rows?.map(item => item.needsReview && item.candidate === row.candidate
-        ? { ...item, candidate, needsReview: false } : item) ?? null);
+        ? { ...item, candidate, needsReview: false, previousOutstanding: item.candidate.outstandingAmount } : item) ?? null);
     } catch {
       if (!request.signal.aborted)
         setDistributionRefreshErrors(previous => ({ ...previous, [invoiceId]: 'Не удалось обновить остаток. Повторите попытку.' }));
@@ -2319,16 +2327,15 @@ function MoneyOperationModal({
 
   const handleSelectInvoiceCandidate = (candidate: MoneyOperationInvoiceCandidate) => {
     if (distribution !== null) {
-      const stale = distribution.find(row => row.candidate.invoiceId === candidate.invoiceId && row.needsReview);
-      if (stale) {
-        void refreshDistributionInvoice(stale);
+      const selected = distribution.find(row => row.candidate.invoiceId === candidate.invoiceId);
+      if (selected) {
+        if (selected.needsReview) void refreshDistributionInvoice(selected);
         return;
       }
       setDistribution(rows => {
-        if (!rows) return rows;
-        const existing = rows.find(row => row.candidate.invoiceId === candidate.invoiceId);
-        if (existing) return rows.map(row => row === existing ? { candidate, amount: row.amount } : row);
-        return rows.length < MAX_INVOICES_PER_DISTRIBUTION ? [...rows, { candidate, amount: '' }] : rows;
+        if (!rows || rows.length >= MAX_INVOICES_PER_DISTRIBUTION
+          || rows.some(row => row.candidate.invoiceId === candidate.invoiceId)) return rows;
+        return [...rows, { candidate, amount: '' }];
       });
       return;
     }
@@ -2778,6 +2785,10 @@ function MoneyOperationModal({
                               {row.candidate.invoiceDate && ` · Счёт от ${formatDate(row.candidate.invoiceDate)}`}
                             </p>
                             <p>{row.needsReview ? 'Прежний остаток' : 'Остаток по счёту'} {formatMoney(row.candidate.outstandingAmount)} ₽</p>
+                            {!row.needsReview && row.previousOutstanding !== undefined
+                              && row.previousOutstanding !== row.candidate.outstandingAmount && (
+                              <p role="status">До обновления {formatMoney(row.previousOutstanding)} ₽</p>
+                            )}
                             {feedback}
                           </div>
                           <button type="button" aria-label={`Заполнить сумму для счёта ${invoiceName}`}
@@ -2917,6 +2928,7 @@ function MoneyOperationModal({
                   )}
                   {invoiceCandidatesMatchContext && invoiceCandidates.map((candidate) => {
                     const distributionRow = distribution?.find(row => row.candidate.invoiceId === candidate.invoiceId);
+                    const displayedCandidate = distributionRow?.candidate ?? candidate;
                     const isSelected = distributionActive ? Boolean(distributionRow && !distributionRow.needsReview)
                       : form.linkedInvoiceId === candidate.invoiceId && !needsInvoicePreview
                       && (!selectedInvoiceCandidate || !invoiceSelectionNeedsConfirmation
@@ -2937,21 +2949,21 @@ function MoneyOperationModal({
                         } disabled:cursor-not-allowed disabled:opacity-60`}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-sm font-semibold text-slate-900">
-                            Счёт {candidate.invoiceNumber}
-                            {candidate.invoiceDate ? ` от ${formatDate(candidate.invoiceDate)}` : ''}
+                            Счёт {displayedCandidate.invoiceNumber}
+                            {displayedCandidate.invoiceDate ? ` от ${formatDate(displayedCandidate.invoiceDate)}` : ''}
                             {distributionActive && ` · ID ${candidate.invoiceId}`}
                           </span>
                           <span className="text-sm font-semibold text-blue-700">
-                            Остаток {formatMoney(candidate.outstandingAmount)} ₽
+                            Остаток {formatMoney(displayedCandidate.outstandingAmount)} ₽
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                          <span>{candidate.clientName || candidate.counterpartyName || 'Контрагент не указан'}</span>
+                          <span>{displayedCandidate.clientName || displayedCandidate.counterpartyName || 'Контрагент не указан'}</span>
                           {candidate.matchReason && <span>{candidate.matchReason}</span>}
                         </div>
                         <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-700">
-                          <span>Сумма счёта {formatMoney(candidate.amount)} ₽</span>
-                          <span>Уже оплачено {formatMoney(candidate.paidAmount)} ₽</span>
+                          <span>Сумма счёта {formatMoney(displayedCandidate.amount)} ₽</span>
+                          <span>Уже оплачено {formatMoney(displayedCandidate.paidAmount)} ₽</span>
                           {!distributionActive && operationCents > 0 && (remainingCents >= 0 ? (
                             <span>Остаток после привязки {formatMoney(remainingCents / 100)} ₽</span>
                           ) : (
