@@ -3679,8 +3679,17 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         var completionAuthor = isCompletedApproval && hasCompletionEvent
             ? await ResolveCompletionNotificationAuthorAsync(task, recipients, cancellationToken) : null;
+        int? authorWithSeparateMaxApproval = null;
         if (completionAuthor is int authorId && !await CanCombineFinalApprovalNotificationsAsync(authorId, cancellationToken))
+        {
+            authorWithSeparateMaxApproval = authorId;
             completionAuthor = null;
+        }
+
+        var completionShowsPopup = authorWithSeparateMaxApproval is int popupAuthorId
+            && (await IsUserNotificationChannelEnabledAsync(popupAuthorId, UserNotificationTypes.TaskCompleted, NotificationChannels.ForcedModal, cancellationToken)
+                ? !await IsUserNotificationChannelMutedAsync(popupAuthorId, UserNotificationTypes.TaskCompleted, NotificationChannels.Toast, cancellationToken)
+                : await IsUserNotificationChannelEnabledAsync(popupAuthorId, UserNotificationTypes.TaskCompleted, NotificationChannels.Toast, cancellationToken));
 
         var channels = ResolveTaskMessageChannels(task);
         var eventKey = $"task:{task.Id}:approval-decision:{approver.Id}:{decision}:{DateTime.UtcNow:yyyyMMddHHmmssfff}";
@@ -3723,6 +3732,15 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
             if (userId != completionAuthor && HasTaskChannel(task, NotificationChannels.InApp))
             {
+                var suppressApprovalPopup = completionShowsPopup && userId == authorWithSeparateMaxApproval;
+                var inAppChannels = recipientNotificationChannels[userId];
+                if (suppressApprovalPopup && inAppChannels.Contains(NotificationChannels.Toast))
+                {
+                    var channelsWithoutToast = inAppChannels.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    channelsWithoutToast.Remove(NotificationChannels.Toast);
+                    inAppChannels = channelsWithoutToast;
+                }
+
                 await CreateUserNotificationAsync(
                     userId,
                     type,
@@ -3739,10 +3757,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                         decision,
                         resolution,
                         resultingStatus = task.Status,
-                        completed = isCompletedApproval
+                        completed = isCompletedApproval,
+                        suppressApprovalPopup
                     },
                     cancellationToken,
-                    recipientNotificationChannels[userId]);
+                    inAppChannels);
             }
 
             var enabledChannels = channels

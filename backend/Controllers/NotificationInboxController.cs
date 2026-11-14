@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -628,6 +629,9 @@ public class NotificationInboxController : ControllerBase
         var requiresActionTypes = UserNotificationTypes.RequiresActionTypes;
         return query.Where(item =>
             requiresActionTypes.Contains(item.Type)
+            // Approval events are stored with compact JSON. Keep silent history out of the action page.
+            && (item.Type != UserNotificationTypes.TaskApproved
+                || !item.MetadataJson.Contains("\"suppressApprovalPopup\":true"))
             && (item.Type != UserNotificationTypes.TaskCompleted
                 || context.TaskJournalItems.Any(task => task.Id == item.TaskJournalItemId
                     && task.AuthorUserId == userId && task.Status.Trim().ToLower() == "done"
@@ -883,7 +887,9 @@ public class NotificationInboxController : ControllerBase
         var effectiveTimeZone = timeZone ?? TimeZoneInfo.Utc;
         var popupMuted = UserNotificationDoNotDisturbSettings.IsChannelMuted(
             effectiveQuietHours, type, NotificationChannels.Toast, DateTime.UtcNow, effectiveTimeZone);
-        var forcedModalEnabled = type?.PreferenceChannels.Contains(NotificationChannels.ForcedModal, StringComparer.OrdinalIgnoreCase) == true
+        var suppressApprovalPopup = item.Type == UserNotificationTypes.TaskApproved && SuppressesApprovalPopup(item.MetadataJson);
+        var forcedModalEnabled = !suppressApprovalPopup
+            && type?.PreferenceChannels.Contains(NotificationChannels.ForcedModal, StringComparer.OrdinalIgnoreCase) == true
             && UserNotificationPreferenceSettings.IsChannelEnabled(effectivePreferences, item.Type, NotificationChannels.ForcedModal)
             && (item.Type != UserNotificationTypes.TaskCompleted || item.TaskJournalItemId is > 0 && !popupMuted);
         return new UserNotificationDto
@@ -895,7 +901,7 @@ public class NotificationInboxController : ControllerBase
             Title = item.Title,
             BodyPreview = item.BodyPreview,
             Tone = item.Tone,
-            ToastEnabled = !(item.Type == UserNotificationTypes.TaskCompleted && forcedModalEnabled)
+            ToastEnabled = !suppressApprovalPopup && !(item.Type == UserNotificationTypes.TaskCompleted && forcedModalEnabled)
                 && type?.EffectiveChannels.Contains(NotificationChannels.Toast, StringComparer.OrdinalIgnoreCase) != false
                 && UserNotificationPreferenceSettings.IsChannelEnabled(
                 effectivePreferences,
@@ -914,6 +920,21 @@ public class NotificationInboxController : ControllerBase
             SnoozedUntil = item.SnoozedUntil,
             CreatedAt = item.CreatedAt
         };
+    }
+
+    private static bool SuppressesApprovalPopup(string metadataJson)
+    {
+        try
+        {
+            using var metadata = JsonDocument.Parse(metadataJson);
+            return metadata.RootElement.ValueKind == JsonValueKind.Object
+                && metadata.RootElement.TryGetProperty("suppressApprovalPopup", out var suppressed)
+                && suppressed.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static UserNotificationTypeDto MapType(UserNotificationTypeDefinition item)

@@ -130,6 +130,34 @@ public class NotificationInboxControllerTests
     }
 
     [Theory]
+    [InlineData("""{"suppressApprovalPopup":true}""", false)]
+    [InlineData("""{"suppressApprovalPopup":false}""", true)]
+    [InlineData("""{"completed":true}""", true)]
+    [InlineData("{", true)]
+    public async Task GetNotifications_MapsSeparateApprovalHistoryWithoutAnotherPopup(string metadataJson, bool showPopup)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "approval-popup@example.test");
+        var notification = CreateNotification(user.Id, "task:1:approval-decision", UserNotificationTypes.TaskApproved);
+        notification.MetadataJson = metadataJson;
+        db.UserNotifications.Add(notification);
+        await db.SaveChangesAsync();
+
+        var result = await CreateController(db, user.Id).GetNotifications("unread", UserNotificationTypes.TaskApproved, null);
+        var page = Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        var item = Assert.Single(page.Items);
+        Assert.Equal(notification.Id, item.Id);
+        Assert.Equal(showPopup, item.ForcedModalEnabled);
+        Assert.Equal(showPopup, item.ToastEnabled);
+
+        var actionResult = await CreateController(db, user.Id)
+            .GetNotifications("unread", UserNotificationTypes.TaskApproved, null, requiresAction: true, pageSize: 1);
+        var actionPage = Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(actionResult.Result).Value);
+        Assert.Equal(showPopup ? 1 : 0, actionPage.Total);
+        Assert.Equal(showPopup ? 1 : 0, actionPage.Items.Count);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task GetNotifications_UsesOnePopupChannelForTaskCompletion(bool disableModal)

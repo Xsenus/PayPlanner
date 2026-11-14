@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services.Notifications;
@@ -8,11 +9,15 @@ namespace PayPlanner.Api.Tests;
 public partial class NotificationServiceTests
 {
     [Theory]
-    [InlineData(null, true, true)]
-    [InlineData("""{"disabledChannels":{"taskApproved":["webPush"]}}""", true, false)]
-    [InlineData("""{"disabledChannels":{"taskCompleted":["max"]}}""", false, false)]
-    [InlineData("""{"disabledTypes":["taskCompleted"]}""", false, false)]
-    public async Task FinalApproval_CombinesCompletionForAuthorWhenChannelsAllow(string? preferences, bool combined, bool completionPush)
+    [InlineData(null, true, true, false, false)]
+    [InlineData("""{"disabledChannels":{"taskApproved":["webPush"]}}""", true, false, false, false)]
+    [InlineData("""{"disabledChannels":{"taskCompleted":["max"]}}""", false, false, true, false)]
+    [InlineData("""{"disabledChannels":{"taskCompleted":["max","forcedModal"]}}""", false, false, true, true)]
+    [InlineData("""{"disabledChannels":{"taskCompleted":["max","forcedModal","toast"]}}""", false, false, false, false)]
+    [InlineData("""{"disabledChannels":{"taskCompleted":["inApp","max"]}}""", false, false, false, false)]
+    [InlineData("""{"disabledTypes":["taskCompleted"]}""", false, false, false, false)]
+    public async Task FinalApproval_CombinesCompletionForAuthorWhenChannelsAllow(
+        string? preferences, bool combined, bool completionPush, bool suppressApprovalPopup, bool completionToast)
     {
         await using var db = await CreateContextAsync();
         var (task, author, assignee, observer) = await CreateTaskWithObserverAsync(db, "final-approval");
@@ -50,7 +55,8 @@ public partial class NotificationServiceTests
         await db.SaveChangesAsync();
         var max = new RecordingMaxOutboxService();
         var push = new RecordingWebPushNotificationService();
-        var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService(), webPushNotificationService: push,
+        var realtime = new RecordingRealtimeNotificationPublisher();
+        var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService(), realtime, push,
             maxService: new ReadyMaxNotificationService(), maxOutboxService: max,
             configurationValues: new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://crm.example.test/" });
 
@@ -60,7 +66,12 @@ public partial class NotificationServiceTests
 
         var rows = await db.UserNotifications.AsNoTracking().OrderBy(item => item.RecipientUserId).ToListAsync();
         foreach (var userId in new[] { assignee.Id, observer.Id })
-            Assert.Equal(UserNotificationTypes.TaskApproved, Assert.Single(rows, item => item.RecipientUserId == userId).Type);
+        {
+            var approval = Assert.Single(rows, item => item.RecipientUserId == userId);
+            Assert.Equal(UserNotificationTypes.TaskApproved, approval.Type);
+            using var metadata = JsonDocument.Parse(approval.MetadataJson);
+            Assert.False(metadata.RootElement.GetProperty("suppressApprovalPopup").GetBoolean());
+        }
         var authorRows = rows.Where(item => item.RecipientUserId == author.Id).ToArray();
         Assert.Equal(combined ? 0 : 1, authorRows.Count(item => item.Type == UserNotificationTypes.TaskApproved));
         if (combined)
@@ -70,6 +81,19 @@ public partial class NotificationServiceTests
             Assert.Contains("Договор проверен", only.BodyPreview, StringComparison.Ordinal);
             Assert.Contains("Принято с замечанием", only.BodyPreview, StringComparison.Ordinal);
         }
+        else
+        {
+            var approval = Assert.Single(authorRows, item => item.Type == UserNotificationTypes.TaskApproved);
+            using var metadata = JsonDocument.Parse(approval.MetadataJson);
+            Assert.Equal(suppressApprovalPopup, metadata.RootElement.GetProperty("suppressApprovalPopup").GetBoolean());
+            var approvalIndex = realtime.Notifications.FindIndex(item => item.Id == approval.Id);
+            Assert.True(approvalIndex >= 0);
+            Assert.Equal(!suppressApprovalPopup, realtime.ToastEnabledValues[approvalIndex]);
+        }
+        var completionToasts = realtime.Notifications.Zip(realtime.ToastEnabledValues)
+            .Count(delivery => delivery.First.RecipientUserId == author.Id
+                && delivery.First.Type == UserNotificationTypes.TaskCompleted && delivery.Second);
+        Assert.Equal(completionToast ? 1 : 0, completionToasts);
         var maxRequest = Assert.Single(max.Requests, item => item.RecipientUserId == author.Id);
         Assert.Equal(combined ? UserNotificationTypes.TaskCompleted : UserNotificationTypes.TaskApproved, maxRequest.NotificationType);
         Assert.Equal(completionPush ? 1 : 0, push.Notifications.Count(item => item.RecipientUserId == author.Id
