@@ -901,7 +901,7 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(chronology.getByRole('button', { name: 'Повторить загрузку' }));
     fireEvent.click(await chronology.findByRole('button', { name: 'Открыть акт №А-201' }));
     expect(openAct).toHaveBeenCalledExactlyOnceWith(201, expect.objectContaining({
-      tab: 'acts', relatedScope: 'contract', signedWithDateOnly: true,
+      tab: 'acts', relatedScope: 'contract', signedWithDateOnly: true, returnTab: 'chronology',
     }));
     expect(chronology.queryByRole('alert')).toBeNull();
     expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
@@ -913,6 +913,50 @@ describe('ContractDetailPage integration', () => {
     expect(chronology.queryByRole('button', { name: 'Открыть акт №А-201' })).toBeNull();
     expect(chronology.queryByText('Последний подписанный акт')).toBeNull();
     expect(chronology.getByText('Договор заключён')).toBeTruthy();
+  });
+
+  it.each(['invoice', 'act', 'payment'] as const)('returns from a linked %s to the chronology using the current contract scope', async kind => {
+    const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
+    const openAct = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
+    const openPayment = vi.fn<(id: number, type: Payment['type'], position: ContractPaymentListPosition) => void>();
+    const invoices = await apiService.getInvoicesSummary();
+    vi.mocked(apiService.getInvoicesSummary).mockClear().mockResolvedValue({
+      ...invoices, incomeSettlement: { paid: 100, outstanding: 0, count: 1,
+        lastPaymentDate: '2026-11-04', lastPaymentInvoiceId: 86, lastPaymentInvoiceNumber: 'Д-86' },
+    });
+    const acts = await apiService.getActsSummary();
+    vi.mocked(apiService.getActsSummary).mockClear().mockResolvedValue({
+      ...acts, lastSignedAt: '2026-11-06', lastSignedActId: 219, lastSignedActNumber: 'А-219',
+    });
+    vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
+      { type: 'Expense', paid: 120, lastPaymentDate: '2026-11-07', lastPaymentId: 146 },
+    ]);
+
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice}
+      onOpenActEditor={openAct} onOpenMoneyEditor={openPayment} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Хронология' }));
+    const buttons = { invoice: 'Открыть счёт №Д-86', act: 'Открыть акт №А-219', payment: 'Открыть платёж №146' };
+    const chronology = within(screen.getByRole('region', { name: 'Хронология договора' }));
+    fireEvent.click(await chronology.findByRole('button', { name: buttons[kind] }));
+    const documentPosition = openInvoice.mock.calls[0]?.[1] ?? openAct.mock.calls[0]?.[1];
+    const paymentPosition = openPayment.mock.calls[0]?.[2];
+    expect((documentPosition ?? paymentPosition)?.returnTab).toBe('chronology');
+    view.unmount();
+
+    const returned = render(<ContractDetailPage contractId={77} onBack={vi.fn()}
+      initialDocumentListPosition={documentPosition} initialPaymentListPosition={paymentPosition} />);
+    const heading = await screen.findByRole('heading', { name: 'Хронология договора' });
+    expect(document.activeElement).toBe(heading);
+    expect(screen.getByRole('button', { name: 'Хронология' }).getAttribute('aria-current')).toBe('true');
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+    expect(apiService.getActs).not.toHaveBeenCalled();
+    expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
+    returned.unmount();
+
+    vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, id: 78 });
+    render(<ContractDetailPage contractId={78} onBack={vi.fn()}
+      initialDocumentListPosition={documentPosition} initialPaymentListPosition={paymentPosition} />);
+    expect((await screen.findByRole('button', { name: 'Обзор' })).getAttribute('aria-current')).toBe('true');
   });
 
   it('reuses scoped financial summaries in analytics and opens the relevant contract documents', async () => {

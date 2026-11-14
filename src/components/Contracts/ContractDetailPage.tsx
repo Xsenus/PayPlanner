@@ -40,12 +40,13 @@ import { ContractAttachments } from './ContractAttachments';
 import { ContractAddendumDialog, type UnconfirmedAddendum } from './ContractAddendumDialog';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
-export type ContractPaymentListPosition = { scope: string; page: number; type: Payment['type'] | null };
+export type ContractPaymentListPosition = { scope: string; page: number; type: Payment['type'] | null; returnTab?: 'chronology' };
 export type ContractDocumentListPosition = {
   scope: string;
   page: number;
   relatedScope: RelatedDocumentsScope;
   search?: string;
+  returnTab?: 'chronology';
 } & ({ tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type'] } | { tab: 'acts'; signedWithDateOnly?: boolean });
 
 interface Props {
@@ -284,8 +285,9 @@ export function ContractDetailPage({
     && initialDocumentListPosition.scope === invoiceListScope ? initialDocumentListPosition : undefined;
   const actReturn = canViewActs && initialDocumentListPosition?.tab === 'acts'
     && initialDocumentListPosition.scope === actListScope ? initialDocumentListPosition : undefined;
-  const [activeTab, setActiveTab] = useState<Tab>(() => paymentReturn ? 'money'
-    : invoiceReturn ? 'invoices' : actReturn ? 'acts' : 'overview');
+  const returnPosition = paymentReturn ?? invoiceReturn ?? actReturn;
+  const [activeTab, setActiveTab] = useState<Tab>(() => returnPosition?.returnTab === 'chronology' ? 'chronology'
+    : paymentReturn ? 'money' : invoiceReturn ? 'invoices' : actReturn ? 'acts' : 'overview');
   const [settlementRevision, setSettlementRevision] = useState(0);
   const [settlement, setSettlement] = useState<{ key: string; result: SettlementResult } | null>(null);
   const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
@@ -562,6 +564,13 @@ export function ContractDetailPage({
   const attachmentsHeading = useRef<HTMLHeadingElement>(null);
   const chronologyHeading = useRef<HTMLHeadingElement>(null);
   const partiesHeading = useRef<HTMLHeadingElement>(null);
+  const focusReturnedChronology = useRef(returnPosition?.returnTab === 'chronology');
+
+  useEffect(() => {
+    if (!focusReturnedChronology.current || loading) return;
+    focusReturnedChronology.current = false;
+    chronologyHeading.current?.focus();
+  }, [loading]);
 
   const showContractActs = (signedWithDateOnly = false) => {
     if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts' || signedActsOnly !== signedWithDateOnly || actSearch) {
@@ -1357,6 +1366,7 @@ export function ContractDetailPage({
   const sortDatedEvents = (events: typeof lifecycle) => events.flatMap(event => event.date ? [{ ...event, date: event.date }] : [])
     .sort((left, right) => left.date.slice(0, 10).localeCompare(right.date.slice(0, 10)));
   const datedLifecycle = sortDatedEvents(lifecycle);
+  const chronologyReturn = activeTab === 'chronology' ? { returnTab: 'chronology' as const } : {};
   const renderLifecycle = (events: typeof datedLifecycle, className: string) => (
     <ol className={className}>
       {events.map(({ label, date, target, direction, paymentId }) => {
@@ -1376,20 +1386,20 @@ export function ContractDetailPage({
             <button type="button" className="mt-1 block break-words text-left text-blue-700 hover:underline"
               onClick={() => onOpenInvoiceEditor(id, {
                 tab: 'invoices', scope: invoiceListScope, page: 1,
-                relatedScope: 'contract', outstandingType: null, settlementType: direction,
+                relatedScope: 'contract', outstandingType: null, settlementType: direction, ...chronologyReturn,
               })}>Открыть счёт №{number}</button>
           )}
           {canViewActs && onOpenActEditor && typeof actId === 'number' && Number.isSafeInteger(actId) && actId > 0 && actNumber && (
             <button type="button" className="mt-1 block break-words text-left text-blue-700 hover:underline"
               onClick={() => onOpenActEditor(actId, {
-                tab: 'acts', scope: actListScope, page: 1, relatedScope: 'contract', signedWithDateOnly: true,
+                tab: 'acts', scope: actListScope, page: 1, relatedScope: 'contract', signedWithDateOnly: true, ...chronologyReturn,
               })}>Открыть акт №{actNumber}</button>
           )}
           {canViewPayments && onOpenMoneyEditor && direction && typeof paymentId === 'number'
             && Number.isSafeInteger(paymentId) && paymentId > 0 && (
             <button type="button" className="mt-1 block break-words text-left text-blue-700 hover:underline"
               onClick={() => onOpenMoneyEditor(paymentId, direction, {
-                scope: paymentListScope, page: 1, type: direction,
+                scope: paymentListScope, page: 1, type: direction, ...chronologyReturn,
               })}>Открыть платёж №{paymentId}</button>
           )}
         </li>;

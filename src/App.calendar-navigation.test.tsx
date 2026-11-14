@@ -8,7 +8,7 @@ const userLastTabKey = `${LAST_TAB_STORAGE_KEY}.1`;
 import { apiService } from './services/api';
 import { USER_NOTIFICATIONS_EVENT } from './utils/userNotifications';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
-import type { ContractDocumentListPosition } from './components/Contracts/ContractDetailPage';
+import type { ContractDocumentListPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
 
 const caseNavigationTestState = vi.hoisted(() => ({
@@ -318,9 +318,9 @@ vi.mock('./components/Contracts/ContractDetailPage', () => ({
     onOpenActEditor, onOpenInvoiceEditor, initialDocumentListPosition, onOpenLegalEntity }: {
     contractId: number;
     onBack: () => void;
-    onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense', position: { scope: string; page: number; type: 'Income' }) => void;
+    onOpenMoneyEditor?: (id: number, type: 'Income' | 'Expense', position: ContractPaymentListPosition) => void;
     onOpenCaseDocuments?: (id: number) => void;
-    initialPaymentListPosition?: { page: number; type: string };
+    initialPaymentListPosition?: ContractPaymentListPosition;
     onOpenActEditor?: (id: number, position: ContractDocumentListPosition) => void;
     onOpenInvoiceEditor?: (id: number, position: ContractDocumentListPosition) => void;
     initialDocumentListPosition?: ContractDocumentListPosition;
@@ -336,6 +336,9 @@ vi.mock('./components/Contracts/ContractDetailPage', () => ({
       <button type="button" onClick={() => onOpenInvoiceEditor?.(87, { tab: 'invoices', scope: 'test', page: 3,
         relatedScope: 'contract', outstandingType: 'Expense' })}>open contract invoice</button>
       {initialDocumentListPosition && <span>{initialDocumentListPosition.tab} {initialDocumentListPosition.relatedScope} page {initialDocumentListPosition.page}</span>}
+      <button type="button" onClick={() => onOpenInvoiceEditor?.(87, { tab: 'invoices', scope: 'test', page: 1,
+        relatedScope: 'contract', outstandingType: null, returnTab: 'chronology' })}>open chronology invoice</button>
+      {(initialDocumentListPosition?.returnTab || initialPaymentListPosition?.returnTab) && <span>return to chronology</span>}
       {onOpenCaseDocuments && <button type="button" onClick={() => onOpenCaseDocuments(42)}>open contract case documents</button>}
     </section>
   ),
@@ -1057,6 +1060,15 @@ describe('App calendar client navigation', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'open contract invoice' }));
     fireEvent.click(await screen.findByRole('button', { name: 'back from invoice 87' }));
     expect(await screen.findByText('invoices contract page 3')).toBeTruthy();
+    expect(window.location.pathname).toBe('/contracts/77');
+  });
+
+  it('keeps the chronology destination through invoice navigation', async () => {
+    window.history.replaceState({}, '', '/contracts/77');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open chronology invoice' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'back from invoice 87' }));
+    expect(await screen.findByText('return to chronology')).toBeTruthy();
     expect(window.location.pathname).toBe('/contracts/77');
   });
 
