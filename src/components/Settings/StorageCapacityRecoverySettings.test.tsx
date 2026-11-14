@@ -255,6 +255,26 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(screen.queryByText('Документ №251 · версия 1')).toBeNull();
     expect(screen.queryByRole('navigation', { name: 'Проверенные порции документов' })).toBeNull();
     expect(mocks.getCoverage).toHaveBeenCalledTimes(3);
+    mocks.getCoverage.mockResolvedValueOnce({
+      inspected: 200, verified: 181, unconfirmed: 19, nextAfterId: 249, throughId: 300, unconfirmedVersions: [],
+    }).mockResolvedValueOnce({
+      inspected: 200, verified: 181, unconfirmed: 19, nextAfterId: 250, throughId: 300,
+      unconfirmedVersions: [{ id: 18, clientCaseId: 9, version: 1, queueState: 'stopped' }],
+    });
+    const recheck = screen.getByRole('button', { name: 'Перепроверить эту порцию' });
+    fireEvent.click(recheck);
+    expect(await screen.findByText(/Состав порции изменился/)).toBeTruthy();
+    expect(screen.getByText(/Просмотрено 205.*с подтверждённой копией 182.*без подтверждения 23/)).toBeTruthy();
+    expect(screen.getByText('Документ №19 · версия 1')).toBeTruthy();
+    fireEvent.click(recheck);
+    expect(await screen.findByText(/Просмотрено 205.*с подтверждённой копией 183.*без подтверждения 22/)).toBeTruthy();
+    expect(screen.getByText('В проверенных порциях нет версий с таким состоянием очереди.')).toBeTruthy();
+    expect(screen.queryByText('Документ №19 · версия 1')).toBeNull();
+    expect(mocks.getCoverage.mock.calls.slice(3).map(([cursor, , caseId, throughId]) => [cursor, caseId, throughId]))
+      .toEqual([[0, 9, 300], [0, 9, 300]]);
+    fireEvent.change(queueState, { target: { value: 'stopped' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Следующая проверенная порция' }));
+    expect(screen.getByText('Документ №251 · версия 1')).toBeTruthy();
     mocks.getCoverage.mockResolvedValueOnce({ inspected: 3, verified: 3, unconfirmed: 0, nextAfterId: null, throughId: 310 });
     fireEvent.click(screen.getByRole('button', { name: 'Проверить заново' }));
     expect(await screen.findByText(/Просмотрено 3.*с подтверждённой копией 3.*без подтверждения 0/)).toBeTruthy();

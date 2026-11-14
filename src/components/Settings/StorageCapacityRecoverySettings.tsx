@@ -50,8 +50,6 @@ const includesQueueState = (page: S3CoveragePage, filter: S3QueueFilter) =>
 
 function CaseDocumentS3Coverage() {
   const request = useRef<AbortController | null>(null);
-  const [result, setResult] = useState({ inspected: 0, verified: 0, unconfirmed: 0, nextAfterId: 0 as number | null });
-  const [started, setStarted] = useState(false);
   const [caseNumber, setCaseNumber] = useState('');
   const [scannedCaseId, setScannedCaseId] = useState<number>();
   const [loading, setLoading] = useState(false);
@@ -59,15 +57,27 @@ function CaseDocumentS3Coverage() {
   const [pages, setPages] = useState<S3CoveragePage[]>([]);
   const [visiblePage, setVisiblePage] = useState(0);
   const [queueFilter, setQueueFilter] = useState<S3QueueFilter>('all');
+  const started = pages.length > 0;
+  const lastPage = pages.at(-1);
+  const result = pages.reduce((total, page) => ({
+    inspected: total.inspected + page.inspected,
+    verified: total.verified + page.verified,
+    unconfirmed: total.unconfirmed + page.unconfirmed,
+  }), { inspected: 0, verified: 0, unconfirmed: 0 });
   const filteredPages = pages.flatMap((page, index) => queueFilter === 'all' || includesQueueState(page, queueFilter) ? [index] : []);
-  const position = filteredPages.indexOf(visiblePage);
-  const currentPage = position >= 0 ? pages[visiblePage] : undefined;
+  const pageIndex = filteredPages.includes(visiblePage) ? visiblePage : filteredPages[0];
+  const position = filteredPages.indexOf(pageIndex);
+  const currentPage = pages[pageIndex];
   const visibleRows = currentPage ? coverageRows(currentPage, queueFilter) : [];
   useEffect(() => () => request.current?.abort(), []);
 
-  const scan = async (restart = false) => {
-    const afterId = restart ? 0 : result.nextAfterId;
-    if (afterId === null || request.current) return;
+  const scan = async (mode: 'restart' | 'next' | 'refresh') => {
+    const restart = mode === 'restart';
+    const refreshing = mode === 'refresh';
+    if (refreshing && (!currentPage || lastPage?.throughId === undefined)) return;
+    const afterId = restart || (refreshing && pageIndex === 0) ? 0
+      : refreshing ? pages[pageIndex - 1]?.nextAfterId : lastPage?.nextAfterId;
+    if (afterId == null || request.current) return;
     const rawCaseNumber = caseNumber.trim();
     const requestedCaseId = rawCaseNumber ? Number(rawCaseNumber) : undefined;
     if (restart && requestedCaseId !== undefined && (!/^[1-9]\d*$/.test(rawCaseNumber) || requestedCaseId > 2147483647)) {
@@ -80,11 +90,19 @@ function CaseDocumentS3Coverage() {
     setLoading(true);
     setError(null);
     try {
-      const throughId = restart ? undefined : pages.at(-1)?.throughId;
+      const throughId = restart ? undefined : lastPage?.throughId;
       const page = await apiService.getCaseDocumentS3Coverage(afterId, controller.signal, caseId, throughId);
       if (controller.signal.aborted) return;
       if (throughId !== undefined && page.throughId !== throughId) {
         setError('Граница проверки изменилась. Начните проверку заново.');
+        return;
+      }
+      if (refreshing && currentPage) {
+        if (page.nextAfterId !== currentPage.nextAfterId) {
+          setError('Состав порции изменился. Начните проверку заново, чтобы проверить все версии.');
+          return;
+        }
+        setPages(previous => previous.map((item, index) => index === pageIndex ? page : item));
         return;
       }
       setPages(previous => restart ? [page] : [...previous, page]);
@@ -94,13 +112,6 @@ function CaseDocumentS3Coverage() {
       } else if (queueFilter === 'all' || (position < 0 && includesQueueState(page, queueFilter))) {
         setVisiblePage(pages.length);
       }
-      setResult(previous => ({
-        inspected: (restart ? 0 : previous.inspected) + page.inspected,
-        verified: (restart ? 0 : previous.verified) + page.verified,
-        unconfirmed: (restart ? 0 : previous.unconfirmed) + page.unconfirmed,
-        nextAfterId: page.nextAfterId,
-      }));
-      setStarted(true);
       if (restart) setScannedCaseId(caseId);
     } catch (err) {
       if (!controller.signal.aborted) setError(extractDisplayErrorMessage(err, 'Не удалось проверить наличие копий в S3.'));
@@ -114,14 +125,14 @@ function CaseDocumentS3Coverage() {
     <section className="mt-3 space-y-2 border-t border-slate-200 pt-3 text-sm text-slate-700">
       <h5 className="font-semibold text-slate-900">Копии версий документов дела</h5>
       <p>Проверка по журналу хранилища включает прежние версии. Файлы из S3 не скачиваются.</p>
-      {pages.at(-1)?.throughId !== undefined && <p>Чтобы учесть новые версии документов, начните проверку заново.</p>}
+      {lastPage?.throughId !== undefined && <p>Чтобы учесть новые версии документов, начните проверку заново.</p>}
       <label className="flex flex-wrap items-center gap-2">
         Номер дела для проверки
         <input type="text" inputMode="numeric" value={caseNumber} onChange={event => setCaseNumber(event.target.value)}
           placeholder="Все дела" className="w-36 rounded border px-2 py-1" />
       </label>
       {started && <p role="status">{scannedCaseId !== undefined && `Дело №${scannedCaseId}. `}Просмотрено {result.inspected} · с подтверждённой копией {result.verified} · без подтверждения {result.unconfirmed}
-        {result.nextAfterId === null ? '. Просмотр завершён.' : '. Остались следующие версии.'}</p>}
+        {lastPage?.nextAfterId === null ? '. Просмотр завершён.' : '. Остались следующие версии.'}</p>}
       {error && <p role="alert" className="text-amber-900">{error}</p>}
       {pages.some(page => page.unconfirmedVersions?.length) && (
         <label className="flex flex-wrap items-center gap-2">
@@ -156,17 +167,19 @@ function CaseDocumentS3Coverage() {
         <nav aria-label="Проверенные порции документов" className="flex flex-wrap items-center gap-2">
           <button type="button" disabled={loading || position === 0}
             onClick={() => setVisiblePage(filteredPages[position - 1])} className="rounded border px-2 py-1 disabled:opacity-50">Предыдущая порция</button>
-          <span>Порция {visiblePage + 1} из {pages.length}{currentPage?.unconfirmed === 0 && ' · все копии подтверждены'}</span>
+          <span>Порция {pageIndex + 1} из {pages.length}{currentPage?.unconfirmed === 0 && ' · все копии подтверждены'}</span>
           <button type="button" disabled={loading || position === filteredPages.length - 1}
             onClick={() => setVisiblePage(filteredPages[position + 1])} className="rounded border px-2 py-1 disabled:opacity-50">Следующая проверенная порция</button>
         </nav>
       )}
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={loading} onClick={() => void scan(true)} className="rounded border px-2 py-1 font-medium disabled:opacity-50">
+        <button type="button" disabled={loading} onClick={() => void scan('restart')} className="rounded border px-2 py-1 font-medium disabled:opacity-50">
           {started ? 'Проверить заново' : 'Проверить наличие копий'}
         </button>
-        {started && result.nextAfterId !== null && <button type="button"
-          disabled={loading || caseNumber.trim() !== String(scannedCaseId ?? '')} onClick={() => void scan()}
+        {currentPage && lastPage?.throughId !== undefined && <button type="button" disabled={loading}
+          onClick={() => void scan('refresh')} className="rounded border px-2 py-1 font-medium disabled:opacity-50">Перепроверить эту порцию</button>}
+        {lastPage?.nextAfterId != null && <button type="button"
+          disabled={loading || caseNumber.trim() !== String(scannedCaseId ?? '')} onClick={() => void scan('next')}
           className="rounded border px-2 py-1 font-medium disabled:opacity-50">Проверить следующие версии</button>}
       </div>
     </section>
