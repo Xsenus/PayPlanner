@@ -23,6 +23,7 @@ import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useContracts, type ContractsSortKey } from '../../hooks/useContracts';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { apiService } from '../../services/api';
 import type { Client, Contract, ContractStatus } from '../../types';
 import { CONTRACT_COUNTERPARTY_ROLE_LABELS, DEFAULT_CONTRACT_STATUS_LABELS, getContractBillingModeLabel, getContractEffectiveAmount, getContractInvoicingMetrics, type ContractActivityDate, type ContractCounterpartyFilter, type ContractJournalFilters } from '../../utils/contracts';
@@ -30,6 +31,7 @@ import { toRuDate, toDateInputValue } from '../../utils/dateUtils';
 import { formatDateInTimeZone } from '../../utils/timeZoneDate';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { getDocumentCreationScope, readPendingDocumentCreations, setPendingDocumentCreation } from '../../utils/documentCreationRecovery';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import { buildClientLookupOptions } from '../Clients/clientLookupOptions';
 import { LookupSelect } from '../ui/LookupSelect';
@@ -97,6 +99,11 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
   const { confirm } = useDialog();
   const { t } = useTranslation();
   const timeZone = useUserTimeZone();
+  const creationScope = getDocumentCreationScope('contract');
+  const recoveryOwner = useDocumentDeliveryOwner(JSON.stringify([creationScope, user?.id, permissions.canView]));
+  const [, refreshRecovery] = useState(0);
+  const [recoveryMessage, setRecoveryMessage] = useState<{ scope: string | null; text: string } | null>(null);
+  const pendingCreations = permissions.canView && onOpenContract ? readPendingDocumentCreations(creationScope) : [];
   const documentStatusSettings = useDocumentStatusSettings({ enabled: permissions.canView, ownerScope: JSON.stringify([user?.id, user?.role?.id, permissions]) });
 
   const start = initialPosition ?? initialFilters;
@@ -183,6 +190,28 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
     from, to, dateBasis, counterpartyRole, status: statusFilter === 'all' ? undefined : statusFilter,
     clientFilter, search: debouncedSearch, sort: sortState, page: currentPage, pageSize,
   } : undefined);
+
+  const recoverContractCreation = async (requestId: string) => {
+    const operation = recoveryOwner.begin('recover');
+    if (!operation) return;
+    setRecoveryMessage(null);
+    try {
+      const saved = await apiService.getContractCreationResult(requestId);
+      if (!operation.isCurrent()) return;
+      if (!saved || !Number.isSafeInteger(saved.id) || saved.id <= 0) {
+        setRecoveryMessage({ scope: creationScope, text: 'Сохранение пока не подтверждено. Результат можно проверить ещё раз.' });
+        return;
+      }
+      setPendingDocumentCreation(creationScope, requestId, false);
+      refreshRecovery(revision => revision + 1);
+      openContract(saved.id);
+    } catch (error) {
+      if (operation.isCurrent())
+        setRecoveryMessage({ scope: creationScope, text: extractDisplayErrorMessage(error, 'Не удалось проверить сохранение договора.') });
+    } finally {
+      operation.finish();
+    }
+  };
 
   useEffect(() => {
     if (!canViewLinkedClients) {
@@ -565,6 +594,33 @@ export function Contracts({ initialFilters, initialPosition, onOpenContract, onO
             ) : null}
           </div>
         </div>
+
+        {pendingCreations.length > 0 && (
+          <div className="mb-4 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+            <p>Есть договоры, сохранение которых ещё не подтверждено.</p>
+            <ul className="flex flex-wrap gap-2">
+              {pendingCreations.map((requestId, index) => (
+                <li key={requestId}>
+                  <button type="button" className="font-medium text-indigo-700 hover:underline disabled:opacity-60"
+                    disabled={recoveryOwner.busy} onClick={() => void recoverContractCreation(requestId)}>
+                    {pendingCreations.length === 1 ? 'Проверить сохранение договора' : `Проверить сохранение договора ${index + 1}`}
+                  </button>
+                  <button type="button" className="ml-2 text-slate-600 hover:underline disabled:opacity-60"
+                    disabled={recoveryOwner.busy}
+                    aria-label={pendingCreations.length === 1 ? 'Скрыть напоминание' : `Скрыть напоминание ${index + 1}`}
+                    onClick={() => {
+                      setPendingDocumentCreation(creationScope, requestId, false);
+                      setRecoveryMessage(null);
+                      refreshRecovery(revision => revision + 1);
+                    }}>
+                    Скрыть
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {recoveryMessage?.scope === creationScope && <p role="status">{recoveryMessage?.text}</p>}
+          </div>
+        )}
 
         <div className="mb-6 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">

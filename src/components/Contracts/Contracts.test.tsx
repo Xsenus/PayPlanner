@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultRolePermissions } from '../../types/permissions';
 import type { Contract } from '../../types';
@@ -127,6 +127,7 @@ vi.mock('../ui/StatusChangeModal', () => ({
 vi.mock('../../services/api', () => ({
   apiService: {
     getContracts: vi.fn(),
+    getContractCreationResult: vi.fn(),
     getClientsV1: vi.fn(),
     deleteContract: vi.fn(),
     updateContractStatus: vi.fn(),
@@ -172,6 +173,68 @@ describe('Contracts', () => {
       pageSize: 20,
       total: 1,
     });
+  });
+
+  it('checks an interrupted creation after remount and opens the confirmed contract', async () => {
+    const requestId = '7d7841ac-ef92-4f4a-bbf9-463d5a57f2ef';
+    const token = `header.${btoa(JSON.stringify({ sub: '7' }))}.signature`;
+    const key = `pp.contract-creation.v1:7:contract-journal-test:${requestId}`;
+    const otherKey = `pp.contract-creation.v1:8:contract-journal-test:${requestId}`;
+    localStorage.setItem('pp_token', token);
+    localStorage.setItem('pp.auth-session-epoch.v1', 'contract-journal-test');
+    sessionStorage.setItem(key, '1');
+    sessionStorage.setItem(otherKey, '1');
+    const open = vi.fn();
+    vi.mocked(apiService.getContractCreationResult).mockResolvedValueOnce(undefined).mockResolvedValueOnce(concludedContract);
+    try {
+      const first = render(<Contracts onOpenContract={open} />);
+      expect(screen.getByRole('button', { name: 'Проверить сохранение договора' })).toBeTruthy();
+      first.unmount();
+
+      render(<Contracts onOpenContract={open} />);
+      const check = screen.getByRole('button', { name: 'Проверить сохранение договора' });
+      fireEvent.click(check);
+      await screen.findByText('Сохранение пока не подтверждено. Результат можно проверить ещё раз.');
+      expect(open).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem(key)).toBe('1');
+
+      fireEvent.click(check);
+      await waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith(concludedContract.id, undefined));
+      expect(apiService.getContractCreationResult).toHaveBeenNthCalledWith(1, requestId);
+      expect(apiService.getContractCreationResult).toHaveBeenNthCalledWith(2, requestId);
+      expect(sessionStorage.getItem(key)).toBeNull();
+      expect(sessionStorage.getItem(otherKey)).toBe('1');
+    } finally {
+      localStorage.removeItem('pp_token');
+      localStorage.removeItem('pp.auth-session-epoch.v1');
+      sessionStorage.removeItem(key);
+      sessionStorage.removeItem(otherKey);
+    }
+  });
+
+  it('ignores a recovery response after the session changes', async () => {
+    const requestId = '7d7841ac-ef92-4f4a-bbf9-463d5a57f2ef';
+    const key = `pp.contract-creation.v1:7:old-session:${requestId}`;
+    localStorage.setItem('pp_token', `header.${btoa(JSON.stringify({ sub: '7' }))}.signature`);
+    localStorage.setItem('pp.auth-session-epoch.v1', 'old-session');
+    sessionStorage.setItem(key, '1');
+    let respond!: (value: Contract) => void;
+    vi.mocked(apiService.getContractCreationResult).mockReturnValueOnce(new Promise<Contract>(resolve => { respond = resolve; }));
+    try {
+      const open = vi.fn();
+      const journal = render(<Contracts onOpenContract={open} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Проверить сохранение договора' }));
+      localStorage.setItem('pp.auth-session-epoch.v1', 'new-session');
+      journal.rerender(<Contracts onOpenContract={open} />);
+      await act(async () => respond(concludedContract));
+      expect(open).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Проверить сохранение договора' })).toBeNull();
+      expect(sessionStorage.getItem(key)).toBe('1');
+    } finally {
+      localStorage.removeItem('pp_token');
+      localStorage.removeItem('pp.auth-session-epoch.v1');
+      sessionStorage.removeItem(key);
+    }
   });
 
   it('shows the concluded contract status and sends it to the API filter', async () => {

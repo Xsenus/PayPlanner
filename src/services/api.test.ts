@@ -666,6 +666,34 @@ describe('apiService contract creation', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('keeps only the request identifier until the creation is confirmed', async () => {
+    localStorage.setItem('pp_token', `header.${btoa(JSON.stringify({ sub: '7' }))}.signature`);
+    localStorage.setItem('pp.auth-session-epoch.v1', 'contract-api-test');
+    const key = `pp.contract-creation.v1:7:contract-api-test:${requestId}`;
+    const request = { ...payload, title: 'Данные договора', clients: [...payload.clients] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('Ошибка формы', { status: 400 }))
+      .mockRejectedValueOnce(new TypeError('Connection interrupted'))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 44, number: '1-02/01-27' }), {
+        headers: { 'content-type': 'application/json' },
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(apiService.createContract(request)).rejects.toMatchObject({ status: 400 });
+      expect(sessionStorage.getItem(key)).toBeNull();
+      await expect(apiService.createContract(request)).rejects.toThrow('Сохранение договора пока не подтверждено.');
+      expect(sessionStorage.getItem(key)).toBe('1');
+      await expect(apiService.createContract(request)).resolves.toMatchObject({ id: 44 });
+      expect(sessionStorage.getItem(key)).toBeNull();
+    } finally {
+      sessionStorage.removeItem(key);
+      localStorage.removeItem('pp_token');
+      localStorage.removeItem('pp.auth-session-epoch.v1');
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('apiService invoices', () => {

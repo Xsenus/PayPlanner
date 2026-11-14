@@ -2,6 +2,7 @@ import { acknowledgePaymentCreate, assertPaymentCreateOwner, fencePaymentCreateA
   type PaymentCreateContext, type PaymentCreateOwner, type PaymentCreatePorts, type PendingPaymentCreate } from './paymentCreateAttempts';
 import { createClientRequestId } from '../utils/clientRequestId';
 import { getInvoiceCreationScope, readPendingInvoiceCreations, setPendingInvoiceCreation } from '../utils/invoiceCreationRecovery';
+import { getDocumentCreationScope, readPendingDocumentCreations, setPendingDocumentCreation } from '../utils/documentCreationRecovery';
 import { balanceApplicationInspectionPath, parseBalanceApplicationInspection, parseManagedBalanceApplicationResult, prepareBalanceApplicationCommand, type BalanceApplicationOwnerKind } from './balanceApplicationInspection';
 import { API_BASE_URL } from './apiBaseUrl';
 import { parseCompanyBankBindingReceipt, parseCompanyBankMatchReport } from './companyBankBindings';
@@ -3964,20 +3965,32 @@ export class ApiService {
     if (!requestId) return this.request<Contract>('/contracts', options);
 
     const session = captureAuthSessionIdentity();
+    const scope = getDocumentCreationScope('contract', session);
+    const alreadyPending = readPendingDocumentCreations(scope).includes(requestId);
+    setPendingDocumentCreation(scope, requestId, true);
     try {
       const saved = await this.request<Contract>('/contracts', options);
       assertAuthSessionIdentity(session);
-      if (Number.isSafeInteger(saved?.id) && saved.id > 0) return saved;
+      if (Number.isSafeInteger(saved?.id) && saved.id > 0) {
+        setPendingDocumentCreation(scope, requestId, false);
+        return saved;
+      }
     } catch (error) {
       assertAuthSessionIdentity(session);
-      if (error instanceof ApiHttpFailure && error.status < 500 && error.status !== 408)
+      if (error instanceof ApiHttpFailure && error.status < 500 && error.status !== 408) {
+        if (!alreadyPending && (error.status === 400 || error.status === 422))
+          setPendingDocumentCreation(scope, requestId, false);
         throw error;
+      }
     }
 
     const saved = await this.getContractCreationResult(requestId);
     assertAuthSessionIdentity(session);
-    if (saved && Number.isSafeInteger(saved.id) && saved.id > 0) return saved;
-    throw new Error('Сохранение договора пока не подтверждено.');
+    if (saved && Number.isSafeInteger(saved.id) && saved.id > 0) {
+      setPendingDocumentCreation(scope, requestId, false);
+      return saved;
+    }
+    throw new Error('Сохранение договора пока не подтверждено. Результат также можно проверить в журнале договоров.');
   }
 
   async getContractCreationResult(requestId: string) {
