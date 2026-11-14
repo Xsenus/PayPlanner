@@ -5071,6 +5071,7 @@ export class ApiService {
     upcomingDays?: 0 | 7 | 30;
     includeUpcomingPaymentAccess?: boolean;
     supplierPage?: number;
+    locateSupplierGroup?: string;
     documentSupplierId?: number;
     documentSupplierName?: string;
     documentSupplierGroup?: string;

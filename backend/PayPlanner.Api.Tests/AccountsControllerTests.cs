@@ -1059,13 +1059,27 @@ public class AccountsControllerTests
         await db.SaveChangesAsync();
 
         var controller = new AccountsController(db);
-        var result = await controller.GetPayablesDashboard(null, null, null, supplierPage: 99);
+        var result = await controller.GetPayablesDashboard(null, null, null, supplierPage: 99,
+            locateSupplierGroup: "name:Supplier 6");
         var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(2, dashboard.SupplierPage);
+        Assert.Equal(1, dashboard.LocatedSupplierPage);
         Assert.Equal(6, dashboard.SupplierGroupCount);
         Assert.Equal(6, dashboard.PaymentCount);
         Assert.Equal(2100m, dashboard.TotalOutstanding);
-        Assert.Equal("Supplier 1", Assert.Single(dashboard.Suppliers).SupplierName);
+        var lastSupplier = Assert.Single(dashboard.Suppliers);
+        Assert.Equal("Supplier 1", lastSupplier.SupplierName);
+
+        var firstPageResult = await controller.GetPayablesDashboard(null, null, null, supplierPage: 1,
+            locateSupplierGroup: lastSupplier.GroupKey);
+        var firstPage = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(firstPageResult.Result).Value);
+        Assert.Equal(2, firstPage.LocatedSupplierPage);
+        Assert.DoesNotContain(firstPage.Suppliers, supplier => supplier.GroupKey == lastSupplier.GroupKey);
+
+        var filteredResult = await controller.GetPayablesDashboard(null, null, "Supplier 6",
+            locateSupplierGroup: lastSupplier.GroupKey);
+        var filtered = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(filteredResult.Result).Value);
+        Assert.Null(filtered.LocatedSupplierPage);
     }
 
     [Fact]

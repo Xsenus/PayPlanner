@@ -604,7 +604,8 @@ public class AccountsController : ControllerBase
         [FromQuery] int documentPage = 1,
         [FromQuery] string? documentSupplierGroup = null,
         [FromQuery] bool includeUpcomingPaymentAccess = false,
-        [FromQuery] int upcomingDays = 7)
+        [FromQuery] int upcomingDays = 7,
+        [FromQuery] string? locateSupplierGroup = null)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null)
@@ -777,6 +778,11 @@ public class AccountsController : ControllerBase
         const int supplierPageSize = 5;
         response.SupplierCount = response.Suppliers.Count;
         response.SupplierGroupCount = response.Suppliers.Count;
+        if (!string.IsNullOrEmpty(locateSupplierGroup))
+        {
+            var index = response.Suppliers.FindIndex(supplier => supplier.GroupKey == locateSupplierGroup);
+            response.LocatedSupplierPage = index < 0 ? null : index / supplierPageSize + 1;
+        }
         var requestedGroup = documentSupplierGroup;
         if (includeOutstandingPayments && requestedGroup is null && documentSupplierName is not null)
         {

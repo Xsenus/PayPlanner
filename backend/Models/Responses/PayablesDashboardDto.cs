@@ -17,6 +17,7 @@ public class PayablesDashboardDto
     public int SupplierCount { get; set; }
     public int? SupplierPage { get; set; }
     public int SupplierGroupCount { get; set; }
+    public int? LocatedSupplierPage { get; set; }
 
     public int PaymentCount { get; set; }
 

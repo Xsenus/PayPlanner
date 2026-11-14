@@ -1014,6 +1014,47 @@ describe('AccountingOverview', () => {
     expect(onOpenPayment).toHaveBeenCalledWith(208, 'Expense');
   });
 
+  it.each(['payment', 'invoice', 'fully paid'] as const)('returns from a supplier document to the current supplier page (%s)', async route => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    const supplier = {
+      groupKey: 'entity:12', supplierName: 'Поставщик', totalOutstanding: 300, overdueOutstanding: 0,
+      paymentCount: 1, visiblePaymentCount: 1, caseCount: 0, documentPage: 1,
+      outstandingPayments: [{ id: 208, expenseInvoiceId: 309, supplierName: 'Поставщик', outstandingAmount: 300, dueDate: '2026-11-18' }],
+    };
+    const remaining = { ...supplier, outstandingPayments: [{ ...supplier.outstandingPayments[0], id: 209 }] };
+    const snapshot = { totalOutstanding: 1000, overdueOutstanding: 0, upcomingOutstanding: 0,
+      supplierCount: 6, supplierGroupCount: 6, paymentCount: 6, dueBuckets: [] };
+    const payables = vi.mocked(apiService.getPayablesDashboard);
+    const fullyPaid = route === 'fully paid';
+    payables.mockResolvedValueOnce({ ...snapshot, suppliers: [supplier] }).mockResolvedValueOnce({
+      ...snapshot, locatedSupplierPage: fullyPaid ? null : 2, suppliers: fullyPaid
+        ? [{ ...remaining, groupKey: 'entity:13', supplierName: 'Другой поставщик' }] : [],
+    });
+    if (!fullyPaid) payables.mockResolvedValueOnce({ ...snapshot, supplierPage: 2, suppliers: [remaining] });
+    function OverviewRoute() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [opened, setOpened] = useState(false);
+      return opened ? <button type="button" onClick={() => setOpened(false)}>Вернуться в обзор</button>
+        : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView}
+          onOpenPayment={() => setOpened(true)} onOpenInvoice={() => setOpened(true)} />;
+    }
+    render(<OverviewRoute />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Платежи поставщику' }));
+    fireEvent.click(screen.getByRole('button', { name: route === 'invoice' ? 'Открыть счёт' : 'Платёж № 208' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    if (fullyPaid) {
+      expect(await screen.findByText('Другой поставщик')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Платежи поставщику' }).getAttribute('aria-expanded')).toBe('false');
+    } else {
+      expect(await screen.findByRole('button', { name: 'Платёж № 209' })).toBeTruthy();
+    }
+    expect(within(screen.getByRole('navigation', { name: 'Страницы поставщиков' }))
+      .getByText(fullyPaid ? 'Страница 1' : 'Страница 2')).toBeTruthy();
+    expect(payables.mock.calls.map(([options]) => [options?.locateSupplierGroup, options?.supplierPage]))
+      .toEqual([[undefined, undefined], ['entity:12', undefined], ...(!fullyPaid ? [[undefined, 2]] : [])]);
+  });
+
   it('restores valid debtor and invoice pages when paid invoices remove the saved pages', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });

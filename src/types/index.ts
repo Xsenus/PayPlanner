@@ -4522,6 +4522,7 @@ export interface PayablesDashboard {
   supplierCount: number;
   supplierPage?: number | null;
   supplierGroupCount?: number;
+  locatedSupplierPage?: number | null;
   paymentCount: number;
   dueBuckets: PayablesDueBucket[];
   suppliers: PayablesSupplierGroup[];

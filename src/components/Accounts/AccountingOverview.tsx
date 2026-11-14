@@ -46,6 +46,7 @@ export type AccountingOverviewView = {
   upcomingPaymentPage?: number;
   upcomingDays?: UpcomingDays;
   supplierPage?: number;
+  returnToSupplierGroup?: string;
   debtorPage?: number;
   returnToDebtorGroup?: string;
   debtorDocuments?: Record<string, number>;
@@ -133,9 +134,13 @@ const debtPageSize = 5;
 const lastDebtPage = (count: number) => Math.max(1, Math.ceil(count / debtPageSize));
 const loadRecentInvoices = ({ from, to, type, page }: Period & { type: Invoice['type']; page: number }, signal: AbortSignal) =>
   apiService.getInvoices({ from, to, type, page, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc' }, { signal });
-const loadPayables = ({ includeOutstandingPayments }: { includeOutstandingPayments: boolean }, signal: AbortSignal) =>
-  apiService.getPayablesDashboard(includeOutstandingPayments
-    ? { includeOutstandingPayments: true, includeUpcomingPaymentAccess: true } : undefined, { signal });
+const loadPayables = ({ includeOutstandingPayments, locateSupplierGroup }: {
+  includeOutstandingPayments: boolean; locateSupplierGroup?: string;
+}, signal: AbortSignal) => apiService.getPayablesDashboard(
+  includeOutstandingPayments || locateSupplierGroup ? {
+    ...(includeOutstandingPayments && { includeOutstandingPayments: true, includeUpcomingPaymentAccess: true }),
+    ...(locateSupplierGroup && { locateSupplierGroup }),
+  } : undefined, { signal });
 const loadUpcomingPaymentsPage = async ({ page, includeOutstandingPayments, days }: {
   page: number; includeOutstandingPayments: boolean; days: UpcomingDays;
 }, signal: AbortSignal) => {
@@ -805,12 +810,13 @@ function OverviewPagination({ label, page, displayedPage, total, pageSize = debt
 const supplierKey = (supplier: PayablesSupplierGroup) =>
   supplier.groupKey ?? JSON.stringify([supplier.supplierId ?? null, supplier.supplierName]);
 
-function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, expandedGroups, onToggle, onDocumentPage,
+function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, onLeaveForDocument, expandedGroups, onToggle, onDocumentPage,
   documentPages, groupPage, snapshot }: {
   suppliers: PayablesSupplierGroup[];
   total: number;
   onOpenPayment?: OverviewProps['onOpenPayment'];
   onOpenInvoice: OverviewProps['onOpenInvoice'];
+  onLeaveForDocument?: (groupKey: string | undefined) => void;
   expandedGroups: string[];
   onToggle: (groupKey: string) => void;
   onDocumentPage: (groupKey: string, page: number) => void;
@@ -845,8 +851,14 @@ function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, expande
                   groupPage={groupPage} snapshot={snapshot}
                   expanded={expandedGroups.includes(groupKey)} onToggle={() => onToggle(groupKey)}
                   rows={mapSupplierPayments(supplier)}
-                  onOpen={id => onOpenPayment(id, 'Expense')}
-                  onOpenExpenseInvoice={id => onOpenInvoice(id, 'Expense')} />}
+                  onOpen={id => {
+                    onLeaveForDocument?.(supplier.groupKey ?? undefined);
+                    onOpenPayment(id, 'Expense');
+                  }}
+                  onOpenExpenseInvoice={id => {
+                    onLeaveForDocument?.(supplier.groupKey ?? undefined);
+                    onOpenInvoice(id, 'Expense');
+                  }} />}
               </li>
           );
         })}
@@ -1109,6 +1121,7 @@ export default function AccountingOverview({
   const currentDebtTitleId = useId();
   const currentView = view ?? localView;
   const [debtorToLocate] = useState(view?.returnToDebtorGroup);
+  const [supplierToLocate] = useState(view?.returnToSupplierGroup);
   const { selection, annualMovements, expandedInvoices, expandedDebtDocuments } = currentView;
   const setView = useCallback((patch: Partial<AccountingOverviewView>) => {
     const next = { ...currentView, ...patch };
@@ -1166,6 +1179,8 @@ export default function AccountingOverview({
   const includeOutstandingPayments = onOpenPayment !== undefined;
   const payablesSnapshot = useMemo(() => ({ ...currentSnapshot, includeOutstandingPayments, payablesRetry }),
     [currentSnapshot, includeOutstandingPayments, payablesRetry]);
+  const payablesOverviewSnapshot = useMemo(() => ({ ...payablesSnapshot, locateSupplierGroup: supplierToLocate }),
+    [payablesSnapshot, supplierToLocate]);
   const validPeriod = Boolean(from && to && from <= to);
   const moneyResult = useOverviewData(canViewMoney && validPeriod, moneySnapshot, loadMoney);
   const operations = useOverviewData(canViewMoney && validPeriod && operationPage > 1, operationsSnapshot, loadMoney);
@@ -1176,7 +1191,7 @@ export default function AccountingOverview({
   const accountBalances = useOverviewData(canViewMoney && validPeriod, period, loadAccountBalances);
   const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadIncomeInvoices);
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, period, loadExpenseInvoices);
-  const payables = useOverviewData(canViewAccounts, payablesSnapshot, loadPayables);
+  const payables = useOverviewData(canViewAccounts, payablesOverviewSnapshot, loadPayables);
   const upcomingPaymentPage = currentView.upcomingPaymentPage ?? 1;
   const upcomingDays = currentView.upcomingDays ?? 7;
   const useDefaultUpcoming = upcomingPaymentPage === 1 && upcomingDays === 7;
@@ -1193,8 +1208,10 @@ export default function AccountingOverview({
     && displayedUpcomingPage * upcomingPaymentPageSize < (upcomingResult.data.upcomingPaymentCount ?? 0);
   const requestedSupplierPage = currentView.supplierPage ?? 1;
   const firstSupplierPage = payables && 'data' in payables ? payables.data : null;
+  const restoringSupplier = Boolean(supplierToLocate && currentView.returnToSupplierGroup === supplierToLocate);
+  const locatedSupplierPage = restoringSupplier ? firstSupplierPage?.locatedSupplierPage : null;
   const supplierPage = firstSupplierPage?.supplierGroupCount == null ? requestedSupplierPage
-    : Math.min(requestedSupplierPage, lastDebtPage(firstSupplierPage.supplierGroupCount));
+    : Math.min(locatedSupplierPage ?? requestedSupplierPage, lastDebtPage(firstSupplierPage.supplierGroupCount));
   const supplierSnapshot = useMemo(() => ({ ...payablesSnapshot, page: supplierPage }), [payablesSnapshot, supplierPage]);
   const suppliers = useOverviewData(canViewAccounts && supplierPage > 1
     && (firstSupplierPage !== null || (payables !== null && 'error' in payables)), supplierSnapshot, loadSupplierPage);
@@ -1215,10 +1232,12 @@ export default function AccountingOverview({
       else pages[key] = lastPage;
       documentsChanged = true;
     }
-    if (effectivePage !== requestedSupplierPage || documentsChanged) {
-      setView({ supplierPage: effectivePage, ...(documentsChanged && { supplierDocuments: pages }) });
+    const restoredSupplier = restoringSupplier && firstSupplierPage !== null;
+    if (effectivePage !== requestedSupplierPage || documentsChanged || restoredSupplier) {
+      setView({ supplierPage: effectivePage, ...(documentsChanged && { supplierDocuments: pages }),
+        ...(restoredSupplier && { returnToSupplierGroup: undefined }) });
     }
-  }, [requestedSupplierPage, setView, supplierDocumentPages, supplierPage, supplierSummary]);
+  }, [firstSupplierPage, requestedSupplierPage, restoringSupplier, setView, supplierDocumentPages, supplierPage, supplierSummary]);
   const requestedDebtorPage = currentView.debtorPage ?? 1;
   const receivablesSnapshot = useMemo(() => ({ ...currentSnapshot, page: 1, locateDebtorGroup: debtorToLocate }),
     [currentSnapshot, debtorToLocate]);
@@ -1574,6 +1593,7 @@ export default function AccountingOverview({
               ]} />
               <div className="mt-3"><SupplierDebts suppliers={summary.suppliers} total={summary.supplierGroupCount ?? summary.suppliers.length}
                 onOpenPayment={onOpenPayment} onOpenInvoice={onOpenInvoice}
+                onLeaveForDocument={onViewChange ? returnToSupplierGroup => setView({ returnToSupplierGroup }) : undefined}
                 documentPages={supplierDocumentPages} groupPage={summary.supplierPage ?? supplierPage}
                 snapshot={currentSnapshot} onDocumentPage={(key, page) => setDebtDocumentPage('supplierDocuments', key, page)}
                 expandedGroups={expandedDebtDocuments?.Expense ?? []} onToggle={ids => toggleDebtDocuments('Expense', ids)} /></div>
