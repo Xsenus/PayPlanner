@@ -118,6 +118,8 @@ type InvoiceLookupRecord = Pick<
   | 'legalEntityInn'
   | 'expenseLegalEntityInn'
   | 'description'
+  | 'clientCaseTitle'
+  | 'sellerSnapshotInfo'
   | 'lineItems'
   | 'acts'
 >;
@@ -356,7 +358,16 @@ function buildInvoiceLookupDescription(invoice: InvoiceLookupRecord): string {
       || invoice.expenseClientName?.trim()
       || 'Без контрагента';
   const typeLabel = invoice.type === 'Expense' ? 'Расходный счет' : 'Доходный счет';
-  return `${typeLabel} • ${counterpartyName} • ${formatCurrencySmart(invoice.amount ?? 0).full}`;
+  return [
+    typeLabel,
+    counterpartyName,
+    formatCurrencySmart(invoice.amount ?? 0).full,
+    invoice.sellerSnapshotInfo?.companyName?.trim(),
+    invoice.sellerSnapshotInfo?.branchName?.trim(),
+    invoice.clientCaseTitle?.trim(),
+    invoice.description?.trim(),
+    `ID ${invoice.id}`,
+  ].filter(Boolean).join(' • ');
 }
 
 function toInvoiceLookupRecord(invoice?: Invoice | null): InvoiceLookupRecord | null {
@@ -381,6 +392,8 @@ function toInvoiceLookupRecord(invoice?: Invoice | null): InvoiceLookupRecord | 
     legalEntityInn: invoice.legalEntityInn ?? null,
     expenseLegalEntityInn: invoice.expenseLegalEntityInn ?? null,
     description: invoice.description ?? null,
+    clientCaseTitle: invoice.clientCaseTitle,
+    sellerSnapshotInfo: invoice.sellerSnapshotInfo,
     lineItems: invoice.lineItems ?? [],
     acts: invoice.acts ?? [],
   };
@@ -540,6 +553,12 @@ export function ActModal({
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [invoiceError, setInvoiceError] = useState<string | null>(null);
   const [invoiceOptions, setInvoiceOptions] = useState<InvoiceLookupRecord[]>([]);
+  const [historicalInvoiceMatches, setHistoricalInvoiceMatches] = useState<{
+    scope: string;
+    items: InvoiceLookupRecord[];
+    error?: string;
+  } | null>(null);
+  const [historicalSearchAttempt, setHistoricalSearchAttempt] = useState(0);
   const [invoiceOptionsLoading, setInvoiceOptionsLoading] = useState(false);
   const [invoiceOptionsError, setInvoiceOptionsError] = useState<string | null>(null);
   const [actDetails, setActDetails] = useState<Act | null>(null);
@@ -619,27 +638,8 @@ export function ActModal({
 
         setInvoiceOptions(
           (response.items ?? [])
-            .filter((invoice): invoice is Invoice => typeof invoice?.id === 'number' && invoice.id > 0)
-            .map((invoice) => ({
-              id: invoice.id,
-              number: invoice.number,
-              date: invoice.date,
-              amount: invoice.amount,
-              type: invoice.type,
-              clientId: invoice.clientId,
-              legalEntityId: invoice.legalEntityId,
-              expenseClientId: invoice.expenseClientId,
-              expenseLegalEntityId: invoice.expenseLegalEntityId,
-              clientName: invoice.clientName,
-              legalEntityName: invoice.legalEntityName,
-              expenseClientName: invoice.expenseClientName,
-              expenseLegalEntityName: invoice.expenseLegalEntityName,
-              legalEntityInn: invoice.legalEntityInn,
-              expenseLegalEntityInn: invoice.expenseLegalEntityInn,
-              description: invoice.description,
-              lineItems: invoice.lineItems ?? [],
-              acts: invoice.acts ?? [],
-            })),
+            .map(toInvoiceLookupRecord)
+            .filter((invoice): invoice is InvoiceLookupRecord => invoice !== null),
         );
       })
       .catch((error) => {
@@ -768,9 +768,72 @@ export function ActModal({
     () => actDetailsScope === editorScope && actDetails?.id === act?.id ? actDetails : act,
     [act, actDetails, actDetailsScope, editorScope],
   );
+  const historicalNumber = isEdit && !actReadBlocked && currentAct?.invoiceId == null
+    ? currentAct?.invoiceNumber?.trim() || '' : '';
+  const selectedCounterpartyOwner = useMemo<CounterpartyOwner>(
+    () => ({
+      clientId: form.clientId ? Number(form.clientId) : null,
+      legalEntityId: form.legalEntityId ? Number(form.legalEntityId) : null,
+    }),
+    [form.clientId, form.legalEntityId],
+  );
+  const selectedCounterpartyKey = buildOwnerKey(selectedCounterpartyOwner);
+  const historicalSearchScope = open && canViewInvoices && historicalNumber && selectedCounterpartyKey
+    ? JSON.stringify([editorScope, historicalNumber, selectedCounterpartyKey, historicalSearchAttempt]) : '';
+
+  useEffect(() => {
+    if (!historicalSearchScope) return;
+
+    const controller = new AbortController();
+    const search = async () => {
+      const items = new Map<number, InvoiceLookupRecord>();
+      const normalizedNumber = historicalNumber.toLocaleLowerCase('ru');
+      const pageSize = 200;
+      for (let page = 1; !controller.signal.aborted; page += 1) {
+        const response = await apiService.getInvoices({
+          page, pageSize,
+          clientId: selectedCounterpartyOwner.clientId ?? undefined,
+          legalEntityId: selectedCounterpartyOwner.legalEntityId ?? undefined,
+          search: historicalNumber,
+        }, { signal: controller.signal });
+        const responseItems = response.items ?? [];
+        for (const invoice of responseItems) {
+          const record = toInvoiceLookupRecord(invoice);
+          if (record?.number.trim().toLocaleLowerCase('ru') === normalizedNumber
+            && buildOwnerKey(resolveInvoiceLookupCounterpartyOwner(record)) === selectedCounterpartyKey) {
+            items.set(record.id, record);
+          }
+        }
+        if (responseItems.length < pageSize || page * pageSize >= response.total || response.page < page) break;
+      }
+      if (!controller.signal.aborted) setHistoricalInvoiceMatches({ scope: historicalSearchScope, items: [...items.values()] });
+    };
+
+    void search().catch(() => {
+      if (!controller.signal.aborted) {
+        setHistoricalInvoiceMatches({
+          scope: historicalSearchScope,
+          items: [],
+          error: 'Не удалось найти счета по сохранённому номеру.',
+        });
+      }
+    });
+    return () => controller.abort();
+  }, [historicalNumber, historicalSearchScope, selectedCounterpartyKey, selectedCounterpartyOwner]);
+
+  const historicalLookup = historicalInvoiceMatches?.scope === historicalSearchScope
+    ? historicalInvoiceMatches : null;
+  const availableInvoices = useMemo(() => {
+    if (!historicalLookup?.items.length) return invoiceOptions;
+    const matches = new Map(historicalLookup.items.map(invoice => [invoice.id, invoice]));
+    for (const invoice of invoiceOptions) {
+      if (!matches.has(invoice.id)) matches.set(invoice.id, invoice);
+    }
+    return [...matches.values()];
+  }, [historicalLookup, invoiceOptions]);
   const selectedInvoiceLookupRecord = useMemo(
-    () => invoiceOptions.find((item) => String(item.id) === String(form.invoiceId)) ?? null,
-    [form.invoiceId, invoiceOptions],
+    () => availableInvoices.find((item) => String(item.id) === String(form.invoiceId)) ?? null,
+    [form.invoiceId, availableInvoices],
   );
   const invoiceSeedRecord = useMemo(
     () => (linkedInvoiceId && invoiceSeed?.id === linkedInvoiceId ? toInvoiceLookupRecord(invoiceSeed) : null),
@@ -794,16 +857,8 @@ export function ActModal({
     () => resolveCounterpartyName(effectiveInvoiceDetails),
     [effectiveInvoiceDetails],
   );
-  const selectedCounterpartyOwner = useMemo<CounterpartyOwner>(
-    () => ({
-      clientId: form.clientId ? Number(form.clientId) : null,
-      legalEntityId: form.legalEntityId ? Number(form.legalEntityId) : null,
-    }),
-    [form.clientId, form.legalEntityId],
-  );
-  const selectedCounterpartyKey = useMemo(() => buildOwnerKey(selectedCounterpartyOwner), [selectedCounterpartyOwner]);
   const invoiceLookupOptions = useMemo<LookupSelectOption[]>(() => {
-    const items = [...invoiceOptions];
+    const items = [...availableInvoices];
 
     if (
       linkedInvoiceId
@@ -849,7 +904,7 @@ export function ActModal({
         invoice.type === 'Expense' ? 'расход поставщик' : 'доход клиент',
       ],
     }));
-  }, [effectiveInvoiceDetails, form.invoiceNumber, invoiceOptions, linkedInvoiceId, selectedCounterpartyKey]);
+  }, [availableInvoices, effectiveInvoiceDetails, form.invoiceNumber, linkedInvoiceId, selectedCounterpartyKey]);
 
   useEffect(() => {
     if (!open || !effectiveInvoiceDetails) {
@@ -906,7 +961,7 @@ export function ActModal({
     const usedByOtherActs = new Map<string, number>();
 
     (effectiveInvoiceDetails?.acts ?? []).forEach((invoiceAct) => {
-      if (invoiceAct.status === 'Terminated') {
+      if (invoiceAct.isHistoricalNumberMatch || invoiceAct.status === 'Terminated') {
         return;
       }
 
@@ -1334,7 +1389,7 @@ export function ActModal({
       return;
     }
 
-    const selectedInvoice = invoiceOptions.find((item) => String(item.id) === value) ?? null;
+    const selectedInvoice = availableInvoices.find((item) => String(item.id) === value) ?? null;
     const counterpartyOwner = resolveInvoiceLookupCounterpartyOwner(selectedInvoice);
 
     setForm((previous) => ({
@@ -1864,10 +1919,29 @@ export function ActModal({
                 />
 
                 {isEdit && !linkedInvoiceId && form.invoiceNumber.trim() && (
-                  <p className="text-xs text-slate-600">
-                    В акте записан номер счёта №{form.invoiceNumber.trim()}. Связь со счётом не указана.
-                    {canViewInvoices && ' Чтобы привязать счёт, выберите его в списке.'}
-                  </p>
+                  <div className="space-y-1 text-xs text-slate-600">
+                    <p>
+                      В акте записан номер счёта №{form.invoiceNumber.trim()}. Связь со счётом не указана.
+                      {canViewInvoices && ' Чтобы привязать счёт, выберите его в списке.'}
+                    </p>
+                    {historicalSearchScope && (
+                      <p role="status">
+                        {historicalLookup?.error
+                          ? <>
+                              {historicalLookup.error}{' '}
+                              <button type="button" className="text-blue-700 underline"
+                                onClick={() => setHistoricalSearchAttempt(attempt => attempt + 1)}>
+                                Повторить поиск
+                              </button>
+                            </>
+                          : historicalLookup
+                            ? historicalLookup.items.length
+                              ? `Совпадений по номеру у этого контрагента: ${historicalLookup.items.length}. Они показаны первыми в справочнике.`
+                              : 'У этого контрагента не найдено доступных счетов с таким номером.'
+                            : 'Ищем счета по сохранённому номеру…'}
+                      </p>
+                    )}
+                  </div>
                 )}
 
                 {invoiceOptionsError ? (

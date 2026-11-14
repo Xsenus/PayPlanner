@@ -300,7 +300,11 @@ describe('ActModal integration', () => {
         { id: 101, sourceKey: 'db:101', name: 'Подготовка документов', quantity: 2, unit: 'усл.', price: 5000, sortOrder: 0 },
         { id: 102, sourceKey: 'db:102', name: 'Выезд в суд', quantity: 1, unit: 'усл.', price: 8000, sortOrder: 1 },
       ],
-      acts: [],
+      acts: [{
+        id: 81, number: 'OLD-ACT', date: '2026-04-01', amount: 10000,
+        status: 'Signed', isHistoricalNumberMatch: true,
+        lineItems: [{ sourceKey: 'db:101', quantity: 2 }],
+      }],
     } as unknown as Invoice;
     const onOpenInvoice = vi.fn();
     const onSubmit = vi.fn().mockResolvedValue(undefined);
@@ -897,6 +901,78 @@ describe('ActModal integration', () => {
       invoiceId: undefined,
       invoiceNumber: '24',
     })));
+  });
+
+  it('finds older exact invoice matches by counterparty and links only the record the user selects', async () => {
+    const historicalAct: Act = {
+      id: 962, number: 'ACT-962', date: '2026-04-20', amount: 1200,
+      creationMode: 'Manual', status: 'Created', clientId: 7, invoiceNumber: ' 24 ',
+      createdAt: '2026-04-20T00:00:00Z',
+    };
+    const invoice: Invoice = {
+      id: 601, number: '24', date: '2025-01-21', amount: 1200, type: 'Income',
+      status: 'Completed', isPaid: true, clientId: 7, clientName: 'Иван Иванов',
+      description: 'Подготовка иска', createdAt: '2025-01-21T00:00:00Z',
+    };
+    const otherYear = { ...invoice, id: 602, date: '2026-01-21', description: 'Участие в заседании' };
+    const wrongOwner = { ...invoice, id: 603, clientId: 9 };
+    const partialMatch = { ...invoice, id: 604, number: '240' };
+    const firstPage = [otherYear, wrongOwner, ...Array.from({ length: 198 }, (_, index) => ({
+      ...partialMatch, id: 900 + index,
+    }))];
+    getActMock.mockResolvedValue(historicalAct);
+    getInvoicesMock.mockImplementation(async (params) => ({
+      items: !params.search ? [] : params.page === 1 ? firstPage : [invoice, otherYear],
+      total: 202,
+    }));
+    getInvoiceMock.mockResolvedValue(invoice);
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<ActModal open mode="edit" act={historicalAct} onClose={vi.fn()}
+      onSubmit={onSubmit} submitting={false} clients={[createClient(7, 'Иван Иванов')]}
+      responsibles={[]} lookupsLoading={false} presentation="page" />);
+
+    expect(await screen.findByText(/Совпадений по номеру у этого контрагента: 2/)).toBeTruthy();
+    expect(getInvoicesMock).toHaveBeenCalledWith(expect.objectContaining({
+      page: 2, pageSize: 200, clientId: 7, search: '24',
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(getInvoiceMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Справочник' }));
+    const list = within(screen.getByRole('dialog', { name: 'Выбор счета' }));
+    expect(list.getByRole('button', { name: /2026-01-21.*Участие в заседании.*ID 602/ })).toBeTruthy();
+    expect(list.queryByRole('button', { name: /ID 603|№240/ })).toBeNull();
+    fireEvent.click(list.getByRole('button', { name: /2025-01-21.*Подготовка иска.*ID 601/ }));
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(601));
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      invoiceId: 601, invoiceNumber: '24', clientId: 7, amount: 1200,
+    })));
+  });
+
+  it('aborts historical invoice lookup when permission changes and drops its late result', async () => {
+    const historicalAct: Act = {
+      id: 963, number: 'ACT-963', date: '2026-04-20', amount: 1200,
+      creationMode: 'Manual', status: 'Created', clientId: 7, invoiceNumber: '24',
+      createdAt: '2026-04-20T00:00:00Z',
+    };
+    getActMock.mockResolvedValue(historicalAct);
+    let completeSearch!: (result: { items: Invoice[]; total: number }) => void;
+    const pending = new Promise<{ items: Invoice[]; total: number }>(resolve => { completeSearch = resolve; });
+    getInvoicesMock.mockImplementation(params => params.search ? pending : Promise.resolve({ items: [], total: 0 }));
+    const props = {
+      open: true, mode: 'edit' as const, act: historicalAct, onClose: vi.fn(), onSubmit: vi.fn(),
+      submitting: false, clients: [createClient(7, 'Иван Иванов')], responsibles: [], lookupsLoading: false,
+    };
+    const view = render(<ActModal {...props} />);
+
+    await screen.findByText('Ищем счета по сохранённому номеру…');
+    const searchSignal = getInvoicesMock.mock.calls.find(([params]) => params.search === '24')?.[1].signal;
+    expect(searchSignal?.aborted).toBe(false);
+    view.rerender(<ActModal {...props} canViewInvoices={false} />);
+    expect(searchSignal?.aborted).toBe(true);
+    await act(async () => completeSearch({ items: [], total: 0 }));
+    expect(screen.queryByText('Ищем счета по сохранённому номеру…')).toBeNull();
+    expect(screen.queryByText(/не найдено доступных счетов/)).toBeNull();
   });
 
   describe('mandatory act access checks', () => {
