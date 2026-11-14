@@ -10,6 +10,7 @@ import { USER_NOTIFICATIONS_EVENT } from './utils/userNotifications';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
 import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
+import type { ActsJournalPosition } from './components/Acts/Acts';
 
 const caseNavigationTestState = vi.hoisted(() => ({
   current: null as { navigation: CaseDetailNavigation; apply: (navigation: CaseDetailNavigation) => void } | null,
@@ -404,11 +405,19 @@ vi.mock('./components/Accounts/AccountingOverview', () => ({
 }));
 
 vi.mock('./components/Acts/Acts', () => ({
-  Acts: ({ overviewPeriod, onBackToAccountingOverview }: {
+  Acts: ({ overviewPeriod, onBackToAccountingOverview, initialPosition, onOpenAct }: {
     overviewPeriod?: { from: string; to: string; workflowStatus: string };
     onBackToAccountingOverview?: () => void;
+    initialPosition?: ActsJournalPosition;
+    onOpenAct: (id: number, position?: ActsJournalPosition) => void;
   }) => <>
     {overviewPeriod && <span data-testid="act-journal-period">{overviewPeriod.from} {overviewPeriod.to} {overviewPeriod.workflowStatus}</span>}
+    {initialPosition && <output data-testid="act-journal-position">{JSON.stringify(initialPosition)}</output>}
+    {overviewPeriod && <button type="button" onClick={() => onOpenAct(201, {
+      period: { mode: 'custom', from: '2026-06-10', to: '2026-06-25' },
+      statusFilter: 'all', typeFilter: 'Income', workflowStatusFilter: 'all',
+      search: 'Акт клиента', sortState: { key: 'number', direction: 'asc' }, page: 3,
+    })}>open act from filtered journal</button>}
     {onBackToAccountingOverview && <button type="button" onClick={onBackToAccountingOverview}>back from act journal</button>}
   </>,
 }));
@@ -1055,9 +1064,20 @@ describe('App calendar client navigation', () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'open filtered acts' }));
     expect((await screen.findByTestId('act-journal-period')).textContent).toBe('2026-06-01 2026-06-30 Signed');
+    expect(screen.queryByTestId('act-journal-position')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'open act from filtered journal' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'back from act 201' }));
+    expect(JSON.parse((await screen.findByTestId('act-journal-position')).textContent ?? '')).toEqual({
+      period: { mode: 'custom', from: '2026-06-10', to: '2026-06-25' },
+      statusFilter: 'all', typeFilter: 'Income', workflowStatusFilter: 'all',
+      search: 'Акт клиента', sortState: { key: 'number', direction: 'asc' }, page: 3,
+    });
     fireEvent.click(screen.getByRole('button', { name: 'back from act journal' }));
     expect(await screen.findByRole('button', { name: 'open filtered acts' })).toBeTruthy();
     expect(screen.queryByTestId('act-journal-period')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'open filtered acts' }));
+    expect((await screen.findByTestId('act-journal-period')).textContent).toBe('2026-06-01 2026-06-30 Signed');
+    expect(screen.queryByTestId('act-journal-position')).toBeNull();
   });
 
   it('opens the source money journal with the accounting period and returns to the overview', async () => {

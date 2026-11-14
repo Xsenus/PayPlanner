@@ -94,15 +94,17 @@ type ActsViewState = {
   sortState: SortState;
   page: number;
 };
+export type ActsJournalPosition = ActsViewState & { period: PeriodFilter };
 
 interface ActsProps {
   defaultType?: PaymentKind;
   lockType?: boolean;
-  onOpenAct?: (actId: number) => void;
-  onCreateActPage?: (initialValues?: ActCreateInitialValues) => void;
-  onOpenClient?: (clientId: number) => void;
-  onOpenInvoiceEditor?: (invoiceId: number) => void;
+  onOpenAct?: (actId: number, position?: ActsJournalPosition) => void;
+  onCreateActPage?: (initialValues?: ActCreateInitialValues, position?: ActsJournalPosition) => void;
+  onOpenClient?: (clientId: number, position?: ActsJournalPosition) => void;
+  onOpenInvoiceEditor?: (invoiceId: number, position?: ActsJournalPosition) => void;
   overviewPeriod?: { from: string; to: string; workflowStatus?: ActWorkflowStatus };
+  initialPosition?: ActsJournalPosition;
   onBackToAccountingOverview?: () => void;
 }
 
@@ -114,6 +116,7 @@ export function Acts({
   onOpenClient,
   onOpenInvoiceEditor,
   overviewPeriod,
+  initialPosition,
   onBackToAccountingOverview,
 }: ActsProps) {
   const { user } = useAuth();
@@ -137,12 +140,12 @@ export function Acts({
     [defaultType, lockType, storagePrefix],
   );
   const savedViewState = useMemo(
-    () => overviewPeriod ? null : readSessionViewState<Partial<ActsViewState> | null>(viewStateKey, null),
-    [overviewPeriod, viewStateKey],
+    () => overviewPeriod ? initialPosition : readSessionViewState<Partial<ActsViewState> | null>(viewStateKey, null),
+    [initialPosition, overviewPeriod, viewStateKey],
   );
   const savedPeriod = useMemo(() => safeRead<unknown>(`${storagePrefix}.period`, null), [storagePrefix]);
   const [period, setPeriod] = useState<PeriodFilter>(() => overviewPeriod
-    ? { mode: 'custom', from: overviewPeriod.from, to: overviewPeriod.to }
+    ? initialPosition?.period ?? { mode: 'custom', from: overviewPeriod.from, to: overviewPeriod.to }
     : normalizeStoredPeriod(savedPeriod, defaultPeriod));
   const periodRange = useMemo(() => resolvePeriod(period), [period]);
   const [typeFilter, setTypeFilter] = useState<'All' | PaymentKind>(() => (
@@ -150,12 +153,16 @@ export function Acts({
   ));
   const [statusFilter, setStatusFilter] = useState<'all' | ActStatus>(() => savedViewState?.statusFilter ?? 'all');
   const [workflowStatusFilter, setWorkflowStatusFilter] = useState<'all' | ActWorkflowStatus>(
-    () => overviewPeriod?.workflowStatus ?? savedViewState?.workflowStatusFilter ?? 'all',
+    () => savedViewState?.workflowStatusFilter ?? overviewPeriod?.workflowStatus ?? 'all',
   );
   const [search, setSearch] = useState(() => savedViewState?.search ?? '');
   const debouncedSearch = useDebouncedValue(search.trim(), 400);
   const [sortState, setSortState] = useState<SortState>(() => savedViewState?.sortState ?? { key: 'date', direction: 'desc' });
   const [page, setPage] = useState(() => savedViewState?.page ?? 1);
+  const overviewPosition = useMemo<ActsJournalPosition | undefined>(
+    () => overviewPeriod ? { period, typeFilter, statusFilter, workflowStatusFilter, search, sortState, page } : undefined,
+    [overviewPeriod, period, typeFilter, statusFilter, workflowStatusFilter, search, sortState, page],
+  );
   const [columnsOpen, setColumnsOpen] = useState(false);
   const effectiveTypeFilter = lockType && defaultType ? defaultType : typeFilter;
   const canOpenActPage = typeof onOpenAct === 'function';
@@ -500,7 +507,7 @@ export function Acts({
 
   const openCreateModal = () => {
     if (onCreateActPage) {
-      onCreateActPage({ status: 'Created' });
+      onCreateActPage({ status: 'Created' }, overviewPosition);
       return;
     }
 
@@ -541,7 +548,7 @@ export function Acts({
   const openInvoiceFromAct = useCallback(async (act: Act) => {
     if (!canViewLinkedAccounts || !onOpenInvoiceEditor) return;
     if (act.invoiceId) {
-      onOpenInvoiceEditor(act.invoiceId);
+      onOpenInvoiceEditor(act.invoiceId, overviewPosition);
       return;
     }
     if (!act.invoiceNumber) return;
@@ -550,14 +557,14 @@ export function Acts({
       const normalized = act.invoiceNumber.trim().toLowerCase();
       const invoice = (response.items ?? []).find((item) => String(item.number ?? '').trim().toLowerCase() === normalized);
       if (invoice) {
-        onOpenInvoiceEditor(invoice.id);
+        onOpenInvoiceEditor(invoice.id, overviewPosition);
       } else {
         toast.error('Счет не найден.');
       }
     } catch (err) {
       toast.error(extractDisplayErrorMessage(err, 'Не удалось открыть счет.'));
     }
-  }, [canViewLinkedAccounts, onOpenInvoiceEditor, toast]);
+  }, [canViewLinkedAccounts, onOpenInvoiceEditor, overviewPosition, toast]);
 
   const handleDelete = async (act: Act) => {
     const confirmText = t('actDeleteConfirm') ?? 'Удалить акт?';
@@ -666,7 +673,7 @@ export function Acts({
                     className="text-indigo-600 hover:underline"
                     onClick={(event) => {
                       event.stopPropagation();
-                      onOpenClient?.(act.clientId as number);
+                      onOpenClient?.(act.clientId as number, overviewPosition);
                     }}
                   >
                     {act.clientName}
@@ -720,7 +727,7 @@ export function Acts({
               {canEdit && (
                 <button
                   type="button"
-                  onClick={(event) => { event.stopPropagation(); onOpenAct?.(act.id); }}
+                  onClick={(event) => { event.stopPropagation(); onOpenAct?.(act.id, overviewPosition); }}
                   className="rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:border-indigo-200 hover:text-indigo-600"
                   title={t('edit') ?? 'Редактировать'}>
                   <Pencil className="h-4 w-4" />
@@ -1061,7 +1068,7 @@ export function Acts({
                       key={act.id}
                       className={`hover:bg-slate-50/80 ${canOpenActPage ? 'cursor-pointer' : ''}`}
                       onClick={() => {
-                        onOpenAct?.(act.id);
+                        onOpenAct?.(act.id, overviewPosition);
                       }}>
                       {visibleOrderedColumns.map((column) => renderActCell(act, column.key, column.key))}
                     </tr>

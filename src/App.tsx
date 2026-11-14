@@ -22,6 +22,7 @@ import type { Tab } from './types/tabs';
 import type { ContractJournalFilters } from './utils/contracts';
 import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import type { ContractJournalPosition } from './components/Contracts/Contracts';
+import type { ActsJournalPosition } from './components/Acts/Acts';
 import type { AccountingActPeriod, AccountingInvoicePeriod, AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
@@ -356,7 +357,9 @@ function AppContent() {
   const [overviewInvoiceJournal, setOverviewInvoiceJournal] = useState<{
     scope: string; type: 'Income' | 'Expense'; period: AccountingInvoicePeriod;
   } | null>(null);
-  const [overviewActJournal, setOverviewActJournal] = useState<{ scope: string; period: AccountingActPeriod } | null>(null);
+  const [overviewActJournal, setOverviewActJournal] = useState<{
+    scope: string; period: AccountingActPeriod; position?: ActsJournalPosition;
+  } | null>(null);
   const [overviewMoneyJournal, setOverviewMoneyJournal] = useState<{
     scope: string; tab: AccountingMoneyTab; period: AccountingMoneyPeriod;
   } | null>(null);
@@ -1915,20 +1918,39 @@ function AppContent() {
           ? <Installments />
           : renderNoAccess('Раздел рассрочки недоступен для вашей роли.');
 
-      case 'acts':
+      case 'acts': {
+        const rememberPosition = (position?: ActsJournalPosition) => {
+          if (actJournal && position) {
+            setOverviewActJournal(current => current === actJournal ? { ...current, position } : current);
+          }
+        };
         return permissions.acts.canView
           ? (
               <Acts
                 key={actJournal ? 'overview-acts' : 'acts'}
                 overviewPeriod={actJournal?.period}
+                initialPosition={actJournal?.position}
                 onBackToAccountingOverview={actJournal ? () => handleTabChange('accountingOverview') : undefined}
-                onOpenAct={(id) => openActDetail(id, { tab: 'acts' })}
-                onCreateActPage={(initialValues) => openActCreate({ initialValues, returnTo: { tab: 'acts' } })}
-                onOpenClient={(id) => handleOpenClient(id, undefined, { returnTo: { tab: 'acts' } })}
-                onOpenInvoiceEditor={(id) => openInvoicePage(id, { returnTo: { tab: 'acts' } })}
+                onOpenAct={(id, position) => {
+                  rememberPosition(position);
+                  openActDetail(id, { tab: 'acts' });
+                }}
+                onCreateActPage={(initialValues, position) => {
+                  rememberPosition(position);
+                  openActCreate({ initialValues, returnTo: { tab: 'acts' } });
+                }}
+                onOpenClient={(id, position) => {
+                  rememberPosition(position);
+                  handleOpenClient(id, undefined, { returnTo: { tab: 'acts' } });
+                }}
+                onOpenInvoiceEditor={(id, position) => {
+                  rememberPosition(position);
+                  openInvoicePage(id, { returnTo: { tab: 'acts' } });
+                }}
               />
             )
           : renderNoAccess('Раздел актов недоступен для вашей роли.');
+      }
 
       case 'actsIncome':
         return permissions.acts.canView
