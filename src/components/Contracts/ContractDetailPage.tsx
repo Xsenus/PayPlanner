@@ -10,7 +10,7 @@ import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { apiService, type ContractAttachmentDto, type ContractRulesSettingsDto } from '../../services/api';
-import type { Act, Contract, ContractInput, ContractLegalEntity, Invoice, InvoiceSettlementSummary, Payment } from '../../types';
+import type { Act, ActsSummary, Contract, ContractInput, ContractLegalEntity, Invoice, InvoiceSettlementSummary, Payment } from '../../types';
 import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import {
   DEFAULT_CONTRACT_STATUS_LABELS,
@@ -61,7 +61,7 @@ interface Props {
   onOpenCaseDocuments?: (caseId: number) => void;
 }
 
-type Tab = 'overview' | 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'comments' | 'chronology' | 'history';
+type Tab = 'overview' | 'clients' | 'invoices' | 'acts' | 'money' | 'documents' | 'tasks' | 'comments' | 'chronology' | 'analytics' | 'history';
 
 type ClientTableColumnKey = 'name' | 'company' | 'comment';
 type InvoiceTableColumnKey = 'number' | 'client' | 'date' | 'amount' | 'paid' | 'outstanding' | 'status';
@@ -150,6 +150,7 @@ const tabLabels: Record<Tab, string> = {
   tasks: 'Задачи',
   comments: 'Комментарии',
   chronology: 'Хронология',
+  analytics: 'Аналитика',
   history: 'История',
 };
 
@@ -287,13 +288,13 @@ export function ContractDetailPage({
   const [settlementRevision, setSettlementRevision] = useState(0);
   const [settlement, setSettlement] = useState<{ key: string; result: SettlementResult } | null>(null);
   const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
-  const showContractTimelineData = (activeTab === 'chronology' || (activeTab === 'overview' && !editMode))
+  const showFinancialSummaries = (activeTab === 'chronology' || activeTab === 'analytics' || (activeTab === 'overview' && !editMode))
     && contract?.id === contractId;
-  const showSettlement = showContractTimelineData && canViewInvoices;
+  const showSettlement = showFinancialSummaries && canViewInvoices;
   const settlementResult = showSettlement && settlement?.key === settlementKey ? settlement.result : null;
   const [standaloneSettlement, setStandaloneSettlement] = useState<{ key: string; result: StandaloneSettlementResult } | null>(null);
   const standaloneKey = JSON.stringify([detailScope, rolePermissions.payments, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
-  const showStandaloneSettlement = showContractTimelineData && canViewPayments;
+  const showStandaloneSettlement = showFinancialSummaries && canViewPayments;
   const standaloneResult = showStandaloneSettlement && standaloneSettlement?.key === standaloneKey ? standaloneSettlement.result : null;
   useEffect(() => {
     if (!showStandaloneSettlement) return;
@@ -307,25 +308,22 @@ export function ContractDetailPage({
     });
     return () => controller.abort();
   }, [contractId, showStandaloneSettlement, standaloneKey]);
-  const [signedActs, setSignedActs] = useState<{
-    key: string; date: string | null; id?: number | null; number?: string | null; failed?: boolean;
-  } | null>(null);
-  const signedActsKey = JSON.stringify([detailScope, rolePermissions.acts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
-  const showSignedActs = showContractTimelineData && canViewActs;
-  const signedActsResult = showSignedActs && signedActs?.key === signedActsKey ? signedActs : null;
+  const [actSummary, setActSummary] = useState<{ key: string; result: ActsSummary | { error: true } } | null>(null);
+  const actSummaryKey = JSON.stringify([detailScope, rolePermissions.acts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
+  const showActSummary = showFinancialSummaries && canViewActs;
+  const actSummaryResult = showActSummary && actSummary?.key === actSummaryKey ? actSummary.result : null;
+  const loadedActSummary = actSummaryResult && !('error' in actSummaryResult) ? actSummaryResult : null;
+  const actSummaryFailed = actSummaryResult !== null && 'error' in actSummaryResult;
   useEffect(() => {
-    if (!showSignedActs) return;
+    if (!showActSummary) return;
     const controller = new AbortController();
-    void apiService.getActsSummary({ contractId }, { signal: controller.signal }).then(response => {
-      if (!controller.signal.aborted) setSignedActs({
-        key: signedActsKey, date: response.lastSignedAt ?? null,
-        id: response.lastSignedActId, number: response.lastSignedActNumber,
-      });
+    void apiService.getActsSummary({ contractId }, { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setActSummary({ key: actSummaryKey, result });
     }).catch(() => {
-      if (!controller.signal.aborted) setSignedActs({ key: signedActsKey, date: null, failed: true });
+      if (!controller.signal.aborted) setActSummary({ key: actSummaryKey, result: { error: true } });
     });
     return () => controller.abort();
-  }, [contractId, showSignedActs, signedActsKey]);
+  }, [contractId, showActSummary, actSummaryKey]);
   useEffect(() => {
     if (!showSettlement) return;
     const controller = new AbortController();
@@ -392,6 +390,7 @@ export function ContractDetailPage({
         if (tab === 'money') return canViewPayments;
         if (tab === 'tasks') return canViewTasks;
         if (tab === 'history') return canViewAudit;
+        if (tab === 'analytics') return canViewInvoices || canViewActs || canViewPayments;
         return true;
       }),
     [canViewActs, canViewAudit, canViewInvoices, canViewPayments, canViewTasks],
@@ -1340,7 +1339,7 @@ export function ContractDetailPage({
       direction: row.type,
       paymentId: row.lastPaymentId,
     })) : []),
-    { label: 'Последний подписанный акт', date: signedActsResult?.date, target: 'acts' },
+    { label: 'Последний подписанный акт', date: loadedActSummary?.lastSignedAt, target: 'acts' },
     { label: 'Договор расторгнут', date: timelineContract.terminationDate },
     { label: 'Договор аннулирован', date: timelineContract.cancelledAt },
   ];
@@ -1354,8 +1353,8 @@ export function ContractDetailPage({
           ? (direction === 'Income' ? settlementResult.income : settlementResult.expense) : null;
         const id = totals?.lastPaymentInvoiceId;
         const number = totals?.lastPaymentInvoiceNumber?.trim();
-        const actId = target === 'acts' ? signedActsResult?.id : null;
-        const actNumber = target === 'acts' ? signedActsResult?.number?.trim() : null;
+        const actId = target === 'acts' ? loadedActSummary?.lastSignedActId : null;
+        const actNumber = target === 'acts' ? loadedActSummary?.lastSignedActNumber?.trim() : null;
         return <li key={label} className="border-l-2 border-blue-200 pl-2 text-sm">
           {target ? (
             <button type="button" onClick={() => openFinancialList(target, direction, true)}
@@ -1393,12 +1392,86 @@ export function ContractDetailPage({
     ...lifecycle,
   ]) : [];
   const chronologyLoading = (showSettlement && !settlementResult) || (showStandaloneSettlement && !standaloneResult)
-    || (showSignedActs && !signedActsResult);
+    || (showActSummary && !actSummaryResult);
   const chronologyErrors = [
     settlementResult && 'error' in settlementResult ? settlementResult.error : null,
     standaloneResult && 'error' in standaloneResult ? standaloneResult.error : null,
-    signedActsResult?.failed ? 'Не удалось загрузить дату подписания акта.' : null,
+    actSummaryFailed ? 'Не удалось загрузить дату подписания акта.' : null,
   ].filter(Boolean);
+
+  const settlementPanels = (
+    <>
+      {showSettlement && (
+        <section aria-label="Оплаты и остатки по счетам" className="rounded border bg-white p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold">Оплаты и остатки по счетам</h3>
+            <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
+              className="text-sm font-medium text-blue-700 hover:underline">Обновить оплаты</button>
+          </div>
+          {!settlementResult ? <p role="status" className="mt-2 text-sm text-slate-600">Загрузка оплат…</p>
+            : 'error' in settlementResult ? <p role="alert" className="mt-2 text-sm text-rose-700">{settlementResult.error}</p>
+              : settlementResult.income.count === 0 && settlementResult.expense.count === 0
+                ? <p className="mt-2 text-sm text-slate-600">Нет доступных действующих счетов по договору.</p>
+                : <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                  {([
+                    ['Доходные счета', 'Получено', 'Осталось получить', settlementResult.income, 'Income'],
+                    ['Расходные счета', 'Оплачено', 'Осталось оплатить', settlementResult.expense, 'Expense'],
+                  ] as const).filter(([, , , totals]) => totals.count > 0).map(([title, paidLabel, remainderLabel, totals, type]) => (
+                    <div key={title}>
+                      <h4 className="text-sm font-medium">{title}</h4>
+                      <dl className="mt-1 space-y-1 text-sm">
+                        <div className="flex justify-between gap-2"><dt>{paidLabel}</dt><dd>{formatAmount(totals.paid)} ₽</dd></div>
+                        <div className="flex justify-between gap-2"><dt>{remainderLabel}</dt><dd>{formatAmount(totals.outstanding)} ₽</dd></div>
+                        {totals.lastPaymentDate && (
+                          <div className="flex justify-between gap-2">
+                            <dt>{type === 'Income' ? 'Последнее поступление' : 'Последняя оплата'}</dt>
+                            <dd><time dateTime={totals.lastPaymentDate}>{formatDate(totals.lastPaymentDate)}</time></dd>
+                          </div>
+                        )}
+                      </dl>
+                      {totals.outstanding > 0 && (
+                        <button type="button" onClick={() => openFinancialList('invoices', type)}
+                          className="mt-1 text-sm font-medium text-blue-700 hover:underline">
+                          {type === 'Income' ? 'Открыть доходные счета с остатком' : 'Открыть расходные счета с остатком'}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>}
+        </section>
+      )}
+      {showStandaloneSettlement && (
+        <section aria-label="Оплаты вне счетов" className="rounded border bg-white p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold">Оплаты вне счетов</h3>
+            <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
+              className="text-sm font-medium text-blue-700 hover:underline">Обновить отдельные платежи</button>
+          </div>
+          {!standaloneResult ? <p role="status" className="mt-2 text-sm text-slate-600">Загрузка отдельных платежей…</p>
+            : 'error' in standaloneResult ? <p role="alert" className="mt-2 text-sm text-rose-700">{standaloneResult.error}</p>
+              : standaloneResult.length === 0 ? <p className="mt-2 text-sm text-slate-600">Нет проведённых платежей без привязки к счёту.</p>
+                : <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
+                  {standaloneResult.map(item => (
+                    <div key={item.type}>
+                      <dt>{item.type === 'Income' ? 'Получено вне счетов' : 'Оплачено вне счетов'}</dt>
+                      <dd className="font-medium">{formatAmount(item.paid)} ₽</dd>
+                      {item.lastPaymentDate && <dd className="text-slate-600">
+                        {item.type === 'Income' ? 'Последнее отдельное поступление' : 'Последняя отдельная оплата'}{' '}
+                        <time dateTime={item.lastPaymentDate}>{formatDate(item.lastPaymentDate)}</time>
+                      </dd>}
+                      <dd>
+                        <button type="button" onClick={() => openFinancialList('money', item.type)}
+                          className="mt-1 font-medium text-blue-700 hover:underline">
+                          {item.type === 'Income' ? 'Открыть поступления вне счетов' : 'Открыть расходы вне счетов'}
+                        </button>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>}
+        </section>
+      )}
+    </>
+  );
 
   return (
     <div className="p-3 lg:p-4">
@@ -1869,8 +1942,8 @@ export function ContractDetailPage({
             <div className="text-xs uppercase tracking-wide text-slate-500">Сумма актов</div>
             <div className="mt-2 text-xl font-semibold text-slate-900">{formatAmount(contract.actAmountTotal)}</div>
             <div className="mt-1 text-xs text-slate-500">Ручные акты и акты по счетам договора</div>
-            {signedActsResult?.date && <p className="mt-1 text-sm">Последнее подписание акта <time dateTime={signedActsResult.date}>{formatDate(signedActsResult.date)}</time></p>}
-            {signedActsResult?.failed && (
+            {loadedActSummary?.lastSignedAt && <p className="mt-1 text-sm">Последнее подписание акта <time dateTime={loadedActSummary.lastSignedAt}>{formatDate(loadedActSummary.lastSignedAt)}</time></p>}
+            {actSummaryFailed && (
               <p className="mt-1 text-sm text-rose-700">Не удалось загрузить дату подписания акта.{' '}
                 <button type="button" onClick={() => setSettlementRevision(value => value + 1)} className="underline">Повторить</button>
               </p>
@@ -1891,75 +1964,7 @@ export function ContractDetailPage({
           </div>
         </div>
 
-        {showSettlement && (
-          <section aria-label="Оплаты и остатки по счетам" className="rounded border bg-white p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-semibold">Оплаты и остатки по счетам</h3>
-              <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
-                className="text-sm font-medium text-blue-700 hover:underline">Обновить оплаты</button>
-            </div>
-            {!settlementResult ? <p role="status" className="mt-2 text-sm text-slate-600">Загрузка оплат…</p>
-              : 'error' in settlementResult ? <p role="alert" className="mt-2 text-sm text-rose-700">{settlementResult.error}</p>
-                : settlementResult.income.count === 0 && settlementResult.expense.count === 0
-                  ? <p className="mt-2 text-sm text-slate-600">Нет доступных действующих счетов по договору.</p>
-                  : <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                    {([
-                      ['Доходные счета', 'Получено', 'Осталось получить', settlementResult.income, 'Income'],
-                      ['Расходные счета', 'Оплачено', 'Осталось оплатить', settlementResult.expense, 'Expense'],
-                    ] as const).filter(([, , , totals]) => totals.count > 0).map(([title, paidLabel, remainderLabel, totals, type]) => (
-                      <div key={title}>
-                        <h4 className="text-sm font-medium">{title}</h4>
-                        <dl className="mt-1 space-y-1 text-sm">
-                          <div className="flex justify-between gap-2"><dt>{paidLabel}</dt><dd>{formatAmount(totals.paid)} ₽</dd></div>
-                          <div className="flex justify-between gap-2"><dt>{remainderLabel}</dt><dd>{formatAmount(totals.outstanding)} ₽</dd></div>
-                          {totals.lastPaymentDate && (
-                            <div className="flex justify-between gap-2">
-                              <dt>{type === 'Income' ? 'Последнее поступление' : 'Последняя оплата'}</dt>
-                              <dd><time dateTime={totals.lastPaymentDate}>{formatDate(totals.lastPaymentDate)}</time></dd>
-                            </div>
-                          )}
-                        </dl>
-                        {totals.outstanding > 0 && (
-                          <button type="button" onClick={() => openFinancialList('invoices', type)}
-                            className="mt-1 text-sm font-medium text-blue-700 hover:underline">
-                            {type === 'Income' ? 'Открыть доходные счета с остатком' : 'Открыть расходные счета с остатком'}
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>}
-          </section>
-        )}
-        {showStandaloneSettlement && (
-          <section aria-label="Оплаты вне счетов" className="rounded border bg-white p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-semibold">Оплаты вне счетов</h3>
-              <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
-                className="text-sm font-medium text-blue-700 hover:underline">Обновить отдельные платежи</button>
-            </div>
-            {!standaloneResult ? <p role="status" className="mt-2 text-sm text-slate-600">Загрузка отдельных платежей…</p>
-              : 'error' in standaloneResult ? <p role="alert" className="mt-2 text-sm text-rose-700">{standaloneResult.error}</p>
-                : standaloneResult.length === 0 ? <p className="mt-2 text-sm text-slate-600">Нет проведённых платежей без привязки к счёту.</p>
-                  : <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
-                    {standaloneResult.map(item => (
-                      <div key={item.type}>
-                        <dt>{item.type === 'Income' ? 'Получено вне счетов' : 'Оплачено вне счетов'}</dt>
-                        <dd className="font-medium">{formatAmount(item.paid)} ₽</dd>
-                        {item.lastPaymentDate && <dd className="text-slate-600">
-                          {item.type === 'Income' ? 'Последнее отдельное поступление' : 'Последняя отдельная оплата'}{' '}
-                          <time dateTime={item.lastPaymentDate}>{formatDate(item.lastPaymentDate)}</time>
-                        </dd>}
-                        <dd>
-                          <button type="button" onClick={() => openFinancialList('money', item.type)}
-                            className="mt-1 font-medium text-blue-700 hover:underline">
-                            {item.type === 'Income' ? 'Открыть поступления вне счетов' : 'Открыть расходы вне счетов'}
-                          </button>
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>}
-          </section>
-        )}
+        {activeTab === 'overview' && settlementPanels}
         {reconciliationWarnings.length > 0 ? (
           <div className="flex gap-3 rounded border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -3018,6 +3023,46 @@ export function ContractDetailPage({
             : !chronologyLoading && chronologyErrors.length === 0 && (
               <p className="text-sm text-slate-600">Даты этапов пока не указаны.</p>
             )}
+        </section>
+      )}
+
+      {activeTab === 'analytics' && visibleTabs.includes('analytics') && (
+        <section aria-labelledby="contract-analytics-heading" className="space-y-3">
+          <h2 id="contract-analytics-heading" className="font-semibold">Аналитика договора</h2>
+          {settlementPanels}
+          {showActSummary && (
+            <section aria-labelledby="contract-acts-summary-heading" className="rounded border bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="contract-acts-summary-heading" className="font-semibold">Акты по статусам</h3>
+                <button type="button" onClick={() => openFinancialList('acts')}
+                  className="text-sm font-medium text-blue-700 hover:underline">Открыть акты договора</button>
+              </div>
+              {!actSummaryResult && <p role="status" className="mt-2 text-sm text-slate-600">Загрузка сводки по актам…</p>}
+              {actSummaryFailed && (
+                <p role="alert" className="mt-2 text-sm text-rose-700">
+                  Не удалось загрузить сводку по актам.{' '}
+                  <button type="button" onClick={() => setSettlementRevision(value => value + 1)} className="underline">
+                    Повторить
+                  </button>
+                </p>
+              )}
+              {loadedActSummary && (loadedActSummary.totalCount === 0
+                ? <p className="mt-2 text-sm text-slate-600">Нет доступных актов по договору.</p>
+                : <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                  {([
+                    ['Созданы', loadedActSummary.created],
+                    ['Переданы', loadedActSummary.transferred],
+                    ['Подписаны', loadedActSummary.signed],
+                    ['Расторгнуты', loadedActSummary.terminated],
+                  ] as const).map(([label, bucket]) => (
+                    <div key={label}>
+                      <dt className="text-slate-600">{label}</dt>
+                      <dd className="font-medium">{bucket.count} шт. · {formatAmount(bucket.amount)} ₽</dd>
+                    </div>
+                  ))}
+                </dl>)}
+            </section>
+          )}
         </section>
       )}
 

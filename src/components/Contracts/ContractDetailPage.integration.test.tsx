@@ -881,6 +881,59 @@ describe('ContractDetailPage integration', () => {
     expect(chronology.getByText('Договор заключён')).toBeTruthy();
   });
 
+  it('reuses scoped financial summaries in analytics and opens the relevant contract documents', async () => {
+    const invoiceSummary = await apiService.getInvoicesSummary();
+    vi.mocked(apiService.getInvoicesSummary).mockClear().mockResolvedValue({
+      ...invoiceSummary, expenseSettlement: { count: 2, paid: 50, outstanding: 75 },
+    });
+    vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
+      { type: 'Income', paid: 120, lastPaymentDate: '2026-11-07' },
+    ]);
+    vi.mocked(apiService.getActsSummary).mockResolvedValue({
+      created: { count: 1, amount: 100 }, transferred: { count: 0, amount: 0 },
+      signed: { count: 2, amount: 250 }, terminated: { count: 1, amount: 80 },
+      totalAmount: 430, totalCount: 4,
+    });
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const tab = await screen.findByRole('button', { name: 'Аналитика' });
+    fireEvent.click(tab);
+    const analytics = within(screen.getByRole('region', { name: 'Аналитика договора' }));
+    expect(tab.getAttribute('aria-current')).toBe('true');
+    expect((await analytics.findByText('Осталось оплатить')).nextElementSibling?.textContent).toBe('75 ₽');
+    expect((await analytics.findByText('Получено вне счетов')).nextElementSibling?.textContent).toBe('120 ₽');
+    expect((await analytics.findByText('Подписаны')).nextElementSibling?.textContent).toBe('2 шт. · 250 ₽');
+    expect(analytics.getByText('Расторгнуты').nextElementSibling?.textContent).toBe('1 шт. · 80 ₽');
+    expect(apiService.getInvoicesSummary).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
+    expect(apiService.getActsSummary).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
+    expect(apiService.getStandaloneContractSettlement).toHaveBeenCalledExactlyOnceWith(77, expect.any(AbortSignal));
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+    expect(apiService.getActs).not.toHaveBeenCalled();
+
+    fireEvent.click(analytics.getByRole('button', { name: 'Открыть расходные счета с остатком' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Счета в договоре' }));
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({
+      contractId: 77, type: 'Expense', outstandingOnly: true, page: 1,
+    }));
+
+    rolePermissionsResult.accounts.canView = false;
+    rolePermissionsResult.payments.canView = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Аналитика' }));
+    const limitedAnalytics = within(screen.getByRole('region', { name: 'Аналитика договора' }));
+    expect(limitedAnalytics.queryByRole('region', { name: 'Оплаты и остатки по счетам' })).toBeNull();
+    expect(limitedAnalytics.queryByRole('region', { name: 'Оплаты вне счетов' })).toBeNull();
+    fireEvent.click(limitedAnalytics.getByRole('button', { name: 'Открыть акты договора' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Акты в договоре' }));
+    expect(apiService.getActs).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Аналитика' }));
+
+    rolePermissionsResult.acts.canView = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    expect(screen.queryByRole('region', { name: 'Аналитика договора' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Аналитика' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Обзор' }).getAttribute('aria-current')).toBe('true');
+  });
+
   it('shows full invoicing without implying payment or contractual completion', async () => {
     vi.mocked(apiService.getContract).mockResolvedValue({ ...contractFixture, invoiceAmountTotal: 80_000 });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
