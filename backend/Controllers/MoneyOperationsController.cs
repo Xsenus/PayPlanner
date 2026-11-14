@@ -2585,7 +2585,7 @@ public partial class MoneyOperationsController : ControllerBase
         {
             _db.CashOrders.Add(new CashOrder
             {
-                Number = await CashOrderNumbering.FindNextAsync(_db, type, operation.Date, ct),
+                Number = await CashOrderNumbering.IssueNextAsync(_db, type, operation.Date, ct),
                 Type = type,
                 Status = CashOrderStatus.Posted,
                 Date = operation.Date.Date,

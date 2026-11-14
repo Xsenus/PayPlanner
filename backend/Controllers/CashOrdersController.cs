@@ -175,7 +175,7 @@ public class CashOrdersController : ControllerBase
 
         var today = await ResolveCashOrderTodayAsync(ct);
         var effectiveDate = (date ?? today).Date;
-        var number = await GenerateNumberAsync(type, effectiveDate, ct);
+        var number = await CashOrderNumbering.FindNextAsync(_db, type, effectiveDate, ct);
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
         return Ok(new
         {
@@ -520,13 +520,13 @@ public class CashOrdersController : ControllerBase
             _db.ChangeTracker.Clear();
             return Conflict(CashOrderNumbering.ConflictMessage);
         }
-        catch (Exception error) when (_db.Database.CurrentTransaction is null && IsInventoryConcurrencyConflict(error))
+        catch (Exception error) when (_db.Database.CurrentTransaction is null && IsCashOrderConcurrencyConflict(error))
         {
             return Conflict("Касса или её остаток изменились одновременно с инвентаризацией. Обновите данные и повторите действие.");
         }
     }
 
-    private static bool IsInventoryConcurrencyConflict(Exception error)
+    private static bool IsCashOrderConcurrencyConflict(Exception error)
     {
         for (Exception? current = error; current is not null; current = current.InnerException)
             if (current is DbUpdateConcurrencyException
@@ -947,8 +947,10 @@ public class CashOrdersController : ControllerBase
             return BadRequest("Укажите валюту перед проведением кассового ордера.");
         }
 
-        await using var transaction = model.SelectedMoneyAccountId.HasValue && _db.Database.CurrentTransaction is null
-            ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
+        await using var transaction = _db.Database.CurrentTransaction is null
+            ? model.SelectedMoneyAccountId.HasValue
+                ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
+                : await _db.Database.BeginTransactionAsync(ct)
             : null;
         if (model.SelectedMoneyAccountId.HasValue)
         {
@@ -987,9 +989,10 @@ public class CashOrdersController : ControllerBase
             return BadRequest("Номер кассового ордера должен содержать не более 64 символов.");
         if (requestedNumber is not null && !CashOrderNumbering.MatchesAssignedSeries(requestedNumber, model.Type, model.Date))
             return BadRequest(CashOrderNumbering.WrongSeriesMessage);
+        await CashOrderNumbering.LockSeriesAsync(_db, model.Type, model.Date, ct);
         if (requestedNumber is not null && await CashOrderNumbering.IsReservedAsync(_db, requestedNumber, null, ct))
             return Conflict(CashOrderNumbering.ConflictMessage);
-        model.Number = requestedNumber ?? await GenerateNumberAsync(model.Type, model.Date, ct);
+        model.Number = requestedNumber ?? await CashOrderNumbering.FindNextAsync(_db, model.Type, model.Date, ct);
         model.Currency = string.IsNullOrWhiteSpace(model.Currency) ? null : model.Currency.Trim();
         model.Account = Normalize(model.Account);
         model.PayerName = Normalize(model.PayerName);
@@ -1266,8 +1269,10 @@ public class CashOrdersController : ControllerBase
             return NotFound();
         }
 
-        await using var transaction = source.MoneyAccountId.HasValue && _db.Database.CurrentTransaction is null
-            ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
+        await using var transaction = _db.Database.CurrentTransaction is null
+            ? source.MoneyAccountId.HasValue
+                ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
+                : await _db.Database.BeginTransactionAsync(ct)
             : null;
         MoneyAccount? selectedAccount = null;
         if (source.MoneyAccountId.HasValue)
@@ -1912,7 +1917,7 @@ public class CashOrdersController : ControllerBase
     }
 
     private Task<string> GenerateNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
-        => CashOrderNumbering.FindNextAsync(_db, type, date, ct);
+        => CashOrderNumbering.IssueNextAsync(_db, type, date, ct);
 
     private async Task<IActionResult> WithCashOrderNumberConflictAsync(Func<Task<IActionResult>> action, CancellationToken ct)
     {
@@ -1922,6 +1927,11 @@ public class CashOrdersController : ControllerBase
         {
             _db.ChangeTracker.Clear();
             return Conflict(CashOrderNumbering.ConflictMessage);
+        }
+        catch (Exception error) when (ownsWrite && !ct.IsCancellationRequested && IsCashOrderConcurrencyConflict(error))
+        {
+            _db.ChangeTracker.Clear();
+            return Conflict("Кассовый ордер или связанные данные изменились. Обновите данные и повторите действие.");
         }
     }
 

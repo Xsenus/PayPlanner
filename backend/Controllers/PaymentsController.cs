@@ -3494,6 +3494,7 @@ public class PaymentsController : ControllerBase
         int? currentOrderId,
         CancellationToken ct)
     {
+        await CashOrderNumbering.LockSeriesAsync(_db, type, date, ct);
         if (!string.IsNullOrWhiteSpace(requestedNumber) &&
             !await CashOrderNumbering.IsReservedAsync(_db, requestedNumber, currentOrderId, ct))
         {
@@ -3507,7 +3508,7 @@ public class PaymentsController : ControllerBase
             return normalizedCurrentNumber;
         }
 
-        return await GenerateCashOrderNumberAsync(type, date, ct);
+        return await CashOrderNumbering.FindNextAsync(_db, type, date, ct);
     }
 
     private static string BuildPaymentCashOrderBasis(Payment payment)
@@ -3638,7 +3639,7 @@ public class PaymentsController : ControllerBase
            sourceName.Contains(token, StringComparison.OrdinalIgnoreCase);
 
     private Task<string> GenerateCashOrderNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
-        => CashOrderNumbering.FindNextAsync(_db, type, date, ct);
+        => CashOrderNumbering.IssueNextAsync(_db, type, date, ct);
 
     private static string BuildPaymentOverpaymentRefundKey(int paymentId) => $"payment-overpayment-refund:{paymentId}";
 

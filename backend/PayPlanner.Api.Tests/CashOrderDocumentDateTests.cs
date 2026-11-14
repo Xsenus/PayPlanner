@@ -350,7 +350,9 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
         Assert.DoesNotContain("РКО-2099-0001", preview.Content);
 
         var concurrentOptions = new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
-            .UseNpgsql(lease.ConnectionString).AddInterceptors(new PaymentOrderLockGate()).Options;
+            .UseNpgsql(lease.ConnectionString).AddInterceptors(new TwoRequestGate(command =>
+                command.Contains("FROM \"Payments\"", StringComparison.Ordinal)
+                && command.EndsWith("FOR UPDATE", StringComparison.Ordinal))).Options;
         await using var first = new PostgreSqlPaymentContext(concurrentOptions);
         await using var second = new PostgreSqlPaymentContext(concurrentOptions);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
@@ -365,7 +367,47 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
         Assert.Equal(created.Id, await seed.CashOrders.Where(order => order.MoneyOperationId == null).Select(order => order.Id).SingleAsync());
     }
 
-    private sealed class PaymentOrderLockGate : DbCommandInterceptor
+    [Theory]
+    [InlineData("")]
+    [InlineData("ПКО-2099-0001")]
+    public async Task Create_PostgreSqlJournalAndPaymentUseTheSameAnnualSeries(string manualNumber)
+    {
+        await using var lease = await databases.CreateDatabaseAsync();
+        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(lease.ConnectionString)
+            .AddInterceptors(new TwoRequestGate(command => command.Contains("pg_advisory_xact_lock(831039,", StringComparison.Ordinal)))
+            .Options;
+        await using var journal = new PostgreSqlPaymentContext(options);
+        await using var receipt = new PostgreSqlPaymentContext(options);
+        var (payment, userId) = await SeedAsync(journal, "UTC");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+
+        var results = await Task.WhenAll(
+            CreateController(journal, userId).Create(new CashOrder
+            {
+                Type = CashOrderType.Incoming,
+                Date = new DateTime(2099, 1, 1),
+                Number = manualNumber,
+                Amount = 25m,
+                Currency = "RUB",
+            }, timeout.Token),
+            CreateController(receipt, userId).CreateFromPayment(payment.Id, timeout.Token));
+
+        var numbers = await journal.CashOrders.AsNoTracking().OrderBy(order => order.Number)
+            .Select(order => order.Number).ToArrayAsync(timeout.Token);
+        if (manualNumber.Length != 0 && results[0] is ConflictObjectResult)
+        {
+            Assert.Equal("ПКО-2099-0001", CreatedOrder(results[1]).Number);
+            Assert.Equal(new[] { "ПКО-2099-0001" }, numbers);
+        }
+        else
+        {
+            Assert.All(results, result => Assert.IsType<CreatedResult>(result));
+            Assert.Equal(new[] { "ПКО-2099-0001", "ПКО-2099-0002" }, numbers);
+        }
+    }
+
+    private sealed class TwoRequestGate(Func<string, bool> matches) : DbCommandInterceptor
     {
         private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int arrivals;
@@ -373,8 +415,7 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
         public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.Contains("FROM \"Payments\"", StringComparison.Ordinal)
-                && command.CommandText.EndsWith("FOR UPDATE", StringComparison.Ordinal))
+            if (matches(command.CommandText))
             {
                 if (Interlocked.Increment(ref arrivals) == 2) ready.TrySetResult();
                 await ready.Task.WaitAsync(cancellationToken);

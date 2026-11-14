@@ -33,6 +33,25 @@ internal static class CashOrderNumbering
     private static string SeriesPrefix(CashOrderType type, DateTime date) => (type == CashOrderType.Incoming ? "ПКО-" : "РКО-")
         + date.ToString("yyyy", CultureInfo.InvariantCulture) + "-";
 
+    internal static async Task LockSeriesAsync(PaymentContext db, CashOrderType type, DateTime date, CancellationToken ct)
+    {
+        if (date.Year < 2027 || !db.Database.IsNpgsql()) return;
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Cash order numbering requires a write transaction.");
+
+        // Both manual standard numbers and generated numbers share this lock.
+        // An existing Serializable snapshot may still need a retry. The unique
+        // index and the caller's transaction remain the final write boundary.
+        var series = date.Year * 2 + (type == CashOrderType.Outgoing ? 1 : 0);
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831039, {series})", ct);
+    }
+
+    internal static async Task<string> IssueNextAsync(PaymentContext db, CashOrderType type, DateTime date, CancellationToken ct)
+    {
+        await LockSeriesAsync(db, type, date, ct);
+        return await FindNextAsync(db, type, date, ct);
+    }
+
     internal static bool IsNumberConflict(Exception error)
     {
         for (Exception? current = error; current is not null; current = current.InnerException)

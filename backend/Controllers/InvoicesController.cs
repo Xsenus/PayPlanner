@@ -6092,7 +6092,7 @@ public class InvoicesController : ControllerBase
         => sourceName?.Contains(token, StringComparison.OrdinalIgnoreCase) == true;
 
     private Task<string> GenerateCashOrderNumberAsync(CashOrderType type, DateTime date, CancellationToken ct)
-        => CashOrderNumbering.FindNextAsync(_db, type, date, ct);
+        => CashOrderNumbering.IssueNextAsync(_db, type, date, ct);
 
     private static bool HasSingleCounterpartyOwner(int? clientId, int? legalEntityId)
         => (clientId.HasValue && clientId.Value > 0 && !legalEntityId.HasValue)
