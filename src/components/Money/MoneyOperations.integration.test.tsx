@@ -3918,6 +3918,10 @@ describe('MoneyOperations integration', () => {
     await user.click(screen.getByRole('button', { name: 'Создать приходный кассовый ордер' }));
 
     await waitFor(() => expect(createCashOrderFromPaymentMock).toHaveBeenCalledWith(77));
+    await screen.findByRole('heading', { name: 'Приходный кассовый ордер ПКО-2026-0001' });
+    expect(getCashOrderMock).not.toHaveBeenCalled();
+    await user.click(getLastButton('Печать'));
+    expect(getCashOrderPrintHtmlMock).toHaveBeenCalledWith(5);
     expect(toastSuccessMock).toHaveBeenCalledWith('Создан кассовый ордер ПКО-2026-0001.', 'Касса');
     await waitFor(() => expect(getCashOrderRegisterMock).toHaveBeenCalledTimes(2));
   }, 15000);
@@ -3970,9 +3974,41 @@ describe('MoneyOperations integration', () => {
     await user.click(screen.getByRole('button', { name: 'Создать приходный кассовый ордер' }));
 
     await waitFor(() => expect(createCashOrderFromMoneyOperationMock).toHaveBeenCalledWith(11));
+    await screen.findByRole('heading', { name: 'Приходный кассовый ордер ПКО-2026-0002' });
     expect(toastSuccessMock).toHaveBeenCalledWith('Создан кассовый ордер ПКО-2026-0002.', 'Касса');
     await waitFor(() => expect(getCashOrderRegisterMock).toHaveBeenCalledTimes(2));
   }, 15000);
+
+  it('creates a single outgoing order without replacing a different card opened during the request', async () => {
+    const user = userEvent.setup();
+    operations = [
+      createOperation({
+        id: 11, source: 'Cash', direction: 'Expense', counterpartyName: 'Выдача из кассы', canCreateCashOrder: true,
+      }),
+      createOperation({
+        id: 12, source: 'Cash', direction: 'Income', counterpartyName: 'Ордер уже создан', cashOrderId: 9,
+      }),
+    ];
+    const saved = { ...(await getCashOrderMock(6)), type: 'Outgoing', number: 'РКО-2026-0008', moneyOperationId: 11 };
+    getCashOrderMock.mockClear();
+    let finish!: () => void;
+    createCashOrderFromMoneyOperationMock.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(saved);
+    }));
+    render(<MoneyOperations source="Cash" />);
+
+    const create = await screen.findByRole('button', { name: 'Создать расходный кассовый ордер' });
+    await user.dblClick(create);
+    expect(createCashOrderFromMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(11);
+    expect(create).toHaveProperty('disabled', true);
+    await user.click(screen.getByRole('button', { name: 'Открыть карточку кассового ордера' }));
+    const existing = await screen.findByRole('heading', { name: 'Приходный кассовый ордер ПКО-2026-0003' });
+
+    await act(async () => finish());
+    expect(existing.isConnected).toBe(true);
+    expect(screen.queryByRole('heading', { name: 'Расходный кассовый ордер РКО-2026-0008' })).toBeNull();
+    expect(toastSuccessMock).toHaveBeenCalledWith('Создан кассовый ордер РКО-2026-0008.', 'Касса');
+  });
 
   it('explains why an order cannot be created for an operation without currency', async () => {
     const user = userEvent.setup();

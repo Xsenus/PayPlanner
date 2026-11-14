@@ -33,6 +33,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDialog } from '../../hooks/useDialog';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import type { AccountingMoneyPeriod } from '../Accounts/AccountingOverview';
@@ -3186,6 +3187,12 @@ export function MoneyOperations({
   const [cashOrderModalOpen, setCashOrderModalOpen] = useState(false);
   const [selectedCashOrder, setSelectedCashOrder] = useState<CashOrder | null>(null);
   const [cashOrderSaving, setCashOrderSaving] = useState(false);
+  const cashOrderOpenRequest = useRef(0);
+  const { begin: beginCashOrderCreation, capture: captureCashOrderView, busy: creatingCashOrderFromOperation } =
+    useDocumentDeliveryOwner(JSON.stringify([
+      'money-journal-cash-order', user?.id, source, moneyAccountId, modalOpen,
+      permissions.payments.canView, permissions.payments.viewScope, canCreateMoneyOperations,
+    ]));
   const [bankStatementImporting, setBankStatementImporting] = useState(false);
   const [moneyOperationsExporting, setMoneyOperationsExporting] = useState(false);
   const [moneyOperationsExcelExporting, setMoneyOperationsExcelExporting] = useState(false);
@@ -3352,8 +3359,8 @@ export function MoneyOperations({
       }
     }
     : undefined;
-  const bankImportReloadRef = useRef(reload);
-  bankImportReloadRef.current = reload;
+  const reloadJournalRef = useRef(reload);
+  reloadJournalRef.current = reload;
   const categoryOptions = useMemo(
     () => buildUniqueOptions([...categoryDictionaryOptions.map((item) => item.name), ...items.map((item) => item.categoryName)]),
     [categoryDictionaryOptions, items],
@@ -4230,7 +4237,7 @@ export function MoneyOperations({
       }));
       setBankImportsRefreshKey((value) => value + 1);
       if (result.created > 0) {
-        await bankImportReloadRef.current();
+        await reloadJournalRef.current();
       }
       if (!isCurrentBankImportScope(scope)) return;
       const summary = `Проверено файлов: ${result.filesFound}. Создано операций: ${result.created}. Пропущено: ${result.skipped}.`;
@@ -4528,11 +4535,17 @@ export function MoneyOperations({
   };
 
   const handleOpenCashOrder = async (cashOrderId: number) => {
+    const owner = captureCashOrderView();
+    if (!owner) return;
+    const request = ++cashOrderOpenRequest.current;
+    const isCurrent = () => owner.isCurrent() && request === cashOrderOpenRequest.current;
     try {
       const order = await apiService.getCashOrder(cashOrderId);
+      if (!isCurrent()) return;
       setSelectedCashOrder(order);
       setCashOrderModalOpen(true);
     } catch (error) {
+      if (!isCurrent()) return;
       const message = extractDisplayErrorMessage(error, 'Не удалось открыть карточку кассового ордера.');
       toast.error(message, 'Касса');
     }
@@ -4544,6 +4557,7 @@ export function MoneyOperations({
       return;
     }
 
+    cashOrderOpenRequest.current += 1;
     const cashAccountName = accountName || selectedMoneyAccount?.name || '';
     const draft: CashOrder = {
       id: 0,
@@ -4737,16 +4751,27 @@ export function MoneyOperations({
 
     if (!item.relatedPaymentId && item.id <= 0) return;
 
+    const creation = beginCashOrderCreation('create');
+    if (!creation) return;
+    const request = ++cashOrderOpenRequest.current;
     try {
       const order = item.relatedPaymentId
         ? await apiService.createCashOrderFromPayment(item.relatedPaymentId)
         : await apiService.createCashOrderFromMoneyOperation(item.id);
+      if (!creation.isCurrent()) return;
+      if (permissions.payments.canView && !cashOrderModalOpen && request === cashOrderOpenRequest.current) {
+        setSelectedCashOrder(order);
+        setCashOrderModalOpen(true);
+      }
       toast.success(`Создан кассовый ордер ${order.number}.`, 'Касса');
-      await reload();
       setCashOrdersRefreshKey((value) => value + 1);
+      await reloadJournalRef.current();
     } catch (error) {
+      if (!creation.isCurrent()) return;
       const message = extractDisplayErrorMessage(error, 'Не удалось создать кассовый ордер.');
       toast.error(message, 'Касса');
+    } finally {
+      creation.finish();
     }
   };
 
@@ -4776,7 +4801,7 @@ export function MoneyOperations({
         operations: result.operations ?? [],
       });
       toast.success(`Создано операций: ${result.created}. Пропущено: ${result.skipped}.`, 'Выписка банка');
-      await bankImportReloadRef.current();
+      await reloadJournalRef.current();
       if (!isCurrentBankImportScope(scope)) return;
       setShowBankImportsJournal(true);
       setBankImportsRefreshKey((value) => value + 1);
@@ -7168,9 +7193,10 @@ export function MoneyOperations({
                           <button
                             type="button"
                             onClick={() => handleCreateCashOrder(item)}
-                            className="rounded-md border border-amber-200 p-2 text-amber-700 hover:bg-amber-50"
-                            aria-label="Создать приходный кассовый ордер"
-                            title="Создать приходный кассовый ордер">
+                            disabled={creatingCashOrderFromOperation}
+                            className="rounded-md border border-amber-200 p-2 text-amber-700 hover:bg-amber-50 disabled:opacity-40"
+                            aria-label={item.direction === 'Expense' ? 'Создать расходный кассовый ордер' : 'Создать приходный кассовый ордер'}
+                            title={item.direction === 'Expense' ? 'Создать расходный кассовый ордер' : 'Создать приходный кассовый ордер'}>
                             <ReceiptText className="h-4 w-4" />
                           </button>
                         )}
@@ -7259,6 +7285,7 @@ export function MoneyOperations({
         timeZoneId={profileTimeZoneId}
         isSaving={cashOrderSaving}
         onClose={() => {
+          cashOrderOpenRequest.current += 1;
           setCashOrderModalOpen(false);
           setSelectedCashOrder(null);
         }}
