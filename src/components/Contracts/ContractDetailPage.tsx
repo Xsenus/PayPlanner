@@ -298,7 +298,8 @@ export function ContractDetailPage({
   const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
   const showFinancialSummaries = (activeTab === 'chronology' || activeTab === 'analytics' || (activeTab === 'overview' && !editMode))
     && contract?.id === contractId;
-  const showSettlement = showFinancialSummaries && canViewInvoices;
+  const showAccountingSummaries = showFinancialSummaries || (contract?.id === contractId && activeTab === 'documents');
+  const showSettlement = showAccountingSummaries && canViewInvoices;
   const settlementResult = showSettlement && settlement?.key === settlementKey ? settlement.result : null;
   const [standaloneSettlement, setStandaloneSettlement] = useState<{ key: string; result: StandaloneSettlementResult } | null>(null);
   const standaloneKey = JSON.stringify([detailScope, rolePermissions.payments, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
@@ -318,10 +319,15 @@ export function ContractDetailPage({
   }, [contractId, showStandaloneSettlement, standaloneKey]);
   const [actSummary, setActSummary] = useState<{ key: string; result: ActsSummary | { error: true } } | null>(null);
   const actSummaryKey = JSON.stringify([detailScope, rolePermissions.acts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
-  const showActSummary = showFinancialSummaries && canViewActs;
+  const showActSummary = showAccountingSummaries && canViewActs;
   const actSummaryResult = showActSummary && actSummary?.key === actSummaryKey ? actSummary.result : null;
   const loadedActSummary = actSummaryResult && !('error' in actSummaryResult) ? actSummaryResult : null;
   const actSummaryFailed = actSummaryResult !== null && 'error' in actSummaryResult;
+  const accountingInvoiceCount = settlementResult && !('error' in settlementResult)
+    ? settlementResult.income.count + settlementResult.expense.count : null;
+  const accountingActCount = loadedActSummary && Number.isInteger(loadedActSummary.totalCount) && loadedActSummary.totalCount >= 0
+    ? loadedActSummary.totalCount : null;
+  const accountingCountId = useId();
   useEffect(() => {
     if (!showActSummary) return;
     const controller = new AbortController();
@@ -2909,18 +2915,30 @@ export function ContractDetailPage({
         <section aria-labelledby="contract-documents-heading" className="space-y-3 rounded border bg-white p-3">
           <h2 id="contract-documents-heading" className="font-semibold">Документы договора</h2>
           {(canViewInvoices || canViewActs) && (
-            <div role="group" aria-label="Связанные бухгалтерские документы" className="flex flex-wrap gap-2">
+            <div role="group" aria-label="Связанные бухгалтерские документы" className="flex flex-wrap items-start gap-3">
               {canViewInvoices && (
-                <button type="button" onClick={() => openFinancialList('invoices')}
-                  className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
-                  Счета договора
-                </button>
+                <div>
+                  <button type="button" onClick={() => openFinancialList('invoices')}
+                    aria-describedby={accountingInvoiceCount !== null ? `${accountingCountId}-invoices` : undefined}
+                    className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
+                    Счета договора
+                  </button>
+                  {accountingInvoiceCount !== null && <p id={`${accountingCountId}-invoices`} className="mt-1 text-xs text-slate-600">
+                    Действующих счетов: {accountingInvoiceCount}
+                  </p>}
+                </div>
               )}
               {canViewActs && (
-                <button type="button" onClick={() => openFinancialList('acts')}
-                  className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
-                  Акты договора
-                </button>
+                <div>
+                  <button type="button" onClick={() => openFinancialList('acts')}
+                    aria-describedby={accountingActCount !== null ? `${accountingCountId}-acts` : undefined}
+                    className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
+                    Акты договора
+                  </button>
+                  {accountingActCount !== null && <p id={`${accountingCountId}-acts`} className="mt-1 text-xs text-slate-600">
+                    Всего актов: {accountingActCount}
+                  </p>}
+                </div>
               )}
             </div>
           )}

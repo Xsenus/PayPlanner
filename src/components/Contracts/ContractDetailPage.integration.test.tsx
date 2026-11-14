@@ -653,12 +653,23 @@ describe('ContractDetailPage integration', () => {
   });
 
   it('opens only permitted contract accounting lists from documents', async () => {
+    const invoices = await apiService.getInvoicesSummary();
+    vi.mocked(apiService.getInvoicesSummary).mockClear().mockResolvedValue({
+      ...invoices, total: { count: 9, amount: 1000 },
+      incomeSettlement: { count: 2, paid: 20, outstanding: 30 },
+      expenseSettlement: { count: 1, paid: 50, outstanding: 80 },
+    });
     rolePermissionsResult.contracts.canExport = false;
     rolePermissionsResult.acts.canView = false;
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const documents = await openContractDocuments();
     const group = within(documents.getByRole('group', { name: 'Связанные бухгалтерские документы' }));
     expect(group.queryByRole('button', { name: 'Акты договора' })).toBeNull();
+    expect(await group.findByText('Действующих счетов: 3')).toBeTruthy();
+    expect(group.queryByText(/Всего актов:/)).toBeNull();
+    expect(apiService.getInvoicesSummary).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
+    expect(apiService.getActsSummary).not.toHaveBeenCalled();
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
     fireEvent.click(group.getByRole('button', { name: 'Счета договора' }));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Счета в договоре' }));
     expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1 }));
@@ -669,6 +680,8 @@ describe('ContractDetailPage integration', () => {
     view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const updatedDocuments = await openContractDocuments();
     expect(updatedDocuments.queryByRole('button', { name: 'Счета договора' })).toBeNull();
+    expect(updatedDocuments.queryByText(/Действующих счетов:/)).toBeNull();
+    expect(await updatedDocuments.findByText('Всего актов: 0')).toBeTruthy();
     fireEvent.click(updatedDocuments.getByRole('button', { name: 'Акты договора' }));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Акты в договоре' }));
     expect(apiService.getActs).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1 }));
