@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
@@ -89,6 +89,12 @@ const money = (value: number | null, currency: string | null | undefined) => {
 const millisecondsPerDay = 86_400_000;
 const maxContinuousMovementDays = 62;
 const maxContinuousMovementMonths = 120;
+const movementSeries = {
+  income: { label: 'Поступления', color: '#0f766e' },
+  expense: { label: 'Расходы', color: '#b45309' },
+  net: { label: 'Чистый поток', color: '#4338ca' },
+  balance: { label: 'Остаток на конец периода', color: '#0369a1' },
+};
 const turnoverChangeFormat = new Intl.NumberFormat('ru-RU', {
   style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero',
 });
@@ -1203,14 +1209,24 @@ function Movements({ rows, period, annual, selectedCurrency, onCurrencyChange, o
                 <YAxis width={68} />
                 <Tooltip labelFormatter={label => formatDate(sparseMonths ? new Date(Number(label)).toISOString().slice(0, 10) : String(label))}
                   formatter={value => money(Number(value), currency)} />
-                <Legend />
-                <Bar dataKey="income" name="Поступления" fill="#0f766e" />
-                <Bar dataKey="expense" name="Расходы" fill="#b45309" />
-                <Line dataKey="net" name="Чистый поток" stroke="#4338ca" dot={false} />
-                {showBalance && <Line dataKey="balance" type="stepAfter" name="Остаток на конец периода" stroke="#0369a1" dot={chart.length === 1} />}
+                <Bar dataKey="income" name={movementSeries.income.label} fill={movementSeries.income.color} isAnimationActive={false} />
+                <Bar dataKey="expense" name={movementSeries.expense.label} fill={movementSeries.expense.color} isAnimationActive={false} />
+                <Line dataKey="net" name={movementSeries.net.label} stroke={movementSeries.net.color} dot={false} isAnimationActive={false} />
+                {showBalance && <Line dataKey="balance" type="stepAfter" name={movementSeries.balance.label}
+                  stroke={movementSeries.balance.color} dot={chart.length === 1} isAnimationActive={false} />}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
+          <ul aria-hidden="true" className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-slate-700">
+            {Object.entries(movementSeries).map(([key, { label, color }]) => {
+              if (key === 'balance' && !showBalance) return null;
+              const marker = key === 'net' || key === 'balance' ? 'h-0.5 w-3' : 'h-2.5 w-2.5';
+              return <li key={key} className="inline-flex items-center gap-1.5">
+                <span className={`shrink-0 rounded-sm ${marker}`} style={{ backgroundColor: color }} />
+                {label}
+              </li>;
+            })}
+          </ul>
           <details className="mt-2 text-sm">
             <summary className="cursor-pointer font-medium text-slate-700">{monthly ? 'Суммы по месяцам' : 'Суммы по дням'}</summary>
             <p className="mt-2 text-slate-600">С {toRuDate(period.from)} по {toRuDate(period.to)}</p>
