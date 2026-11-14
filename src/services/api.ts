@@ -3959,10 +3959,29 @@ export class ApiService {
   }
 
   async createContract(payload: ContractInput) {
-    return this.request<Contract>('/contracts', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const options = { method: 'POST', body: JSON.stringify(payload) };
+    const requestId = payload.createRequestId;
+    if (!requestId) return this.request<Contract>('/contracts', options);
+
+    const session = captureAuthSessionIdentity();
+    try {
+      const saved = await this.request<Contract>('/contracts', options);
+      assertAuthSessionIdentity(session);
+      if (Number.isSafeInteger(saved?.id) && saved.id > 0) return saved;
+    } catch (error) {
+      assertAuthSessionIdentity(session);
+      if (error instanceof ApiHttpFailure && error.status < 500 && error.status !== 408)
+        throw error;
+    }
+
+    const saved = await this.getContractCreationResult(requestId);
+    assertAuthSessionIdentity(session);
+    if (saved && Number.isSafeInteger(saved.id) && saved.id > 0) return saved;
+    throw new Error('Сохранение договора пока не подтверждено.');
+  }
+
+  async getContractCreationResult(requestId: string) {
+    return this.request<Contract | undefined>(`/contracts/creation-result/${encodeURIComponent(requestId)}`, { cache: 'no-store' });
   }
 
   async updateContract(id: number, payload: ContractInput) {

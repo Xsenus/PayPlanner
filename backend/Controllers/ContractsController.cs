@@ -1771,6 +1771,19 @@ public class ContractsController : ControllerBase
         }
 
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        var requestId = request.CreateRequestId;
+        int? actorId = null;
+        string? payloadIdentity = null;
+        if (requestId is { } creationId)
+        {
+            if (creationId == Guid.Empty) return BadRequest("Некорректный идентификатор создания договора.");
+            actorId = User.GetUserId();
+            if (actorId is not > 0) return Unauthorized();
+            payloadIdentity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
+            if (await ReplayContractCreateAsync(actorId.Value, creationId, payloadIdentity, ct) is { } replay)
+                return replay;
+        }
+
         return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
             await lease.AcquireContractAsync(null, request, ct);
@@ -1778,6 +1791,10 @@ public class ContractsController : ControllerBase
                 return changedPermission;
 
             await new GeneratedFinancialClaims(_db).LockNumberScopeAsync(GeneratedFinancialDocumentKind.Contract, ct);
+            if (requestId is { } lockedRequestId && actorId is { } lockedActorId && payloadIdentity is not null
+                && await ReplayContractCreateAsync(lockedActorId, lockedRequestId, payloadIdentity, ct) is { } committed)
+                return committed;
+
             var rules = await GetContractRulesSettingsAsync(ct);
             var missingCreate = await _formRequirements.GetMissingFieldsAsync("contracts", request, ct);
             if (rules.AutoGenerateWhenEmpty)
@@ -1823,6 +1840,16 @@ public class ContractsController : ControllerBase
             _db.Contracts.Add(contract);
             await _db.SaveChangesAsync(ct);
             await AssignCanonicalContractLinks(contract, normalized.InvoiceIds, normalized.PaymentIds, ct);
+            if (requestId is { } savedRequestId && actorId is { } savedActorId && payloadIdentity is not null)
+            {
+                _db.ContractCreateReceipts.Add(new ContractCreateReceipt
+                {
+                    ActorUserId = savedActorId,
+                    RequestId = savedRequestId,
+                    ContractId = contract.Id,
+                    PayloadIdentity = payloadIdentity,
+                });
+            }
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
             _db.ChangeTracker.Clear();
@@ -1833,9 +1860,37 @@ public class ContractsController : ControllerBase
         }, ct);
     }
 
+    [HttpGet("creation-result/{requestId:guid}")]
+    public async Task<ActionResult<ContractDto>> GetCreationResult(Guid requestId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var actorId = User.GetUserId();
+        if (actorId is not > 0) return Unauthorized();
+        if (await ResolveContractsVisibilityAsync(ct) is null) return MissingContractsVisibilityResult();
+
+        var receipt = await FindContractCreateReceiptAsync(actorId.Value, requestId, ct);
+        if (receipt is null) return NoContent();
+        return await GetById(receipt.ContractId, ct);
+    }
+
+    private Task<ContractCreateReceipt?> FindContractCreateReceiptAsync(int actorId, Guid requestId, CancellationToken ct)
+        => _db.ContractCreateReceipts.AsNoTracking().SingleOrDefaultAsync(
+            receipt => receipt.ActorUserId == actorId && receipt.RequestId == requestId, ct);
+
+    private async Task<ActionResult<ContractDto>?> ReplayContractCreateAsync(int actorId, Guid requestId, string payloadIdentity, CancellationToken ct)
+    {
+        var receipt = await FindContractCreateReceiptAsync(actorId, requestId, ct);
+        if (receipt is null) return null;
+        if (!string.Equals(receipt.PayloadIdentity, payloadIdentity, StringComparison.Ordinal))
+            return Conflict("Этот запрос уже создал договор. Откройте сохранённый договор или повторите сохранение с исходными данными.");
+        return await GetById(receipt.ContractId, ct);
+    }
+
     [HttpPut("{id:int}")]
     public async Task<ActionResult<ContractDto>> Update(int id, [FromBody] UpsertContractRequest request, CancellationToken ct)
     {
+        if (request.CreateRequestId.HasValue)
+            return BadRequest("Идентификатор создания нельзя использовать при изменении договора.");
         var missingUpdate = await _formRequirements.GetMissingFieldsAsync("contracts", request, ct);
         if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });
         if (!ModelState.IsValid) return ValidationProblem(ModelState);

@@ -27,6 +27,41 @@ namespace PayPlanner.Api.Tests;
 public class ContractsControllerTests
 {
     [Fact]
+    public async Task Create_RecoversOriginalNumberAndDoesNotRecreateDeletedContract()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var creator = await CreateContractUserAsync(db, "contract-create-recovery", canCreate: true, canEdit: true, canDelete: true);
+        var other = await CreateContractUserAsync(db, "contract-create-recovery-other", canCreate: true, canEdit: true, canDelete: true);
+        var controller = CreateControllerForUser(db, creator.Id);
+        var request = BuildContractRequest(client.Id, "");
+        request.Date = new DateTime(2027, 1, 1);
+        var requestId = Guid.NewGuid();
+        request.CreateRequestId = requestId;
+
+        Assert.IsType<NoContentResult>((await controller.GetCreationResult(requestId, default)).Result);
+        var created = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        var replayed = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal(created.Id, replayed.Id);
+        Assert.Equal("1-01/01-27", replayed.Number);
+        Assert.Equal(created.Id, Assert.IsType<ContractDto>(
+            Assert.IsType<OkObjectResult>((await controller.GetCreationResult(requestId, default)).Result).Value).Id);
+        Assert.IsType<NoContentResult>((await CreateControllerForUser(db, other.Id).GetCreationResult(requestId, default)).Result);
+        Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+
+        request.Title = "Изменённые данные";
+        Assert.IsType<ConflictObjectResult>((await controller.Create(request, default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.Update(created.Id, request, default)).Result);
+        request.Title = null;
+
+        Assert.IsType<NoContentResult>(await controller.Delete(created.Id, default));
+        Assert.IsType<NotFoundResult>((await controller.Create(request, default)).Result);
+        Assert.IsType<NotFoundResult>((await controller.GetCreationResult(requestId, default)).Result);
+        Assert.Empty(await db.Contracts.ToListAsync());
+        Assert.Single(await db.ContractCreateReceipts.ToListAsync());
+    }
+
+    [Fact]
     public async Task ContractNumbers_ContinueAcrossDaysAndMonthsAndRestartInJanuary()
     {
         await using var db = await CreateContextAsync();

@@ -7,7 +7,7 @@
 
 - Разделов frontend: 56.
 - Backend-контроллеров: 114.
-- HTTP endpoints: 1003; с прямой тестовой связью: 721.
+- HTTP endpoints: 1004; с прямой тестовой связью: 722.
 - HTTP endpoints с точной ссылкой из документации: 281; критичных без такой ссылки: 544.
 - Критичных endpoints без прямой тестовой связи: 239.
 - Реальных HTML-форм: 42; с найденной тестовой связью: 32.
@@ -61,7 +61,7 @@
 | moneyEMoney | (permissions) => permissions.payments.canView | да | docs/full-project-audit-2026-06-10.md |
 | moneyTotal | (permissions) => permissions.payments.canView | да | docs/full-project-audit-2026-06-10.md |
 | payroll | (_permissions, options) => options.isAdminRole === true | да | нет |
-| contracts | (permissions) => permissions.contracts.canView | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/development-performance-audit-2026-10-23.md, docs/final-acceptance-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-esign-roadmap-2026-10-14.md, docs/payplanner-visual-comparison-2026-10-23.md |
+| contracts | (permissions) => permissions.contracts.canView | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/development-performance-audit-2026-10-23.md, docs/final-acceptance-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-esign-roadmap-2026-10-14.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md, docs/payplanner-visual-comparison-2026-10-23.md |
 | contractCreate | (permissions) => permissions.contracts.canView && permissions.contracts.canCreate | да | docs/full-project-audit-2026-06-10.md |
 | contractDetail | (permissions) => permissions.contracts.canView | да | docs/full-project-audit-2026-06-10.md |
 | companyProfile | (permissions, options) => options.isAdminRole === true \|\| permissions.companyProfile?.canView === true | да | docs/development-company-profile-permissions-2026-10-23.md, docs/full-project-audit-2026-06-10.md |
@@ -79,7 +79,7 @@
 
 | Компонент | Файл | Строка | Тест найден | Документация |
 | --- | --- | --- | --- | --- |
-| InvoiceModal | src/components/Accounts/InvoiceModal.tsx | 4602 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-images-remaining-audit-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/date-time-inventory.md, docs/development-performance-audit-2026-10-23.md, docs/development-test-acceleration-2026-10-21.md, docs/final-acceptance-2026-06-10.md, docs/financial-invoice-cancellation-current-state-2026-07-08.md, docs/full-project-audit-2026-06-10.md, docs/invoice-case-ownership-checkpoint-2026-10-31.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md, docs/payplanner-work-order-2026-10-21.md |
+| InvoiceModal | src/components/Accounts/InvoiceModal.tsx | 4603 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-images-remaining-audit-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/date-time-inventory.md, docs/development-performance-audit-2026-10-23.md, docs/development-test-acceleration-2026-10-21.md, docs/final-acceptance-2026-06-10.md, docs/financial-invoice-cancellation-current-state-2026-07-08.md, docs/full-project-audit-2026-06-10.md, docs/invoice-case-ownership-checkpoint-2026-10-31.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md, docs/payplanner-work-order-2026-10-21.md |
 | ActModal | src/components/Acts/ActModal.tsx | 1630 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/date-time-inventory.md, docs/full-project-audit-2026-06-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-company-roadmap-2026-10-14.md |
 | Login | src/components/Auth/Login.tsx | 73 | да | docs/external-authentication-security-and-performance.md, docs/field-encryption-candidates.generated.md, docs/field-encryption-data-inventory-2026-07-30.md, docs/full-project-audit-2026-06-10.md |
 | Register | src/components/Auth/Register.tsx | 94 | да | docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-finance-ownership-checkpoint-2026-10-31.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/field-encryption-candidates.generated.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-tax-roadmap-2026-10-14.md, docs/storage-resilience-runbook.md, docs/storage-s3-backup-audit-2026-09-22.md |
@@ -92,9 +92,9 @@
 | ContractAttachments | src/components/Contracts/ContractAttachments.tsx | 118 | да | нет |
 | ContractAttachments | src/components/Contracts/ContractAttachments.tsx | 137 | да | нет |
 | ContractCommentsPanel | src/components/Contracts/ContractCommentsPanel.tsx | 93 | нет | нет |
-| ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx | 286 | да | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
+| ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx | 296 | да | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
 | ContractDetailPage | src/components/Contracts/ContractDetailPage.tsx | 170 | да | docs/full-project-audit-2026-06-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-access-security-roadmap-2026-10-14.md |
-| ContractModal | src/components/Contracts/ContractModal.tsx | 361 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/full-project-audit-2026-06-10.md |
+| ContractModal | src/components/Contracts/ContractModal.tsx | 370 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/full-project-audit-2026-06-10.md |
 | ContractTasksPanel | src/components/Contracts/ContractTasksPanel.tsx | 60 | нет | нет |
 | ContractTerminationDialog | src/components/Contracts/ContractTerminationDialog.tsx | 208 | нет | нет |
 | DocumentImagePrintDialog | src/components/Documents/DocumentImagePrintDialog.tsx | 93 | да | docs/payplanner-company-roadmap-2026-10-14.md |
@@ -220,7 +220,7 @@
 | ContactsController | backend/Controllers/ContactsController.Merge.cs | 2 | не задано | да |
 | ContactsController | backend/Controllers/ContactsController.MergeBoundary.cs | 0 | не задано | да |
 | ContactsController | backend/Controllers/ContactsController.YealinkImport.cs | 0 | не задано | да |
-| ContractsController | backend/Controllers/ContractsController.cs | 37 | [Authorize] | да |
+| ContractsController | backend/Controllers/ContractsController.cs | 38 | [Authorize] | да |
 | DadataIntegrationSettingsController | backend/Controllers/DadataIntegrationSettingsController.cs | 2 | [Authorize] | да |
 | DatabaseAdminController | backend/Controllers/DatabaseAdminController.cs | 21 | [Authorize(Policy = "Admin")] | да |
 | DictionariesAdminController | backend/Controllers/DictionariesAdminController.cs | 74 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Dictionaries)] | да |
@@ -769,9 +769,10 @@
 | PUT | api/[controller]/rules-settings | ContractsController | UpsertRulesSettings | backend/Controllers/ContractsController.cs:1736 | [Authorize] | да | нет |
 | GET | api/[controller]/next-number | ContractsController | GetNextNumber | backend/Controllers/ContractsController.cs:1748 | [Authorize] | да | нет |
 | POST | api/[controller] | ContractsController | Create | backend/Controllers/ContractsController.cs:1765 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
-| PUT | api/[controller]/{id:int} | ContractsController | Update | backend/Controllers/ContractsController.cs:1836 | [Authorize] | да | нет |
-| DELETE | api/[controller]/{id:int} | ContractsController | Delete | backend/Controllers/ContractsController.cs:1925 | [Authorize] | да | нет |
-| PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2229 | [Authorize] | да | нет |
+| GET | api/[controller]/creation-result/{requestId:guid} | ContractsController | GetCreationResult | backend/Controllers/ContractsController.cs:1863 | [Authorize] | да | нет |
+| PUT | api/[controller]/{id:int} | ContractsController | Update | backend/Controllers/ContractsController.cs:1889 | [Authorize] | да | нет |
+| DELETE | api/[controller]/{id:int} | ContractsController | Delete | backend/Controllers/ContractsController.cs:1980 | [Authorize] | да | нет |
+| PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2284 | [Authorize] | да | нет |
 | GET | api/integrations/dadata/settings | DadataIntegrationSettingsController | Get | backend/Controllers/DadataIntegrationSettingsController.cs:26 | [Authorize] | да | нет |
 | PUT | api/integrations/dadata/settings | DadataIntegrationSettingsController | Update | backend/Controllers/DadataIntegrationSettingsController.cs:61 | [Authorize] | да | нет |
 | GET | api/database/status | DatabaseAdminController | GetStatus | backend/Controllers/DatabaseAdminController.cs:58 | [Authorize(Policy = "Admin")] | нет | docs/crm-legal-module-release-runbook.md, docs/full-project-audit-2026-06-10.md |

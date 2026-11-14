@@ -112,6 +112,22 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
         Assert.Equal(2, await db.Contracts.CountAsync());
     }
 
+    [Fact]
+    public async Task ConcurrentIdenticalContractCreatesReuseTheCommittedNumber()
+    {
+        await using var fixture = await Fixture.CreateAsync(modelTemplate: modelTemplate);
+        if (fixture is null) return;
+
+        var (first, second) = await fixture.RaceAsync("replayNumberedContract", "replayNumberedContract", expectRowLock: true);
+        var created = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(first).Value);
+        var replayed = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(second).Value);
+        Assert.Equal(created.Id, replayed.Id);
+        Assert.Equal(created.Number, replayed.Number);
+        await using var db = fixture.Open();
+        Assert.Single(await db.Contracts.ToListAsync());
+        Assert.Single(await db.ContractCreateReceipts.ToListAsync());
+    }
+
     [Theory]
     [InlineData("deleteInvoice", true)]
     [InlineData("moveInvoice", true)]
@@ -384,17 +400,21 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
                 "numberContractFirstClient" => await CreateNumberedContractAsync(db, context, OriginalClientId, new DateTime(2027, 1, 1)),
                 "numberContractSecondClient" => await CreateNumberedContractAsync(db, context, OtherClientId, new DateTime(2027, 1, 1)),
                 "numberContractSecondClientNextDay" => await CreateNumberedContractAsync(db, context, OtherClientId, new DateTime(2027, 1, 2)),
+                "replayNumberedContract" => await CreateNumberedContractAsync(db, context, OriginalClientId, new DateTime(2027, 1, 1), contractCreateRequestId),
                 "moveInvoice" => (await invoices.Update(InvoiceId, InvoiceRequest(true, false), CancellationToken.None)).Result!,
                 "deleteInvoice" => await invoices.Delete(InvoiceId, CancellationToken.None),
                 _ => throw new ArgumentOutOfRangeException(nameof(operation)),
             };
         }
 
-        private static async Task<IActionResult> CreateNumberedContractAsync(PaymentContext db, ControllerContext context, int clientId, DateTime date)
+        private readonly Guid contractCreateRequestId = Guid.NewGuid();
+
+        private static async Task<IActionResult> CreateNumberedContractAsync(PaymentContext db, ControllerContext context, int clientId, DateTime date, Guid? requestId = null)
         {
             var controller = new ContractsController(db, new NoRequiredFields()) { ControllerContext = context };
             return (await controller.Create(new UpsertContractRequest
             {
+                CreateRequestId = requestId,
                 Date = date,
                 Amount = 100m,
                 Clients = [new UpsertContractClientRequest { ClientId = clientId }],

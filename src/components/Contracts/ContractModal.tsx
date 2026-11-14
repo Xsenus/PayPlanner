@@ -9,6 +9,7 @@ import type { Contract, ContractBillingMode, ContractClient, ContractCounterpart
 import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import { fromInputToApiDate, todayYMDInTimeZone, toDateInputValue } from '../../utils/dateUtils';
 import { useTranslation } from '../../hooks/useTranslation';
+import { useContractCreateAttempt } from '../../hooks/useContractCreateAttempt';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
@@ -114,6 +115,7 @@ export function ContractModal({
   const profileTimeZoneIdRef = useRef(profileTimeZoneId);
   profileTimeZoneIdRef.current = profileTimeZoneId;
   const isEdit = mode === 'edit';
+  const creation = useContractCreateAttempt();
   const defaultDate = todayYMDInTimeZone(profileTimeZoneId);
   const defaultDateRef = useRef(defaultDate);
   const [form, setForm] = useState<FormState>(() => normalizeContractToForm(contract, profileTimeZoneId));
@@ -264,6 +266,7 @@ export function ContractModal({
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submitting) return;
     setLocalError(null);
 
     if (!form.number.trim() && !contractRules.autoGenerateWhenEmpty) {
@@ -324,11 +327,17 @@ export function ContractModal({
       paymentIds: [],
     };
 
+    await saveContract(payload);
+  };
+
+  const saveContract = async (payload?: ContractInput) => {
+    setLocalError(null);
     try {
-      await onSubmit(payload);
+      if (isEdit && payload) await onSubmit(payload);
+      else if (!isEdit) await creation.run(payload, onSubmit);
     } catch (err) {
       if (err instanceof StaleUiOperationError) return;
-      if (err instanceof Error && !errorMessage) {
+      if (err instanceof Error) {
         setLocalError(err.message);
       }
     }
@@ -545,9 +554,15 @@ export function ContractModal({
         </div>
           </div>
 
-          {(localError || errorMessage) && (
+          {(localError || errorMessage || (!isEdit && creation.canRetry)) && (
             <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
               {localError || errorMessage}
+              {!isEdit && creation.canRetry && (
+                <button type="button" disabled={submitting} onClick={() => void saveContract()}
+                  className="ml-2 rounded-lg border border-rose-200 px-2 py-1 font-medium">
+                  Повторить исходное сохранение
+                </button>
+              )}
             </div>
           )}
 

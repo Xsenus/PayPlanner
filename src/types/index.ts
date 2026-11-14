@@ -4063,6 +4063,7 @@ export interface ContractTerminationCheck {
 
 
 export interface ContractInput extends DocumentSellerCreateSelection {
+  createRequestId?: string;
   counterpartyRole?: ContractCounterpartyRole | null;
   number: string;
   title?: string | null;

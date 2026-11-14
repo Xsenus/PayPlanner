@@ -9,6 +9,8 @@ namespace PayPlanner.Api.Models.Requests;
 /// </summary>
 public class UpsertContractRequest
 {
+    public Guid? CreateRequestId { get; set; }
+
     [Range(1, int.MaxValue)]
     public int? SellerCompanyId { get; set; }
     [Range(1, int.MaxValue)]

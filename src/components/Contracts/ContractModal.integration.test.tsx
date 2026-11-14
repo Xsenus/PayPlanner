@@ -29,7 +29,8 @@ vi.mock('../../hooks/useToast', () => ({
   useToast: () => ({ error: vi.fn(), success: vi.fn(), info: vi.fn() }),
 }));
 
-vi.mock('../../services/api', () => ({
+vi.mock('../../services/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../services/api')>(),
   apiService: {
     getNextContractNumber: getNextContractNumberMock,
     getContractRulesSettings: getContractRulesSettingsMock,
@@ -121,6 +122,36 @@ describe('ContractModal', () => {
     await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ number: '', date: expect.stringMatching(/^2027-01-01/) }),
     ));
+  });
+
+  it.each(['dialog', 'page'])('retries the original creation in the %s with its original request id', async kind => {
+    const submit = vi.fn().mockRejectedValueOnce(new Error('Ответ потерян')).mockResolvedValueOnce({ id: 82 });
+    if (kind === 'page') vi.mocked(apiService.createContract).mockImplementation((request) => submit(request));
+    render(kind === 'dialog'
+      ? <ContractModal open mode="create" contract={null} onClose={vi.fn()} onSubmit={submit} submitting={false}
+          defaultClients={[{ id: 51, name: 'Контрагент' }]} />
+      : <ContractCreatePage onBack={vi.fn()} onCreated={vi.fn()} />);
+    await screen.findByPlaceholderText('Д-1');
+    if (kind === 'page') {
+      fireEvent.click(screen.getByRole('button', { name: 'Добавить контрагента' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Выбрать клиента' }));
+    }
+    const amount = screen.getByLabelText('Сумма договора');
+    const save = screen.getByRole('button', { name: kind === 'dialog' ? 'Создать' : 'Сохранить' });
+    fireEvent.change(amount, { target: { value: '1000' } });
+    fireEvent.click(save);
+
+    await screen.findByText('Ответ потерян');
+    fireEvent.change(amount, { target: { value: '2000' } });
+    fireEvent.click(save);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit.mock.calls[0][0]).toMatchObject({ amount: 1000, createRequestId: expect.any(String) });
+    await screen.findByText(/Предыдущий запрос ещё не подтверждён/);
+    const retry = screen.getByRole('button', { name: 'Повторить исходное сохранение' }) as HTMLButtonElement;
+    await waitFor(() => expect(retry.disabled).toBe(false));
+    fireEvent.click(retry);
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+    expect(submit.mock.calls[1][0]).toEqual(submit.mock.calls[0][0]);
   });
   it('сохраняет введённую дату при смене часового пояса открытой формы', async () => {
     const props = {

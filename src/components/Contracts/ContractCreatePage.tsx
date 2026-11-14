@@ -4,6 +4,7 @@ import { SystemSelect } from '../ui/SystemSelect';
 import { ArrowLeft, Loader2, Plus, Save, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useContractCreateAttempt } from '../../hooks/useContractCreateAttempt';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useTranslation } from '../../hooks/useTranslation';
 import { useToast } from '../../hooks/useToast';
@@ -12,6 +13,7 @@ import { apiService, type ContractRulesSettingsDto } from '../../services/api';
 import type { ContractBillingMode, ContractClient, ContractCounterpartyRole, ContractInput, ContractLegalEntity, ContractStatus } from '../../types';
 import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import { fromInputToApiDate, todayYMDInTimeZone } from '../../utils/dateUtils';
+import { StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { TablePagination } from '../ui/TablePagination';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
@@ -95,6 +97,7 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
   const [selectedPageSize, setSelectedPageSize] = useState(CLIENT_PAGE_SIZE_OPTIONS[0]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const creation = useContractCreateAttempt();
 
   useEffect(() => {
     setForm((current) => ({
@@ -195,6 +198,7 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submitting) return;
     setLocalError(null);
 
     if (!form.number.trim() && !contractRules.autoGenerateWhenEmpty) {
@@ -251,12 +255,18 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
       paymentIds: [],
     };
 
+    await saveContract(payload);
+  };
+
+  const saveContract = async (payload?: ContractInput) => {
     setSubmitting(true);
+    setLocalError(null);
     try {
-      await apiService.createContract(payload);
+      await creation.run(payload, (request) => apiService.createContract(request));
       toast.success('Договор создан');
       onCreated();
     } catch (error) {
+      if (error instanceof StaleUiOperationError) return;
       const message = error instanceof Error ? error.message : (t('failedToSave') ?? '');
       setLocalError(message);
       toast.error(message, 'Ошибка сохранения');
@@ -493,6 +503,12 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
           </div>
 
           {localError && <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{localError}</div>}
+          {creation.canRetry && (
+            <button type="button" disabled={submitting} onClick={() => void saveContract()}
+              className="mt-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium">
+              Повторить исходное сохранение
+            </button>
+          )}
 
           <div className="mt-6 flex items-center justify-end gap-3">
             <button type="button" onClick={onBack} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700">

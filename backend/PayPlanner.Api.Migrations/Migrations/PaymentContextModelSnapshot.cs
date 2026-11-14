@@ -4708,6 +4708,27 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractComments", (string)null);
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractCreateReceipt", b =>
+                {
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ContractId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PayloadIdentity")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActorUserId", "RequestId");
+
+                    b.ToTable("ContractCreateReceipts");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractInvoice", b =>
                 {
                     b.Property<int>("ContractId")

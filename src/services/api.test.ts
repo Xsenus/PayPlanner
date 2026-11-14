@@ -643,6 +643,31 @@ describe('apiService accounts registry', () => {
   });
 });
 
+describe('apiService contract creation', () => {
+  const requestId = '7d7841ac-ef92-4f4a-bbf9-463d5a57f2ef';
+  const payload = { createRequestId: requestId, number: '', date: '2027-01-02',
+    billingMode: 'Fixed', isOpenEnded: false, clients: [{ clientId: 10 }], amount: 100 } as const;
+
+  it('recovers the saved contract with a read-only request after a lost acknowledgement', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Connection interrupted'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 44, number: '1-02/01-27' }), {
+        headers: { 'content-type': 'application/json' },
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(apiService.createContract({ ...payload, clients: [...payload.clients] }))
+        .resolves.toMatchObject({ id: 44, number: '1-02/01-27' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0][1]?.method).toBe('POST');
+      expect(String(fetchMock.mock.calls[1][0])).toContain(`/contracts/creation-result/${requestId}`);
+      expect(fetchMock.mock.calls[1][1]).toMatchObject({ cache: 'no-store' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('apiService invoices', () => {
   it('tracks an interrupted creation from the shared API and clears it on acknowledged replay', async () => {
     const requestId = '7d7841ac-ef92-4f4a-bbf9-463d5a57f2ef';

@@ -1899,6 +1899,7 @@ export function InvoiceModal({
       toast.success('Договор создан и выбран в счете.', 'Договоры');
     } catch (error) {
       setCreateContractError(extractDisplayErrorMessage(error, 'Не удалось создать договор'));
+      throw error;
     } finally {
       setCreateContractSubmitting(false);
     }
