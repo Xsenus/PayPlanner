@@ -27,7 +27,9 @@ describe('case file download HTTP cancellation', () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
       Response.json({ message: 'Копия временно недоступна' }, { status: 503 }));
     vi.stubGlobal('fetch', fetch);
-    await expect(apiService.downloadCaseDocument(19, 41, { fromS3: true })).rejects.toThrow('Копия временно недоступна');
+    await expect(apiService.downloadCaseDocument(19, 41, { fromS3: true })).rejects.toMatchObject({
+      status: 503, message: 'Копия временно недоступна',
+    });
     expect(fetch).toHaveBeenCalledOnce();
     expect(String(fetch.mock.calls[0][0])).toMatch(/\/v2\/cases\/19\/documents\/41\/download-s3$/);
   });

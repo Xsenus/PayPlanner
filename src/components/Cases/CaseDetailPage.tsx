@@ -3312,7 +3312,12 @@ function CaseDetailScreen({
       setNotice(fromS3 ? `Проверенная копия «${caseDocument.originalFileName}» скачивается из S3.`
         : `Документ «${caseDocument.originalFileName}» подготовлен к скачиванию.`);
     } catch (err) {
-      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) setError(err instanceof Error ? err.message : 'Не удалось скачать документ по делу.');
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось скачать документ по делу.'));
+        if (fromS3 && err instanceof ApiHttpFailure && (err.status === 503 || err.status === 404)) {
+          setDocumentReloadToken(value => value + 1);
+        }
+      }
     } finally {
       if (operation.isCurrent()) {
         setDownloadingDocumentId(null);

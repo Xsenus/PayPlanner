@@ -2263,6 +2263,27 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads + 2);
   });
 
+  it('refreshes the verification status when S3 no longer serves the listed copy', async () => {
+    const document = createCaseDocument({ id: 71, originalFileName: 'Решение.pdf', s3CopyVerifiedAt: '2026-11-13T09:00:00Z' });
+    const documents = vi.mocked(apiService.getCaseDocuments);
+    documents.mockResolvedValue([document]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
+    await openDocumentDetails('Решение.pdf');
+    const action = screen.getByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' });
+    const reads = documents.mock.calls.length;
+    documents.mockResolvedValueOnce([{ ...document, s3CopyVerifiedAt: null }]);
+    vi.mocked(apiService.downloadCaseDocument).mockRejectedValueOnce(new ApiHttpFailure(503, 'Копия из S3 недоступна.'));
+    fireEvent.click(action);
+    expect(await screen.findByText('Копия из S3 недоступна.')).toBeTruthy();
+    await waitFor(() => expect(documents).toHaveBeenCalledTimes(reads + 1));
+    await screen.findByRole('button', { name: 'Открыть предпросмотр документа Решение.pdf' });
+    expect(screen.queryByText('Копия в S3 проверена')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' })).toBeNull();
+    expect(vi.mocked(apiService.downloadCaseDocument)).toHaveBeenCalledExactlyOnceWith(15, 71,
+      { signal: expect.any(AbortSignal), fromS3: true });
+  });
+
   it('opens the exact document version from a case navigation target', async () => {
     vi.mocked(apiService.getCaseDocuments).mockResolvedValue([
       createCaseDocument({ id: 72, documentKey: 'one', originalFileName: 'Договор v1.pdf', isLatestVersion: false }),
