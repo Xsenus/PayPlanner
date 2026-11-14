@@ -36,6 +36,7 @@ type TaxRegisterView = { companyId?: number; year?: string; expanded?: boolean; 
 export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
   annualMovements: boolean;
+  compareTurnover?: boolean;
   expandedInvoices: Partial<Record<Invoice['type'], boolean>>;
   invoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   operationPage?: Period & { page: number };
@@ -85,6 +86,22 @@ const money = (value: number | null, currency: string | null | undefined) => {
   return formatCurrencySmart(value, { currency }).full;
 };
 
+const millisecondsPerDay = 86_400_000;
+const turnoverChangeFormat = new Intl.NumberFormat('ru-RU', {
+  style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero',
+});
+
+function previousComparisonPeriod(from: string, to: string): Period | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return null;
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  const previousFrom = new Date(start - (end - start + millisecondsPerDay)).toISOString().slice(0, 10);
+  return /^\d{4}-/.test(previousFrom) && previousFrom >= '0001-01-01' ? {
+    from: previousFrom, to: new Date(start - millisecondsPerDay).toISOString().slice(0, 10),
+  } : null;
+}
+
 function monthOffset(date: string, offset: number) {
   const [year, month] = date.split('-').map(Number);
   const index = year * 12 + month - 1 + offset;
@@ -118,6 +135,45 @@ const loadMoney = ({ from, to, page }: Period & { page?: number }, signal: Abort
   apiService.getMoneyOperationsPaged({
     from, to, accountingType: 'Fact', pageSize: operationPageSize, ...(page !== undefined && { page }),
   }, { signal });
+const loadComparisonMoney = ({ from, to }: Period, signal: AbortSignal) =>
+  apiService.getMoneyOperationsPaged({ from, to, accountingType: 'Fact', pageSize: 1 }, { signal });
+
+function TurnoverComparison({ current, previous, period }: {
+  current: Awaited<ReturnType<typeof loadMoney>>['summary'];
+  previous: Result<Awaited<ReturnType<typeof loadMoney>>> | null;
+  period: Period;
+}) {
+  if (!previous) return <p role="status" className="mt-3 text-sm text-slate-600">Загрузка оборотов за предыдущий период…</p>;
+  if ('error' in previous) return <p role="alert" className="mt-3 text-sm text-red-700">{previous.error}</p>;
+  const baseline = previous.data.summary;
+  const currency = current.currency;
+  if (current.currencyStatus !== 'single' || !currency || !/^[A-Z]{3}$/.test(currency)
+    || baseline.currencyStatus !== 'single' || baseline.currency !== currency) {
+    return <p className="mt-3 text-sm text-slate-600">Для сравнения нужны обороты в одной валюте за оба периода.</p>;
+  }
+  const entries = [
+    ['Изменение поступлений', current.externalIncome, baseline.externalIncome],
+    ['Изменение расходов', current.externalExpense, baseline.externalExpense],
+  ] as const;
+  const knownEntries = entries.filter((entry): entry is readonly [typeof entry[0], number, number] =>
+    typeof entry[1] === 'number' && typeof entry[2] === 'number' && Number.isFinite(entry[1]) && Number.isFinite(entry[2]));
+  if (knownEntries.length !== entries.length) {
+    return <p className="mt-3 text-sm text-slate-600">Сравнение доступно, когда известны обороты без внутренних переводов за оба периода.</p>;
+  }
+  return (
+    <div className="mt-4 border-t border-slate-200 pt-3">
+      <p className="mb-2 text-sm font-medium text-slate-700">Предыдущий период {toRuDate(period.from)} – {toRuDate(period.to)}</p>
+      <Metrics rows={knownEntries.map(([label, now, before]) => {
+        const difference = now - before;
+        const ratio = before > 0 ? difference / before : null;
+        return [label, <>
+          {difference > 0 ? '+' : ''}{money(difference, currency)}
+          {ratio !== null && <span className="ml-2 text-sm font-normal text-slate-700">({turnoverChangeFormat.format(ratio)})</span>}
+        </>];
+      })} />
+    </div>
+  );
+}
 const loadMovements = ({ from, to }: Period, signal: AbortSignal) =>
   apiService.getMoneyOperationDailyBalances({ from, to, includeOpeningAccounts: true }, { signal });
 const loadExpenseCategories = ({ from, to }: Period, signal: AbortSignal) =>
@@ -1183,6 +1239,11 @@ export default function AccountingOverview({
     [payablesSnapshot, supplierToLocate]);
   const validPeriod = Boolean(from && to && from <= to);
   const moneyResult = useOverviewData(canViewMoney && validPeriod, moneySnapshot, loadMoney);
+  const comparisonPeriod = useMemo(() => previousComparisonPeriod(from, to), [from, to]);
+  const comparisonSnapshot = useMemo(() => ({ from: comparisonPeriod?.from ?? '', to: comparisonPeriod?.to ?? '', refreshCount }),
+    [comparisonPeriod, refreshCount]);
+  const comparison = useOverviewData(canViewMoney && validPeriod && currentView.compareTurnover === true && comparisonPeriod !== null,
+    comparisonSnapshot, loadComparisonMoney);
   const operations = useOverviewData(canViewMoney && validPeriod && operationPage > 1, operationsSnapshot, loadMoney);
   const operationResult = operationPage === 1 ? moneyResult : operations;
   const operationData = operationResult && 'data' in operationResult ? operationResult.data : null;
@@ -1333,7 +1394,13 @@ export default function AccountingOverview({
       {((canViewMoney && validPeriod) || canViewAccounts) && (
         <div className={`grid gap-4 ${canViewMoney && validPeriod && canViewAccounts ? 'lg:grid-cols-[minmax(0,3fr)_minmax(0,1fr)]' : ''}`}>
           {canViewMoney && validPeriod && (
-            <Panel title="Денежные остатки и обороты" result={moneyResult}>{({ summary }) => {
+            <Panel title="Денежные остатки и обороты" result={moneyResult} controls={comparisonPeriod && (
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input type="checkbox" checked={currentView.compareTurnover === true}
+                  onChange={event => setView({ compareTurnover: event.target.checked })} />
+                Сравнить с предыдущим периодом
+              </label>
+            )}>{({ summary }) => {
               const incomparable = summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown';
               const currency = incomparable ? null : summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
               const { externalIncome, externalExpense } = summary;
@@ -1365,6 +1432,8 @@ export default function AccountingOverview({
                       money(income == null || expense == null ? null : income - expense, currency)],
                     ['Остаток на конец периода', money(summary.endBalance, currency)],
                   ]} />
+                  {currentView.compareTurnover && comparisonPeriod &&
+                    <TurnoverComparison current={summary} previous={comparison} period={comparisonPeriod} />}
                 </>
               );
             }}</Panel>

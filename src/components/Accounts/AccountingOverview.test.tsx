@@ -202,6 +202,52 @@ describe('AccountingOverview', () => {
     expect(panel.queryByRole('button', { name: /Открыть (поступления|расходы) за период/ })).toBeNull();
   });
 
+  it('compares external cash turnover over equally long calendar periods on demand', async () => {
+    vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ pageSize }) => ({
+      items: [], total: 2, page: 1, pageSize: pageSize ?? 5,
+      summary: {
+        startBalance: 0, endBalance: 200, income: 1_000, expense: 800,
+        externalIncome: pageSize === 1 ? 200 : 250, externalExpense: pageSize === 1 ? 0 : 50,
+        currency: 'RUB', currencyStatus: 'single', incomeCount: 1, expenseCount: 1, bySource: [],
+      },
+    }));
+    render(<AccountingOverview {...props} canViewMoney />);
+    const panel = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    await panel.findByText('Поступления');
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledTimes(1);
+    fireEvent.click(panel.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }));
+    await panel.findByText('Изменение поступлений');
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenLastCalledWith({
+      from: '2026-02-25', to: '2026-02-28', accountingType: 'Fact', pageSize: 1,
+    }, { signal: expect.any(AbortSignal) });
+    expect(panel.getByText('Изменение поступлений').nextElementSibling?.textContent).toContain('(+25');
+    expect(panel.getByText('Изменение расходов').nextElementSibling?.textContent).toBe(`+${formatCurrencySmart(50).full}`);
+    fireEvent.click(panel.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }));
+    expect(panel.queryByText('Изменение поступлений')).toBeNull();
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['EUR', 'mixed', 'missingExternal'] as const)('does not compare incompatible turnover (%s)', async scenario => {
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ pageSize }) => ({
+      items: [], total: 2, page: 1, pageSize: pageSize ?? 5,
+      summary: {
+        startBalance: 0, endBalance: 100, income: 200, expense: 100,
+        externalIncome: pageSize === 1 && scenario === 'missingExternal' ? undefined : 200, externalExpense: 100,
+        currency: pageSize === 1 && scenario === 'EUR' ? 'EUR' : 'RUB',
+        currencyStatus: pageSize === 1 && scenario === 'mixed' ? 'mixed' : 'single',
+        incomeCount: 1, expenseCount: 1, bySource: [],
+      },
+    }));
+    render(<AccountingOverview {...props} canViewMoney />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }));
+    expect(await screen.findByText(scenario === 'missingExternal'
+      ? /известны обороты без внутренних переводов за оба периода/ : /нужны обороты в одной валюте/)).toBeTruthy();
+    expect(screen.queryByText('Изменение поступлений')).toBeNull();
+  });
+
   it('shows 12 calendar months independently of the overview period and keeps currencies separate', async () => {
     vi.setSystemTime(new Date('2026-01-15T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
