@@ -5204,6 +5204,36 @@ describe('MoneyOperations integration', () => {
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
     });
 
+    it('retries the allocation history from the statement without reopening the reconciliation result', async () => {
+      const user = userEvent.setup();
+      const operation = prepare();
+      rowReconciliation = { operationMatchStatus: 'Matched' };
+      getMoneyOperationMock.mockResolvedValue({ ...operation, matchStatus: 'Matched', linkedInvoiceId: 201 });
+      const date = '2026-04-29';
+      getMoneyOperationInvoiceAllocationsMock
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce({ invoiceId: 201, items: [
+          { invoiceId: 201, invoiceNumber: 'А-201', paymentId: 10, amount: 25000, currency: 'RUB', plannedDate: date, createdAtUtc: date },
+        ] });
+      const { dialog } = await openBatch(user);
+      await filteredSecondPage(user, dialog);
+      await user.click(within(dialog).getByRole('button', { name: 'Результат сверки строки 51' }));
+      const result = within(await screen.findByRole('dialog', { name: 'Результат сверки' }));
+      expect(await result.findByText('История распределения недоступна.')).toBeTruthy();
+      expect(result.queryByRole('link', { name: /Открыть счёт/ })).toBeNull();
+      await user.click(result.getByRole('button', { name: 'Повторить загрузку истории' }));
+      expect(await result.findByRole('link', { name: 'Открыть счёт А-201 в новой вкладке' })).toBeTruthy();
+      expect(result.queryByText('История распределения недоступна.')).toBeNull();
+      expect(getMoneyOperationInvoiceAllocationsMock.mock.calls.map(([id]) => id)).toEqual([44, 44]);
+      expect(getMoneyOperationMock).toHaveBeenCalledTimes(1);
+      expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+
+      await user.click(result.getByRole('button', { name: 'К выписке' }));
+      const statement = within(await screen.findByRole('dialog', { name: 'statement.csv' }));
+      expect(statement.getByText(/Страница 2 из 2/)).toBeTruthy();
+      expect(statement.getByRole('searchbox')).toHaveProperty('value', 'ёжик');
+    }, 15000);
+
     it('does not open the old reconciliation result after the operation was reversed', async () => {
       const user = userEvent.setup();
       prepare();

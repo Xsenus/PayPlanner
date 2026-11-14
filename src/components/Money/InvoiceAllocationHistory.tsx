@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiService } from '../../services/api';
 import type { MoneyOperationInvoiceAllocationHistory } from '../../types';
 import { createClientRequestId } from '../../utils/clientRequestId';
@@ -19,8 +19,15 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
   onOpenInvoice?: (invoiceId: number) => void;
   getInvoiceHref?: (invoiceId: number) => string;
 }) {
-  const [history, setHistory] = useState<MoneyOperationInvoiceAllocationHistory | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const requestKey = useMemo(() => ({ operationId, invoiceId, retry }), [operationId, invoiceId, retry]);
+  const [result, setResult] = useState<{
+    key: typeof requestKey;
+    history: MoneyOperationInvoiceAllocationHistory | null;
+  } | null>(null);
+  const currentResult = result?.key === requestKey ? result : null;
+  const history = currentResult?.history ?? null;
+  const failed = currentResult !== null && history === null;
   const [reason, setReason] = useState<string | null>(null);
   const [reversalError, setReversalError] = useState<string | null>(null);
   const attempt = useRef<{ reason: string; requestId: string } | null>(null);
@@ -29,20 +36,17 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
 
   useEffect(() => {
     const request = new AbortController();
-    apiService.getMoneyOperationInvoiceAllocations(operationId, request.signal)
+    apiService.getMoneyOperationInvoiceAllocations(requestKey.operationId, request.signal)
       .then(result => {
         if (request.signal.aborted) return;
-        if (result.invoiceId !== invoiceId || !Array.isArray(result.items)) {
-          setFailed(true);
-          return;
-        }
-        setHistory(result);
+        const history = result?.invoiceId === requestKey.invoiceId && Array.isArray(result.items) ? result : null;
+        setResult({ key: requestKey, history });
       })
       .catch(() => {
-        if (!request.signal.aborted) setFailed(true);
+        if (!request.signal.aborted) setResult({ key: requestKey, history: null });
       });
     return () => request.abort();
-  }, [invoiceId, operationId]);
+  }, [requestKey]);
 
   const submitReversal = async () => {
     const submittedReason = reason?.trim();
@@ -63,7 +67,15 @@ export function InvoiceAllocationHistory({ operationId, invoiceId, timeZoneId, r
   return (
     <section aria-label="История распределения" className="mt-3 rounded-lg border border-blue-100 bg-white p-3 text-sm text-slate-700">
       <h3 className="font-semibold text-slate-900">История распределения</h3>
-      {failed && <p role="status" className="mt-1">История распределения недоступна.</p>}
+      {failed && (
+        <div className="mt-1 space-y-1">
+          <p role="status">История распределения недоступна.</p>
+          <button type="button" onClick={() => setRetry(value => value + 1)}
+            className="font-medium text-indigo-700 hover:underline">
+            Повторить загрузку истории
+          </button>
+        </div>
+      )}
       {!failed && !history && <p role="status" className="mt-1">Загружаем историю распределения…</p>}
       {history?.items.length === 0 && <p className="mt-1">По этой операции нет сохранённой разбивки по платежам.</p>}
       {history && history.items.length > 0 && (
