@@ -2,6 +2,7 @@ import { TaskBillingAnalysisPanel } from './TaskBillingAnalysisPanel';
 import { CASE_DETAIL_TAB_QUERY_PARAM } from '../../appRouting';
 import { TaskBillingReconciliation, type BillingReconciliationOwner, type ReconciliationQueueFilters, type ReconciliationReceipt, type ReconciliationCase, type ReconciliationContract } from './TaskBillingReconciliation';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
+import { calendarVisibleRange } from './calendarVisibleRange';
 import { subscribeOnPermissionsChange } from '../../services/permissionsService';
 import { taskStatusClass as statusClass } from '../../utils/taskStatusClass';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
@@ -1379,6 +1380,15 @@ function getCaseCalendarRange(anchorDate: Date, mode: PeriodMode) {
 
   const from = startOfMonth(anchorDate);
   return { from, to: endOfDay(addDays(addMonths(from, 1), -1)) };
+}
+
+function filterTasksByCalendarRange(tasks: TaskJournalItem[], range: ReturnType<typeof calendarVisibleRange>) {
+  const from = Date.parse(range.from);
+  const to = Date.parse(range.to);
+  return tasks.filter(task => {
+    const due = Date.parse(task.dueAt);
+    return due >= from && due <= to;
+  });
 }
 
 function getTypeMeta(type: TaskJournalType) {
@@ -4512,11 +4522,11 @@ export function TaskJournal({
     ? new Set(taskCalendarAssigneeIds) : null, [taskCalendarAssigneeIds]);
   const workloadAssigneeIds = selectedCalendarAssigneeIds ?? visibleTaskCalendarUserIds;
   const taskCalendarExportRange = calendarLayout
-    ? getCaseCalendarRange(calendarAnchorDate, viewMode === 'timeline' ? 'week' : periodMode)
+    ? calendarVisibleRange(calendarAnchorDate, viewMode === 'timeline' ? 'timeline' : periodMode, effectiveTaskJournalTimeZoneId)
     : null;
   const taskCalendarExportParams = {
-    from: taskCalendarExportRange ? parseDateFilterValue(toLocalDateKey(taskCalendarExportRange.from), 'start')?.toISOString() : undefined,
-    to: taskCalendarExportRange ? parseDateFilterValue(toLocalDateKey(taskCalendarExportRange.to), 'end')?.toISOString() : undefined,
+    from: taskCalendarExportRange?.from,
+    to: taskCalendarExportRange?.to,
     clientCaseId: caseFilter !== 'all' ? Number(caseFilter) : undefined,
     clientId: contextFilter?.clientId ?? selectedFilterClientId,
     legalEntityId: contextFilter?.legalEntityId ?? selectedFilterLegalEntityId,
@@ -6591,7 +6601,10 @@ export function TaskJournal({
     if (!canExportTaskCsv) return;
 
     const header = ['Контрагент', 'Дело', 'Наименование задачи', 'Исполнитель', 'Поручил', 'Срок', 'Длительность', 'Тип', 'Приоритет', 'Статус', 'Результат'];
-    const rows = (calendarLayout ? calendarTasks : filteredTasks).map((task) => [
+    const exportTasks = taskCalendarExportRange
+      ? filterTasksByCalendarRange(calendarTasks, taskCalendarExportRange)
+      : filteredTasks;
+    const rows = exportTasks.map((task) => [
       getTaskClientName(task),
       getTaskCaseTitle(task),
       task.title,

@@ -1045,6 +1045,48 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Календарь задач выгружен в ICS.', 'Календарь задач'));
   });
 
+  it('exports the open monthly task grid for the selected employee, including days from adjacent months', async () => {
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      viewMode: 'calendar', periodMode: 'month', calendarAnchor: '2026-11-15', calendarEmployee: '8',
+    }));
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', timeZoneId: 'Asia/Novosibirsk' },
+    ];
+    const rows = [
+      createTask({ id: 101, title: 'Первый день сетки', assigneeUserId: 8, dueAt: '2026-10-25T17:00:00.000Z' }),
+      createTask({ id: 102, title: 'Последний день сетки', assigneeUserId: 8, dueAt: '2026-12-06T16:59:59.999Z' }),
+      createTask({ id: 103, title: 'До сетки', assigneeUserId: 8, dueAt: '2026-10-25T16:59:59.999Z' }),
+      createTask({ id: 104, title: 'После сетки', assigneeUserId: 8, dueAt: '2026-12-06T17:00:00.000Z' }),
+      createTask({ id: 105, title: 'Другой сотрудник', assigneeUserId: 7, dueAt: '2026-11-15T12:00:00.000Z' }),
+    ];
+    await renderJournal(rows, { initialView: 'calendar', waitForTitle: null, assignees });
+    expect(await screen.findByLabelText('Календарь сотрудника или отдела')).toHaveProperty('value', '8');
+    const csvButton = screen.getByRole('button', { name: 'CSV' });
+    await waitFor(() => expect(csvButton).toHaveProperty('disabled', false));
+
+    const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:calendar-export');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      fireEvent.click(csvButton);
+      const csv = await (url.mock.lastCall?.[0] as Blob).text();
+      expect(csv).toContain('Первый день сетки');
+      expect(csv).toContain('Последний день сетки');
+      expect(csv.trim().split('\n')).toHaveLength(3);
+
+      fireEvent.click(within(csvButton.parentElement!).getByRole('button', { name: 'ICS' }));
+      expect(apiMock.downloadTaskJournalCalendar).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          from: '2026-10-25T17:00:00.000Z', to: '2026-12-06T16:59:59.999Z',
+          assigneeUserIds: [8], calendarView: true,
+        }), { signal: expect.any(AbortSignal) });
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Календарь задач выгружен в ICS.', 'Календарь задач'));
+    } finally {
+      url.mockRestore();
+      click.mockRestore();
+    }
+  });
+
   it('links an administrator from task calendar to the exact shared visibility setting', async () => {
     await renderJournal([], { initialView: 'calendar', waitForTitle: null });
     const link = await screen.findByRole('link', { name: 'Выполненные и отменённые задачи в календарях' });
