@@ -1802,8 +1802,8 @@ function normalizeDepartmentName(value?: string | null) {
 }
 
 function isAssigneeInDepartment(assignee: TaskJournalAssignee, departmentId?: number | null, department?: string | null) {
-  if (departmentId && assignee.departmentId === departmentId) {
-    return true;
+  if (departmentId && assignee.departmentId) {
+    return assignee.departmentId === departmentId;
   }
 
   const currentDepartment = normalizeDepartmentName(department);

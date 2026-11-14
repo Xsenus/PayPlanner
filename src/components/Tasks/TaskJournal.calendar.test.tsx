@@ -502,13 +502,14 @@ describe('TaskJournal', () => {
       assignees: [
         { id: 7, name: 'Секретарь', email: 'secretary@example.com', departmentId: 1, department: 'Офис' },
         { id: 8, name: 'Сотрудник отдела', email: 'team@example.com', departmentId: 1, department: 'Офис' },
-        { id: 9, name: 'Другой отдел', email: 'other@example.com', departmentId: 2, department: 'Юристы' },
+        { id: 9, name: 'Другой отдел', email: 'other@example.com', departmentId: 2, department: 'Офис' },
       ],
       waitForTitle: null,
     });
 
     await waitFor(() => expect(screen.getByTestId('task-calendar-task-101')).toBeTruthy());
     expect(screen.queryByTestId('task-calendar-task-102')).toBeNull();
+    expect(within(screen.getByLabelText('Календарь сотрудника или отдела')).queryByText('Другой отдел')).toBeNull();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({
       responsibleUserId: 8,
     }), { signal: expect.any(AbortSignal) }));

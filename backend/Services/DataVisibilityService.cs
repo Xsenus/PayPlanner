@@ -126,11 +126,13 @@ public static class DataVisibilityService
             var departmentId = user.DepartmentId;
             var department = user.Department?.Trim();
             var hasDepartmentName = !string.IsNullOrWhiteSpace(department);
+            var calendarScope = string.Equals(section, RolePermissionCatalog.Calendar, StringComparison.OrdinalIgnoreCase);
             visibleUserIds = (await db.Users
                     .AsNoTracking()
                     .Where(item => item.IsActive
                         && ((departmentId.HasValue && item.DepartmentId == departmentId.Value)
-                            || (hasDepartmentName && item.Department != null && item.Department == department)))
+                            || (hasDepartmentName && item.Department != null && item.Department == department
+                                && (!calendarScope || !departmentId.HasValue || !item.DepartmentId.HasValue))))
                     .Select(item => item.Id)
                     .ToListAsync(ct))
                 .Append(user.Id)
@@ -267,11 +269,13 @@ public static class DataVisibilityService
                 && string.Equals(scope, DataVisibilityScope.Department, StringComparison.OrdinalIgnoreCase))
             {
                 var department = user.Department?.Trim();
+                var calendarScope = string.Equals(section, RolePermissionCatalog.Calendar, StringComparison.OrdinalIgnoreCase);
                 visibleUserIds = departmentUsers
                     .Where(item =>
                         (user.DepartmentId.HasValue && item.DepartmentId == user.DepartmentId)
                         || (!string.IsNullOrWhiteSpace(department)
-                            && string.Equals(item.Department, department, StringComparison.Ordinal)))
+                            && string.Equals(item.Department, department, StringComparison.Ordinal)
+                            && (!calendarScope || !user.DepartmentId.HasValue || !item.DepartmentId.HasValue)))
                     .Select(item => item.Id)
                     .Append(user.Id)
                     .Distinct()
@@ -369,7 +373,7 @@ public static class DataVisibilityService
             .Where(permission => normalizedSections.Contains(permission.Section, StringComparer.OrdinalIgnoreCase))
             .ToDictionary(permission => permission.Section, StringComparer.OrdinalIgnoreCase);
 
-        var departmentVisibleUserIds = Array.Empty<int>();
+        var departmentUsers = Array.Empty<(int Id, int? DepartmentId)>();
         var needsDepartmentUsers = !isAdmin && normalizedSections.Any(section =>
             permissionsBySection.TryGetValue(section, out var permission)
             && permission.CanView
@@ -382,12 +386,12 @@ public static class DataVisibilityService
             var department = user.Department?.Trim();
             var departmentId = user.DepartmentId;
             var hasDepartmentName = !string.IsNullOrWhiteSpace(department);
-            departmentVisibleUserIds = await db.Users
+            departmentUsers = await db.Users
                 .AsNoTracking()
                 .Where(item => item.IsActive
                     && ((departmentId.HasValue && item.DepartmentId == departmentId.Value)
                         || (hasDepartmentName && item.Department != null && item.Department == department)))
-                .Select(item => item.Id)
+                .Select(item => new ValueTuple<int, int?>(item.Id, item.DepartmentId))
                 .ToArrayAsync(ct);
         }
 
@@ -404,7 +408,11 @@ public static class DataVisibilityService
             IReadOnlyCollection<int> visibleUserIds = new[] { user.Id };
             if (!isAdmin && string.Equals(scope, DataVisibilityScope.Department, StringComparison.OrdinalIgnoreCase))
             {
-                visibleUserIds = departmentVisibleUserIds
+                var calendarScope = string.Equals(section, RolePermissionCatalog.Calendar, StringComparison.OrdinalIgnoreCase);
+                visibleUserIds = departmentUsers
+                    .Where(item => !calendarScope || !user.DepartmentId.HasValue || !item.DepartmentId.HasValue
+                        || item.DepartmentId == user.DepartmentId)
+                    .Select(item => item.Id)
                     .Append(user.Id)
                     .Distinct()
                     .ToArray();
@@ -546,11 +554,13 @@ public static class DataVisibilityService
             var department = user.Department?.Trim();
             var departmentId = user.DepartmentId;
             var hasDepartmentName = !string.IsNullOrWhiteSpace(department);
+            var calendarScope = string.Equals(section, RolePermissionCatalog.Calendar, StringComparison.OrdinalIgnoreCase);
             visibleUserIds = await db.Users
                 .AsNoTracking()
                 .Where(item => item.IsActive
                     && ((departmentId.HasValue && item.DepartmentId == departmentId.Value)
-                        || (hasDepartmentName && item.Department != null && item.Department == department)))
+                        || (hasDepartmentName && item.Department != null && item.Department == department
+                            && (!calendarScope || !departmentId.HasValue || !item.DepartmentId.HasValue))))
                 .Select(item => item.Id)
                 .ToListAsync(ct);
 

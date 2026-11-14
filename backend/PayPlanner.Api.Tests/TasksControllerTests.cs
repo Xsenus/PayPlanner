@@ -440,6 +440,45 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task CalendarDepartmentVisibility_DoesNotMergeDifferentDepartmentIdsWithMatchingLegacyNames()
+    {
+        await using var db = await CreateContextAsync();
+        var current = await CreateTaskUserAsync(db, "department-viewer@example.com", "Секретарь", canEdit: false);
+        var colleague = await CreateTaskUserAsync(db, "department-colleague@example.com", "Коллега", canEdit: false);
+        var different = await CreateTaskUserAsync(db, "department-different@example.com", "Другой отдел", canEdit: false);
+        var legacy = await CreateTaskUserAsync(db, "department-legacy@example.com", "Старая запись", canEdit: false);
+        var first = new DepartmentDictionaryItem { Name = "Офис", IsActive = true };
+        var second = new DepartmentDictionaryItem { Name = "Второй офис", IsActive = true };
+        db.Departments.AddRange(first, second);
+        await db.SaveChangesAsync();
+        current.DepartmentId = colleague.DepartmentId = first.Id;
+        different.DepartmentId = second.Id;
+        current.Department = different.Department = legacy.Department = "Офис";
+        colleague.Department = "Офис после переименования";
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = current.RoleId,
+            Section = RolePermissionCatalog.Calendar,
+            CanView = true,
+            ViewScope = DataVisibilityScope.Department,
+        });
+        await db.SaveChangesAsync();
+
+        const string section = RolePermissionCatalog.Calendar;
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, current.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))], "test"));
+        var controller = CreateController(db, new RecordingNotificationService(), current);
+        var response = await controller.GetAssignees(calendarView: true, ct: CancellationToken.None);
+        var roster = Assert.IsAssignableFrom<IReadOnlyList<TaskJournalAssigneeDto>>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        var expected = new[] { current.Id, colleague.Id, legacy.Id }.Order().ToArray();
+        Assert.Equal(expected, roster.Select(item => item.Id).Order());
+        Assert.Equal(expected, (await db.ResolveSectionAccessAsync(principal, section))!.Visibility.VisibleUserIds.Order());
+        Assert.Equal(expected, (await db.ResolveDataVisibilityAsync(principal, section))!.VisibleUserIds.Order());
+        Assert.Equal(expected, (await db.ResolveDataVisibilitiesAsync(principal, [section]))[section]!.VisibleUserIds.Order());
+        Assert.Equal(expected, (await db.ResolveDataVisibilitiesForUsersAsync([current.Id], section))[current.Id]!.VisibleUserIds.Order());
+    }
+
+    [Fact]
     public async Task GetAssignees_UsesSpecificCalendarVisibilityForCalendarView()
     {
         await using var db = await CreateContextAsync();
