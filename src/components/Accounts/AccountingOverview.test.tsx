@@ -489,6 +489,7 @@ describe('AccountingOverview', () => {
   });
 
   it('calculates expense shares within the selected currency and includes uncategorized expenses', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
       items: [], total: 0, page: 1, pageSize: 5,
       summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currencyStatus: 'empty', incomeCount: 0, expenseCount: 0, bySource: [] },
@@ -507,12 +508,18 @@ describe('AccountingOverview', () => {
     expect(within(panel.getByText('Аренда').closest('li')!).getByText(/^750 ₽ · 75 %$/)).toBeTruthy();
     expect(within(panel.getByText('Без категории').closest('li')!).getByText(/^250 ₽ · 25 %$/)).toBeTruthy();
     expect(panel.getByText(/без указанной валюты исключены/)).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: 'Открыть все расходы в валюте RUB' }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal',
+      { from: '2026-11-01', to: '2026-11-13', turnoverCurrency: 'RUB', direction: 'Expense' });
     fireEvent.click(panel.getByRole('button', { name: 'Без категории' }));
     expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal',
       { from: expect.any(String), to: expect.any(String), expenseSlice: { expenseCurrency: 'RUB' } });
     fireEvent.change(panel.getByLabelText('Валюта расходов'), { target: { value: 'USD' } });
     expect(panel.queryByText('Аренда')).toBeNull();
     expect(within(panel.getByText('Подписки').closest('li')!).getByText(/^5 \$ · 100 %$/)).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: 'Открыть все расходы в валюте USD' }));
+    expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal',
+      { from: '2026-11-01', to: '2026-11-13', turnoverCurrency: 'USD', direction: 'Expense' });
     fireEvent.click(panel.getByRole('button', { name: 'Подписки' }));
     expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyTotal',
       { from: expect.any(String), to: expect.any(String), expenseSlice: { expenseCurrency: 'USD', expenseCategory: 'Подписки' } });

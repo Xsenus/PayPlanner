@@ -843,13 +843,14 @@ function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, expande
   );
 }
 
-function ExpenseCategories({ rows, selectedCurrency, expanded, onCurrencyChange, onExpandedChange, onOpen }: {
+function ExpenseCategories({ rows, selectedCurrency, expanded, onCurrencyChange, onExpandedChange, onOpen, onOpenTotal }: {
   rows: Awaited<ReturnType<typeof loadExpenseCategories>>;
   selectedCurrency?: string;
   expanded: boolean;
   onCurrencyChange: (currency: string) => void;
   onExpandedChange: (expanded: boolean) => void;
   onOpen?: (slice: MoneyExpenseSlice) => void;
+  onOpenTotal?: (currency: string) => void;
 }) {
   const otherListId = useId();
   const currencies = [...new Set(rows.flatMap(row => row.currency && /^[A-Z]{3}$/.test(row.currency) ? [row.currency] : []))].sort();
@@ -899,7 +900,14 @@ function ExpenseCategories({ rows, selectedCurrency, expanded, onCurrencyChange,
       )}
       {total === 0 ? <p className="text-sm text-slate-600">Нет расходов с указанной валютой за выбранный период.</p> : (
         <>
-          <p className="mb-2 text-sm font-medium text-slate-900">Всего расходов {money(total, currency)}</p>
+          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
+            <p className="font-medium text-slate-900">Всего расходов {money(total, currency)}</p>
+            {onOpenTotal && currency && (
+              <button type="button" className="font-medium text-indigo-700 hover:underline"
+                aria-label={`Открыть все расходы в валюте ${currency}`}
+                onClick={() => onOpenTotal(currency)}>Открыть все расходы</button>
+            )}
+          </div>
           <ul className="space-y-2 text-sm">
             {shown.map(renderCategory)}
             {remaining.length > 0 && (
@@ -1389,7 +1397,10 @@ export default function AccountingOverview({
               selectedCurrency={currentView.expenseCurrency} expanded={currentView.expandedExpenseCategories ?? false}
               onCurrencyChange={expenseCurrency => setView({ expenseCurrency, expandedExpenseCategories: false })}
               onExpandedChange={expandedExpenseCategories => setView({ expandedExpenseCategories })}
-              onOpen={onOpenMoneyJournal && (expenseSlice => onOpenMoneyJournal('moneyTotal', { from, to, expenseSlice }))} />}</Panel>
+              onOpen={onOpenMoneyJournal && (expenseSlice => onOpenMoneyJournal('moneyTotal', { from, to, expenseSlice }))}
+              onOpenTotal={onOpenMoneyJournal && (turnoverCurrency => onOpenMoneyJournal('moneyTotal', {
+                from, to, turnoverCurrency, direction: 'Expense',
+              }))} />}</Panel>
             <Panel title="Последние операции" result={operationResult} footer={
               <>
                 {operationResult && 'error' in operationResult && <button type="button"
