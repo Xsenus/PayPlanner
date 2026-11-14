@@ -484,6 +484,21 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [linkCheckDetailsCollapsed, setLinkCheckDetailsCollapsed] = useState(false);
 
   const { clientId, legalEntityId } = owner;
+  const readVisibleTaskBatch = useCallback(async (taskIds: number[], signal: AbortSignal) => {
+    const page = await apiService.getTaskJournalItems({
+      clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
+      status: 'all', taskIds, page: 1, pageSize: taskIds.length,
+    }, { signal });
+    signal.throwIfAborted();
+    const requested = new Set(taskIds);
+    if (page.page !== 1 || page.pageSize !== taskIds.length || page.total !== page.items.length
+      || !page.items.every(task => requested.delete(task.id)
+        && (task.clientId ?? null) === (clientId ?? null)
+        && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
+      throw new Error('Получен неожиданный список задач контрагента.');
+    }
+    return page.items;
+  }, [clientId, legalEntityId]);
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
     (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null);
   const selected = [...selection.values()];
@@ -775,37 +790,31 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         if (unconfirmed.size > 0) {
           const idsToVerify = [...unconfirmed];
           try {
-            const page = await apiService.getTaskJournalItems({
-              clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
-              status: 'all', taskIds: idsToVerify, page: 1, pageSize: idsToVerify.length,
-            }, { signal: controller.signal });
+            const visibleTasks = await readVisibleTaskBatch(idsToVerify, controller.signal);
             if (controller.signal.aborted) return;
             const requested = new Set(idsToVerify);
-            if (page.total === page.items.length && page.items.every(task => requested.delete(task.id)
-              && (task.clientId ?? null) === (clientId ?? null)
-              && (task.legalEntityId ?? null) === (legalEntityId ?? null))) {
-              for (const task of page.items) {
-                if (task.billingInvoiceId === attempt.invoiceId) {
-                  linkedIds.push(task.id);
-                } else if (task.billingInvoiceId != null) {
-                  const invoiceTasks = otherInvoiceTasks.get(task.billingInvoiceId) ?? [];
-                  invoiceTasks.push(task.id);
-                  otherInvoiceTasks.set(task.billingInvoiceId, invoiceTasks);
-                } else if (task.status === 'cancelled') {
-                  changedBilling.push({ id: task.id, status: 'cancelled' });
-                } else if (task.billingStatus === 'unbilled') {
-                  outsideSelectionIds.push(task.id);
-                } else if (task.billingStatus === 'internal' || task.billingStatus === 'fixed' || task.billingStatus === 'legacy') {
-                  changedBilling.push({ id: task.id, status: task.billingStatus });
-                } else {
-                  continue;
-                }
-                unconfirmed.delete(task.id);
+            for (const task of visibleTasks) {
+              requested.delete(task.id);
+              if (task.billingInvoiceId === attempt.invoiceId) {
+                linkedIds.push(task.id);
+              } else if (task.billingInvoiceId != null) {
+                const invoiceTasks = otherInvoiceTasks.get(task.billingInvoiceId) ?? [];
+                invoiceTasks.push(task.id);
+                otherInvoiceTasks.set(task.billingInvoiceId, invoiceTasks);
+              } else if (task.status === 'cancelled') {
+                changedBilling.push({ id: task.id, status: 'cancelled' });
+              } else if (task.billingStatus === 'unbilled') {
+                outsideSelectionIds.push(task.id);
+              } else if (task.billingStatus === 'internal' || task.billingStatus === 'fixed' || task.billingStatus === 'legacy') {
+                changedBilling.push({ id: task.id, status: task.billingStatus });
+              } else {
+                continue;
               }
-              for (const id of requested) {
-                unavailableIds.push(id);
-                unconfirmed.delete(id);
-              }
+              unconfirmed.delete(task.id);
+            }
+            for (const id of requested) {
+              unavailableIds.push(id);
+              unconfirmed.delete(id);
             }
           } catch {
             if (controller.signal.aborted) return;
@@ -859,7 +868,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       setLinkCheckRequested(false);
     });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskCaseId, queueFilters, selectionToRefresh, linkCheckRequested]);
+  }, [clientId, legalEntityId, contractFilter, taskCaseId, queueFilters, selectionToRefresh, linkCheckRequested, readVisibleTaskBatch]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1182,10 +1191,29 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
       if (confirmation.signal.aborted || !active.current) return;
       const refreshed = new Map(freshTasks.map(task => [task.id, task]));
-      const review = selected.flatMap<{ id: number; title?: string; removed: boolean; reason: string }>(task => {
+      const missingIds = selected.filter(task => !refreshed.has(task.id)).map(task => task.id);
+      const outsideQueue = new Map<number, TaskJournalItem>();
+      try {
+        for (let index = 0; index < missingIds.length; index += taskRefreshBatchSize) {
+          const ids = missingIds.slice(index, index + taskRefreshBatchSize);
+          const visible = await readVisibleTaskBatch(ids, confirmation.signal);
+          for (const task of visible) outsideQueue.set(task.id, task);
+        }
+      } catch {
+        // The queue refresh still prevents a write if this supplementary read fails.
+      }
+      if (confirmation.signal.aborted || !active.current) return;
+      const review = selected.flatMap<{ id: number; title?: string; removed: boolean; reason: string; invoiceId?: number }>(task => {
         const fresh = refreshed.get(task.id);
         if (!fresh) {
           quickSelections.current.delete(task.id);
+          const current = outsideQueue.get(task.id);
+          if (current?.billingInvoiceId) {
+            return [{
+              id: task.id, title: current.title, removed: true, invoiceId: current.billingInvoiceId,
+              reason: current.billingInvoiceId === invoice.id ? 'Работа уже привязана к этому счёту.' : 'Работа уже привязана к другому счёту.',
+            }];
+          }
           return [{ id: task.id, removed: true, reason: 'Задача больше недоступна для сверки.' }];
         }
         const block = linkBlockReason(fresh);
@@ -1212,6 +1240,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               {review.map(task => <li key={task.id} className="break-words">
                 {task.title !== undefined ? <><CheckedTaskLinks ids={[task.id]} /> {task.title}</> : `№${task.id}`}
                 {'. '}{task.reason}{task.removed && ' Отметка снята.'}
+                {task.invoiceId !== undefined && <> <OtherInvoiceLink key={task.invoiceId} invoiceId={task.invoiceId}
+                  clientId={clientId} legalEntityId={legalEntityId} /></>}
               </li>)}
             </ul>
           </details>

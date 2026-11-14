@@ -1476,14 +1476,18 @@ describe('TaskJournal', () => {
     });
   });
 
-  it('refreshes changed work and removes already invoiced work before confirming a link', async () => {
+  it.each(['allowed', 'denied', 'task missing'] as const)('explains removed selections and checks invoice access (%s)', async access => {
     const first = createTask({ id: 341, title: 'Работа для сверки', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа для проверки счёта' });
     const tasks = [first, second];
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, description: 'Состав счёта' };
     apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
-    apiMock.getInvoice.mockResolvedValue(invoice);
+    apiMock.getInvoice.mockImplementation(async id => {
+      if (id === 987) return invoice;
+      if (access === 'denied') return { ...invoice, id: 988, clientId: 999, number: 'Чужой счёт' };
+      return { ...invoice, id: 988, number: 'СВ-988' };
+    });
     await renderJournal(tasks, { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
@@ -1498,7 +1502,8 @@ describe('TaskJournal', () => {
 
     const updated = { ...first, title: 'Уточнённая работа', updatedAt: '2026-11-01T09:15:00Z' };
     tasks[0] = updated;
-    tasks[1] = { ...second, billingStatus: 'invoiced', billingInvoiceId: 988 };
+    tasks[1] = { ...second, clientId: access === 'task missing' ? 999 : second.clientId,
+      billingStatus: 'invoiced', billingInvoiceId: 988 };
     fireEvent.click(link);
 
     expect(await dialog.findByText(/Выбранные задачи изменились. Снято отметок: 1/)).toBeTruthy();
@@ -1506,9 +1511,22 @@ describe('TaskJournal', () => {
     changes.open = true;
     expect(within(changes).getByText(/Уточнённая работа.*Ручная отметка сохранена/)).toBeTruthy();
     expect(within(changes).getByRole('link', { name: 'Открыть задачу №341 в новой вкладке' }).getAttribute('href')).toBe('/tasks/341');
-    expect(within(changes).getByText(/№342.*Задача больше недоступна для сверки. Отметка снята/)).toBeTruthy();
-    expect(within(changes).queryByText(/Работа для проверки счёта/)).toBeNull();
-    expect(within(changes).queryByRole('link', { name: /№342/ })).toBeNull();
+    expect(apiMock.getInvoice).not.toHaveBeenCalledWith(988, expect.anything());
+    if (access === 'task missing') {
+      expect(within(changes).getByText(/№342.*Задача больше недоступна для сверки. Отметка снята/)).toBeTruthy();
+      expect(within(changes).queryByText(/Работа для проверки счёта/)).toBeNull();
+      expect(within(changes).queryByRole('link', { name: /№342/ })).toBeNull();
+    } else {
+      expect(within(changes).getByText(/Работа уже привязана к другому счёту. Отметка снята/)).toBeTruthy();
+      expect(within(changes).getByRole('link', { name: /№342/ }).getAttribute('href')).toBe('/tasks/342');
+      fireEvent.click(within(changes).getByRole('button', { name: 'Проверить доступ к счёту' }));
+      if (access === 'allowed') {
+        expect((await within(changes).findByRole('link', { name: 'Открыть счёт №СВ-988' })).getAttribute('href')).toBe('/invoices/988');
+      } else {
+        expect(await within(changes).findByText(/Не удалось подтвердить доступ к счёту/)).toBeTruthy();
+        expect(within(changes).queryByText('Чужой счёт')).toBeNull();
+      }
+    }
     expect(await dialog.findByRole('checkbox', { name: /^Уточнённая работа/ })).toHaveProperty('checked', true);
     expect(dialog.queryByRole('checkbox', { name: /Работа для проверки счёта/ })).toBeNull();
     expect(dialogMock.confirm).not.toHaveBeenCalled();
