@@ -7,6 +7,7 @@ import type { BankStatementAutoImportRunResult, BankStatementImportRow, CashOrde
 
 const {
   createCashOrderMock,
+  getNextCashOrderNumberMock,
   createCashInventoryMock,
   createCashOrderFromPaymentMock,
   createCashOrderFromMoneyOperationMock,
@@ -71,6 +72,7 @@ const {
 
   return {
     createCashOrderMock: vi.fn(),
+    getNextCashOrderNumberMock: vi.fn(),
     createCashInventoryMock: vi.fn(),
     createCashOrderFromPaymentMock: vi.fn(),
     createCashOrderFromMoneyOperationMock: vi.fn(),
@@ -225,6 +227,7 @@ vi.mock('../../hooks/usePersistedTableSettings', () => ({
 vi.mock('../../services/api', () => ({
   apiService: {
     createCashOrder: createCashOrderMock,
+    getNextCashOrderNumber: getNextCashOrderNumberMock,
     createCashInventory: createCashInventoryMock,
     createCashOrderFromPayment: createCashOrderFromPaymentMock,
     createCashOrderFromMoneyOperation: createCashOrderFromMoneyOperationMock,
@@ -426,6 +429,7 @@ describe('MoneyOperations integration', () => {
     nextId = 10;
 
     createCashOrderMock.mockReset();
+    getNextCashOrderNumberMock.mockReset().mockRejectedValue(new Error('Предварительный номер недоступен'));
     createCashInventoryMock.mockReset();
     createCashOrderFromPaymentMock.mockReset();
     createCashOrderFromMoneyOperationMock.mockReset();
@@ -4405,6 +4409,30 @@ describe('MoneyOperations integration', () => {
     expect(screen.queryByText('Приходный кассовый ордер ПКО-2026-0100')).toBeNull();
     expect(screen.getByText('Кассовые ордера')).toBeTruthy();
   }, 15000);
+
+  it('previews the cash order number for the selected date and type without filling the field', async () => {
+    operations = [];
+    let finishDecember!: (value: { type: string; date: string; number: string }) => void;
+    getNextCashOrderNumberMock.mockImplementation((type: string, date: string) => {
+      if (date === '2026-12-31') return new Promise(resolve => { finishDecember = resolve; });
+      return Promise.resolve({ type, date: `${date}T00:00:00`, number: type === 'Incoming' ? 'ПКО-2027-0001' : 'РКО-2027-0001' });
+    });
+    render(<MoneyOperations source="Cash" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Создать ордер' }));
+    const fields = within(await screen.findByRole('group', { name: 'Реквизиты кассового ордера' }));
+    const date = fields.getByLabelText('Дата');
+    fireEvent.change(date, { target: { value: '2026-12-31' } });
+    const decemberSignal = getNextCashOrderNumberMock.mock.lastCall?.[2];
+    fireEvent.change(date, { target: { value: '2027-01-01' } });
+    const number = await fields.findByPlaceholderText('ПКО-2027-0001');
+    await act(async () => finishDecember({ type: 'Incoming', date: '2026-12-31T00:00:00', number: 'ПКО-2026-0500' }));
+    expect(decemberSignal?.aborted).toBe(true);
+    expect(fields.queryByPlaceholderText('ПКО-2026-0500')).toBeNull();
+    expect(number).toHaveProperty('value', '');
+    await userEvent.selectOptions(fields.getByLabelText('Тип'), 'Outgoing');
+    expect(await fields.findByPlaceholderText('РКО-2027-0001')).toHaveProperty('value', '');
+    expect(createCashOrderMock).not.toHaveBeenCalled();
+  });
 
   it('keeps the cash order draft after a duplicate number and retries with automatic numbering', async () => {
     const user = userEvent.setup();

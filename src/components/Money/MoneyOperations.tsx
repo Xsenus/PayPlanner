@@ -854,6 +854,7 @@ function CashOrderModal({
   canViewAudit: boolean;
 }) {
   const [form, setForm] = useState<CashOrder | null>(order ? mapCashOrderToForm(order) : null);
+  const [numberPreview, setNumberPreview] = useState<{ order: CashOrder; type: CashOrderType; date: string; number: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -873,6 +874,21 @@ function CashOrderModal({
       setCancelReason(order.cancelledReason ?? '');
     }
   }, [open, order]);
+
+  const previewType = form?.type;
+  const previewDate = form?.date;
+  const automaticNumber = form?.number.trim() === '';
+  useEffect(() => {
+    setNumberPreview(null);
+    if (!open || !order || order.id > 0 || !canCreate || !automaticNumber || !previewType || !previewDate) return;
+    const controller = new AbortController();
+    void apiService.getNextCashOrderNumber(previewType, previewDate, controller.signal).then(next => {
+      if (!controller.signal.aborted && next.type === previewType && next.date.slice(0, 10) === previewDate && next.number) {
+        setNumberPreview({ order, type: previewType, date: previewDate, number: next.number });
+      }
+    }).catch(() => { /* A preview is optional. The server assigns a number at save. */ });
+    return () => controller.abort();
+  }, [automaticNumber, canCreate, open, order, previewDate, previewType]);
 
   if (!open || !order || !form) return null;
 
@@ -983,7 +999,9 @@ function CashOrderModal({
                   value={form.number}
                   readOnly={isPersisted || isCancelled || !canSaveCurrentOrder}
                   maxLength={64}
-                  placeholder={isPersisted ? undefined : 'При сохранении'}
+                  placeholder={isPersisted ? undefined : numberPreview?.order === order
+                    && numberPreview.type === form.type && numberPreview.date === form.date
+                    ? numberPreview.number : 'При сохранении'}
                   onChange={(event) => setField('number', event.target.value)}
                   className="rounded-lg border border-slate-200 px-3 py-2 read-only:bg-slate-100"
                 />
