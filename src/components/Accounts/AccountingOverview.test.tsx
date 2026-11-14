@@ -638,8 +638,13 @@ describe('AccountingOverview', () => {
       debtors: [{ name: 'Клиент по договору', outstanding: 1400, invoiceCount: 2,
         invoices: [{ id: 71, number: 'Д-71', date: '2026-11-01', outstandingAmount: 900 }] }],
     });
-    render(<AccountingOverview {...props} canViewAccounts />);
-    const panel = within((await screen.findByRole('heading', { name: 'Нам должны' })).closest('section')!);
+    const view = render(<AccountingOverview {...props} canViewAccounts />);
+    const debtHeading = screen.getByRole('heading', { name: 'Нам должны' });
+    const panel = within(debtHeading.closest('section')!);
+    const headline = within(screen.getByRole('heading', { name: 'Доходные счета с остатком на сегодня' }).closest('section')!);
+    expect(await headline.findByText('7')).toBeTruthy();
+    fireEvent.click(headline.getByRole('button', { name: 'Посмотреть, кто должен' }));
+    expect(document.activeElement).toBe(debtHeading);
     expect(await panel.findByText(/^5 200 ₽$/)).toBeTruthy();
     expect(panel.getByText('Клиент по договору')).toBeTruthy();
     expect(panel.getByText(/^1 400 ₽$/)).toBeTruthy();
@@ -654,11 +659,15 @@ describe('AccountingOverview', () => {
       debtors: [{ name: 'Клиент на второй странице', outstanding: 400, invoiceCount: 1 }],
     });
     fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+    expect(headline.getByText('7')).toBeTruthy();
     expect(await panel.findByText('Клиент на второй странице')).toBeTruthy();
     expect(panel.getByText(/^5 200 ₽$/)).toBeTruthy();
     expect(apiService.getInvoiceReceivables).toHaveBeenLastCalledWith({ debtorPage: 2, signal: expect.any(AbortSignal) });
     fireEvent.click(panel.getByRole('button', { name: 'Перейти к доходным счетам' }));
     expect(props.onNavigate).toHaveBeenCalledWith('accountsIncome');
+    expect(apiService.getInvoiceReceivables).toHaveBeenCalledTimes(2);
+    view.rerender(<AccountingOverview {...props} />);
+    expect(screen.queryByRole('heading', { name: 'Доходные счета с остатком на сегодня' })).toBeNull();
   });
 
   it('opens an outstanding supplier payment and drops the details when payment access is removed', async () => {

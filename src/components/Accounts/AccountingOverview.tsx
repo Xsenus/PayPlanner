@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
@@ -199,8 +199,9 @@ const loadTaxBook = async ({ companyId, year, page, pageSize }: {
   return book;
 };
 
-function Panel<T>({ title, result, controls, children, footer }: {
+function Panel<T>({ title, headingRef, result, controls, children, footer }: {
   title: string;
+  headingRef?: Ref<HTMLHeadingElement>;
   result: Result<T> | null;
   controls?: ReactNode;
   children: (data: T) => ReactNode;
@@ -209,7 +210,7 @@ function Panel<T>({ title, result, controls, children, footer }: {
   return (
     <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
+        <h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined} className="text-lg font-semibold text-slate-900">{title}</h2>
         {controls}
       </div>
       {result === null ? <p role="status" className="text-sm text-slate-500">Загрузка…</p>
@@ -220,9 +221,9 @@ function Panel<T>({ title, result, controls, children, footer }: {
   );
 }
 
-function Metrics({ rows }: { rows: Array<[string, number | string]> }) {
+function Metrics({ rows, wide = false }: { rows: Array<[string, number | string]>; wide?: boolean }) {
   return (
-    <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+    <dl className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${wide ? 'xl:grid-cols-4' : ''}`}>
       {rows.map(([label, value]) => (
         <div key={label} className="rounded-lg bg-slate-50 px-3 py-2">
           <dt className="text-sm text-slate-600">{label}</dt>
@@ -959,6 +960,7 @@ export default function AccountingOverview({
   const monthStart = `${today.slice(0, 7)}-01`;
   const [localView, setLocalView] = useState(defaultView);
   const [selectedOperationId, setSelectedOperationId] = useState<number | null>(null);
+  const receivablesHeading = useRef<HTMLHeadingElement>(null);
   const currentView = view ?? localView;
   const { selection, annualMovements, expandedInvoices, expandedDebtDocuments } = currentView;
   const setView = (patch: Partial<AccountingOverviewView>) => {
@@ -1046,8 +1048,11 @@ export default function AccountingOverview({
   const supplierResult = supplierPage === 1 ? payables : suppliers;
   const supplierSummary = supplierResult && 'data' in supplierResult ? supplierResult.data : null;
   const debtorPage = currentView.debtorPage ?? 1;
+  const receivablesSnapshot = useMemo(() => ({ ...currentSnapshot, page: 1 }), [currentSnapshot]);
   const debtorSnapshot = useMemo(() => ({ ...currentSnapshot, page: debtorPage }), [currentSnapshot, debtorPage]);
-  const receivables = useOverviewData(canViewAccounts, debtorSnapshot, loadReceivables);
+  const receivablesOverview = useOverviewData(canViewAccounts, receivablesSnapshot, loadReceivables);
+  const debtorPageResult = useOverviewData(canViewAccounts && debtorPage > 1, debtorSnapshot, loadReceivables);
+  const receivables = debtorPage === 1 ? receivablesOverview : debtorPageResult;
   const debtorSummary = receivables && 'data' in receivables ? receivables.data : null;
   const acts = useOverviewData(canViewActs && validPeriod, period, loadActs);
   const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
@@ -1102,29 +1107,43 @@ export default function AccountingOverview({
         </div>
       </header>
       {!validPeriod && <p role="alert" className="text-sm text-red-700">Укажите обе даты. Начало периода должно быть не позже окончания.</p>}
-      {canViewMoney && validPeriod && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Panel title="Денежные остатки и обороты" result={moneyResult}>{({ summary }) => {
-            const currency = summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
-            const income = summary.externalIncome === undefined ? summary.income : summary.externalIncome;
-            const expense = summary.externalExpense === undefined ? summary.expense : summary.externalExpense;
-            return (
-              <>
-                {(summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown') && (
-                  <p className="mb-3 text-sm text-amber-800">Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.</p>
-                )}
-                <Metrics rows={[
-                  ['Поступления', money(income, currency)],
-                  ['Расходы', money(expense, currency)],
-                  ['Чистый денежный поток', money(income == null || expense == null ? null : income - expense, currency)],
-                  ['Остаток на конец периода', money(summary.endBalance, currency)],
-                ]} />
-              </>
-            );
-          }}</Panel>
-          <Panel title="Остатки по источникам" result={accountBalances}>
-            {rows => <BalancesBySource rows={rows} onNavigate={openMoney} />}
-          </Panel>
+      {((canViewMoney && validPeriod) || canViewAccounts) && (
+        <div className={`grid gap-4 ${canViewMoney && validPeriod && canViewAccounts ? 'lg:grid-cols-[minmax(0,3fr)_minmax(0,1fr)]' : ''}`}>
+          {canViewMoney && validPeriod && (
+            <Panel title="Денежные остатки и обороты" result={moneyResult}>{({ summary }) => {
+              const currency = summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
+              const income = summary.externalIncome === undefined ? summary.income : summary.externalIncome;
+              const expense = summary.externalExpense === undefined ? summary.expense : summary.externalExpense;
+              return (
+                <>
+                  {(summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown') && (
+                    <p className="mb-3 text-sm text-amber-800">Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.</p>
+                  )}
+                  <Metrics wide rows={[
+                    ['Поступления', money(income, currency)],
+                    ['Расходы', money(expense, currency)],
+                    ['Чистый денежный поток', money(income == null || expense == null ? null : income - expense, currency)],
+                    ['Остаток на конец периода', money(summary.endBalance, currency)],
+                  ]} />
+                </>
+              );
+            }}</Panel>
+          )}
+          {canViewAccounts && (
+            <Panel title="Доходные счета с остатком на сегодня" result={receivablesOverview}>
+              {summary => (
+                <>
+                  <p className="text-2xl font-semibold tabular-nums text-slate-900">{summary.invoiceCount}</p>
+                  <button type="button" className="mt-2 text-sm font-medium text-indigo-700 hover:underline"
+                    onClick={() => receivablesHeading.current?.focus()}>Посмотреть, кто должен</button>
+                </>
+              )}
+            </Panel>
+          )}
+        </div>
+      )}
+      <div className="grid gap-4 lg:grid-cols-2">
+        {canViewMoney && validPeriod && (
           <Panel title="Динамика операций" result={movements} controls={(
             <label className="flex items-center gap-2 text-sm">
               Период графика
@@ -1140,68 +1159,6 @@ export default function AccountingOverview({
               onCurrencyChange={movementCurrency => setView({ movementCurrency })}
               onOpen={onOpenMoneyJournal && (range => onOpenMoneyJournal('moneyTotal', range))} />}
           </Panel>
-          <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows}
-            selectedCurrency={currentView.expenseCurrency} expanded={currentView.expandedExpenseCategories ?? false}
-            onCurrencyChange={expenseCurrency => setView({ expenseCurrency, expandedExpenseCategories: false })}
-            onExpandedChange={expandedExpenseCategories => setView({ expandedExpenseCategories })}
-            onOpen={onOpenMoneyJournal && (expenseSlice => onOpenMoneyJournal('moneyTotal', { from, to, expenseSlice }))} />}</Panel>
-          <Panel title="Последние операции" result={operationResult} footer={
-            <>
-              {operationResult && 'error' in operationResult && <button type="button"
-                className="mt-2 text-sm font-medium text-indigo-700 underline"
-                onClick={() => (operationPage === 1 ? setMoneyRetry : setOperationsRetry)(value => value + 1)}>
-                Повторить загрузку операций
-              </button>}
-              <OverviewPagination label="Страницы последних операций" page={operationPage} displayedPage={operationData?.page}
-                total={operationData?.total ?? 0} pageSize={operationData?.pageSize ?? operationPageSize}
-                onPageChange={page => setView({ operationPage: { from, to, page } })} />
-              {open('moneyTotal', 'Открыть журнал операций', () => openMoney('moneyTotal'))}
-            </>
-          }>{({ items }) => (
-            operationPage > 1 && items.length === 0
-              ? <p className="text-sm text-slate-600">На этой странице операций нет.</p>
-              : <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
-          )}</Panel>
-        </div>
-      )}
-      <div className="grid gap-4 lg:grid-cols-2">
-        {canViewAccounts && validPeriod && (
-          <>
-            <Panel title="Доходные счета за период" result={incomeInvoices} footer={(
-              <RecentInvoices type="Income" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
-                page={invoicePages?.Income ?? 1} onPageChange={page => setInvoicePage('Income', page)}
-                expanded={expandedInvoices.Income === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Income: expanded } })} />
-            )}>{summary => (
-              <>
-                <Metrics rows={[
-                  ['Выставлено счетов', summary.total.count],
-                  ['Оплачено счетов', summary.paid.count],
-                  ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
-                  ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
-                ]} />
-                <InvoiceWorkflowCounts type="Income" period={period} labels={invoiceLabels}
-                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Income', { from, to, workflowStatus }))} />
-                {open('accountsIncome', 'Открыть доходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Income', { from, to })))}
-              </>
-            )}</Panel>
-            <Panel title="Расходные счета за период" result={expenseInvoices} footer={(
-              <RecentInvoices type="Expense" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
-                page={invoicePages?.Expense ?? 1} onPageChange={page => setInvoicePage('Expense', page)}
-                expanded={expandedInvoices.Expense === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Expense: expanded } })} />
-            )}>{summary => (
-              <>
-                <Metrics rows={[
-                  ['Получено счетов', summary.total.count],
-                  ['Оплачено счетов', summary.paid.count],
-                  ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
-                  ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
-                ]} />
-                <InvoiceWorkflowCounts type="Expense" period={period} labels={invoiceLabels}
-                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Expense', { from, to, workflowStatus }))} />
-                {open('accountsExpense', 'Открыть расходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Expense', { from, to })))}
-              </>
-            )}</Panel>
-          </>
         )}
         {canViewAccounts && (
           <Panel title="Предстоящие расходные платежи" result={upcomingResult} footer={
@@ -1274,6 +1231,75 @@ export default function AccountingOverview({
             </>
           )}</Panel>
         )}
+        {canViewMoney && validPeriod && (
+          <>
+            <Panel title="Структура расходов" result={expenseCategories}>{rows => <ExpenseCategories rows={rows}
+              selectedCurrency={currentView.expenseCurrency} expanded={currentView.expandedExpenseCategories ?? false}
+              onCurrencyChange={expenseCurrency => setView({ expenseCurrency, expandedExpenseCategories: false })}
+              onExpandedChange={expandedExpenseCategories => setView({ expandedExpenseCategories })}
+              onOpen={onOpenMoneyJournal && (expenseSlice => onOpenMoneyJournal('moneyTotal', { from, to, expenseSlice }))} />}</Panel>
+            <Panel title="Последние операции" result={operationResult} footer={
+              <>
+                {operationResult && 'error' in operationResult && <button type="button"
+                  className="mt-2 text-sm font-medium text-indigo-700 underline"
+                  onClick={() => (operationPage === 1 ? setMoneyRetry : setOperationsRetry)(value => value + 1)}>
+                  Повторить загрузку операций
+                </button>}
+                <OverviewPagination label="Страницы последних операций" page={operationPage} displayedPage={operationData?.page}
+                  total={operationData?.total ?? 0} pageSize={operationData?.pageSize ?? operationPageSize}
+                  onPageChange={page => setView({ operationPage: { from, to, page } })} />
+                {open('moneyTotal', 'Открыть журнал операций', () => openMoney('moneyTotal'))}
+              </>
+            }>{({ items }) => (
+              operationPage > 1 && items.length === 0
+                ? <p className="text-sm text-slate-600">На этой странице операций нет.</p>
+                : <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
+            )}</Panel>
+            <Panel title="Остатки по источникам" result={accountBalances}>
+              {rows => <BalancesBySource rows={rows} onNavigate={openMoney} />}
+            </Panel>
+          </>
+        )}
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {canViewAccounts && validPeriod && (
+          <>
+            <Panel title="Доходные счета за период" result={incomeInvoices} footer={(
+              <RecentInvoices type="Income" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
+                page={invoicePages?.Income ?? 1} onPageChange={page => setInvoicePage('Income', page)}
+                expanded={expandedInvoices.Income === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Income: expanded } })} />
+            )}>{summary => (
+              <>
+                <Metrics rows={[
+                  ['Выставлено счетов', summary.total.count],
+                  ['Оплачено счетов', summary.paid.count],
+                  ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
+                  ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
+                ]} />
+                <InvoiceWorkflowCounts type="Income" period={period} labels={invoiceLabels}
+                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Income', { from, to, workflowStatus }))} />
+                {open('accountsIncome', 'Открыть доходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Income', { from, to })))}
+              </>
+            )}</Panel>
+            <Panel title="Расходные счета за период" result={expenseInvoices} footer={(
+              <RecentInvoices type="Expense" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
+                page={invoicePages?.Expense ?? 1} onPageChange={page => setInvoicePage('Expense', page)}
+                expanded={expandedInvoices.Expense === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Expense: expanded } })} />
+            )}>{summary => (
+              <>
+                <Metrics rows={[
+                  ['Получено счетов', summary.total.count],
+                  ['Оплачено счетов', summary.paid.count],
+                  ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
+                  ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
+                ]} />
+                <InvoiceWorkflowCounts type="Expense" period={period} labels={invoiceLabels}
+                  onOpen={onOpenInvoiceJournal && (workflowStatus => onOpenInvoiceJournal('Expense', { from, to, workflowStatus }))} />
+                {open('accountsExpense', 'Открыть расходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Expense', { from, to })))}
+              </>
+            )}</Panel>
+          </>
+        )}
         {canViewAccounts && (
           <Panel title="Мы должны" result={supplierResult} footer={
             <OverviewPagination label="Страницы поставщиков" page={supplierPage} displayedPage={supplierSummary?.supplierPage}
@@ -1296,7 +1322,7 @@ export default function AccountingOverview({
           )}</Panel>
         )}
         {canViewAccounts && (
-          <Panel title="Нам должны" result={receivables} footer={
+          <Panel title="Нам должны" headingRef={receivablesHeading} result={receivables} footer={
             <OverviewPagination label="Страницы должников" page={debtorPage} displayedPage={debtorSummary?.debtorPage}
               total={debtorSummary?.debtorPage == null ? 0 : debtorSummary.counterpartyCount}
               onPageChange={page => setView({ debtorPage: page })} />
