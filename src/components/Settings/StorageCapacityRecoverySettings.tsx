@@ -40,6 +40,8 @@ const S3_QUEUE_STATE_LABELS = {
   notQueued: 'Текущих операций нет',
 };
 
+type S3CoveragePage = Awaited<ReturnType<typeof apiService.getCaseDocumentS3Coverage>>;
+
 function CaseDocumentS3Coverage() {
   const request = useRef<AbortController | null>(null);
   const [result, setResult] = useState({ inspected: 0, verified: 0, unconfirmed: 0, nextAfterId: 0 as number | null });
@@ -48,7 +50,9 @@ function CaseDocumentS3Coverage() {
   const [scannedCaseId, setScannedCaseId] = useState<number>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [currentPage, setCurrentPage] = useState<Awaited<ReturnType<typeof apiService.getCaseDocumentS3Coverage>> | null>(null);
+  const [pages, setPages] = useState<S3CoveragePage[]>([]);
+  const [visiblePage, setVisiblePage] = useState(0);
+  const currentPage = pages[visiblePage];
   useEffect(() => () => request.current?.abort(), []);
 
   const scan = async (restart = false) => {
@@ -66,14 +70,15 @@ function CaseDocumentS3Coverage() {
     setLoading(true);
     setError(null);
     try {
-      const throughId = restart ? undefined : currentPage?.throughId;
+      const throughId = restart ? undefined : pages.at(-1)?.throughId;
       const page = await apiService.getCaseDocumentS3Coverage(afterId, controller.signal, caseId, throughId);
       if (controller.signal.aborted) return;
       if (throughId !== undefined && page.throughId !== throughId) {
         setError('Граница проверки изменилась. Начните проверку заново.');
         return;
       }
-      setCurrentPage(page);
+      setPages(previous => restart ? [page] : [...previous, page]);
+      setVisiblePage(restart ? 0 : pages.length);
       setResult(previous => ({
         inspected: (restart ? 0 : previous.inspected) + page.inspected,
         verified: (restart ? 0 : previous.verified) + page.verified,
@@ -105,7 +110,7 @@ function CaseDocumentS3Coverage() {
       {error && <p role="alert" className="text-amber-900">{error}</p>}
       {currentPage?.unconfirmedVersions && currentPage.unconfirmedVersions.length > 0 && (
         <details>
-          <summary className="cursor-pointer font-medium">Версии без подтверждения в последней проверенной порции ({currentPage.unconfirmedVersions.length})</summary>
+          <summary className="cursor-pointer font-medium">Версии без подтверждения в этой порции ({currentPage.unconfirmedVersions.length})</summary>
           <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto">
             {currentPage.unconfirmedVersions.map(({ id, clientCaseId, version, queueState }) => (
               <li key={id} className="flex flex-wrap items-baseline gap-x-2">
@@ -117,6 +122,15 @@ function CaseDocumentS3Coverage() {
             ))}
           </ul>
         </details>
+      )}
+      {pages.length > 1 && (
+        <nav aria-label="Проверенные порции документов" className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={loading || visiblePage === 0}
+            onClick={() => setVisiblePage(visiblePage - 1)} className="rounded border px-2 py-1 disabled:opacity-50">Предыдущая порция</button>
+          <span>Порция {visiblePage + 1} из {pages.length}{currentPage?.unconfirmed === 0 && ' · все копии подтверждены'}</span>
+          <button type="button" disabled={loading || visiblePage === pages.length - 1}
+            onClick={() => setVisiblePage(visiblePage + 1)} className="rounded border px-2 py-1 disabled:opacity-50">Следующая проверенная порция</button>
+        </nav>
       )}
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={loading} onClick={() => void scan(true)} className="rounded border px-2 py-1 font-medium disabled:opacity-50">

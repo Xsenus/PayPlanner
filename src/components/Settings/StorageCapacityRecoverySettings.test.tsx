@@ -211,7 +211,7 @@ describe('StorageCapacityRecoverySettings', () => {
     fireEvent.change(caseNumber, { target: { value: '9' } });
     fireEvent.click(check);
     expect(await screen.findByText(/Просмотрено 200.*без подтверждения 20/)).toBeTruthy();
-    fireEvent.click(screen.getByText(/Версии без подтверждения в последней проверенной порции/));
+    fireEvent.click(screen.getByText(/Версии без подтверждения в этой порции/));
     const versionLink = screen.getByRole('link', { name: 'Документ №17 · версия 2' });
     expect(versionLink).toHaveProperty('pathname', '/cases/9');
     expect(versionLink).toHaveProperty('search', '?ppCaseTab=documents&ppCaseDocument=17');
@@ -234,9 +234,20 @@ describe('StorageCapacityRecoverySettings', () => {
     expect(screen.queryByRole('button', { name: 'Проверить следующие версии' })).toBeNull();
     expect(screen.queryByText('Документ №17 · версия 2')).toBeNull();
     expect(screen.getByText('Документ №251 · версия 1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Предыдущая порция' }));
+    expect(screen.getByText('Порция 1 из 2')).toBeTruthy();
+    expect(screen.getByText('Документ №17 · версия 2')).toBeTruthy();
+    expect(screen.getByText('Операция остановлена')).toBeTruthy();
+    expect(screen.queryByText('Документ №251 · версия 1')).toBeNull();
+    expect(screen.getByText(/Просмотрено 205.*без подтверждения 23.*Просмотр завершён/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Следующая проверенная порция' }));
+    expect(screen.getByText('Порция 2 из 2')).toBeTruthy();
+    expect(screen.getByText('Документ №251 · версия 1')).toBeTruthy();
+    expect(mocks.getCoverage).toHaveBeenCalledTimes(3);
     mocks.getCoverage.mockResolvedValueOnce({ inspected: 3, verified: 3, unconfirmed: 0, nextAfterId: null, throughId: 310 });
     fireEvent.click(screen.getByRole('button', { name: 'Проверить заново' }));
     expect(await screen.findByText(/Просмотрено 3.*с подтверждённой копией 3.*без подтверждения 0/)).toBeTruthy();
+    expect(screen.queryByRole('navigation', { name: 'Проверенные порции документов' })).toBeNull();
     expect(mocks.getCoverage).toHaveBeenLastCalledWith(0, expect.any(AbortSignal), 9, undefined);
   });
 
