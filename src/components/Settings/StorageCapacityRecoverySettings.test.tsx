@@ -520,17 +520,28 @@ describe('StorageCapacityRecoverySettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Подготовить выбранные копии (3)' }));
 
     expect(await screen.findByText('Зарегистрировано: 0 · в очереди: 1 · требуют внимания: 2')).toBeTruthy();
-    expect(screen.getByText('Результат запроса не подтверждён. Перепроверьте эту порцию.')).toBeTruthy();
-    expect(screen.getByRole('checkbox', { name: 'Выбрать документ №18 для копирования' })).toMatchObject({ disabled: true, checked: false });
-    expect(screen.getByRole('button', { name: 'Подготовить копирование документа №18 в S3' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('checkbox', { name: 'Выбрать документ №19 для копирования' })).toMatchObject({ disabled: false, checked: true });
     expect(screen.getByRole('button', { name: 'Подготовить выбранные копии (1)' })).toHaveProperty('disabled', false);
     expect(screen.queryByText('Документ №17 · версия 1')).toBeNull();
+    expect(screen.queryByText('Документ №18 · версия 1')).toBeNull();
     expect(mocks.queueLegacyCopy.mock.calls.filter(call => call[2]).map(call => call[0])).toEqual([17, 18, 19]);
 
+    const filter = screen.getByLabelText('Состояние очереди в проверенных порциях');
+    expect(screen.getByRole('option', { name: 'Запросы без подтверждения (1)' })).toBeTruthy();
+    fireEvent.change(filter, { target: { value: 'unconfirmed' } });
+    expect(screen.getByText('Документ №18 · версия 1')).toBeTruthy();
+    expect(screen.queryByText('Документ №19 · версия 1')).toBeNull();
+    expect(screen.getByText('Результат запроса не подтверждён. Перепроверьте эту порцию.')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Выбрать документ №18 для копирования' })).toMatchObject({ disabled: true, checked: false });
+    expect(screen.getByRole('button', { name: 'Подготовить копирование документа №18 в S3' })).toHaveProperty('disabled', true);
+    expect(mocks.getCoverage).toHaveBeenCalledTimes(1);
+
     fireEvent.click(screen.getByRole('button', { name: 'Перепроверить эту порцию' }));
-    await waitFor(() => expect(screen.queryByText('Документ №18 · версия 1')).toBeNull());
-    expect(screen.getByText('Документ №19 · версия 1')).toBeTruthy();
+    expect(await screen.findByText('В проверенных порциях все запросы уточнены.')).toBeTruthy();
+    expect(filter).toHaveProperty('value', 'unconfirmed');
+    fireEvent.change(filter, { target: { value: 'pending' } });
+    expect(screen.getByText('Документ №18 · версия 1')).toBeTruthy();
+    expect(screen.queryByText('Документ №19 · версия 1')).toBeNull();
     expect(screen.getByText(/с подтверждённой копией 0.*без подтверждения 3/)).toBeTruthy();
     expect(mocks.getCoverage).toHaveBeenLastCalledWith(0, expect.any(AbortSignal), undefined, 19);
     expect(mocks.queueLegacyCopy).toHaveBeenCalledTimes(6);

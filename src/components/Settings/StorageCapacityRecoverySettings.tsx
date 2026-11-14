@@ -56,7 +56,7 @@ const S3_PLAN_MESSAGES: Readonly<Record<string, string>> = {
 };
 const S3_COPY_BATCH_SIZE = 20;
 const S3_UNCONFIRMED_REQUEST = 'Результат запроса не подтверждён. Перепроверьте эту порцию.';
-type S3QueueFilter = 'all' | keyof typeof S3_QUEUE_STATE_LABELS;
+type S3QueueFilter = 'all' | 'unconfirmed' | keyof typeof S3_QUEUE_STATE_LABELS;
 type S3StopFilter = 'all' | keyof typeof S3_STOP_REASON_LABELS;
 type CoverageRow = NonNullable<S3CoveragePage['unconfirmedVersions']>[number];
 
@@ -73,10 +73,6 @@ async function readS3Registration(id: number, preview: string | null, signal: Ab
   if (receipt.documentId !== id) throw new Error();
   return receipt;
 }
-
-const matchesCoverageFilter = (row: CoverageRow, state: S3QueueFilter, reason: S3StopFilter) =>
-  (state === 'all' || row.queueState === state)
-  && (state !== 'stopped' || reason === 'all' || (row.stopReason ?? 'requiresReview') === reason);
 
 function CaseDocumentS3Coverage() {
   const request = useRef<AbortController | null>(null);
@@ -102,6 +98,13 @@ function CaseDocumentS3Coverage() {
     verified: total.verified + page.verified,
     unconfirmed: total.unconfirmed + page.unconfirmed,
   }), { inspected: 0, verified: 0, unconfirmed: 0 });
+  const matchesCoverageFilter = (row: CoverageRow, state: S3QueueFilter, reason: S3StopFilter) => {
+    if (state === 'all') return true;
+    const requestUnconfirmed = unconfirmedCopyIds.has(row.id);
+    if (state === 'unconfirmed') return requestUnconfirmed;
+    return !requestUnconfirmed && row.queueState === state
+      && (state !== 'stopped' || reason === 'all' || (row.stopReason ?? 'requiresReview') === reason);
+  };
   const matchesPage = (page: S3CoveragePage, state: S3QueueFilter, reason: S3StopFilter) =>
     state === 'all' || page.unconfirmedVersions?.some(row => matchesCoverageFilter(row, state, reason));
   const filteredPages = pages.flatMap((page, index) => matchesPage(page, queueFilter, stopFilter) ? [index] : []);
@@ -403,7 +406,7 @@ function CaseDocumentS3Coverage() {
         {lastPage?.nextAfterId === null ? '. Просмотр завершён.' : '. Остались следующие версии.'}</p>}
       {error && <p role="alert" className="text-amber-900">{error}</p>}
       {batchResult && (batchResult.page === pageIndex || pageIndex === undefined) && <p role="status">{batchResult.text}</p>}
-      {pages.some(page => page.unconfirmedVersions?.length) && (
+      {(queueFilter === 'unconfirmed' || pages.some(page => page.unconfirmedVersions?.length)) && (
         <label className="flex flex-wrap items-center gap-2">
           Состояние очереди в проверенных порциях
           <select value={queueFilter} disabled={loading} className="rounded border px-2 py-1" onChange={event => {
@@ -415,6 +418,8 @@ function CaseDocumentS3Coverage() {
           }}>
             <option value="all">Все состояния</option>
             {Object.entries(S3_QUEUE_STATE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            {(unconfirmedCopyIds.size > 0 || queueFilter === 'unconfirmed') &&
+              <option value="unconfirmed">Запросы без подтверждения ({unconfirmedCopyIds.size})</option>}
           </select>
         </label>
       )}
@@ -431,9 +436,10 @@ function CaseDocumentS3Coverage() {
           </select>
         </label>
       )}
-      {queueFilter !== 'all' && position < 0 && <p role="status">{stopFilter === 'all'
-        ? 'В проверенных порциях нет версий с таким состоянием очереди.'
-        : 'В проверенных порциях нет версий с такой причиной остановки.'}</p>}
+      {queueFilter !== 'all' && position < 0 && <p role="status">{queueFilter === 'unconfirmed'
+        ? 'В проверенных порциях все запросы уточнены.'
+        : stopFilter === 'all' ? 'В проверенных порциях нет версий с таким состоянием очереди.'
+          : 'В проверенных порциях нет версий с такой причиной остановки.'}</p>}
       {visibleRows.length > 0 && (
         <details>
           <summary className="cursor-pointer font-medium">Версии без подтверждения в этой порции ({visibleRows.length})</summary>
