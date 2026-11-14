@@ -1276,7 +1276,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         freshTasks = await readSelectedWork(confirmation.signal);
       } catch (error) {
         if (!confirmation.signal.aborted && active.current) {
-          setWriteError(extractDisplayErrorMessage(error, 'Не удалось проверить выбранные задачи. Обновите задачи и счёт.'));
+          setSelectionRefreshError(extractDisplayErrorMessage(error, 'Не удалось проверить выбранные задачи.'));
         }
         return;
       }

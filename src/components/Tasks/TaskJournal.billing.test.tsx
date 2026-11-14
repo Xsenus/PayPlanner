@@ -1550,6 +1550,63 @@ describe('TaskJournal', () => {
     });
   });
 
+  it.each(['same invoice', 'changed invoice'] as const)('retries the task check before linking and then rechecks the invoice (%s)', async scenario => {
+    const task = createTask({ id: 341, title: 'Работа для сверки', billingStatus: 'unbilled' });
+    const tasks = [task];
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: task.clientId, description: 'Состав для повторной сверки', billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z' };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    await renderJournal(tasks, { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: '1 задача без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    await dialog.findByText(invoice.description);
+    const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
+    await waitFor(() => expect(link).toHaveProperty('disabled', false));
+
+    apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('Задачи временно недоступны.'));
+    fireEvent.click(link);
+    const retry = await dialog.findByRole('button', { name: 'Повторить проверку выбранных задач' });
+    expect(link).toHaveProperty('disabled', true);
+    expect(dialog.queryByRole('button', { name: 'Обновить задачи и счёт' })).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    const invoiceReads = apiMock.getInvoice.mock.calls.length;
+    const invoiceListReads = apiMock.getInvoices.mock.calls.length;
+
+    const updated = { ...task, title: 'Уточнённая работа', updatedAt: '2026-11-01T09:15:00Z' };
+    tasks[0] = updated;
+    fireEvent.click(retry);
+    await waitFor(() => expect(link).toHaveProperty('disabled', false));
+    expect(await dialog.findByRole('checkbox', { name: /^Уточнённая работа/ })).toHaveProperty('checked', true);
+    expect(dialog.getByText(invoice.description)).toBeTruthy();
+    expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceReads);
+    expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceListReads);
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+
+    if (scenario === 'changed invoice') {
+      apiMock.getInvoice.mockResolvedValueOnce({ ...invoice, billingReconciliationUpdatedAt: '2026-11-01T10:00:00Z' });
+      fireEvent.click(link);
+      await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
+      expect(dialogMock.confirm).not.toHaveBeenCalled();
+      expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    } else {
+      apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...updated, billingInvoiceId: invoice.id }]);
+      fireEvent.click(link);
+      await dialog.findByText('К счёту №СВ-987 привязано задач: 1.');
+      expect(dialogMock.confirm).toHaveBeenCalledOnce();
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(invoice.id, invoice.billingReconciliationUpdatedAt, {
+        [updated.id]: updated.updatedAt,
+      });
+    }
+  });
+
   it.each(['allowed', 'denied', 'task missing'] as const)('explains removed selections and checks invoice access (%s)', async access => {
     const first = createTask({ id: 341, title: 'Работа для сверки', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа для проверки счёта' });
