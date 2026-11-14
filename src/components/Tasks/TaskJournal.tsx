@@ -81,6 +81,7 @@ import {
   type TaskJournalListSummary,
   type TaskJournalSettingsDto,
 } from '../../services/api';
+import { assertAuthSessionIdentity, captureAuthSessionIdentity, AuthSessionChangedError } from '../../services/authService';
 import { TablePagination } from '../ui/TablePagination';
 import { loadTaskWeekSchedule } from '../../services/taskWeekSchedule';
 import {
@@ -5816,6 +5817,22 @@ export function TaskJournal({
     }
   };
 
+  const saveResultWithReadback = async (task: TaskJournalItem, status: TaskJournalStatus, result?: string) => {
+    const session = captureAuthSessionIdentity();
+    try {
+      return await apiService.updateTaskJournalStatus(task.id, status, result);
+    } catch (error) {
+      if (error instanceof AuthSessionChangedError || (error instanceof Error && /^HTTP 4(?!08)\d{2}\b/.test(error.message))) throw error;
+      assertAuthSessionIdentity(session);
+      const saved = await apiService.getTaskJournalItem(task.id, { cache: 'no-store' }).catch(() => null);
+      assertAuthSessionIdentity(session);
+      const expectedResult = result ?? task.result;
+      const statusMatches = saved?.status === status || (status === 'onApproval' && saved?.status === 'overdueApproval');
+      if (saved && saved.id === task.id && statusMatches && saved.result === expectedResult) return saved;
+      throw error;
+    }
+  };
+
   const handleResultSave = async (task: TaskJournalItem, status: TaskJournalStatus, result: string): Promise<boolean> => {
     const normalizedResult = result.trim();
     if (status === 'done' && requireCompletionResult && !normalizedResult) {
@@ -5824,7 +5841,7 @@ export function TaskJournal({
     }
 
     try {
-      const updated = await apiService.updateTaskJournalStatus(task.id, status, normalizedResult);
+      const updated = await saveResultWithReadback(task, status, normalizedResult);
       toast.success(
         status === 'onApproval' || status === 'overdueApproval'
           ? 'Задача отправлена на согласование.'
@@ -5883,7 +5900,7 @@ export function TaskJournal({
     setCompletionPromptSaving(true);
     try {
       await uploadTaskCompletionFiles(completionPromptTask.id, files);
-      await apiService.updateTaskJournalStatus(completionPromptTask.id, 'done', normalizedResult || undefined);
+      await saveResultWithReadback(completionPromptTask, 'done', normalizedResult || undefined);
       toast.success('Задача завершена, результат сохранен.', 'Журнал задач');
       setCompletionPromptTask(null);
       setCompletionPromptResult('');
@@ -5910,7 +5927,7 @@ export function TaskJournal({
     setQuickApprovalPromptSaving(true);
     try {
       await uploadTaskCompletionFiles(quickApprovalPromptTask.id, files);
-      await apiService.updateTaskJournalStatus(quickApprovalPromptTask.id, 'onApproval', normalizedResult || undefined);
+      await saveResultWithReadback(quickApprovalPromptTask, 'onApproval', normalizedResult || undefined);
       toast.success('Задача отправлена на согласование.', 'Журнал задач');
       setQuickApprovalPromptTask(null);
       setQuickApprovalPromptResult('');

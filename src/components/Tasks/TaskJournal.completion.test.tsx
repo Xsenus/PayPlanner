@@ -828,25 +828,30 @@ describe('TaskJournal', () => {
     apiMock.getTaskJournalFiles.mockResolvedValue([{ id: 601, taskJournalItemId: 101, documentKey: 'doc-1', version: 1,
       originalFileName: 'результат.pdf', contentType: 'application/pdf', sizeBytes: 9, uploadedByName: 'Исполнитель', uploadedAt: todayAt(10), isLatestVersion: true }]);
     let committedSubmissions = 0;
+    let savedTask = createTask({ result: '' });
+    apiMock.getTaskJournalItem.mockImplementation(async () => savedTask);
     apiMock.updateTaskJournalStatus.mockImplementationOnce(async () => {
-      committedSubmissions += 1;
-      throw new Error('Потерян ответ после сохранения.');
+      throw new Error('Временный сбой до сохранения.');
     }).mockImplementationOnce(async (_id, status, result) => {
-      expect(committedSubmissions).toBe(1);
       expect(status).toBe(targetStatus);
       expect(result).toBe('Работа выполнена.');
-      return createTask({ status: targetStatus, result });
+      committedSubmissions += 1;
+      savedTask = createTask({ status: targetStatus === 'done' ? 'done' : 'overdueApproval', result });
+      throw new Error('Потерян ответ после сохранения.');
     });
     await waitFor(() => expect((screen.getAllByRole('button', { name: actionName }).at(-1)! as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getAllByRole('button', { name: actionName }).at(-1)!);
     await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/Не удалось подтвердить сохранение результата задачи/)).toBeTruthy();
+    expect(apiMock.getTaskJournalItem).toHaveBeenCalledWith(101, { cache: 'no-store' });
     expect((document.getElementById('task-completion-result') as HTMLTextAreaElement).value).toBe('Работа выполнена.');
     expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(1);
     expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
     await waitFor(() => expect((screen.getAllByRole('button', { name: actionName }).at(-1)! as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getAllByRole('button', { name: actionName }).at(-1)!);
-    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Добавить результат по задаче' })).toBeNull());
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(2);
+    expect(apiMock.getTaskJournalItem).toHaveBeenLastCalledWith(101, { cache: 'no-store' });
     expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, targetStatus, 'Работа выполнена.');
     expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
     expect(committedSubmissions).toBe(1);
