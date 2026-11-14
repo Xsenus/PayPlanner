@@ -1823,6 +1823,7 @@ function CaseDetailScreen({
   const diskCopyVersion = caseDiskFolderLinked ? caseDiskFolder.version : null;
   const [copyUploadedDocumentToDisk, setCopyUploadedDocumentToDisk] = useState(false);
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
+  const [diskBindingRevision, setDiskBindingRevision] = useState(0);
   const [pendingDiskCopies, setPendingDiskCopies] = useState<{ id: number; fileName: string; error: string; version: string }[]>([]);
   const handleCaseDiskBindingStatus = useCallback((status: CaseDiskBindingStatus) => {
     setCaseDiskBindingStatus(status);
@@ -5397,9 +5398,19 @@ function CaseDetailScreen({
                     ) : (
                       <p>
                         {caseDiskBindingStatus.kind === 'loading' && 'Проверяем папку на Яндекс.Диске. Документ уже можно загрузить в CRM.'}
-                        {caseDiskBindingStatus.kind === 'unavailable' && 'Не удалось проверить папку на Яндекс.Диске. Можно загрузить документ в CRM или повторить проверку в блоке папки ниже.'}
+                        {caseDiskBindingStatus.kind === 'unavailable' && 'Не удалось проверить папку на Яндекс.Диске. Можно загрузить документ в CRM.'}
                         {caseDiskBindingStatus.kind === 'ready' && 'Папка на Яндекс.Диске не привязана. Документ будет сохранён в CRM.'}
                       </p>
+                    )}
+                    {caseDiskBindingStatus.kind === 'unavailable' && (
+                      <button type="button" disabled={childCaseOwner.busy}
+                        className="mt-1 font-medium text-indigo-700 underline disabled:opacity-50"
+                        onClick={() => {
+                          handleCaseDiskBindingStatus({ kind: 'loading' });
+                          setDiskBindingRevision(value => value + 1);
+                        }}>
+                        Проверить папку ещё раз
+                      </button>
                     )}
                   </div>
                 </fieldset>
@@ -5421,7 +5432,7 @@ function CaseDetailScreen({
                 </div>
               ))}
               <CaseDiskFolder caseId={caseItem.id} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
-                documents={documents} owner={childCaseOwner} revision={diskFolderRevision}
+                documents={documents} owner={childCaseOwner} revision={diskFolderRevision} bindingRevision={diskBindingRevision}
                 bindingStatus={caseDiskBindingStatus} onBindingStatus={handleCaseDiskBindingStatus} onCopied={clearPendingDiskCopy} />
               {canManageDocuments ? <CaseDocumentUploadStatusPanel key={caseItem.id} caseId={caseItem.id} revision={uploadRevision}
                 actionOwner={childCaseOwner}

@@ -4873,6 +4873,7 @@ describe('CaseDetailPage', () => {
     let rejectBinding!: (error: Error) => void;
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockClear();
+    vi.mocked(apiService.listCaseDiskFolder).mockClear();
     binding.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectBinding = reject; }))
       .mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Клиенты/Дело 15', version: '"ready"' });
     if (canConfigureCaseDiskFolder) vi.mocked(apiService.getYandexDiskConnections).mockResolvedValueOnce({ connections: [] });
@@ -4890,13 +4891,12 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText(/Не удалось проверить папку на Яндекс.Диске/)).toBeTruthy();
     expect((upload as HTMLButtonElement).disabled).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
-    expect(screen.getByText('Нет ответа от сервера')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку привязки' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить папку ещё раз' }));
     const checkbox = await screen.findByRole('checkbox', { name: 'Сохранить копию в папку дела на Яндекс.Диске' });
     expect((checkbox as HTMLInputElement).checked).toBe(false);
     expect(!!screen.queryByText('Папка на Яндекс.Диске: Клиенты/Дело 15')).toBe(canConfigureCaseDiskFolder);
     expect(binding).toHaveBeenCalledTimes(2);
+    expect(apiService.listCaseDiskFolder).not.toHaveBeenCalled();
     fireEvent.click(checkbox);
     fireEvent.click(upload);
     expect(await screen.findByText('Документ «claim.pdf» сохранён в CRM и в папке дела на Яндекс.Диске.')).toBeTruthy();

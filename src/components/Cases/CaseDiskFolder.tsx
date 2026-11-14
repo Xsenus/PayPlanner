@@ -21,12 +21,15 @@ type Props = {
   documents: ClientCaseDocument[];
   owner: CaseOperationParent;
   revision: number;
+  bindingRevision?: number;
   bindingStatus: CaseDiskBindingStatus;
   onBindingStatus: (status: CaseDiskBindingStatus) => void;
   onCopied?: (documentId: number) => void;
 };
 
-export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner, revision, bindingStatus, onBindingStatus, onCopied }: Props) {
+export function CaseDiskFolder({
+  caseId, canConfigure, canEdit, documents, owner, revision, bindingRevision = 0, bindingStatus, onBindingStatus, onCopied,
+}: Props) {
   const [open, setOpen] = useState(false);
   const binding = bindingStatus.kind === 'ready' ? bindingStatus.folder : null;
   const [bindingRetry, setBindingRetry] = useState(0);
@@ -59,6 +62,8 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
     onBindingStatus({ kind: 'loading' });
     void apiService.getCaseDiskFolder(caseId, controller.signal).then(value => {
       if (!current()) return;
+      setRelativePath('');
+      setOffset(0);
       onBindingStatus({ kind: 'ready', folder: value });
       setConnectionId(value.connectionId ?? '');
       setFolderPath(value.path ?? '');
@@ -70,7 +75,7 @@ export function CaseDiskFolder({ caseId, canConfigure, canEdit, documents, owner
       });
     });
     return () => controller.abort();
-  }, [bindingRetry, caseId, capture, onBindingStatus]);
+  }, [bindingRetry, bindingRevision, caseId, capture, onBindingStatus]);
 
   useEffect(() => {
     if (open && canConfigure) {
