@@ -108,6 +108,9 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     : [];
   const visibleRetryIds = visibleRefreshedIds.filter(id => !excludedRetryIds.has(id));
   const visibleExcludedIds = visibleRefreshedIds.filter(id => excludedRetryIds.has(id));
+  const retryIdsWithInvoice = attempted && canReviewCandidates
+    ? tasks.filter(task => candidateIds.has(task.id) && isRefreshed(task.id) && task.billingInvoiceId != null).map(task => task.id)
+    : [];
   const protectedPreviewIds = new Set(previewGroups.protected.map(task => task.id));
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
   return <div className="fixed inset-0 z-[2300] flex items-center justify-center bg-slate-950/50 p-3">
@@ -253,6 +256,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         ) : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
         {!refreshRequired && refreshedTaskIds && <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}.{Object.keys(readErrors).length > 0 ? ' Недоступные строки не включены.' : ''}</p>}
+        {retryIdsWithInvoice.length > 0 && (
+          <button type="button" disabled={busy} onClick={() => onRetrySelection(retryIdsWithInvoice, false)}
+            className="rounded border border-blue-200 px-2 py-1 text-sm font-medium text-blue-700 disabled:opacity-50">
+            Исключить из повтора задачи со счётом ({retryIdsWithInvoice.length})
+          </button>
+        )}
         {canReviewCandidates && (readyCount > 0 || candidateView) && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <button type="button" aria-pressed={candidateView} onClick={() => setShowOnlyCandidates(!candidateView)}

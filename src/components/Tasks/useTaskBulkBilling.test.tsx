@@ -409,6 +409,32 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.bulk.mock.calls[1][0].expectedUpdatedAtById).toEqual({ '1': updatedAt });
   });
 
+  it('can exclude freshly invoiced tasks from the entire retry selection despite a search filter', async () => {
+    const updatedAt = '2026-10-24T03:04:05.1111111Z';
+    mocks.bulk.mockResolvedValueOnce(result([1, 2], 'skipped'));
+    mocks.get.mockImplementation(async (id: number) => ({
+      ...rows[id - 1], updatedAt, billingInvoiceId: id === 1 ? 87 : null,
+    }));
+    render(<Harness />);
+    await open();
+    submit();
+    await screen.findByRole('status');
+    const refresh = screen.getByRole('button', { name: 'Обновить оставшиеся задачи' });
+    await waitFor(() => expect(refresh).toHaveProperty('disabled', false));
+    fireEvent.click(refresh);
+    await screen.findByText('Готово к повтору после свежего чтения: 2.');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '#2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Исключить из повтора задачи со счётом (1)' }));
+    expect(screen.getByText('Готово к повтору после свежего чтения: 1.')).toBeTruthy();
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+    expect(screen.getByRole('checkbox', { name: /Включить в повтор задачу №1/ })).toHaveProperty('checked', false);
+    expect(screen.getByRole('link', { name: 'Открыть связанный счёт в новой вкладке' }).getAttribute('href')).toBe('/invoices/87');
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
+    expect(mocks.bulk.mock.calls[1][0]).toMatchObject({ ids: [2], expectedUpdatedAtById: { '2': updatedAt } });
+  });
+
   it('narrows retry by the newly read contract without losing other rows from the result', async () => {
     const tasks = [
       { ...rows[0], billingContractId: 12 },
