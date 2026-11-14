@@ -1035,6 +1035,12 @@ describe('TaskJournal', () => {
     fireEvent.click(onlyMatches);
     expect(dialog.queryByRole('checkbox', { name: /Работа по другому делу/ })).toBeNull();
     expect(dialog.getByText('В выбор также входят задачи, скрытые этим видом.')).toBeTruthy();
+    fireEvent.click(dialog.getByText('Выбрано вне текущего списка (1)'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Снять отметку с задачи №341' }));
+    expect(dialog.getByText('Выбрано задач: 0')).toBeTruthy();
+    fireEvent.click(onlyMatches);
+    fireEvent.click(dialog.getByRole('checkbox', { name: /Подготовка заявления/ }));
+    fireEvent.click(onlyMatches);
     expect(dialog.queryByRole('button', { name: /^Отметить по делу и правам/ })).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
@@ -1070,6 +1076,8 @@ describe('TaskJournal', () => {
     expect(reviewList.getAllByRole('listitem')).toHaveLength(2);
     expect(reviewList.getByText(`№${first.id} ${first.title}`)).toBeTruthy();
     expect(reviewList.getByText(`№${second.id} ${second.title}`)).toBeTruthy();
+    expect(within(reviewList.getByText(`№${second.id} ${second.title}`).closest('li')!)
+      .getByText('Совпадение по названию с позицией №3')).toBeTruthy();
     review.unmount();
     await waitFor(() => expect((linkButton as HTMLButtonElement).disabled).toBe(false));
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();

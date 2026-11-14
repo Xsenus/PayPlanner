@@ -346,8 +346,6 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
     (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null);
   const selected = [...selection.values()];
-  const visibleTaskIds = new Set(tasks?.items.map(task => task.id));
-  const selectedOnOtherPages = selected.filter(task => !visibleTaskIds.has(task.id));
   const exceedsInvoiceLinkLimit = selected.length > invoiceLinkTaskLimit;
   const allEditable = selected.length > 0 && selected.every(canEditTask);
   const hasCases = selected.length > 0 && selected.every(task => Boolean(task.clientCaseId));
@@ -407,10 +405,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     .map(task => task.id));
   const onlyNamedMatches = invoiceReady && matchFilterInvoiceId === invoice.id;
   const shownPageTasks = onlyNamedMatches ? pageTasks.filter(task => positionsByTask.has(task.id)) : pageTasks;
+  const visibleTaskIds = new Set(shownPageTasks.map(task => task.id));
+  const selectedOutsideList = selected.filter(task => !visibleTaskIds.has(task.id));
   const matchingPageTasks = canLink && invoiceReady
     ? shownPageTasks.filter(task => !selection.has(task.id) && !linkBlockReason(task)
       && (!onlyNamedMatches || !repeatedNameTaskIds.has(task.id))) : [];
-  const blockedOnOtherPages = selectedOnOtherPages.filter(task => linkBlocks.has(task.id)).length;
+  const blockedOutsideList = selectedOutsideList.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
   const pageGroups = new Map<string, TaskJournalItem[]>();
@@ -889,6 +889,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     pendingLinkConfirmation.current = confirmation;
     saving.current = true;
     setBusy(true);
+    const selectedNameCounts = new Map<string, number>();
+    for (const task of selected) {
+      const name = normalizeWorkName(task.title);
+      selectedNameCounts.set(name, (selectedNameCounts.get(name) ?? 0) + 1);
+    }
     try {
       const accepted = await confirm({
         signal: confirmation.signal,
@@ -897,14 +902,25 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         content: <section aria-label="Задачи к привязке" tabIndex={0}
           className="max-h-52 overflow-y-auto rounded border px-2 text-sm text-slate-700">
           <ul className="divide-y">
-            {selected.map(task => <li key={task.id} className="break-words py-1">
-              <span className="font-medium">№{task.id} {task.title}</span>
-              {!visibleTaskIds.has(task.id) && <span className="ml-1 text-xs text-slate-600">· Вне текущего списка</span>}
-              <span className="block text-xs text-slate-600">
-                {task.clientCaseTitle || `Дело №${task.clientCaseId}`}
-                {task.billingContractId != null && ` · Договор №${task.billingContractNumber || task.billingContractId}`}
-              </span>
-            </li>)}
+            {selected.map(task => {
+              const name = normalizeWorkName(task.title);
+              const positions = invoiceWorkPositions.get(name);
+              const ambiguous = positions && (positions.length > 1 || (selectedNameCounts.get(name) ?? 0) > 1
+                || repeatedNameTaskIds.has(task.id));
+              return <li key={task.id} className="break-words py-1">
+                <span className="font-medium">№{task.id} {task.title}</span>
+                {!visibleTaskIds.has(task.id) && <span className="ml-1 text-xs text-slate-600">· Вне текущего списка</span>}
+                <span className="block text-xs text-slate-600">
+                  {task.clientCaseTitle || `Дело №${task.clientCaseId}`}
+                  {task.billingContractId != null && ` · Договор №${task.billingContractNumber || task.billingContractId}`}
+                </span>
+                {positions && <span className="block text-xs text-indigo-800">
+                  {positions.length === 1 ? 'Совпадение по названию с позицией' : 'Совпадения по названию с позициями'}{' '}
+                  {positions.map(({ position }) => `№${position}`).join(', ')}
+                  {ambiguous && ' · название повторяется, проверьте работу вручную'}
+                </span>}
+              </li>;
+            })}
           </ul>
         </section>,
         confirmLabel: 'Привязать к счёту',
@@ -1286,14 +1302,14 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             {invoiceMissing && <p role="status" className="text-sm">Выбранного счёта больше нет на этой странице. Измените отбор или выберите другой счёт.</p>}
           </section>
         </div>
-        {tasks && selectedOnOtherPages.length > 0 && (
+        {tasks && selectedOutsideList.length > 0 && (
           <details className="rounded border p-2 text-sm">
             <summary className="cursor-pointer">
-              <span>{taskSearch ? 'Выбрано вне текущего списка' : 'Выбрано на других страницах'} ({selectedOnOtherPages.length})</span>
-              {canLink && invoiceReady && blockedOnOtherPages > 0 && <span className="ml-2 text-amber-800">Не подходят к счёту: {blockedOnOtherPages}</span>}
+              <span>{taskSearch || onlyNamedMatches ? 'Выбрано вне текущего списка' : 'Выбрано на других страницах'} ({selectedOutsideList.length})</span>
+              {canLink && invoiceReady && blockedOutsideList > 0 && <span className="ml-2 text-amber-800">Не подходят к счёту: {blockedOutsideList}</span>}
             </summary>
             <ul className="mt-1 max-h-40 divide-y overflow-y-auto">
-              {selectedOnOtherPages.map(task => (
+              {selectedOutsideList.map(task => (
                 <li key={task.id} className="flex items-start justify-between gap-2 py-1">
                   <div>
                     <span>№{task.id} {task.title}</span>
