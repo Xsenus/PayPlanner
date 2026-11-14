@@ -264,6 +264,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const [taskPage, setTaskPage] = useState(1);
   const [invoicePage, setInvoicePage] = useState(1);
   const [invoiceId, setInvoiceId] = useState<number | null>(null);
+  const [matchFilterInvoiceId, setMatchFilterInvoiceId] = useState<number | null>(null);
   const [linkedTasksExpanded, setLinkedTasksExpanded] = useState(false);
   const [linkedTaskPosition, setLinkedTaskPosition] = useState(initialLinkedTaskPosition);
   const [reload, setReload] = useState(0);
@@ -335,17 +336,20 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     && invoices?.items.some(item => item.id === invoiceId) === true;
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
     && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit;
-  const matchingPageTasks = canLink && invoiceReady
-    ? (tasks?.items ?? []).filter(task => !selection.has(task.id) && !linkBlockReason(task)) : [];
   const invoiceWorkNames = new Set(invoiceReady
     ? (invoice.lineItems ?? []).map(item => normalizeWorkName(item.name)).filter(Boolean) : []);
-  const namedPageTaskIds = new Set((tasks?.items ?? []).filter(task => !linkBlockReason(task)
+  const pageTasks = tasks?.items ?? [];
+  const namedPageTaskIds = new Set(pageTasks.filter(task => !linkBlockReason(task)
     && invoiceWorkNames.has(normalizeWorkName(task.title))).map(task => task.id));
+  const onlyNamedMatches = invoiceReady && matchFilterInvoiceId === invoice.id;
+  const shownPageTasks = onlyNamedMatches ? pageTasks.filter(task => namedPageTaskIds.has(task.id)) : pageTasks;
+  const matchingPageTasks = canLink && invoiceReady
+    ? shownPageTasks.filter(task => !selection.has(task.id) && !linkBlockReason(task)) : [];
   const blockedOnOtherPages = selectedOnOtherPages.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
   const pageGroups = new Map<string, TaskJournalItem[]>();
-  for (const task of tasks?.items ?? []) {
+  for (const task of shownPageTasks) {
     const key = JSON.stringify([task.clientCaseId ?? null, task.billingContractId ?? null]);
     const group = pageGroups.get(key);
     if (group) group.push(task); else pageGroups.set(key, [task]);
@@ -554,6 +558,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
           setLinkedTaskPosition(initialLinkedTaskPosition);
           setInvoice(null);
           setInvoiceId(null);
+          setMatchFilterInvoiceId(null);
           setInvoicePage(lastPage);
           return;
         }
@@ -607,6 +612,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     setLinkedTasksExpanded(false);
     setLinkedTaskPosition(initialLinkedTaskPosition);
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
+    setMatchFilterInvoiceId(null);
   };
   const refreshInvoices = () => {
     if (saving.current || bulk.busy) return;
@@ -852,7 +858,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                 <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
                   disabled={taskActionsDisabled || !canAddMatchingPageTasks || Boolean(writeError)}
                   onClick={() => selectTasks(matchingPageTasks)}>
-                  Отметить по делу и правам ({matchingPageTasks.length})
+                  {onlyNamedMatches ? 'Отметить совпадения на странице' : 'Отметить по делу и правам'} ({matchingPageTasks.length})
                 </button>
                 {!canAddMatchingPageTasks && <span>За одну привязку можно выбрать до {invoiceLinkTaskLimit} задач.</span>}
               </div>
@@ -861,6 +867,19 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
               <p className="text-sm text-slate-600">
                 На этой странице совпало названий задач с позициями счёта: {namedPageTaskIds.size}. Перед привязкой сверьте, что это те же работы.
               </p>
+            )}
+            {invoiceReady && tasks && (namedPageTaskIds.size > 0 || onlyNamedMatches) && (
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" checked={onlyNamedMatches} disabled={taskActionsDisabled || bulk.busy}
+                  onChange={event => setMatchFilterInvoiceId(event.target.checked ? invoice.id : null)} />
+                Только совпадения с позициями счёта на этой странице
+              </label>
+            )}
+            {onlyNamedMatches && tasks && shownPageTasks.length === 0 && (
+              <p role="status" className="text-sm text-slate-600">На этой странице совпадений нет.</p>
+            )}
+            {onlyNamedMatches && selected.some(task => !namedPageTaskIds.has(task.id)) && (
+              <p className="text-sm text-slate-600">В выбор также входят задачи, скрытые этим видом.</p>
             )}
             {pageGroups.size ? <div className="max-h-80 space-y-2 overflow-y-auto">
               {[...pageGroups].map(([key, group]) => {
@@ -1022,6 +1041,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
                 setLinkedTasksExpanded(false);
                 setLinkedTaskPosition(initialLinkedTaskPosition);
                 setInvoice(null);
+                setMatchFilterInvoiceId(null);
                 setInvoiceId(nextId);
               }}>
               <option value="">{invoiceError ? 'Список счетов недоступен' : !invoices ? 'Загружаем счета…' : invoices.items.length ? 'Выберите счёт' : 'На этой странице счетов нет'}</option>
