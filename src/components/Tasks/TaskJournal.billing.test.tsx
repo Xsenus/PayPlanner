@@ -424,7 +424,7 @@ describe('TaskJournal', () => {
     }), expect.anything());
   });
 
-  it.each(['invoiced', 'unavailable', 'internal', 'fixed', 'cancelled', 'no case', 'other contract'] as const)('rechecks selected tasks before opening an invoice draft (%s)', async state => {
+  it.each(['invoiced', 'unavailable', 'unchecked', 'internal', 'fixed', 'cancelled', 'no case', 'other contract'] as const)('rechecks selected tasks before opening an invoice draft (%s)', async state => {
     const onCreateInvoiceDraft = vi.fn();
     const contract = state === 'other contract' ? { billingContractId: 501, billingContractNumber: 'А-501' } : {};
     const billed = createTask({ id: 340, title: 'Работа из исходного выбора', billingStatus: 'unbilled', ...contract });
@@ -453,6 +453,7 @@ describe('TaskJournal', () => {
     const updated = {
       invoiced: [{ ...billed, billingStatus: 'invoiced', billingInvoiceId: 988 }],
       unavailable: [],
+      unchecked: [],
       internal: [{ ...billed, billingStatus: 'internal', clientBillingClassification: 'internal', billingMode: 'Fixed' }],
       fixed: [{ ...billed, billingStatus: 'fixed', billingMode: 'Fixed' }],
       cancelled: [{ ...billed, status: 'cancelled' }],
@@ -460,7 +461,9 @@ describe('TaskJournal', () => {
       'other contract': [{ ...billed, billingContractId: 502 }],
     }[state];
     apiMock.getTaskJournalItems.mockImplementation(async params => {
-      const items = params?.taskIds?.length === 1 && params.taskIds[0] === billed.id ? updated : [fresh];
+      const checkingRemoved = params?.taskIds?.length === 1 && params.taskIds[0] === billed.id;
+      if (checkingRemoved && state === 'unchecked') throw new Error('Причина временно недоступна.');
+      const items = checkingRemoved ? updated : [fresh];
       return { items, total: items.length, page: 1, pageSize: params?.pageSize ?? 100 };
     });
     apiMock.getInvoice.mockResolvedValue({ id: 988, number: 'СВ-988', type: 'Income', clientId: billed.clientId });
@@ -473,8 +476,10 @@ describe('TaskJournal', () => {
       expect(within(details).getByText(/Работа уже привязана к счёту\. Отметка снята\./)).toBeTruthy();
       fireEvent.click(within(details).getByRole('button', { name: 'Проверить доступ к счёту' }));
       expect((await within(details).findByRole('link', { name: 'Открыть счёт №СВ-988' })).getAttribute('href')).toBe('/invoices/988');
-    } else if (state === 'unavailable') {
-      expect(within(details).getByText(/№340.*Задача больше недоступна для сверки/)).toBeTruthy();
+    } else if (state === 'unavailable' || state === 'unchecked') {
+      expect(within(details).getByText(state === 'unchecked'
+        ? /№340.*Задача выбыла из сверки. Причину уточнить не удалось/
+        : /№340.*Задача больше недоступна для сверки/)).toBeTruthy();
       expect(within(details).queryByRole('link')).toBeNull();
     } else {
       const reason = {

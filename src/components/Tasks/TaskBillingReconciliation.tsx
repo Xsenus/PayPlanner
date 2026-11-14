@@ -536,18 +536,24 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   }, [clientId, legalEntityId]);
   const explainRemovedWork = useCallback(async (ids: number[], signal: AbortSignal, targetInvoiceId?: number | null): Promise<SelectionReviewRow[]> => {
     const visibleTasks = new Map<number, TaskJournalItem>();
+    const uncheckedIds = new Set<number>();
     for (let index = 0; index < ids.length; index += taskRefreshBatchSize) {
+      const taskIds = ids.slice(index, index + taskRefreshBatchSize);
       try {
-        const batch = await readVisibleTaskBatch(ids.slice(index, index + taskRefreshBatchSize), signal);
+        const batch = await readVisibleTaskBatch(taskIds, signal);
         for (const task of batch) visibleTasks.set(task.id, task);
       } catch {
         signal.throwIfAborted();
-        // The original queue read already excluded these rows from the operation.
+        for (const id of taskIds) uncheckedIds.add(id);
       }
     }
     return ids.map(id => {
       const task = visibleTasks.get(id);
-      if (!task) return { id, removed: true, reason: 'Задача больше недоступна для сверки.' };
+      if (!task) return {
+        id, removed: true, reason: uncheckedIds.has(id)
+          ? 'Задача выбыла из сверки. Причину уточнить не удалось.'
+          : 'Задача больше недоступна для сверки.',
+      };
       const row = { id, title: task.title, removed: true };
       if (task.billingInvoiceId != null) return {
         ...row, invoiceId: task.billingInvoiceId,
