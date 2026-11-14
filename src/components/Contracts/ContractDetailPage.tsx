@@ -36,7 +36,7 @@ import { ContractTasksPanel } from './ContractTasksPanel';
 import { ContractCommentsPanel } from './ContractCommentsPanel';
 import { ContractDocumentCases } from './ContractDocumentCases';
 import { ContractAttachments } from './ContractAttachments';
-import { ContractAddendumDialog } from './ContractAddendumDialog';
+import { ContractAddendumDialog, type UnconfirmedAddendum } from './ContractAddendumDialog';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 export type ContractPaymentListPosition = { scope: string; page: number; type: Payment['type'] | null };
@@ -350,8 +350,13 @@ export function ContractDetailPage({
   useEffect(() => { setTerminationRequest(null); }, [terminationOwner.scope]);
   const addendumOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canExport, contract?.status, contract?.updatedAt, editMode]));
   const [addendumRequest, setAddendumRequest] = useState<DocumentDeliveryRead | null>(null);
+  const [addendumRecovery, setAddendumRecovery] = useState<{ scope: string; value: UnconfirmedAddendum } | null>(null);
+  const currentAddendumRecovery = addendumRecovery?.scope === addendumOwner.scope ? addendumRecovery.value : undefined;
   const [attachmentsRevision, setAttachmentsRevision] = useState(0);
-  useEffect(() => { setAddendumRequest(null); }, [addendumOwner.scope]);
+  useEffect(() => {
+    setAddendumRequest(null);
+    setAddendumRecovery(null);
+  }, [addendumOwner.scope]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [messengerDeliveryOpen, setMessengerDeliveryOpen] = useState<string | null>(null);
   const [electronicSignatureOpen, setElectronicSignatureOpen] = useState<string | null>(null);
@@ -1398,7 +1403,7 @@ export function ContractDetailPage({
               <button type="button" disabled={workflowDisabled} onClick={() => setAddendumRequest(addendumOwner.capture())}
                 className="inline-flex items-center gap-2 rounded border border-slate-200 px-3 py-2 text-sm disabled:opacity-60">
                 <FileText className="h-4 w-4" />
-                Доп. соглашение
+                {currentAddendumRecovery ? 'Продолжить сохранение доп. соглашения' : 'Доп. соглашение'}
               </button>
             )}
             {!editMode ? (
@@ -3001,9 +3006,11 @@ export function ContractDetailPage({
       ) : null}
       {addendumRequest?.isCurrent() && canEditContract && canExport && !workflowDisabled && (
         <ContractAddendumDialog contractId={contract.id} contractNumber={contract.number || String(contract.id)}
-          initialDate={todayYMD()} owner={addendumRequest} onClose={() => setAddendumRequest(null)}
+          initialDate={todayYMD()} owner={addendumRequest} recovery={currentAddendumRecovery} onClose={() => setAddendumRequest(null)}
+          onUnconfirmed={value => setAddendumRecovery({ scope: addendumOwner.scope, value })}
           onSaved={attachment => {
             setAddendumRequest(null);
+            setAddendumRecovery(null);
             setSavedAddendum({ scope: printScope, attachment });
             setAttachmentsRevision(value => value + 1);
             setActiveTab('documents');

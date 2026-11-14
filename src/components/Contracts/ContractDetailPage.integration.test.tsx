@@ -102,7 +102,8 @@ vi.mock('../ui/TableColumnSettings', () => ({
   TableColumnSettings: () => <div data-testid="table-column-settings" />,
 }));
 
-vi.mock('../../services/api', () => ({
+vi.mock('../../services/api', async importOriginal => ({
+  ApiHttpFailure: (await importOriginal<typeof import('../../services/api')>()).ApiHttpFailure,
   apiService: {
     getOwnCompanyOptions: vi.fn().mockResolvedValue([]),
     getMessengerRecipients: vi.fn(),
@@ -145,7 +146,7 @@ vi.mock('../../services/api', () => ({
   },
 }));
 
-import { apiService } from '../../services/api';
+import { ApiHttpFailure, apiService } from '../../services/api';
 
 async function openContractDocuments() {
   const tab = await screen.findByRole('button', { name: 'Документы' });
@@ -684,7 +685,13 @@ describe('ContractDetailPage integration', () => {
     expect((await dialog.findByRole('alert')).textContent).toContain('Ответ не получен');
     vi.mocked(apiService.getContractAttachments).mockRejectedValue(new Error('Список вложений недоступен'));
     vi.mocked(apiService.downloadContractAttachment).mockRejectedValueOnce(new Error('Временная ошибка скачивания'));
-    fireEvent.click(dialog.getByRole('button', { name: 'Сохранить проект' }));
+    expect(dialog.getByLabelText('Условия соглашения')).toHaveProperty('readOnly', true);
+    fireEvent.click(dialog.getByRole('button', { name: 'Закрыть' }));
+    expect(screen.queryByRole('dialog', { name: 'Дополнительное соглашение' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Продолжить сохранение доп. соглашения' }));
+    const reopened = within(screen.getByRole('dialog', { name: 'Дополнительное соглашение' }));
+    expect(reopened.getByLabelText('Условия соглашения')).toHaveProperty('value', 'Изменение срока');
+    fireEvent.click(reopened.getByRole('button', { name: 'Повторить сохранение' }));
     const download = await screen.findByRole('button', { name: 'Скачать сохранённый проект Word' });
     expect(await screen.findByText('Список вложений недоступен')).toBeTruthy();
     fireEvent.click(download);
@@ -693,9 +700,43 @@ describe('ContractDetailPage integration', () => {
     const calls = vi.mocked(apiService.createContractAddendum).mock.calls;
     expect(calls[0]).toEqual([77, { number: '1/2026', date: '2026-11-13', terms: 'Изменение срока', requestId: expect.any(String) }]);
     expect(calls[1]).toEqual(calls[0]);
+    expect(screen.queryByRole('button', { name: 'Продолжить сохранение доп. соглашения' })).toBeNull();
     rolePermissionsResult.contracts.canExport = false;
     view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     expect(screen.queryByRole('button', { name: 'Скачать сохранённый проект Word' })).toBeNull();
+  });
+
+  it('lets the author correct a rejected agreement without exposing a pending draft after permissions change', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.createContractAddendum)
+      .mockRejectedValueOnce(new ApiHttpFailure(400, 'HTTP 400 Bad Request - {"message":"Проверьте номер соглашения."}'))
+      .mockRejectedValueOnce(new ApiHttpFailure(504, 'HTTP 504 Gateway Timeout'));
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Доп. соглашение' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Дополнительное соглашение' }));
+    const number = dialog.getByLabelText('Номер соглашения');
+    fireEvent.change(number, { target: { value: '1' } });
+    fireEvent.change(dialog.getByLabelText('Условия соглашения'), { target: { value: 'Изменение срока' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Сохранить проект' }));
+    expect((await dialog.findByRole('alert')).textContent).toContain('Проверьте номер соглашения.');
+    expect(number).toHaveProperty('readOnly', false);
+
+    fireEvent.change(number, { target: { value: '2' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Сохранить проект' }));
+    expect((await dialog.findByRole('alert')).textContent).toContain('Сохранение проекта пока не подтверждено');
+    const calls = vi.mocked(apiService.createContractAddendum).mock.calls;
+    expect(calls[1][1].number).toBe('2');
+    expect(calls[1][1].requestId).not.toBe(calls[0][1].requestId);
+
+    rolePermissionsResult.contracts.canExport = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    expect(screen.queryByRole('dialog', { name: 'Дополнительное соглашение' })).toBeNull();
+    rolePermissionsResult.contracts.canExport = true;
+    view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Доп. соглашение' }));
+    const fresh = within(screen.getByRole('dialog', { name: 'Дополнительное соглашение' }));
+    expect(fresh.getByLabelText('Условия соглашения')).toHaveProperty('value', '');
+    expect(calls).toHaveLength(2);
   });
 
   it('opens documents of a linked case and hides the list after case access is revoked', async () => {
