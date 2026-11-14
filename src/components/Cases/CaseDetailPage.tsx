@@ -1800,6 +1800,8 @@ function CaseDetailScreen({
   const participantDeletePrompt = useRef<AbortController | null>(null);
   useEffect(() => () => participantDeletePrompt.current?.abort(), [childCaseOwner.scope]);
   const documentReadOwner = useDocumentDeliveryOwner(JSON.stringify(['case-document-content', screenOwner.scope, editPageOpen]));
+  const [s3ReadFailures, setS3ReadFailures] = useState<{ scope: string; versions: ReadonlyMap<number, string> }>();
+  const currentS3ReadFailures = s3ReadFailures?.scope === documentReadOwner.scope ? s3ReadFailures.versions : undefined;
   const documentContentRead = useRef<AbortController | null>(null);
   const documentDeletePrompt = useRef<AbortController | null>(null);
   useEffect(() => () => {
@@ -3309,12 +3311,28 @@ function CaseDetailScreen({
       const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id,
         { signal: controller.signal, ...(fromS3 && { fromS3: true }) }), operation.isCurrent);
       downloadBlob(result.blob, result.fileName || caseDocument.originalFileName || `case-document-${caseDocument.id}`);
+      if (fromS3) {
+        setS3ReadFailures(previous => {
+          if (previous?.scope !== documentReadOwner.scope || !previous.versions.has(caseDocument.id)) return previous;
+          const versions = new Map(previous.versions);
+          versions.delete(caseDocument.id);
+          return { scope: previous.scope, versions };
+        });
+      }
       setNotice(fromS3 ? `Проверенная копия «${caseDocument.originalFileName}» скачивается из S3.`
         : `Документ «${caseDocument.originalFileName}» подготовлен к скачиванию.`);
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
         setError(extractDisplayErrorMessage(err, 'Не удалось скачать документ по делу.'));
         if (fromS3 && err instanceof ApiHttpFailure && (err.status === 503 || err.status === 404)) {
+          const verifiedAt = caseDocument.s3CopyVerifiedAt;
+          if (verifiedAt) {
+            setS3ReadFailures(previous => {
+              const versions = new Map(previous?.scope === documentReadOwner.scope ? previous.versions : undefined);
+              versions.set(caseDocument.id, verifiedAt);
+              return { scope: documentReadOwner.scope, versions };
+            });
+          }
           setDocumentReloadToken(value => value + 1);
         }
       }
@@ -5698,6 +5716,7 @@ function CaseDetailScreen({
                 <DocumentList
                   key={`documents-${caseItem.id}`}
                   documents={documents}
+                  s3ReadFailures={currentS3ReadFailures}
                   filters={documentListFilters}
                   onFilterChange={changes => setDocumentListFilters(previous => ({ ...previous, ...changes }))}
                   onRefresh={() => setDocumentReloadToken(value => value + 1)}
@@ -9573,6 +9592,7 @@ type DocumentListFilters = {
 
 function DocumentList({
   documents,
+  s3ReadFailures,
   filters,
   onFilterChange,
   onRefresh,
@@ -9600,6 +9620,7 @@ function DocumentList({
   onDelete,
 }: {
   documents: ClientCaseDocument[];
+  s3ReadFailures?: ReadonlyMap<number, string>;
   filters: DocumentListFilters;
   onFilterChange: (changes: Partial<DocumentListFilters>) => void;
   onRefresh: () => void;
@@ -9790,6 +9811,7 @@ function DocumentList({
                 <DocumentTableRow
                   key={document.id}
                   document={document}
+                  s3ReadFailed={!!document.s3CopyVerifiedAt && s3ReadFailures?.get(document.id) === document.s3CopyVerifiedAt}
                   uploadedAtTimestamp={timestamp}
                   versionSummary={versionSummaries.get(documentVersionGroupKey(document))}
                   downloading={downloadingDocumentId === document.id}
@@ -9947,7 +9969,7 @@ function DocumentTableRow({ uploadedAtTimestamp, ...cardProps }: DocumentTableRo
                   {document.isLatestVersion ? 'Актуальная' : 'Не актуальная версия'}
                 </span>
                 <span>{formatCaseDocumentStatus(document.status)}</span>
-                <DocumentBackupStatus verifiedAt={document.s3CopyVerifiedAt} />
+                <DocumentBackupStatus verifiedAt={document.s3CopyVerifiedAt} readFailed={cardProps.s3ReadFailed} />
               </div>
             </div>
           </div>
@@ -10005,15 +10027,19 @@ function DocumentTableRow({ uploadedAtTimestamp, ...cardProps }: DocumentTableRo
   );
 }
 
-function DocumentBackupStatus({ verifiedAt }: { verifiedAt?: string | null }) {
+function DocumentBackupStatus({ verifiedAt, readFailed }: { verifiedAt?: string | null; readFailed?: boolean }) {
   if (!verifiedAt || getDocumentUploadTimestamp(verifiedAt) === null) return null;
   const label = formatRuDateTime(verifiedAt);
   if (!label) return null;
+  if (readFailed) return <span className="text-amber-800">
+    Копию не удалось скачать из S3. Последняя проверка <time dateTime={verifiedAt}>{label}</time>
+  </span>;
   return <span className="text-emerald-700">Копия в S3 проверена <time dateTime={verifiedAt}>{label}</time></span>;
 }
 
 function DocumentCard({
   document,
+  s3ReadFailed,
   versionSummary,
   downloading,
   previewing,
@@ -10036,6 +10062,7 @@ function DocumentCard({
   onDelete,
 }: {
   document: ClientCaseDocument;
+  s3ReadFailed?: boolean;
   versionSummary?: DocumentVersionSummary;
   downloading: boolean;
   previewing: boolean;
@@ -10089,7 +10116,7 @@ function DocumentCard({
             ) : (
               <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-700">Не актуальная версия</span>
             )}
-            <DocumentBackupStatus verifiedAt={document.s3CopyVerifiedAt} />
+            <DocumentBackupStatus verifiedAt={document.s3CopyVerifiedAt} readFailed={s3ReadFailed} />
           </div>
           {versionLabel ? (
             <div className="mt-2 text-xs text-slate-500">{versionLabel}</div>

@@ -2263,7 +2263,7 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads + 2);
   });
 
-  it('refreshes the verification status when S3 no longer serves the listed copy', async () => {
+  it.each([false, true])('refreshes a failed S3 copy and distinguishes prior verification (still listed: %s)', async stillListed => {
     const document = createCaseDocument({ id: 71, originalFileName: 'Решение.pdf', s3CopyVerifiedAt: '2026-11-13T09:00:00Z' });
     const documents = vi.mocked(apiService.getCaseDocuments);
     documents.mockResolvedValue([document]);
@@ -2272,14 +2272,25 @@ describe('CaseDetailPage', () => {
     await openDocumentDetails('Решение.pdf');
     const action = screen.getByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' });
     const reads = documents.mock.calls.length;
-    documents.mockResolvedValueOnce([{ ...document, s3CopyVerifiedAt: null }]);
+    documents.mockResolvedValueOnce([{ ...document, s3CopyVerifiedAt: stillListed ? document.s3CopyVerifiedAt : null }]);
     vi.mocked(apiService.downloadCaseDocument).mockRejectedValueOnce(new ApiHttpFailure(503, 'Копия из S3 недоступна.'));
     fireEvent.click(action);
     expect(await screen.findByText('Копия из S3 недоступна.')).toBeTruthy();
     await waitFor(() => expect(documents).toHaveBeenCalledTimes(reads + 1));
     await screen.findByRole('button', { name: 'Открыть предпросмотр документа Решение.pdf' });
     expect(screen.queryByText('Копия в S3 проверена')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' })).toBeNull();
+    const row = within(screen.getByRole('row', { name: 'Документ Решение.pdf' }));
+    if (stillListed) {
+      expect(row.getByText(/Копию не удалось скачать из S3.*Последняя проверка/).querySelector('time')?.dateTime)
+        .toBe(document.s3CopyVerifiedAt);
+      await openDocumentDetails('Решение.pdf');
+      expect(screen.getByRole('button', { name: 'Скачать документ Решение.pdf' })).toHaveProperty('disabled', false);
+      expect(screen.getByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' })).toHaveProperty('disabled', false);
+    } else {
+      expect(row.queryByText(/Копию не удалось скачать из S3/)).toBeNull();
+      await openDocumentDetails('Решение.pdf');
+      expect(screen.queryByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' })).toBeNull();
+    }
     expect(vi.mocked(apiService.downloadCaseDocument)).toHaveBeenCalledExactlyOnceWith(15, 71,
       { signal: expect.any(AbortSignal), fromS3: true });
   });
