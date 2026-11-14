@@ -219,7 +219,8 @@ public class ActsController : ControllerBase
         [FromQuery] int? legalEntityId = null,
         [FromQuery] int? caseId = null,
         [FromQuery] int? invoiceId = null,
-        [FromQuery] int? paymentId = null)
+        [FromQuery] int? paymentId = null,
+        [FromQuery] bool signedWithDateOnly = false)
     {
         page = page <= 0 ? 1 : page;
         pageSize = pageSize <= 0 ? 20 : Math.Min(pageSize, 200);
@@ -258,6 +259,13 @@ public class ActsController : ControllerBase
         if (normalizedWorkflowStatus is not null)
         {
             query = query.Where(act => act.WorkflowStatus == normalizedWorkflowStatus);
+        }
+
+        if (signedWithDateOnly)
+        {
+            var cancelledStatus = ActWorkflowStatus.Cancelled.ToLowerInvariant();
+            query = query.Where(act => act.Status == ActStatus.Signed && act.SignedAt.HasValue
+                && (act.WorkflowStatus == null || act.WorkflowStatus.Trim().ToLower() != cancelledStatus));
         }
 
         var clientIdList = ParseIntList(clientIds);

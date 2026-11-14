@@ -2164,6 +2164,28 @@ public class ActsControllerTests
 
         Assert.Equal(new[] { "ACT-CAN", "ACT-CMAN", "ACT-LEG" }, items.Select(item => item.Number).ToArray());
         Assert.DoesNotContain(items, item => item.Number == "ACT-OUT");
+
+        var undatedAct = await CreateManualActAsync(db, client.Id, "ACT-UNDATED", 100m, ActStatus.Signed);
+        var cancelledAct = await CreateManualActAsync(db, client.Id, "ACT-CANCELLED", 100m, ActStatus.Signed);
+        cancelledAct.WorkflowStatus = ActWorkflowStatus.Cancelled;
+        cancelledAct.SignedAt = signedAt.AddDays(3);
+        db.ContractActs.AddRange(
+            new ContractAct { ContractId = contract.Id, ActId = undatedAct.Id },
+            new ContractAct { ContractId = contract.Id, ActId = cancelledAct.Id });
+        await db.SaveChangesAsync();
+
+        var firstSignedPage = await controller.Get(
+            null, null, null, null, null, contract.Id, null, null, null,
+            "signedAt", "desc", 1, 1, signedWithDateOnly: true);
+        var secondSignedPage = await controller.Get(
+            null, null, null, null, null, contract.Id, null, null, null,
+            "signedAt", "desc", 2, 1, signedWithDateOnly: true);
+        var thirdSignedPage = await controller.Get(
+            null, null, null, null, null, contract.Id, null, null, null,
+            "signedAt", "desc", 3, 1, signedWithDateOnly: true);
+        Assert.Equal(canonicalAct.Id, Assert.Single(ExtractActItems(firstSignedPage)).Id);
+        Assert.Equal(manualAct.Id, Assert.Single(ExtractActItems(secondSignedPage)).Id);
+        Assert.Empty(ExtractActItems(thirdSignedPage));
     }
 
     [Fact]

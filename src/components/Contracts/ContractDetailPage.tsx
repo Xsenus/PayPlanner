@@ -44,7 +44,7 @@ export type ContractDocumentListPosition = {
   scope: string;
   page: number;
   relatedScope: RelatedDocumentsScope;
-} & ({ tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type'] } | { tab: 'acts' });
+} & ({ tab: 'invoices'; outstandingType: Invoice['type'] | null; settlementType?: Invoice['type'] } | { tab: 'acts'; signedWithDateOnly?: boolean });
 
 interface Props {
   contractId: number;
@@ -506,24 +506,28 @@ export function ContractDetailPage({
 
   const [actPosition, setActPosition] = useState(() => ({
     scope: actListScope, page: actReturn?.page ?? 1, relatedScope: actReturn?.relatedScope ?? 'contract' as RelatedDocumentsScope,
+    signedWithDateOnly: actReturn?.relatedScope === 'contract' && actReturn.signedWithDateOnly === true,
   }));
   const actPage = actPosition.scope === actListScope ? actPosition.page : 1;
   const actScope = actPosition.scope === actListScope ? actPosition.relatedScope : 'contract';
-  const setActPage = (page: number) => setActPosition({ scope: actListScope, page, relatedScope: actScope });
+  const signedActsOnly = actPosition.scope === actListScope && actPosition.signedWithDateOnly;
+  const setActPage = (page: number) => setActPosition({
+    scope: actListScope, page, relatedScope: actScope, signedWithDateOnly: signedActsOnly,
+  });
   const setActScope = (relatedScope: RelatedDocumentsScope) => {
-    if (actScope === relatedScope) return;
-    setActPosition({ scope: actListScope, page: 1, relatedScope });
+    if (actScope === relatedScope && !signedActsOnly) return;
+    setActPosition({ scope: actListScope, page: 1, relatedScope, signedWithDateOnly: false });
   };
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
   const financialListHeading = useRef<HTMLHeadingElement>(null);
   const focusOpenedSection = useRef<Tab | null>(null);
   const terminationAgreementHeading = useRef<HTMLHeadingElement>(null);
 
-  const showContractActs = () => {
-    if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts') {
+  const showContractActs = (signedWithDateOnly = false) => {
+    if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts' || signedActsOnly !== signedWithDateOnly) {
       setActState({ ...createTabListState<Act>(), loading: true });
     }
-    setActPosition({ scope: actListScope, page: 1, relatedScope: 'contract' });
+    setActPosition({ scope: actListScope, page: 1, relatedScope: 'contract', signedWithDateOnly });
     setActiveTab('acts');
   };
 
@@ -594,11 +598,11 @@ export function ContractDetailPage({
     setActiveTab('money');
   };
 
-  const openFinancialList = (tab: 'invoices' | 'acts' | 'money', type?: Invoice['type'], fromSettlementStage = false) => {
+  const openFinancialList = (tab: 'invoices' | 'acts' | 'money', type?: Invoice['type'], fromStage = false) => {
     if (!visibleTabs.includes(tab)) return;
     focusOpenedSection.current = tab;
-    if (tab === 'invoices') showInvoices('contract', fromSettlementStage ? null : type, fromSettlementStage ? type : undefined);
-    else if (tab === 'acts') showContractActs();
+    if (tab === 'invoices') showInvoices('contract', fromStage ? null : type, fromStage ? type : undefined);
+    else if (tab === 'acts') showContractActs(fromStage);
     else showContractPayments(type);
   };
 
@@ -757,7 +761,8 @@ export function ContractDetailPage({
             : { clientIds: contractClientIdsQuery }),
           page: actPage,
           pageSize: actPageSize,
-          sortBy: 'date',
+          sortBy: signedActsOnly ? 'signedAt' : 'date',
+          ...(signedActsOnly && { signedWithDateOnly: true }),
           sortDir: 'desc',
         });
 
@@ -765,7 +770,7 @@ export function ContractDetailPage({
 
         const lastPage = Math.max(1, Math.ceil(response.total / actPageSize));
         if (actPage > lastPage) {
-          setActPosition({ scope: actListScope, page: lastPage, relatedScope: actScope });
+          setActPosition({ scope: actListScope, page: lastPage, relatedScope: actScope, signedWithDateOnly: signedActsOnly });
           return;
         }
 
@@ -791,7 +796,7 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, actListScope, actPage, actPageSize, actScope, canViewActs, contract?.id, contractClientIdsQuery]);
+  }, [activeTab, actListScope, actPage, actPageSize, actScope, signedActsOnly, canViewActs, contract?.id, contractClientIdsQuery]);
 
   useEffect(() => {
     if (activeTab !== 'money' || !canViewPayments) {
@@ -1740,7 +1745,7 @@ export function ContractDetailPage({
                 {datedLifecycle.map(({ label, date, target, direction }) => (
                   <li key={label} className="border-l-2 border-blue-200 pl-2 text-sm">
                     {target ? (
-                      <button type="button" onClick={() => openFinancialList(target, direction, target === 'invoices')}
+                      <button type="button" onClick={() => openFinancialList(target, direction, true)}
                         className="block text-left font-medium text-blue-700 hover:underline">{label}</button>
                     ) : <div className="font-medium text-slate-900">{label}</div>}
                     <time dateTime={date} className="text-slate-600">{formatDate(date)}</time>
@@ -2338,7 +2343,8 @@ export function ContractDetailPage({
               </h3>
               <p className="mt-1 text-sm text-slate-500">
                 {actScope === 'contract'
-                  ? 'Сейчас показаны акты, попавшие в договор напрямую или через счета договора.'
+                  ? signedActsOnly ? 'Подписанные акты договора, от новых подписаний к старым.'
+                    : 'Сейчас показаны акты, попавшие в договор напрямую или через счета договора.'
                   : 'Сейчас показаны все акты клиентов договора. Если акт связан со счетом договора, он считается включенным автоматически.'}
               </p>
               <div className="mt-3 inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 text-sm">
@@ -2361,6 +2367,8 @@ export function ContractDetailPage({
                   Все акты клиентов
                 </button>
               </div>
+              {signedActsOnly && <button type="button" onClick={() => showContractActs()}
+                className="ml-3 text-sm font-medium text-blue-700 hover:underline">Показать все акты договора</button>}
             </div>
             <button
               type="button"
@@ -2440,7 +2448,7 @@ export function ContractDetailPage({
                         title="Перетащите, чтобы изменить порядок"
                       >
                         <GripVertical className="h-4 w-4 text-slate-400" />
-                        <span className="truncate">{column.label}</span>
+                        <span className="truncate">{signedActsOnly && column.key === 'date' ? 'Дата подписания' : column.label}</span>
                       </div>
                       <div
                         role="separator"
@@ -2492,6 +2500,7 @@ export function ContractDetailPage({
                               className="text-blue-700 hover:underline"
                               onClick={() => canViewActs && onOpenActEditor?.(item.id, {
                                 tab: 'acts', scope: actListScope, page: actPage, relatedScope: actScope,
+                                ...(signedActsOnly && { signedWithDateOnly: true }),
                               })}
                             >
                               {item.number}
@@ -2499,7 +2508,12 @@ export function ContractDetailPage({
                           ) : column.key === 'client' ? (
                             item.clientName || '—'
                           ) : column.key === 'date' ? (
-                            formatDate(item.date)
+                            signedActsOnly && item.signedAt ? (
+                              <>
+                                <time dateTime={item.signedAt}>{formatDate(item.signedAt)}</time>
+                                <span className="block text-xs text-slate-500">Акт от {formatDate(item.date)}</span>
+                              </>
+                            ) : formatDate(item.date)
                           ) : column.key === 'amount' ? (
                             formatAmount(item.amount)
                           ) : (

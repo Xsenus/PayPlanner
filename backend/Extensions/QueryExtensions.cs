@@ -82,6 +82,9 @@ namespace PayPlanner.Api.Extensions
                 "createdat" => desc
                     ? q.OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id)
                     : q.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id),
+                "signedat" => desc
+                    ? q.OrderBy(a => !a.SignedAt.HasValue).ThenByDescending(a => a.SignedAt).ThenByDescending(a => a.Id)
+                    : q.OrderBy(a => !a.SignedAt.HasValue).ThenBy(a => a.SignedAt).ThenBy(a => a.Id),
                 _ => desc
                     ? q.OrderByDescending(a => a.Date).ThenByDescending(a => a.Id)
                     : q.OrderBy(a => a.Date).ThenBy(a => a.Id),

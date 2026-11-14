@@ -926,6 +926,14 @@ describe('ContractDetailPage integration', () => {
     ]);
     fireEvent.click(stages.getByRole('button', { name: 'Последний подписанный акт' }));
     expect(await screen.findByRole('heading', { name: 'Акты в договоре' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: /^Дата подписания/ })).toBeTruthy();
+    expect(apiService.getActs).toHaveBeenLastCalledWith({
+      contractId: 77, signedWithDateOnly: true, page: 1, pageSize: 10, sortBy: 'signedAt', sortDir: 'desc',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Показать все акты договора' }));
+    expect(apiService.getActs).toHaveBeenLastCalledWith({
+      contractId: 77, page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc',
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
 
     fireEvent.click(stages.getByRole('button', { name: 'Последнее поступление по счетам' }));

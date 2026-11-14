@@ -2860,7 +2860,8 @@ type ActsSortKey =
   | 'status'
   | 'client'
   | 'responsible'
-  | 'createdAt';
+  | 'createdAt'
+  | 'signedAt';
 
 type InvoicesSortKey =
   | 'date'
@@ -3693,6 +3694,7 @@ export class ApiService {
     to?: string;
     status?: ActStatus;
     workflowStatus?: ActWorkflowStatus;
+    signedWithDateOnly?: boolean;
     type?: PaymentKind;
     clientId?: number;
     legalEntityId?: number;
