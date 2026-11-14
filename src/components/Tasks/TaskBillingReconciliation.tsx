@@ -159,6 +159,24 @@ function quickMatchPosition(invoiceId: number, positions?: { item: InvoiceLineIt
     item.unit, item.price, item.vatRate ?? null]);
 }
 
+function confirmLinkedTaskPage(
+  response: Awaited<ReturnType<typeof apiService.getTaskJournalItems>>,
+  invoiceId: number,
+  page: number,
+  pageSize: number,
+) {
+  if (!Number.isSafeInteger(response.total) || response.total < 0 || response.page !== page || response.pageSize !== pageSize) {
+    throw new Error('Не удалось подтвердить количество и страницу связанных задач.');
+  }
+  const expectedCount = Math.min(pageSize, Math.max(0, response.total - (page - 1) * pageSize));
+  if (response.items.length !== expectedCount || new Set(response.items.map(task => task.id)).size !== response.items.length) {
+    throw new Error('Список связанных задач изменился при загрузке. Повторите запрос.');
+  }
+  if (response.items.some(task => task.billingInvoiceId !== invoiceId)) {
+    throw new Error('Не удалось подтвердить связь задач со счётом.');
+  }
+}
+
 async function readLinkedWorkNames(invoiceId: number, positionNames: ReadonlySet<string>, signal: AbortSignal) {
   const linkedNames = new Set<string>();
   const seenIds = new Set<number>();
@@ -168,14 +186,14 @@ async function readLinkedWorkNames(invoiceId: number, positionNames: ReadonlySet
       billingInvoiceId: invoiceId, status: 'all', page, pageSize: linkedMatchPageSize,
     }, { signal });
     signal.throwIfAborted();
+    confirmLinkedTaskPage(response, invoiceId, page, linkedMatchPageSize);
     total ??= response.total;
-    if (!Number.isSafeInteger(total) || total < 0 || response.total !== total
-      || response.items.length !== Math.min(linkedMatchPageSize, total - seenIds.size)) {
+    if (response.total !== total) {
       throw new Error('Список связанных задач изменился.');
     }
     if (total > linkedMatchMaxPages * linkedMatchPageSize) return null;
     for (const task of response.items) {
-      if (task.billingInvoiceId !== invoiceId || seenIds.has(task.id)) {
+      if (seenIds.has(task.id)) {
         throw new Error('Не удалось подтвердить состав связанных задач.');
       }
       seenIds.add(task.id);
@@ -254,14 +272,7 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, o
     }, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
-        if (!Number.isSafeInteger(data.total) || data.total < 0 || data.page !== page || data.pageSize !== invoicePageSize) {
-          throw new Error('Не удалось подтвердить количество и страницу связанных задач.');
-        }
-        const expectedCount = Math.min(invoicePageSize, Math.max(0, data.total - (page - 1) * invoicePageSize));
-        if (data.items.length !== expectedCount || new Set(data.items.map(task => task.id)).size !== data.items.length) {
-          throw new Error('Список связанных задач изменился при загрузке. Повторите запрос.');
-        }
-        if (data.items.some(task => task.billingInvoiceId !== invoiceId)) throw new Error('Не удалось подтвердить связь задач со счётом.');
+        confirmLinkedTaskPage(data, invoiceId, page, invoicePageSize);
         const lastPage = Math.max(1, Math.ceil(data.total / invoicePageSize));
         if (page > lastPage) {
           onPositionChange(previous => ({ ...previous, page: lastPage }));

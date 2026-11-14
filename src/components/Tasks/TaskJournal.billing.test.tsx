@@ -1795,7 +1795,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it.each(['complete', 'changed', 'large'] as const)('checks already linked names before quick selection (%s)', async scenario => {
+  it.each(['complete', 'changed', 'large', 'wrong page'] as const)('checks already linked names before quick selection (%s)', async scenario => {
     const first = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
     const unique = createTask({ ...first, id: 701, title: 'Отправка документов' });
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
@@ -1814,8 +1814,9 @@ describe('TaskJournal', () => {
       const params = args[0];
       if (params?.billingInvoiceId !== invoice.id) return readTasks(...args);
       return params.page === 1
-        ? { items: earlierLinks, total: scenario === 'large' ? 601 : 201 }
-        : { items: [lastLink], total: scenario === 'changed' ? 202 : 201 };
+        ? { items: earlierLinks, total: scenario === 'large' ? 601 : 201, page: 1, pageSize: 200 }
+        : { items: [lastLink], total: scenario === 'changed' ? 202 : 201,
+          page: scenario === 'wrong page' ? 1 : 2, pageSize: 200 };
     });
     fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Подготовка заявления' }));
