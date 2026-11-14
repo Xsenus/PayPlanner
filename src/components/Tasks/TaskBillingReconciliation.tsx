@@ -100,6 +100,34 @@ function getInvoiceWorkPreview(invoice: Invoice) {
 
 const normalizeWorkName = (value: string) => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru-RU');
 
+async function readLinkedWorkNames(invoiceId: number, positionNames: ReadonlySet<string>, signal: AbortSignal) {
+  const linkedNames = new Set<string>();
+  const seenIds = new Set<number>();
+  let total: number | undefined;
+  for (let page = 1; page <= linkedMatchMaxPages; page++) {
+    const response = await apiService.getTaskJournalItems({
+      billingInvoiceId: invoiceId, status: 'all', page, pageSize: linkedMatchPageSize,
+    }, { signal });
+    signal.throwIfAborted();
+    total ??= response.total;
+    if (!Number.isSafeInteger(total) || total < 0 || response.total !== total
+      || response.items.length !== Math.min(linkedMatchPageSize, total - seenIds.size)) {
+      throw new Error('Список связанных задач изменился.');
+    }
+    if (total > linkedMatchMaxPages * linkedMatchPageSize) return null;
+    for (const task of response.items) {
+      if (task.billingInvoiceId !== invoiceId || seenIds.has(task.id)) {
+        throw new Error('Не удалось подтвердить состав связанных задач.');
+      }
+      seenIds.add(task.id);
+      const name = normalizeWorkName(task.title);
+      if (positionNames.has(name)) linkedNames.add(name);
+    }
+    if (seenIds.size === total) break;
+  }
+  return linkedNames;
+}
+
 function InvoiceLineQuantity({ item }: { item: InvoiceLineItem }) {
   return <span className="text-xs text-slate-600">
     {quantityFormatter.format(item.quantity)} {item.unit}
@@ -292,6 +320,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [linkCheckRequested, setLinkCheckRequested] = useState(false);
   const notifyChanged = useRef(onChanged);
   const [selection, setSelection] = useState(() => new Map<number, TaskJournalItem>());
+  const quickSelections = useRef(new Map<number, string>());
   const initialSelection = useRef([...new Set(initialIds)]);
   const [taskPage, setTaskPage] = useState(1);
   const [invoicePage, setInvoicePage] = useState(1);
@@ -436,6 +465,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   }
   const reloadTasks = (ids: number[]) => {
     const changed = new Set(ids);
+    for (const id of changed) quickSelections.current.delete(id);
     const remaining = [...selection].filter(([id]) => !changed.has(id));
     setSelection(new Map(remaining));
     setRefreshNotice('');
@@ -663,6 +693,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         const task = refreshed.get(id);
         return task ? [[id, task] as const] : [];
       })));
+      for (const id of selectionToRefresh) {
+        if (!refreshed.has(id)) quickSelections.current.delete(id);
+      }
       const importingSelection = initialSelection.current.length > 0;
       initialSelection.current = [];
       const attemptedIds = new Set(attempt?.taskIds);
@@ -752,36 +785,17 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     saving.current = true;
     setBusy(true);
     setNamedMatchError(null);
-    const linkedNames = new Set<string>();
-    const seenIds = new Set<number>();
-    let total: number | undefined;
     try {
-      for (let page = 1; page <= linkedMatchMaxPages; page++) {
-        const response = await apiService.getTaskJournalItems({
-          billingInvoiceId: invoice.id, status: 'all', page, pageSize: linkedMatchPageSize,
-        }, { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        total ??= response.total;
-        const expected = Math.min(linkedMatchPageSize, total - seenIds.size);
-        if (!Number.isSafeInteger(total) || expected < 0 || response.total !== total || response.items.length !== expected) {
-          throw new Error('Список связанных задач изменился.');
-        }
-        if (total > linkedMatchMaxPages * linkedMatchPageSize) {
-          setNamedMatchError({ invoice, message: 'У счёта слишком много связанных задач для быстрой отметки. Сверьте работы вручную.' });
-          return;
-        }
-        for (const task of response.items) {
-          if (task.billingInvoiceId !== invoice.id || seenIds.has(task.id)) {
-            throw new Error('Не удалось подтвердить состав связанных задач.');
-          }
-          seenIds.add(task.id);
-          const name = normalizeWorkName(task.title);
-          if (invoiceWorkPositions.has(name)) linkedNames.add(name);
-        }
-        if (seenIds.size === total) break;
+      const linkedNames = await readLinkedWorkNames(invoice.id, new Set(invoiceWorkPositions.keys()), controller.signal);
+      if (controller.signal.aborted) return;
+      if (!linkedNames) {
+        setNamedMatchError({ invoice, message: 'У счёта слишком много связанных задач для быстрой отметки. Сверьте работы вручную.' });
+        return;
       }
       setLinkedMatchNames({ invoice, names: linkedNames });
-      selectTasks(matchingPageTasks.filter(task => !linkedNames.has(normalizeWorkName(task.title))));
+      const matches = matchingPageTasks.filter(task => !linkedNames.has(normalizeWorkName(task.title)));
+      for (const task of matches) quickSelections.current.set(task.id, normalizeWorkName(task.title));
+      selectTasks(matches);
     } catch {
       if (!controller.signal.aborted) setNamedMatchError({
         invoice, message: 'Не удалось проверить задачи, уже привязанные к счёту. Повторите быструю отметку или сверьте работы вручную.',
@@ -792,11 +806,14 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (active.current) setBusy(false);
     }
   };
-  const unselectTasks = (ids: number[]) => setSelection(previous => {
-    const next = new Map(previous);
-    for (const id of ids) next.delete(id);
-    return next;
-  });
+  const unselectTasks = (ids: number[]) => {
+    for (const id of ids) quickSelections.current.delete(id);
+    setSelection(previous => {
+      const next = new Map(previous);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  };
   const changeTaskPage = (page: number) => {
     setRefreshNotice('');
     setTasks(null);
@@ -935,6 +952,10 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       });
       if (removed > 0 || updated) {
         setSelection(new Map(current.map(task => [task.id, task])));
+        const currentIds = new Set(current.map(task => task.id));
+        for (const task of selected) {
+          if (!currentIds.has(task.id)) quickSelections.current.delete(task.id);
+        }
         setTasks(null);
         setTaskListRetry(value => value + 1);
         setRefreshNotice(removed > 0
@@ -963,6 +984,28 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       selectedNameCounts.set(name, (selectedNameCounts.get(name) ?? 0) + 1);
     }
     try {
+      const quickTasks = selected.filter(task => quickSelections.current.has(task.id));
+      let currentLinkedNames = namesAlreadyLinked;
+      if (quickTasks.length > 0) {
+        try {
+          currentLinkedNames = await readLinkedWorkNames(invoice.id, new Set(invoiceWorkPositions.keys()), confirmation.signal);
+        } catch {
+          if (confirmation.signal.aborted) return;
+          currentLinkedNames = null;
+        }
+        if (confirmation.signal.aborted || !active.current) return;
+        setLinkedMatchNames(currentLinkedNames ? { invoice, names: currentLinkedNames } : null);
+        const needsReview = quickTasks.filter(task => {
+          const name = normalizeWorkName(task.title);
+          return !currentLinkedNames || quickSelections.current.get(task.id) !== name || currentLinkedNames.has(name)
+            || invoiceWorkPositions.get(name)?.length !== 1 || (taskWorkIds.get(name)?.size ?? 0) > 1;
+        });
+        if (needsReview.length > 0) {
+          unselectTasks(needsReview.map(task => task.id));
+          setRefreshNotice(`Сняты быстрые отметки, которые больше не удалось подтвердить: ${needsReview.length}. Проверьте эти задачи и при необходимости отметьте их вручную: ${needsReview.map(task => `№${task.id}`).join(', ')}.`);
+          return;
+        }
+      }
       const accepted = await confirm({
         signal: confirmation.signal,
         title: `Привязать выбранные задачи к счёту №${invoice.number} от ${toRuDate(invoice.date)}?`,
@@ -974,7 +1017,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               const name = normalizeWorkName(task.title);
               const positions = invoiceWorkPositions.get(name);
               const ambiguous = positions && (positions.length > 1 || (selectedNameCounts.get(name) ?? 0) > 1
-                || repeatedNameTaskIds.has(task.id) || namesAlreadyLinked?.has(name));
+                || (taskWorkIds.get(name)?.size ?? 0) > 1 || currentLinkedNames?.has(name));
               return <li key={task.id} className="break-words py-1">
                 <span className="font-medium">№{task.id} {task.title}</span>
                 {!visibleTaskIds.has(task.id) && <span className="ml-1 text-xs text-slate-600">· Вне текущего списка</span>}
@@ -1506,7 +1549,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="mr-auto">Выбрано задач: {selected.length}</span>
           {selected.length > 0 && <button type="button" disabled={taskActionsDisabled || bulk.busy} className="rounded border px-3 py-1.5"
-            onClick={() => setSelection(new Map())}>Снять все отметки</button>}
+            onClick={() => unselectTasks([...selection.keys()])}>Снять все отметки</button>}
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || bulk.busy || !canLinkSelection || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"

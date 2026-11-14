@@ -1071,6 +1071,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
     dialogMock.confirm.mockResolvedValueOnce(false);
     fireEvent.click(linkButton);
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledOnce());
     const review = render(dialogMock.confirm.mock.lastCall?.[0].content);
     const reviewList = within(review.getByRole('region', { name: 'Задачи к привязке' }));
     expect(reviewList.getAllByRole('listitem')).toHaveLength(2);
@@ -1741,6 +1742,56 @@ describe('TaskJournal', () => {
     fireEvent.click(repeated);
     expect(repeated).toHaveProperty('checked', true);
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
+  it('removes only an obsolete quick selection before requesting a new confirmation after an invoice conflict', async () => {
+    const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
+    const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
+    const tasks = [automatic, manual];
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: automatic.clientId, description: 'Старый состав счёта', billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
+      lineItems: [automatic.title, manual.title].map((name, index) => ({
+        id: index + 1, name, quantity: 1, unit: 'шт', price: 500,
+      })),
+    };
+    const current = { ...invoice, description: 'Новый состав счёта', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z' };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValueOnce(invoice).mockResolvedValue(current);
+    apiMock.bulkLinkTaskBillingInvoice.mockRejectedValueOnce(new ApiHttpFailure(409, 'Счёт изменился.'));
+    await renderJournal(tasks, { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Отправка документов' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
+    await dialog.findByText('Выбрано задач: 2');
+    const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
+    fireEvent.click(link);
+    const refresh = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
+    tasks.push(createTask({ ...automatic, id: 800, title: ' ПОДГОТОВКА  заявления ',
+      billingStatus: 'invoiced', billingInvoiceId: invoice.id }));
+    fireEvent.click(refresh);
+    await dialog.findByText(current.description);
+    await waitFor(() => expect(link).toHaveProperty('disabled', false));
+    fireEvent.click(link);
+
+    expect(await dialog.findByText(/Сняты быстрые отметки, которые больше не удалось подтвердить: 1.*№700/)).toBeTruthy();
+    expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
+    expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
+    expect(dialogMock.confirm).toHaveBeenCalledOnce();
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledOnce();
+
+    fireEvent.click(dialog.getByRole('checkbox', { name: /№700/ }));
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(link);
+    const review = render(dialogMock.confirm.mock.lastCall?.[0].content);
+    expect(review.getByText(/Совпадение по названию с позицией №1.*проверьте работу вручную/)).toBeTruthy();
+    review.unmount();
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledOnce();
   });
 
   it('keeps selected work across pages of one contract and links only the reviewed versions', async () => {
