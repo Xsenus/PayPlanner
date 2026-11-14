@@ -36,6 +36,12 @@ type TerminationInvoice = NonNullable<ContractTerminationCheck['invoices']>[numb
 const closableInvoiceAmount = (invoice: TerminationInvoice | undefined) =>
   invoice?.closableDirectOutstanding || invoice?.closableInstallmentOutstanding || invoice?.cancellableInstallmentAmount || 0;
 
+function invoiceClosureLimitCents(invoice: TerminationInvoice, agreementLimit: number | null): number {
+  const available = Math.round(Math.min(invoice.outstanding, closableInvoiceAmount(invoice)) * 100);
+  if (!invoice.installmentCancellationVersion || !Number.isSafeInteger(available) || available <= 0) return 0;
+  return agreementLimit === null ? available : Math.min(available, agreementLimit);
+}
+
 function previewInstallmentClosure(invoice: TerminationInvoice, amount: number, unpaidOnly: boolean) {
   const schedule = invoice.installments ?? [];
   if (unpaidOnly && schedule.some(item => item.outstanding > 0 && item.hasReceivedMoney === undefined)) return [];
@@ -218,15 +224,12 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const debtKeptOnInvoices = Math.min(outstandingCents, remainingDebt);
   const additionalDebt = Math.max(0, remainingDebt - outstandingCents);
   const hasPendingDebtClosure = difference !== null && debtToCancel > 0;
+  const agreementLimit = difference === null ? null : debtToCancel;
   const availableClosureCents = canCancelInstallments && hasPendingDebtClosure
-    ? invoices.reduce((sum, invoice) => {
-      if (!invoice.installmentCancellationVersion) return sum;
-      const available = Math.round(Math.min(invoice.outstanding, closableInvoiceAmount(invoice)) * 100);
-      return Number.isSafeInteger(available) && available > 0 ? Math.min(debtToCancel, sum + available) : sum;
-    }, 0)
+    ? invoices.reduce((sum, invoice) => Math.min(debtToCancel, sum + invoiceClosureLimitCents(invoice, agreementLimit)), 0)
     : 0;
   const cancellationCents = cancellation ? Math.round(cancellation.amount * 100) : 0;
-  const cancellationLimit = difference === null ? cancellationCents : Math.min(cancellationCents, debtToCancel);
+  const cancellationLimit = selectedInvoice ? invoiceClosureLimitCents(selectedInvoice, agreementLimit) : 0;
   const cancellationValue = cancellationAmount.trim().replace(',', '.');
   const amountToClose = /^\d+(?:\.\d{1,2})?$/.test(cancellationValue) ? Math.round(Number(cancellationValue) * 100) : NaN;
   const validCancellationAmount = Number.isSafeInteger(amountToClose) && amountToClose > 0 && amountToClose <= cancellationLimit;
@@ -359,7 +362,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                   </thead>
                   <tbody>{invoices.map(invoice => {
                     const closableAmount = closableInvoiceAmount(invoice);
-                    const allowedByAgreement = Math.min(closableAmount, debtToCancel / 100);
+                    const limitCents = invoiceClosureLimitCents(invoice, agreementLimit);
                     return (
                       <tr key={invoice.id} className="border-t border-slate-100">
                         <th scope="row" className="px-3 py-2 text-left font-normal">
@@ -375,21 +378,20 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                         <td className="px-3 py-2">{money(invoice.outstanding)}</td>
                         {canCancelInstallments && <td className="px-3 py-2">
                           {closableAmount > 0 && invoice.installmentCancellationVersion && (<>
-                            <button type="button" disabled={cancellationInvoiceId !== null || invalidAgreedAmount || settlementNeedsReview || !!unconfirmedCancellation || (difference !== null && debtToCancel === 0)} className="text-indigo-700 underline disabled:opacity-50"
+                            <button type="button" disabled={cancellationInvoiceId !== null || invalidAgreedAmount || settlementNeedsReview || !!unconfirmedCancellation || limitCents === 0} className="text-indigo-700 underline disabled:opacity-50"
                               onClick={() => {
                                 const version = invoice.installmentCancellationVersion;
                                 if (!version) return;
-                                const limit = difference === null ? closableAmount : allowedByAgreement;
                                 setCancellationInvoiceId(invoice.id);
                                 setReviewedCancellationVersion(version);
-                                setCancellationAmount(String(limit));
+                                setCancellationAmount(String(limitCents / 100));
                                 setCancellationReason(reason);
                                 setSubmitError('');
                                 setNotice('');
                               }}>{invoice.closableDirectOutstanding ? 'Закрыть остаток счёта'
                                 : invoice.closableInstallmentOutstanding ? 'Закрыть остатки взносов' : 'Отменить взносы'}</button>
                             {hasPendingDebtClosure && <p className="mt-1 text-xs text-slate-600">
-                              По соглашению можно закрыть до {money(allowedByAgreement)}
+                              По соглашению можно закрыть до {money(limitCents / 100)}
                             </p>}
                           </>)}
                         </td>}
@@ -448,7 +450,12 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 {cancellationConflict ? (
                   <p role="alert">По соглашению можно отменить не больше {money(debtToCancel / 100)} текущего долга. По счёту {cancellation.number} эта операция закрывает {money(cancellation.amount)}. Вернитесь к списку счетов и проверьте, какой остаток можно закрыть целиком.</p>
                 ) : !validCancellationAmount ? (
-                  <p role="alert">Введите сумму больше нуля и не больше {money(cancellationLimit / 100)} с точностью до копеек.</p>
+                  <>
+                    <p role="alert">Введите сумму больше нуля и не больше {money(cancellationLimit / 100)} с точностью до копеек.</p>
+                    <button type="button" className="font-medium underline" onClick={() => setCancellationAmount(String(cancellationLimit / 100))}>
+                      Подставить текущий предел
+                    </button>
+                  </>
                 ) : partialClose ? (
                   <p>По счёту {cancellation.number} будет закрыто {money(amountToClose / 100)} из {money(cancellation.amount)} задолженности.
                     {cancellation.scope === 'DirectInvoiceRemainder' ? '' : ' Сумма уменьшится начиная с последних взносов.'} Внесённые оплаты сохранятся. Отмена применяется сразу.</p>

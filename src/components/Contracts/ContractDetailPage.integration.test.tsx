@@ -2213,6 +2213,12 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' })).toHaveProperty('disabled', true);
     expect(apiService.cancelInvoice).toHaveBeenCalledTimes(1);
 
+    fireEvent.click(dialog.getByRole('button', { name: 'Подставить текущий предел' }));
+    expect(dialog.getByLabelText(amountLabel)).toHaveProperty('value', '250');
+    expect(dialog.getByLabelText(reasonLabel)).toHaveProperty('value', 'Согласовано с клиентом');
+    expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' })).toHaveProperty('disabled', true);
+    expect(apiService.cancelInvoice).toHaveBeenCalledTimes(1);
+
     fireEvent.change(dialog.getByLabelText(amountLabel), { target: { value: '200' } });
     expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' })).toHaveProperty('disabled', true);
     expect(dialog.getByText('Оплата останется на счёте').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('750₽');
