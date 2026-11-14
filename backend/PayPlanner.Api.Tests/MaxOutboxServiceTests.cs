@@ -91,6 +91,37 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Fact]
+    public async Task AdminDeliveryJournalFiltersAndOrdersByCancellationTimeBeforeLimit()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var start = new DateTimeOffset(2026, 11, 13, 0, 0, 0, TimeSpan.FromHours(7));
+        var end = start.AddDays(1);
+        fixture.MoveTimeTo(start.AddDays(-2));
+        var latest = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:atDue:20261111180000" }, default);
+        latest.Status = MaxOutboxStatuses.Cancelled;
+        latest.UpdatedAt = end.AddSeconds(-1).UtcDateTime;
+        fixture.MoveTimeTo(start.AddDays(-1));
+        var earliest = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:atDue:20261112180000" }, default);
+        earliest.Status = MaxOutboxStatuses.Cancelled;
+        earliest.UpdatedAt = start.UtcDateTime;
+        var outside = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:atDue:20261112200000" }, default);
+        outside.Status = MaxOutboxStatuses.Cancelled;
+        outside.UpdatedAt = end.UtcDateTime;
+        var queued = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:atDue:20261112210000" }, default);
+        queued.UpdatedAt = end.AddSeconds(-1).UtcDateTime;
+        await fixture.Db.SaveChangesAsync();
+
+        var controller = fixture.JournalController();
+        var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 2, taskId: 7,
+            recipientUserId: fixture.UserId, cancelledFrom: start, cancelledBefore: end));
+        var rows = JsonSerializer.SerializeToElement(response.Value).EnumerateArray().ToArray();
+        Assert.Equal(new[] { latest.PublicId, earliest.PublicId }, rows.Select(row => row.GetProperty("PublicId").GetGuid()));
+        Assert.Equal(latest.UpdatedAt, rows[0].GetProperty("CancelledAt").GetDateTime());
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(cancelledFrom: end, cancelledBefore: start));
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(status: MaxOutboxStatuses.Sent, cancelledFrom: start));
+    }
+
+    [Fact]
     public async Task AdminDeliveryJournalFindsTaskWithHashedEventKey()
     {
         await using var fixture = await Fixture.CreateAsync();

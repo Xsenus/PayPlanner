@@ -207,6 +207,26 @@ describe('журнал доставки', () => {
         recipientUserId: 4, taskId: 71, status: 'cancelled', signal: expect.any(AbortSignal),
         createdFrom: new Date(2026, 10, 13).toISOString(), createdBefore: new Date(2026, 10, 14).toISOString(),
       });
+
+      fireEvent.click(screen.getByRole('combobox', { name: /^Статус доставки/ }));
+      fireEvent.click(screen.getByRole('option', { name: 'Отправлено' }));
+      fireEvent.click(screen.getByRole('combobox', { name: /^По какой дате искать/ }));
+      fireEvent.click(screen.getByRole('option', { name: 'По отмене доставки' }));
+      expect(screen.getByLabelText('Дата отмены доставки')).toHaveProperty('value', '2026-11-13');
+      expect(screen.getByRole('combobox', { name: /^Статус доставки/ }).textContent).toContain('Отменено');
+      expect(screen.getByRole('combobox', { name: /^Статус доставки/ })).toHaveProperty('disabled', true);
+      const older = { ...cancelled, createdAt: new Date(2026, 10, 12, 23).toISOString() };
+      getMessages.mockResolvedValueOnce([older]);
+      fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+      expect(await screen.findByText(/^Создано .*23:00:00$/)).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(20, {
+        recipientUserId: 4, taskId: 71, status: 'cancelled', signal: expect.any(AbortSignal),
+        cancelledFrom: new Date(2026, 10, 13).toISOString(), cancelledBefore: new Date(2026, 10, 14).toISOString(),
+      });
+      getMessages.mockResolvedValueOnce([{ ...older, cancelledAt: new Date(2026, 10, 14).toISOString() }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      expect(await screen.findByText('Не удалось обновить журнал MAX.')).toBeTruthy();
+      expect(screen.queryByText(/^Создано .*23:00:00$/)).toBeNull();
     } finally {
       getMessages.mockRestore();
     }

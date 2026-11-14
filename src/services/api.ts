@@ -4207,6 +4207,7 @@ export class ApiService {
   async getMaxOutboxMessages(take = 20, filters: {
     recipientUserId?: number; taskId?: number; status?: string; sentFrom?: string; sentBefore?: string; signal?: AbortSignal;
     createdFrom?: string; createdBefore?: string;
+    cancelledFrom?: string; cancelledBefore?: string;
   } = {}) {
     const query = new URLSearchParams({ take: String(Math.max(1, Math.min(100, take))) });
     if (filters.recipientUserId !== undefined) query.set('recipientUserId', String(filters.recipientUserId));
@@ -4216,6 +4217,8 @@ export class ApiService {
     if (filters.sentBefore) query.set('sentBefore', filters.sentBefore);
     if (filters.createdFrom) query.set('createdFrom', filters.createdFrom);
     if (filters.createdBefore) query.set('createdBefore', filters.createdBefore);
+    if (filters.cancelledFrom) query.set('cancelledFrom', filters.cancelledFrom);
+    if (filters.cancelledBefore) query.set('cancelledBefore', filters.cancelledBefore);
     return this.request<MaxOutboxMessageDto[]>(`/max/messages?${query}`, { signal: filters.signal, cache: 'no-store' });
   }
 

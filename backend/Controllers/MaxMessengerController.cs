@@ -69,7 +69,8 @@ public sealed class MaxMessengerController(
     public async Task<IActionResult> GetMessages([FromQuery] int take = 50, CancellationToken ct = default,
         [FromQuery] int? recipientUserId = null, [FromQuery] int? taskId = null, [FromQuery] string? status = null,
         [FromQuery] DateTimeOffset? sentFrom = null, [FromQuery] DateTimeOffset? sentBefore = null,
-        [FromQuery] DateTimeOffset? createdFrom = null, [FromQuery] DateTimeOffset? createdBefore = null)
+        [FromQuery] DateTimeOffset? createdFrom = null, [FromQuery] DateTimeOffset? createdBefore = null,
+        [FromQuery] DateTimeOffset? cancelledFrom = null, [FromQuery] DateTimeOffset? cancelledBefore = null)
     {
         if (recipientUserId is <= 0 || taskId is <= 0)
             return BadRequest(new { message = "Укажите положительный номер сотрудника или задачи." });
@@ -78,8 +79,22 @@ public sealed class MaxMessengerController(
             return BadRequest(new { message = "Проверьте период отправки MAX." });
         if (createdFrom.HasValue && createdBefore.HasValue && createdFrom.Value >= createdBefore.Value)
             return BadRequest(new { message = "Проверьте период создания записи MAX." });
+        if (cancelledFrom.HasValue && cancelledBefore.HasValue && cancelledFrom.Value >= cancelledBefore.Value)
+            return BadRequest(new { message = "Проверьте период отмены доставки MAX." });
 
         var query = db.MaxOutboxMessages.AsNoTracking();
+        var filterCancellation = cancelledFrom.HasValue || cancelledBefore.HasValue;
+        if (filterCancellation)
+        {
+            if (status is not null && status != MaxOutboxStatuses.Cancelled)
+                return BadRequest(new { message = "По дате отмены можно искать только отменённые доставки MAX." });
+
+            query = query.Where(item => item.Status == MaxOutboxStatuses.Cancelled);
+            if (cancelledFrom is { } cancelledStart)
+                query = query.Where(item => item.UpdatedAt >= cancelledStart.UtcDateTime);
+            if (cancelledBefore is { } cancelledEnd)
+                query = query.Where(item => item.UpdatedAt < cancelledEnd.UtcDateTime);
+        }
         if (sentFrom is { } first)
             query = query.Where(item => item.SentAt >= first.UtcDateTime);
         if (sentBefore is { } last)
@@ -104,8 +119,9 @@ public sealed class MaxMessengerController(
             query = query.Where(item => item.Scenario == MaxMessengerScenarios.Notifications
                 && (item.TaskId == taskId || (item.TaskId == null && item.EventKey.StartsWith(taskPrefix))));
         }
-        var items = await query
-            .OrderByDescending(item => item.CreatedAt)
+        var ordered = filterCancellation ? query.OrderByDescending(item => item.UpdatedAt)
+            : query.OrderByDescending(item => item.CreatedAt);
+        var items = await ordered
             .ThenByDescending(item => item.Id)
             .Take(Math.Clamp(take, 1, 100))
             .Select(item => new

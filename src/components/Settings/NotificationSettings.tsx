@@ -2369,11 +2369,9 @@ export function MaxDiagnosticsPanel({
   const [taskSearch, setTaskSearch] = useState('');
   const [deliveryStatusSearch, setDeliveryStatusSearch] = useState('');
   const [deliveryDateSearch, setDeliveryDateSearch] = useState('');
-  const [deliveryDateKind, setDeliveryDateKind] = useState<'sent' | 'created'>('sent');
-  const [deliveryFilter, setDeliveryFilter] = useState<{
-    recipientUserId?: number; taskId?: number; status?: string; sentFrom?: string; sentBefore?: string;
-    createdFrom?: string; createdBefore?: string;
-  }>({});
+  const [deliveryDateKind, setDeliveryDateKind] = useState<'sent' | 'created' | 'cancelled'>('sent');
+  const searchByCancellation = deliveryDateKind === 'cancelled' && deliveryDateSearch !== '';
+  const [deliveryFilter, setDeliveryFilter] = useState<Omit<NonNullable<Parameters<typeof apiService.getMaxOutboxMessages>[1]>, 'signal'>>({});
   const [deliverySearchError, setDeliverySearchError] = useState('');
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -2405,6 +2403,11 @@ export function MaxDiagnosticsPanel({
             Date.parse(item.createdAt) >= Date.parse(deliveryFilter.createdFrom)
             && Date.parse(item.createdAt) < Date.parse(deliveryFilter.createdBefore)
           ))
+          || (deliveryFilter.cancelledFrom && deliveryFilter.cancelledBefore && !(
+            item.status === 'cancelled'
+            && Date.parse(item.cancelledAt ?? '') >= Date.parse(deliveryFilter.cancelledFrom)
+            && Date.parse(item.cancelledAt ?? '') < Date.parse(deliveryFilter.cancelledBefore)
+          ))
           || (deliveryFilter.taskId !== undefined && maxDeliveryTaskId(item) !== deliveryFilter.taskId))) {
           throw new Error('Сервер не применил фильтр журнала MAX.');
         }
@@ -2435,12 +2438,18 @@ export function MaxDiagnosticsPanel({
       }
       const end = new Date(start);
       end.setDate(end.getDate() + 1);
-      period = deliveryDateKind === 'sent' ? { sentFrom: start.toISOString(), sentBefore: end.toISOString() }
-        : { createdFrom: start.toISOString(), createdBefore: end.toISOString() };
+      const from = start.toISOString();
+      const before = end.toISOString();
+      period = {
+        sent: { sentFrom: from, sentBefore: before },
+        created: { createdFrom: from, createdBefore: before },
+        cancelled: { cancelledFrom: from, cancelledBefore: before },
+      }[deliveryDateKind];
     }
     setDeliverySearchError('');
     setDeliveries([]);
-    setDeliveryFilter({ recipientUserId, taskId, ...period, ...(deliveryStatusSearch && { status: deliveryStatusSearch }) });
+    const status = searchByCancellation ? 'cancelled' : deliveryStatusSearch;
+    setDeliveryFilter({ recipientUserId, taskId, ...period, ...(status && { status }) });
   };
   const retryDelivery = async (item: MaxOutboxMessageDto) => {
     setRetryingId(item.publicId);
@@ -2670,7 +2679,8 @@ export function MaxDiagnosticsPanel({
               className="w-36 rounded-md border border-gray-300 bg-white px-2 py-1.5" />
           </label>
           <label className="grid gap-1 text-xs text-gray-600">Статус доставки
-            <SystemSelect aria-label="Статус доставки" value={deliveryStatusSearch} onChange={event => setDeliveryStatusSearch(event.target.value)}
+            <SystemSelect aria-label="Статус доставки" value={searchByCancellation ? 'cancelled' : deliveryStatusSearch}
+              disabled={searchByCancellation} onChange={event => setDeliveryStatusSearch(event.target.value)}
               className="rounded-md border border-gray-300 bg-white px-2 py-1.5">
               <option value="">Все статусы</option>
               {['queued', 'processing', 'sent', 'failed', 'cancelled'].map(status => (
@@ -2680,13 +2690,18 @@ export function MaxDiagnosticsPanel({
           </label>
           <label className="grid gap-1 text-xs text-gray-600">По какой дате искать
             <SystemSelect aria-label="По какой дате искать" value={deliveryDateKind}
-              onChange={event => setDeliveryDateKind(event.target.value === 'created' ? 'created' : 'sent')}
+              onChange={event => {
+                const kind = event.target.value;
+                if (kind === 'sent' || kind === 'created' || kind === 'cancelled') setDeliveryDateKind(kind);
+              }}
               className="rounded-md border border-gray-300 bg-white px-2 py-1.5">
               <option value="sent">По отправке</option>
               <option value="created">По созданию записи</option>
+              <option value="cancelled">По отмене доставки</option>
             </SystemSelect>
           </label>
-          <label className="grid gap-1 text-xs text-gray-600">{deliveryDateKind === 'sent' ? 'Дата отправки' : 'Дата создания записи'}
+          <label className="grid gap-1 text-xs text-gray-600">
+            {{ sent: 'Дата отправки', created: 'Дата создания записи', cancelled: 'Дата отмены доставки' }[deliveryDateKind]}
             <input type="date" value={deliveryDateSearch} onChange={event => setDeliveryDateSearch(event.target.value)}
               className="rounded-md border border-gray-300 bg-white px-2 py-1.5" />
           </label>
@@ -2698,6 +2713,9 @@ export function MaxDiagnosticsPanel({
         )}
         {deliveryFilter.createdFrom && (
           <p className="mt-2 text-xs text-gray-600">Дата создания записи указана по часовому поясу браузера. В поиск входят и неотправленные записи.</p>
+        )}
+        {deliveryFilter.cancelledFrom && (
+          <p className="mt-2 text-xs text-gray-600">Поиск учитывает день отмены по часовому поясу браузера, включая записи, созданные раньше.</p>
         )}
         {deliveryFilter.taskId !== undefined && (
           <p className="mt-2 text-xs text-gray-600">В старых записях журнала поиск по задаче доступен, если её номер сохранился в ключе события.</p>
