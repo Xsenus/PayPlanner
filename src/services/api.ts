@@ -8242,6 +8242,7 @@ export class ApiService {
     clientCaseId?: number;
     responsibleUserId?: number;
     responsibleUserIds?: number[];
+    calendarTimeZoneId?: string;
     includeTasks?: boolean;
     reminderMinutes?: number[];
     search?: string;
@@ -8259,6 +8260,7 @@ export class ApiService {
       clientCaseId: params?.clientCaseId,
       responsibleUserId: params?.responsibleUserId,
       responsibleUserIds: params?.responsibleUserIds,
+      calendarTimeZoneId: params?.calendarTimeZoneId,
       includeTasks: params?.includeTasks,
       reminderMinutes: params?.reminderMinutes,
       search: params?.search,
@@ -8279,6 +8281,7 @@ export class ApiService {
     clientCaseId?: number;
     responsibleUserId?: number;
     responsibleUserIds?: number[];
+    calendarTimeZoneId?: string;
     includeTasks?: boolean;
   }, options?: Pick<RequestInit, 'signal'>) {
     const q = buildQuery({
@@ -8287,6 +8290,7 @@ export class ApiService {
       clientCaseId: params?.clientCaseId,
       responsibleUserId: params?.responsibleUserId,
       responsibleUserIds: params?.responsibleUserIds,
+      calendarTimeZoneId: params?.calendarTimeZoneId,
       includeTasks: params?.includeTasks,
     });
     return this.request<CaseCalendarSummary>(`/case-calendar/summary${q}`, options);
@@ -8298,6 +8302,7 @@ export class ApiService {
     clientCaseId?: number;
     responsibleUserId?: number;
     responsibleUserIds?: number[];
+    calendarTimeZoneId?: string;
     includeTasks?: boolean;
     reminderMinutes?: number[];
   }, options?: Pick<RequestInit, 'signal'>) {
@@ -8307,6 +8312,7 @@ export class ApiService {
       clientCaseId: params?.clientCaseId,
       responsibleUserId: params?.responsibleUserId,
       responsibleUserIds: params?.responsibleUserIds,
+      calendarTimeZoneId: params?.calendarTimeZoneId,
       includeTasks: params?.includeTasks,
       reminderMinutes: params?.reminderMinutes,
     });

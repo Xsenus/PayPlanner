@@ -4529,9 +4529,10 @@ export function TaskJournal({
       responsibleUserId: caseCalendarResponsibleIds?.length === 1 ? caseCalendarResponsibleIds[0] : undefined,
       ...(caseCalendarResponsibleIds && caseCalendarResponsibleIds.length > 1
         && { responsibleUserIds: caseCalendarResponsibleIds }),
+      ...(effectiveTaskJournalTimeZoneId !== currentTimeZoneId && { calendarTimeZoneId: effectiveTaskJournalTimeZoneId }),
       includeTasks: false,
     };
-  }, [calendarAnchorDate, caseCalendarResponsibleIds, caseFilter, periodMode, viewMode]);
+  }, [calendarAnchorDate, caseCalendarResponsibleIds, caseFilter, currentTimeZoneId, effectiveTaskJournalTimeZoneId, periodMode, viewMode]);
 
   const [caseCalendarRetry, setCaseCalendarRetry] = useState(0);
   const caseCalendarRequest = useMemo(() =>

@@ -5667,6 +5667,24 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var ics = Encoding.UTF8.GetString(file.FileContents);
         Assert.Contains("DTSTART:20260519T203000Z", ics, StringComparison.Ordinal);
         Assert.DoesNotContain("DTSTART:20260520T003000Z", ics, StringComparison.Ordinal);
+
+        var viewerDay = new DateTime(2026, 5, 19);
+        const string selectedZone = "Europe/Moscow";
+        var selectedDayResult = await controller.GetCaseCalendarEvents(viewerDay, viewerDay, clientCase.Id, owner.Id,
+            includeTasks: false, calendarTimeZoneId: selectedZone);
+        var selectedEvents = Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.CaseCalendarEventDto>>(
+            Assert.IsType<OkObjectResult>(selectedDayResult.Result).Value);
+        Assert.Contains(selectedEvents, item => item.Title == "Boundary court event" && item.StartAt == eventAtUtc);
+        Assert.Contains(selectedEvents, item => item.Title == "Boundary timed deadline" && item.StartAt == eventAtUtc);
+        var summaryResult = await controller.GetCaseCalendarSummary(viewerDay, viewerDay, clientCase.Id, owner.Id,
+            includeTasks: false, calendarTimeZoneId: selectedZone);
+        var summary = Assert.IsType<CasesV2Controller.CaseCalendarSummaryDto>(
+            Assert.IsType<OkObjectResult>(summaryResult.Result).Value);
+        Assert.Equal(selectedEvents.Count, summary.TotalEventCount);
+        var selectedExport = await controller.ExportCaseCalendarIcs(viewerDay, viewerDay, clientCase.Id, owner.Id,
+            includeTasks: false, calendarTimeZoneId: selectedZone);
+        var selectedIcs = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(selectedExport).FileContents);
+        Assert.Contains("DTSTART:20260519T203000Z", selectedIcs, StringComparison.Ordinal);
     }
 
     [Fact]

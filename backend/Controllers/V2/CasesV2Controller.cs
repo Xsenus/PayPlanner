@@ -2892,7 +2892,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] string? ourCourtRole = null,
         [FromQuery] decimal? minClaimAmount = null,
         [FromQuery] decimal? maxClaimAmount = null,
-        [FromQuery] int[]? responsibleUserIds = null)
+        [FromQuery] int[]? responsibleUserIds = null,
+        [FromQuery] string? calendarTimeZoneId = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
         {
@@ -2910,7 +2911,7 @@ public partial class CasesV2Controller : ControllerBase
             return BadRequest("Укажите корректный диапазон суммы иска в рублях и копейках.");
         }
 
-        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+        var timeZone = await ResolveCaseCalendarTimeZoneAsync(calendarTimeZoneId, ct);
         var range = ResolveCaseCalendarDateRange(from, to, timeZone);
         if (range.ToDate < range.FromDate)
         {
@@ -2939,7 +2940,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] int? responsibleUserId,
         [FromQuery] bool includeTasks = true,
         CancellationToken ct = default,
-        [FromQuery] int[]? responsibleUserIds = null)
+        [FromQuery] int[]? responsibleUserIds = null,
+        [FromQuery] string? calendarTimeZoneId = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
         {
@@ -2952,7 +2954,7 @@ public partial class CasesV2Controller : ControllerBase
             return Unauthorized();
         }
 
-        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+        var timeZone = await ResolveCaseCalendarTimeZoneAsync(calendarTimeZoneId, ct);
         var range = ResolveCaseCalendarDateRange(from, to, timeZone);
         if (range.ToDate < range.FromDate)
         {
@@ -2972,7 +2974,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] bool includeTasks = true,
         [FromQuery] string? reminderMinutes = null,
         CancellationToken ct = default,
-        [FromQuery] int[]? responsibleUserIds = null)
+        [FromQuery] int[]? responsibleUserIds = null,
+        [FromQuery] string? calendarTimeZoneId = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } viewForbidden)
         {
@@ -2990,7 +2993,7 @@ public partial class CasesV2Controller : ControllerBase
             return Unauthorized();
         }
 
-        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+        var timeZone = await ResolveCaseCalendarTimeZoneAsync(calendarTimeZoneId, ct);
         var range = ResolveCaseCalendarDateRange(from, to, timeZone);
         if (range.ToDate < range.FromDate)
         {
@@ -3012,6 +3015,7 @@ public partial class CasesV2Controller : ControllerBase
                 clientCaseId,
                 responsibleUserId,
                 responsibleUserIds,
+                calendarTimeZoneId = timeZone.Id,
                 includeTasks,
             }));
         await _db.SaveChangesAsync(ct);
@@ -6148,6 +6152,11 @@ public partial class CasesV2Controller : ControllerBase
         _caseStatusClock = clock;
         return clock;
     }
+
+    private Task<TimeZoneInfo> ResolveCaseCalendarTimeZoneAsync(string? calendarTimeZoneId, CancellationToken ct)
+        => string.IsNullOrWhiteSpace(calendarTimeZoneId)
+            ? CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct)
+            : Task.FromResult(CalendarTimeZoneHelper.ResolveTimeZone(calendarTimeZoneId));
 
     private static CaseCalendarDateRange ResolveCaseCalendarDateRange(DateTime? from, DateTime? to, TimeZoneInfo timeZone)
     {

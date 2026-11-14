@@ -378,6 +378,7 @@ describe('TaskJournal', () => {
       from: assigneeDateKey,
       to: assigneeDateKey,
       responsibleUserId: 8,
+      calendarTimeZoneId: 'Asia/Kamchatka',
     }), { signal: expect.any(AbortSignal) }));
   });
 
