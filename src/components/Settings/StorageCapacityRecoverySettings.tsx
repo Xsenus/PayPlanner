@@ -41,6 +41,12 @@ const S3_QUEUE_STATE_LABELS = {
 };
 
 type S3CoveragePage = Awaited<ReturnType<typeof apiService.getCaseDocumentS3Coverage>>;
+type S3QueueFilter = 'all' | keyof typeof S3_QUEUE_STATE_LABELS;
+
+const coverageRows = (page: S3CoveragePage, filter: S3QueueFilter) =>
+  (page.unconfirmedVersions ?? []).filter(row => filter === 'all' || row.queueState === filter);
+const includesQueueState = (page: S3CoveragePage, filter: S3QueueFilter) =>
+  page.unconfirmedVersions?.some(row => row.queueState === filter) === true;
 
 function CaseDocumentS3Coverage() {
   const request = useRef<AbortController | null>(null);
@@ -52,7 +58,11 @@ function CaseDocumentS3Coverage() {
   const [error, setError] = useState<string | null>(null);
   const [pages, setPages] = useState<S3CoveragePage[]>([]);
   const [visiblePage, setVisiblePage] = useState(0);
-  const currentPage = pages[visiblePage];
+  const [queueFilter, setQueueFilter] = useState<S3QueueFilter>('all');
+  const filteredPages = pages.flatMap((page, index) => queueFilter === 'all' || includesQueueState(page, queueFilter) ? [index] : []);
+  const position = filteredPages.indexOf(visiblePage);
+  const currentPage = position >= 0 ? pages[visiblePage] : undefined;
+  const visibleRows = currentPage ? coverageRows(currentPage, queueFilter) : [];
   useEffect(() => () => request.current?.abort(), []);
 
   const scan = async (restart = false) => {
@@ -78,7 +88,12 @@ function CaseDocumentS3Coverage() {
         return;
       }
       setPages(previous => restart ? [page] : [...previous, page]);
-      setVisiblePage(restart ? 0 : pages.length);
+      if (restart) {
+        setQueueFilter('all');
+        setVisiblePage(0);
+      } else if (queueFilter === 'all' || (position < 0 && includesQueueState(page, queueFilter))) {
+        setVisiblePage(pages.length);
+      }
       setResult(previous => ({
         inspected: (restart ? 0 : previous.inspected) + page.inspected,
         verified: (restart ? 0 : previous.verified) + page.verified,
@@ -99,7 +114,7 @@ function CaseDocumentS3Coverage() {
     <section className="mt-3 space-y-2 border-t border-slate-200 pt-3 text-sm text-slate-700">
       <h5 className="font-semibold text-slate-900">Копии версий документов дела</h5>
       <p>Проверка по журналу хранилища включает прежние версии. Файлы из S3 не скачиваются.</p>
-      {currentPage?.throughId !== undefined && <p>Чтобы учесть новые версии документов, начните проверку заново.</p>}
+      {pages.at(-1)?.throughId !== undefined && <p>Чтобы учесть новые версии документов, начните проверку заново.</p>}
       <label className="flex flex-wrap items-center gap-2">
         Номер дела для проверки
         <input type="text" inputMode="numeric" value={caseNumber} onChange={event => setCaseNumber(event.target.value)}
@@ -108,11 +123,25 @@ function CaseDocumentS3Coverage() {
       {started && <p role="status">{scannedCaseId !== undefined && `Дело №${scannedCaseId}. `}Просмотрено {result.inspected} · с подтверждённой копией {result.verified} · без подтверждения {result.unconfirmed}
         {result.nextAfterId === null ? '. Просмотр завершён.' : '. Остались следующие версии.'}</p>}
       {error && <p role="alert" className="text-amber-900">{error}</p>}
-      {currentPage?.unconfirmedVersions && currentPage.unconfirmedVersions.length > 0 && (
+      {pages.some(page => page.unconfirmedVersions?.length) && (
+        <label className="flex flex-wrap items-center gap-2">
+          Состояние очереди в проверенных порциях
+          <select value={queueFilter} disabled={loading} className="rounded border px-2 py-1" onChange={event => {
+            const filter = event.target.value as S3QueueFilter;
+            setQueueFilter(filter);
+            setVisiblePage(filter === 'all' ? 0 : pages.findIndex(page => includesQueueState(page, filter)));
+          }}>
+            <option value="all">Все состояния</option>
+            {Object.entries(S3_QUEUE_STATE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
+      )}
+      {queueFilter !== 'all' && position < 0 && <p role="status">В проверенных порциях нет версий с таким состоянием очереди.</p>}
+      {visibleRows.length > 0 && (
         <details>
-          <summary className="cursor-pointer font-medium">Версии без подтверждения в этой порции ({currentPage.unconfirmedVersions.length})</summary>
+          <summary className="cursor-pointer font-medium">Версии без подтверждения в этой порции ({visibleRows.length})</summary>
           <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto">
-            {currentPage.unconfirmedVersions.map(({ id, clientCaseId, version, queueState }) => (
+            {visibleRows.map(({ id, clientCaseId, version, queueState }) => (
               <li key={id} className="flex flex-wrap items-baseline gap-x-2">
                 <a href={`/cases/${clientCaseId}?${CASE_DETAIL_TAB_QUERY_PARAM}=documents&${CASE_DOCUMENT_QUERY_PARAM}=${id}`}
                   target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">Документ №{id} · версия {version}</a>
@@ -123,13 +152,13 @@ function CaseDocumentS3Coverage() {
           </ul>
         </details>
       )}
-      {pages.length > 1 && (
+      {position >= 0 && filteredPages.length > 1 && (
         <nav aria-label="Проверенные порции документов" className="flex flex-wrap items-center gap-2">
-          <button type="button" disabled={loading || visiblePage === 0}
-            onClick={() => setVisiblePage(visiblePage - 1)} className="rounded border px-2 py-1 disabled:opacity-50">Предыдущая порция</button>
+          <button type="button" disabled={loading || position === 0}
+            onClick={() => setVisiblePage(filteredPages[position - 1])} className="rounded border px-2 py-1 disabled:opacity-50">Предыдущая порция</button>
           <span>Порция {visiblePage + 1} из {pages.length}{currentPage?.unconfirmed === 0 && ' · все копии подтверждены'}</span>
-          <button type="button" disabled={loading || visiblePage === pages.length - 1}
-            onClick={() => setVisiblePage(visiblePage + 1)} className="rounded border px-2 py-1 disabled:opacity-50">Следующая проверенная порция</button>
+          <button type="button" disabled={loading || position === filteredPages.length - 1}
+            onClick={() => setVisiblePage(filteredPages[position + 1])} className="rounded border px-2 py-1 disabled:opacity-50">Следующая проверенная порция</button>
         </nav>
       )}
       <div className="flex flex-wrap gap-2">

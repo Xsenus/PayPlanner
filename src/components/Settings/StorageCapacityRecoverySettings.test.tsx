@@ -199,7 +199,7 @@ describe('StorageCapacityRecoverySettings', () => {
         { id: 19, clientCaseId: 9, version: 1, queueState: 'notQueued' }] })
       .mockRejectedValueOnce(new Error('Временно недоступно'))
       .mockResolvedValueOnce({ inspected: 5, verified: 2, unconfirmed: 3, nextAfterId: null, throughId: 300,
-        unconfirmedVersions: [{ id: 251, clientCaseId: 9, version: 1 }] });
+        unconfirmedVersions: [{ id: 251, clientCaseId: 9, version: 1, queueState: 'stopped' }] });
     render(<StorageCapacityRecoverySettings />);
     const check = await screen.findByRole('button', { name: 'Проверить наличие копий' });
     expect(mocks.getCoverage).not.toHaveBeenCalled();
@@ -215,9 +215,9 @@ describe('StorageCapacityRecoverySettings', () => {
     const versionLink = screen.getByRole('link', { name: 'Документ №17 · версия 2' });
     expect(versionLink).toHaveProperty('pathname', '/cases/9');
     expect(versionLink).toHaveProperty('search', '?ppCaseTab=documents&ppCaseDocument=17');
-    expect(screen.getByText('Операция в очереди')).toBeTruthy();
-    expect(screen.getByText('Операция остановлена')).toBeTruthy();
-    expect(screen.getByText('Текущих операций нет')).toBeTruthy();
+    expect(screen.getByText('Операция в очереди', { selector: 'span' })).toBeTruthy();
+    expect(screen.getByText('Операция остановлена', { selector: 'span' })).toBeTruthy();
+    expect(screen.getByText('Текущих операций нет', { selector: 'span' })).toBeTruthy();
     const next = screen.getByRole('button', { name: 'Проверить следующие версии' });
     fireEvent.change(caseNumber, { target: { value: '12' } });
     expect(next).toHaveProperty('disabled', true);
@@ -237,12 +237,23 @@ describe('StorageCapacityRecoverySettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Предыдущая порция' }));
     expect(screen.getByText('Порция 1 из 2')).toBeTruthy();
     expect(screen.getByText('Документ №17 · версия 2')).toBeTruthy();
-    expect(screen.getByText('Операция остановлена')).toBeTruthy();
+    expect(screen.getByText('Операция остановлена', { selector: 'span' })).toBeTruthy();
     expect(screen.queryByText('Документ №251 · версия 1')).toBeNull();
     expect(screen.getByText(/Просмотрено 205.*без подтверждения 23.*Просмотр завершён/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Следующая проверенная порция' }));
     expect(screen.getByText('Порция 2 из 2')).toBeTruthy();
     expect(screen.getByText('Документ №251 · версия 1')).toBeTruthy();
+    expect(mocks.getCoverage).toHaveBeenCalledTimes(3);
+    const queueState = screen.getByLabelText('Состояние очереди в проверенных порциях');
+    fireEvent.change(queueState, { target: { value: 'stopped' } });
+    expect(screen.getByText('Документ №18 · версия 1')).toBeTruthy();
+    expect(screen.queryByText('Документ №17 · версия 2')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Следующая проверенная порция' }));
+    expect(screen.getByText('Документ №251 · версия 1')).toBeTruthy();
+    fireEvent.change(queueState, { target: { value: 'notQueued' } });
+    expect(screen.getByText('Документ №19 · версия 1')).toBeTruthy();
+    expect(screen.queryByText('Документ №251 · версия 1')).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Проверенные порции документов' })).toBeNull();
     expect(mocks.getCoverage).toHaveBeenCalledTimes(3);
     mocks.getCoverage.mockResolvedValueOnce({ inspected: 3, verified: 3, unconfirmed: 0, nextAfterId: null, throughId: 310 });
     fireEvent.click(screen.getByRole('button', { name: 'Проверить заново' }));
