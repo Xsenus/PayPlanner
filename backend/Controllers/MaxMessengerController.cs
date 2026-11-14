@@ -72,12 +72,15 @@ public sealed class MaxMessengerController(
         [FromQuery] DateTimeOffset? sentFrom = null, [FromQuery] DateTimeOffset? sentBefore = null,
         [FromQuery] DateTimeOffset? createdFrom = null, [FromQuery] DateTimeOffset? createdBefore = null,
         [FromQuery] DateTimeOffset? cancelledFrom = null, [FromQuery] DateTimeOffset? cancelledBefore = null,
-        [FromQuery] int skip = 0)
+        [FromQuery] int skip = 0, [FromQuery] string? reminderEventKey = null)
     {
         if (recipientUserId is <= 0 || taskId is <= 0)
             return BadRequest(new { message = "Укажите положительный номер сотрудника или задачи." });
         if (skip < 0)
             return BadRequest(new { message = "Номер первой записи журнала MAX не может быть отрицательным." });
+        if (reminderEventKey is not null && (recipientUserId is null || taskId is null
+            || reminderEventKey.Length > 64 || ScheduledReminderTaskId(reminderEventKey, taskId) is null))
+            return BadRequest(new { message = "Укажите сотрудника, задачу и точный ключ напоминания MAX." });
 
         if (sentFrom.HasValue && sentBefore.HasValue && sentFrom.Value >= sentBefore.Value)
             return BadRequest(new { message = "Проверьте период отправки MAX." });
@@ -123,6 +126,8 @@ public sealed class MaxMessengerController(
             query = query.Where(item => item.Scenario == MaxMessengerScenarios.Notifications
                 && (item.TaskId == taskId || (item.TaskId == null && item.EventKey.StartsWith(taskPrefix))));
         }
+        if (reminderEventKey is not null)
+            query = query.Where(item => item.EventKey == reminderEventKey);
         var filterSent = sentFrom.HasValue || sentBefore.HasValue;
         var ordered = filterCancellation ? query.OrderByDescending(item => item.UpdatedAt)
             : filterSent ? query.OrderByDescending(item => item.SentAt)

@@ -2374,6 +2374,9 @@ export function MaxDiagnosticsPanel({
   const [deliveryDateKind, setDeliveryDateKind] = useState<'sent' | 'created' | 'cancelled'>('sent');
   const searchByCancellation = deliveryDateKind === 'cancelled' && deliveryDateSearch !== '';
   const [deliveryFilter, setDeliveryFilter] = useState<Omit<NonNullable<Parameters<typeof apiService.getMaxOutboxMessages>[1]>, 'signal'>>({});
+  const [reminderFilter, setReminderFilter] = useState<{
+    reminderEventKey: string; taskId: number; recipientUserId: number; label: string; returnPage: number;
+  } | null>(null);
   const [deliverySearchError, setDeliverySearchError] = useState('');
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -2393,12 +2396,17 @@ export function MaxDiagnosticsPanel({
     setDeliveries([]);
     setHasMoreDeliveries(false);
     void apiService.getMaxOutboxMessages(deliveryLimit + 1, {
-      ...deliveryFilter, ...(deliveryPage > 0 && { skip: deliveryPage * deliveryLimit }), signal: request.signal,
+      ...(reminderFilter ? {
+        taskId: reminderFilter.taskId, recipientUserId: reminderFilter.recipientUserId, reminderEventKey: reminderFilter.reminderEventKey,
+      } : deliveryFilter),
+      ...(deliveryPage > 0 && { skip: deliveryPage * deliveryLimit }), signal: request.signal,
     })
       .then(items => {
         if (request.signal.aborted) return;
-        if (items.some(item =>
-          (deliveryFilter.recipientUserId !== undefined && item.recipientUserId !== deliveryFilter.recipientUserId)
+        if (items.some(item => reminderFilter
+          ? item.eventKey !== reminderFilter.reminderEventKey || maxDeliveryTaskId(item) !== reminderFilter.taskId
+            || item.recipientUserId !== reminderFilter.recipientUserId
+          : (deliveryFilter.recipientUserId !== undefined && item.recipientUserId !== deliveryFilter.recipientUserId)
           || (deliveryFilter.status && item.status !== deliveryFilter.status)
           || (deliveryFilter.sentFrom && deliveryFilter.sentBefore && !(
             Date.parse(item.sentAt ?? '') >= Date.parse(deliveryFilter.sentFrom)
@@ -2426,7 +2434,7 @@ export function MaxDiagnosticsPanel({
         if (!request.signal.aborted) setDeliveriesLoading(false);
       });
     return () => request.abort();
-  }, [deliveryFilter, deliveryPage, deliveryRefresh, toast]);
+  }, [deliveryFilter, deliveryPage, deliveryRefresh, reminderFilter, toast]);
 
   const applyDeliveryFilter = () => {
     const recipientUserId = recipientSearch.trim() ? Number(recipientSearch) : undefined;
@@ -2453,6 +2461,7 @@ export function MaxDiagnosticsPanel({
       }[deliveryDateKind];
     }
     setDeliverySearchError('');
+    setReminderFilter(null);
     setDeliveries([]);
     setDeliveryPage(0);
     const status = searchByCancellation ? 'cancelled' : deliveryStatusSearch;
@@ -2719,22 +2728,34 @@ export function MaxDiagnosticsPanel({
           <button type="submit" className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs font-semibold text-gray-700">Найти</button>
         </form>
         {deliverySearchError && <p role="alert" className="mt-2 text-xs text-rose-600">{deliverySearchError}</p>}
-        {deliveryFilter.sentFrom && (
+        {reminderFilter && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-700">
+            <span role="status">{reminderFilter.label} · задача №{reminderFilter.taskId} · сотрудник №{reminderFilter.recipientUserId}. Все даты и статусы.</span>
+            <button type="button" className="font-semibold underline" onClick={() => {
+              setDeliveries([]);
+              setDeliveryPage(reminderFilter.returnPage);
+              setReminderFilter(null);
+            }}>Вернуться к результатам поиска</button>
+          </div>
+        )}
+        {!reminderFilter && deliveryFilter.sentFrom && (
           <p className="mt-2 text-xs text-gray-600">Дата и время отправки указаны по часовому поясу браузера.</p>
         )}
-        {deliveryFilter.createdFrom && (
+        {!reminderFilter && deliveryFilter.createdFrom && (
           <p className="mt-2 text-xs text-gray-600">Дата создания записи указана по часовому поясу браузера. В поиск входят и неотправленные записи.</p>
         )}
-        {deliveryFilter.cancelledFrom && (
+        {!reminderFilter && deliveryFilter.cancelledFrom && (
           <p className="mt-2 text-xs text-gray-600">Поиск учитывает день отмены по часовому поясу браузера, включая записи, созданные раньше.</p>
         )}
-        {deliveryFilter.taskId !== undefined && (
+        {!reminderFilter && deliveryFilter.taskId !== undefined && (
           <p className="mt-2 text-xs text-gray-600">В старых записях журнала поиск по задаче доступен, если её номер сохранился в ключе события.</p>
         )}
         <div className="mt-2 space-y-1.5">
           {deliveries.map((item) => {
             const reminderKey = maxReminderGroupKey(item);
             const taskId = maxDeliveryTaskId(item);
+            const reminderLabel = maxReminderLabel(item);
+            const recipientUserId = item.recipientUserId;
             const counts = item.reminderCounts === undefined && reminderKey
               ? reminderDeliveryCounts.get(reminderKey) : item.reminderCounts;
             const unconfirmed = item.status === 'failed'
@@ -2742,7 +2763,7 @@ export function MaxDiagnosticsPanel({
             const canRetry = item.status === 'failed' && !unconfirmed && item.attemptCount < item.maxAttempts;
             return (
               <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
-                <span className="font-semibold text-gray-800">{maxReminderLabel(item) || item.taskEventLabel || item.scenario}</span>
+                <span className="font-semibold text-gray-800">{reminderLabel || item.taskEventLabel || item.scenario}</span>
                 {taskId != null && <span>Задача №{taskId}</span>}
                 {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
                 <span>Создано {formatDeliveryDate(item.createdAt, true)}</span>
@@ -2756,6 +2777,14 @@ export function MaxDiagnosticsPanel({
                   <span className={counts.sent > 1 ? 'font-semibold text-amber-800' : 'text-slate-600'}>
                     По этому напоминанию {item.reminderCounts ? 'по фильтрам' : 'на странице'} {counts.total} · отправлено {counts.sent}
                   </span>
+                )}
+                {!reminderFilter && item.reminderCounts && reminderLabel && taskId != null && recipientUserId != null && (
+                  <button type="button" className="font-semibold text-violet-700 underline"
+                    onClick={() => {
+                      setDeliveries([]);
+                      setDeliveryPage(0);
+                      setReminderFilter({ reminderEventKey: item.eventKey, taskId, recipientUserId, label: reminderLabel, returnPage: deliveryPage });
+                    }}>Все записи напоминания</button>
                 )}
                 {unconfirmed ? (
                   <span className="text-amber-700">MAX не подтвердил доставку</span>

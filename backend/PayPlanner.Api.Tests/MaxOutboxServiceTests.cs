@@ -139,6 +139,15 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(cancelled.PublicId, newest.GetProperty("PublicId").GetGuid());
         Assert.Equal(3, newest.GetProperty("ReminderCounts").GetProperty("Total").GetInt32());
         Assert.Equal(2, newest.GetProperty("ReminderCounts").GetProperty("Sent").GetInt32());
+
+        var history = Assert.IsType<OkObjectResult>(await controller.GetMessages(recipientUserId: fixture.UserId,
+            taskId: 7, reminderEventKey: original.EventKey));
+        var historyRows = JsonSerializer.SerializeToElement(history.Value).EnumerateArray().ToArray();
+        Assert.Equal(4, historyRows.Length);
+        Assert.Contains(historyRows, row => row.GetProperty("PublicId").GetGuid() == cancelled.PublicId);
+        Assert.All(historyRows, row => Assert.Equal(original.EventKey, row.GetProperty("EventKey").GetString()));
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(taskId: 7, reminderEventKey: original.EventKey));
+        Assert.IsType<BadRequestObjectResult>(await controller.GetMessages(recipientUserId: fixture.UserId, taskId: 8, reminderEventKey: original.EventKey));
     }
 
     [Fact]

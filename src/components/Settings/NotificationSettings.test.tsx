@@ -248,6 +248,18 @@ describe('журнал доставки', () => {
       expect(screen.getByText('Страница 2')).toBeTruthy();
       expect(screen.getByText('По этому напоминанию по фильтрам 21 · отправлено 0')).toBeTruthy();
 
+      getMessages.mockResolvedValueOnce([older, sent]);
+      fireEvent.click(screen.getByRole('button', { name: 'Все записи напоминания' }));
+      expect(await screen.findByText(/Все даты и статусы/)).toBeTruthy();
+      expect(await screen.findByText(/^Отправлено \d/)).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, {
+        recipientUserId: 4, taskId: 71, reminderEventKey: sent.eventKey, signal: expect.any(AbortSignal),
+      });
+      getMessages.mockResolvedValueOnce([{ ...older, publicId: 'page-20', reminderCounts: { total: 21, sent: 0 } }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Вернуться к результатам поиска' }));
+      expect(await screen.findByText(/^Создано .*23:00:00$/)).toBeTruthy();
+      expect(getMessages).toHaveBeenLastCalledWith(21, { ...cancelledFilters, skip: 20 });
+
       getMessages.mockResolvedValueOnce(firstPage.slice(0, 20));
       fireEvent.click(screen.getByRole('button', { name: 'Предыдущая страница' }));
       expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(20);

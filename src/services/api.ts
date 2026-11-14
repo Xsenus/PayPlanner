@@ -4217,6 +4217,7 @@ export class ApiService {
     createdFrom?: string; createdBefore?: string;
     cancelledFrom?: string; cancelledBefore?: string;
     skip?: number;
+    reminderEventKey?: string;
   } = {}) {
     const query = new URLSearchParams({ take: String(Math.max(1, Math.min(100, take))) });
     if (filters.recipientUserId !== undefined) query.set('recipientUserId', String(filters.recipientUserId));
@@ -4229,6 +4230,7 @@ export class ApiService {
     if (filters.cancelledFrom) query.set('cancelledFrom', filters.cancelledFrom);
     if (filters.cancelledBefore) query.set('cancelledBefore', filters.cancelledBefore);
     if (filters.skip !== undefined) query.set('skip', String(filters.skip));
+    if (filters.reminderEventKey) query.set('reminderEventKey', filters.reminderEventKey);
     return this.request<MaxOutboxMessageDto[]>(`/max/messages?${query}`, { signal: filters.signal, cache: 'no-store' });
   }
 
