@@ -885,12 +885,13 @@ describe('AccountingOverview', () => {
     expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(52, 'Expense');
   });
 
-  it('restores the page of upcoming payments after returning from a payment', async () => {
+  it('locates the upcoming payment on its new page after returning from a payment', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     let rejectNextPage = true;
+    let moved = false;
     vi.mocked(apiService.getPayablesDashboard).mockImplementation(async params => {
-      const page = params?.upcomingPage ?? 1;
+      const page = moved && params?.locateUpcomingPaymentId === 75 ? 1 : params?.upcomingPage ?? 1;
       if (page === 2 && rejectNextPage) {
         rejectNextPage = false;
         throw new Error('Платежи временно недоступны');
@@ -899,14 +900,14 @@ describe('AccountingOverview', () => {
         totalOutstanding: 6000, overdueOutstanding: 0, upcomingOutstanding: 6000,
         supplierCount: 6, paymentCount: 6, dueBuckets: [], suppliers: [],
         upcomingPaymentPage: page, upcomingPaymentCount: 6,
-        upcomingPayments: [{ id: page === 1 ? 70 : 75, supplierName: page === 1 ? 'Первый поставщик' : 'Последний поставщик',
+        upcomingPayments: [{ id: (page === 2) !== moved ? 75 : 70, supplierName: (page === 2) !== moved ? 'Последний поставщик' : 'Первый поставщик',
           accountNumber: null, dueDate: '2026-11-18', outstandingAmount: 1000, canOpenPayment: true }],
       };
     });
     function Harness() {
       const [view, setView] = useState<AccountingOverviewView>();
       const [paymentId, setPaymentId] = useState<number | null>(null);
-      return paymentId !== null ? <button onClick={() => setPaymentId(null)}>Вернуться из платежа {paymentId}</button>
+      return paymentId !== null ? <button onClick={() => { moved = true; setPaymentId(null); }}>Вернуться из платежа {paymentId}</button>
         : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView} onOpenPayment={setPaymentId} />;
     }
     render(<Harness />);
@@ -923,9 +924,12 @@ describe('AccountingOverview', () => {
     expect(screen.getByRole('button', { name: 'Следующие платежи' })).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('button', { name: 'Открыть платёж №75 · Последний поставщик' }));
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться из платежа 75' }));
+    await waitFor(() => expect(apiService.getPayablesDashboard).toHaveBeenCalledWith(
+      { upcomingPage: 2, locateUpcomingPaymentId: 75, includeUpcomingPaymentAccess: true }, expect.anything()));
+    expect(await screen.findByText('Страница 1')).toBeTruthy();
     expect(await screen.findByText('Последний поставщик')).toBeTruthy();
-    expect(screen.getByText('Страница 2')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Предыдущие платежи' }));
+    expect(screen.queryByText('Страница 2')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Следующие платежи' }));
     expect(await screen.findByText('Первый поставщик')).toBeTruthy();
     expect(apiService.getPayablesDashboard).toHaveBeenCalledWith({ upcomingPage: 2, includeUpcomingPaymentAccess: true }, expect.anything());
   });

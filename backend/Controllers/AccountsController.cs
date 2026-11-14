@@ -605,7 +605,8 @@ public class AccountsController : ControllerBase
         [FromQuery] string? documentSupplierGroup = null,
         [FromQuery] bool includeUpcomingPaymentAccess = false,
         [FromQuery] int upcomingDays = 7,
-        [FromQuery] string? locateSupplierGroup = null)
+        [FromQuery] string? locateSupplierGroup = null,
+        [FromQuery] int? locateUpcomingPaymentId = null)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null)
@@ -731,8 +732,14 @@ public class AccountsController : ControllerBase
             .Where(row => row.OutstandingAmount > 0m)
             .ToList();
 
-        var upcomingRows = rows.Where(row => row.DueDate >= today && row.DueDate <= upcomingLimit).ToList();
+        var upcomingRows = rows.Where(row => row.DueDate >= today && row.DueDate <= upcomingLimit)
+            .OrderBy(row => row.DueDate).ThenBy(row => row.Id).ToList();
         const int upcomingPageSize = 5;
+        if (locateUpcomingPaymentId is > 0)
+        {
+            var index = upcomingRows.FindIndex(row => row.Id == locateUpcomingPaymentId.Value);
+            if (index >= 0) upcomingPage = index / upcomingPageSize + 1;
+        }
         upcomingPage = Math.Clamp(upcomingPage, 1, Math.Max(1, (int)Math.Ceiling(upcomingRows.Count / (double)upcomingPageSize)));
         static UpcomingPayableDto ToPayable(PayablesDashboardPaymentRow row)
             => new(row.Id, row.SupplierName, row.AccountNumber, DateOnly.FromDateTime(row.DueDate), row.OutstandingAmount);
@@ -744,7 +751,7 @@ public class AccountsController : ControllerBase
             UpcomingDays = upcomingDays,
             UpcomingPaymentCount = upcomingRows.Count,
             UpcomingPaymentPage = upcomingPage,
-            UpcomingPayments = upcomingRows.OrderBy(row => row.DueDate).ThenBy(row => row.Id)
+            UpcomingPayments = upcomingRows
                 .Skip((upcomingPage - 1) * upcomingPageSize).Take(upcomingPageSize)
                 .Select(ToPayable)
                 .ToList(),

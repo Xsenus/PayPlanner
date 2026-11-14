@@ -1013,6 +1013,17 @@ public class AccountsControllerTests
         var orderedIds = payments.Select(payment => payment.Id).OrderBy(id => id).ToArray();
         Assert.Equal(orderedIds[..5], firstPage.UpcomingPayments.Select(payment => payment.Id).ToArray());
         Assert.Equal(orderedIds[5], Assert.Single(lastPage.UpcomingPayments).Id);
+
+        var located = await controller.GetPayablesDashboard(null, null, null, locateUpcomingPaymentId: orderedIds[5]);
+        var locatedPage = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(located.Result).Value);
+        Assert.Equal(2, locatedPage.UpcomingPaymentPage);
+        Assert.Equal(firstPage.UpcomingOutstanding, locatedPage.UpcomingOutstanding);
+        Assert.Equal(orderedIds[5], Assert.Single(locatedPage.UpcomingPayments).Id);
+
+        var outsideHorizon = await controller.GetPayablesDashboard(null, null, null, upcomingDays: 0, locateUpcomingPaymentId: orderedIds[5]);
+        var empty = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(outsideHorizon.Result).Value);
+        Assert.Equal(1, empty.UpcomingPaymentPage);
+        Assert.Empty(empty.UpcomingPayments);
     }
 
     [Fact]

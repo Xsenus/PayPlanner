@@ -45,6 +45,7 @@ export type AccountingOverviewView = {
   movementCurrency?: string;
   expandedExpenseCategories?: boolean;
   upcomingPaymentPage?: number;
+  returnToUpcomingPaymentId?: number;
   upcomingDays?: UpcomingDays;
   supplierPage?: number;
   returnToSupplierGroup?: string;
@@ -262,11 +263,12 @@ const loadPayables = ({ includeOutstandingPayments, locateSupplierGroup }: {
     ...(includeOutstandingPayments && { includeOutstandingPayments: true, includeUpcomingPaymentAccess: true }),
     ...(locateSupplierGroup && { locateSupplierGroup }),
   } : undefined, { signal });
-const loadUpcomingPaymentsPage = async ({ page, includeOutstandingPayments, days }: {
-  page: number; includeOutstandingPayments: boolean; days: UpcomingDays;
+const loadUpcomingPaymentsPage = async ({ page, includeOutstandingPayments, days, locateUpcomingPaymentId }: {
+  page: number; includeOutstandingPayments: boolean; days: UpcomingDays; locateUpcomingPaymentId?: number;
 }, signal: AbortSignal) => {
   const summary = await apiService.getPayablesDashboard({
     upcomingPage: page, ...(days !== 7 && { upcomingDays: days }),
+    ...(locateUpcomingPaymentId && { locateUpcomingPaymentId }),
     ...(includeOutstandingPayments && { includeUpcomingPaymentAccess: true }),
   }, { signal });
   if ((summary.upcomingDays ?? 7) !== days)
@@ -1271,6 +1273,7 @@ export default function AccountingOverview({
   const currentView = view ?? localView;
   const [debtorToLocate] = useState(view?.returnToDebtorGroup);
   const [supplierToLocate] = useState(view?.returnToSupplierGroup);
+  const [upcomingPaymentToLocate] = useState(view?.returnToUpcomingPaymentId);
   const { selection, annualMovements, expandedInvoices, expandedDebtDocuments } = currentView;
   const setView = useCallback((patch: Partial<AccountingOverviewView>) => {
     const next = { ...currentView, ...patch };
@@ -1348,10 +1351,11 @@ export default function AccountingOverview({
   const payables = useOverviewData(canViewAccounts, payablesOverviewSnapshot, loadPayables);
   const upcomingPaymentPage = currentView.upcomingPaymentPage ?? 1;
   const upcomingDays = currentView.upcomingDays ?? 7;
-  const useDefaultUpcoming = upcomingPaymentPage === 1 && upcomingDays === 7;
+  const locateUpcomingPaymentId = currentView.returnToUpcomingPaymentId === upcomingPaymentToLocate ? upcomingPaymentToLocate : undefined;
+  const useDefaultUpcoming = upcomingPaymentPage === 1 && upcomingDays === 7 && !locateUpcomingPaymentId;
   const upcomingPaymentSnapshot = useMemo(
-    () => ({ ...currentSnapshot, page: upcomingPaymentPage, days: upcomingDays, upcomingPaymentsRetry, includeOutstandingPayments }),
-    [currentSnapshot, upcomingPaymentPage, upcomingDays, upcomingPaymentsRetry, includeOutstandingPayments],
+    () => ({ ...currentSnapshot, page: upcomingPaymentPage, days: upcomingDays, upcomingPaymentsRetry, includeOutstandingPayments, locateUpcomingPaymentId }),
+    [currentSnapshot, upcomingPaymentPage, upcomingDays, upcomingPaymentsRetry, includeOutstandingPayments, locateUpcomingPaymentId],
   );
   const upcomingPayments = useOverviewData(canViewAccounts && !useDefaultUpcoming, upcomingPaymentSnapshot, loadUpcomingPaymentsPage);
   const upcomingResult = useDefaultUpcoming ? payables : upcomingPayments;
@@ -1362,10 +1366,15 @@ export default function AccountingOverview({
     const { upcomingPaymentPage: confirmedPage, upcomingPaymentCount: count } = upcomingResult.data;
     if (confirmedPage == null || count == null || !Number.isSafeInteger(count) || count < 0) return;
     const lastPage = Math.max(1, Math.ceil(count / upcomingPaymentPageSize));
-    if (confirmedPage === lastPage && upcomingPaymentPage > confirmedPage) {
-      setView({ upcomingPaymentPage: confirmedPage });
+    const found = locateUpcomingPaymentId && upcomingResult.data.upcomingPayments?.some(row => row.id === locateUpcomingPaymentId);
+    const validPage = Number.isSafeInteger(confirmedPage) && confirmedPage >= 1 && confirmedPage <= lastPage;
+    if (locateUpcomingPaymentId || (confirmedPage === lastPage && upcomingPaymentPage > confirmedPage)) {
+      setView({
+        upcomingPaymentPage: validPage && (found || upcomingPaymentPage > lastPage) ? confirmedPage : upcomingPaymentPage,
+        returnToUpcomingPaymentId: undefined,
+      });
     }
-  }, [setView, upcomingPaymentPage, upcomingResult]);
+  }, [locateUpcomingPaymentId, setView, upcomingPaymentPage, upcomingResult]);
   const hasMoreUpcomingPayments = upcomingResult && 'data' in upcomingResult
     && upcomingResult.data.upcomingPaymentPage != null
     && displayedUpcomingPage * upcomingPaymentPageSize < (upcomingResult.data.upcomingPaymentCount ?? 0);
@@ -1624,7 +1633,7 @@ export default function AccountingOverview({
               Период ближайших платежей
               <select className="rounded border border-slate-300 px-2 py-1" value={upcomingDays} onChange={event => {
                 const days = Number(event.target.value);
-                if (days === 0 || days === 7 || days === 30) setView({ upcomingDays: days, upcomingPaymentPage: 1 });
+                if (days === 0 || days === 7 || days === 30) setView({ upcomingDays: days, upcomingPaymentPage: 1, returnToUpcomingPaymentId: undefined });
               }}>
                 {Object.entries(upcomingPeriods).map(([days, label]) => <option key={days} value={days}>{label}</option>)}
               </select>
@@ -1641,12 +1650,12 @@ export default function AccountingOverview({
             {(displayedUpcomingPage > 1 || hasMoreUpcomingPayments) && (
               <nav aria-label="Страницы ближайших платежей" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                 <button type="button" disabled={displayedUpcomingPage <= 1} className="rounded border px-2 py-1 disabled:opacity-50"
-                  onClick={() => setView({ upcomingPaymentPage: Math.max(1, displayedUpcomingPage - 1) })}>
+                  onClick={() => setView({ upcomingPaymentPage: Math.max(1, displayedUpcomingPage - 1), returnToUpcomingPaymentId: undefined })}>
                   Предыдущие платежи
                 </button>
                 <span>Страница {displayedUpcomingPage}</span>
                 <button type="button" disabled={!hasMoreUpcomingPayments} className="rounded border px-2 py-1 disabled:opacity-50"
-                  onClick={() => setView({ upcomingPaymentPage: displayedUpcomingPage + 1 })}>Следующие платежи</button>
+                  onClick={() => setView({ upcomingPaymentPage: displayedUpcomingPage + 1, returnToUpcomingPaymentId: undefined })}>Следующие платежи</button>
               </nav>
             )}
             </>
@@ -1676,13 +1685,19 @@ export default function AccountingOverview({
                               <button type="button"
                                 aria-label={`Открыть расходный счёт платежа №${payment.id} · ${payment.supplierName}`}
                                 className="text-sm font-medium text-blue-700 hover:underline"
-                                onClick={() => onOpenInvoice(invoiceId, 'Expense')}>Открыть счёт</button>
+                                onClick={() => {
+                                  if (onViewChange) setView({ returnToUpcomingPaymentId: payment.id });
+                                  onOpenInvoice(invoiceId, 'Expense');
+                                }}>Открыть счёт</button>
                             )}
                             {onOpenPayment && payment.canOpenPayment === true && Number.isSafeInteger(payment.id) && payment.id > 0 && (
                               <button type="button"
                                 aria-label={`Открыть платёж №${payment.id} · ${payment.supplierName}`}
                                 className="text-sm font-medium text-blue-700 hover:underline"
-                                onClick={() => onOpenPayment(payment.id, 'Expense')}>
+                                onClick={() => {
+                                  if (onViewChange) setView({ returnToUpcomingPaymentId: payment.id });
+                                  onOpenPayment(payment.id, 'Expense');
+                                }}>
                                 Открыть платёж
                               </button>
                             )}
