@@ -150,6 +150,7 @@ describe('журнал доставки', () => {
       expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
       expect(screen.queryByText('Текст сообщения')).toBeNull();
       expect(screen.queryByText('mid.do-not-show')).toBeNull();
+      expect(screen.queryByRole('link', { name: /^Открыть задачу/ })).toBeNull();
       expect(screen.getAllByText(/^Следующая попытка /)).toHaveLength(1);
 
       const sent = {
@@ -172,7 +173,13 @@ describe('журнал доставки', () => {
       fireEvent.click(screen.getByRole('option', { name: 'Отправлено' }));
       fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
       expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(6);
-      expect(screen.getAllByText('Задача №71')).toHaveLength(6);
+      const taskLinks = screen.getAllByRole('link', { name: 'Открыть задачу №71 в новой вкладке' });
+      expect(taskLinks).toHaveLength(6);
+      for (const link of taskLinks) {
+        expect(link.getAttribute('href')).toBe('/tasks/71');
+        expect(link.getAttribute('target')).toBe('_blank');
+        expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+      }
       expect(screen.getByText('Комментарий по задаче').parentElement?.textContent).toContain('Задача №71');
       expect(screen.getByText('Новая задача').parentElement?.textContent).toContain('Задача №71');
       expect(screen.queryByText('Напоминание по задаче')).toBeNull();
@@ -275,6 +282,7 @@ describe('журнал доставки', () => {
       expect(screen.getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
       expect(screen.getByText('Страница 2')).toBeTruthy();
       expect(screen.getByText('По этому напоминанию по фильтрам 21 · отправлено 0')).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'Открыть задачу №71 в новой вкладке' }).getAttribute('href')).toBe('/tasks/71');
 
       getMessages.mockResolvedValueOnce([older, sent]);
       fireEvent.click(screen.getByRole('button', { name: 'Все записи напоминания' }));

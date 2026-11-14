@@ -2796,7 +2796,13 @@ export function MaxDiagnosticsPanel({
             return (
               <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
                 <span className="font-semibold text-gray-800">{reminderLabel || item.taskEventLabel || item.scenario}</span>
-                {taskId != null && <span>Задача №{taskId}</span>}
+                {taskId != null && (
+                  <a href={`/tasks/${taskId}`} target="_blank" rel="noopener noreferrer"
+                    className="font-semibold text-violet-700 underline"
+                    aria-label={`Открыть задачу №${taskId} в новой вкладке`}>
+                    Задача №{taskId}
+                  </a>
+                )}
                 {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
                 {reminder && <span>{reminder.recipientDay
                   ? `День напоминания у получателя ${reminder.recipientDay}`
@@ -2909,10 +2915,8 @@ function maxReminderSchedule(item: MaxOutboxMessageDto) {
 
 function maxDeliveryTaskId(item: MaxOutboxMessageDto) {
   if (item.scenario !== 'notifications') return undefined;
-  if (item.taskId != null) return item.taskId;
-  const match = /^task:([1-9]\d*):/.exec(item.eventKey);
-  const id = Number(match?.[1]);
-  return Number.isSafeInteger(id) ? id : undefined;
+  const id = item.taskId ?? Number(/^task:([1-9]\d*):/.exec(item.eventKey)?.[1]);
+  return Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : undefined;
 }
 
 function maxReminderGroupKey(item: MaxOutboxMessageDto) {
