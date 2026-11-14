@@ -1434,6 +1434,7 @@ export interface MaxOutboxMessageDto {
   publicId: string;
   eventKey: string;
   taskId?: number | null;
+  taskEventLabel?: string | null;
   scenario: string;
   recipientUserId?: number | null;
   bodyPreview: string;

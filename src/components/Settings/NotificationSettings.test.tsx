@@ -156,7 +156,9 @@ describe('журнал доставки', () => {
       getMessages.mockResolvedValueOnce([
         sent,
         { ...sent, publicId: 'same-event', sentAt: new Date(2026, 10, 13, 2, 1).toISOString() },
-        { ...sent, publicId: 'other-schedule', eventKey: 'task:71:reminder:atDue:20261112090000' },
+        { ...sent, publicId: 'other-schedule', eventKey: 'task:71:reminder:atDue:20261112090000', taskEventLabel: 'Напоминание по задаче' },
+        { ...sent, publicId: 'legacy-comment', eventKey: 'task:71:comment:10', taskId: null, taskEventLabel: 'Комментарий по задаче' },
+        { ...sent, publicId: 'hashed-assignment', eventKey: 'sha256:assignment', taskEventLabel: 'Новая задача' },
       ]);
       fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер сотрудника' }), { target: { value: '4' } });
       fireEvent.change(screen.getByRole('spinbutton', { name: 'Номер задачи' }), { target: { value: '71' } });
@@ -164,11 +166,14 @@ describe('журнал доставки', () => {
       fireEvent.click(screen.getByRole('combobox', { name: /^Статус доставки/ }));
       fireEvent.click(screen.getByRole('option', { name: 'Отправлено' }));
       fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
-      expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(3);
-      expect(screen.getAllByText('Задача №71')).toHaveLength(3);
+      expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(5);
+      expect(screen.getAllByText('Задача №71')).toHaveLength(5);
+      expect(screen.getByText('Комментарий по задаче').parentElement?.textContent).toContain('Задача №71');
+      expect(screen.getByText('Новая задача').parentElement?.textContent).toContain('Задача №71');
+      expect(screen.queryByText('Напоминание по задаче')).toBeNull();
       expect(screen.getAllByText('Ежедневное напоминание о просрочке')).toHaveLength(2);
-      expect(screen.getAllByText(/^Отправлено \d/)).toHaveLength(3);
-      expect(screen.getAllByText(/^Отправлено \d.*:\d{2}:\d{2}$/)).toHaveLength(3);
+      expect(screen.getAllByText(/^Отправлено \d/)).toHaveLength(5);
+      expect(screen.getAllByText(/^Отправлено \d.*:\d{2}:\d{2}$/)).toHaveLength(5);
       expect(screen.getAllByText('По этому напоминанию в выдаче 2 · отправлено 2')).toHaveLength(2);
       expect(screen.getByText('Напоминание в срок').parentElement?.textContent).not.toContain('По этому напоминанию');
       expect(getMessages).toHaveBeenLastCalledWith(20, {

@@ -2405,9 +2405,7 @@ export function MaxDiagnosticsPanel({
             Date.parse(item.createdAt) >= Date.parse(deliveryFilter.createdFrom)
             && Date.parse(item.createdAt) < Date.parse(deliveryFilter.createdBefore)
           ))
-          || (deliveryFilter.taskId !== undefined && (item.scenario !== 'notifications'
-            || (item.taskId != null ? item.taskId !== deliveryFilter.taskId
-              : !item.eventKey.startsWith(`task:${deliveryFilter.taskId}:`)))))) {
+          || (deliveryFilter.taskId !== undefined && maxDeliveryTaskId(item) !== deliveryFilter.taskId))) {
           throw new Error('Сервер не применил фильтр журнала MAX.');
         }
         setDeliveries(items);
@@ -2707,14 +2705,15 @@ export function MaxDiagnosticsPanel({
         <div className="mt-2 space-y-1.5">
           {deliveries.map((item) => {
             const reminderKey = maxReminderGroupKey(item);
+            const taskId = maxDeliveryTaskId(item);
             const counts = reminderKey ? reminderDeliveryCounts.get(reminderKey) : undefined;
             const unconfirmed = item.status === 'failed'
               && (item.deliveryUnconfirmed === true || item.lastErrorCode === 'delivery-outcome-unknown');
             const canRetry = item.status === 'failed' && !unconfirmed && item.attemptCount < item.maxAttempts;
             return (
               <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
-                <span className="font-semibold text-gray-800">{maxReminderLabel(item) ?? item.scenario}</span>
-                {item.taskId != null && <span>Задача №{item.taskId}</span>}
+                <span className="font-semibold text-gray-800">{maxReminderLabel(item) || item.taskEventLabel || item.scenario}</span>
+                {taskId != null && <span>Задача №{taskId}</span>}
                 {item.recipientUserId != null && <span>Сотрудник №{item.recipientUserId}</span>}
                 <span>Создано {formatDeliveryDate(item.createdAt, true)}</span>
                 <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
@@ -2785,6 +2784,14 @@ function maxReminderLabel(item: MaxOutboxMessageDto) {
   const [, , reminder, dateKey] = key;
   if (dateKey.length !== (reminder === 'dailyOverdue' ? 8 : 14)) return undefined;
   return maxReminderLabels.get(reminder);
+}
+
+function maxDeliveryTaskId(item: MaxOutboxMessageDto) {
+  if (item.scenario !== 'notifications') return undefined;
+  if (item.taskId != null) return item.taskId;
+  const match = /^task:([1-9]\d*):/.exec(item.eventKey);
+  const id = Number(match?.[1]);
+  return Number.isSafeInteger(id) ? id : undefined;
 }
 
 function maxReminderGroupKey(item: MaxOutboxMessageDto) {

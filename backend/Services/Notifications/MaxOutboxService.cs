@@ -378,14 +378,22 @@ public sealed class MaxOutboxService(
     {
         if (scenario != MaxMessengerScenarios.Notifications) return false;
         if (eventKey.StartsWith("task:", StringComparison.Ordinal)) return true;
+        return ReadTaskNotificationDefinition(scenario, protectedText, protector) is not null;
+    }
+
+    internal static UserNotificationTypeDefinition? ReadTaskNotificationDefinition(
+        string scenario, string protectedText, IDataProtector protector)
+    {
+        if (scenario != MaxMessengerScenarios.Notifications) return null;
         try
         {
             var type = MaxMessageTemplateCatalog.ResolveNotificationType(protector.Unprotect(protectedText), null);
-            return UserNotificationDomains.Resolve(type) == UserNotificationDomains.Task;
+            var definition = UserNotificationTypes.Find(type);
+            return definition?.Domain == UserNotificationDomains.Task ? definition : null;
         }
-        catch (CryptographicException)
+        catch (Exception exception) when (exception is CryptographicException or FormatException)
         {
-            return false;
+            return null;
         }
     }
 

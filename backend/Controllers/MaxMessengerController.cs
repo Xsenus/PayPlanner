@@ -134,6 +134,7 @@ public sealed class MaxMessengerController(
             item.EventKey,
             item.TaskId,
             item.Scenario,
+            TaskEventLabel = MaxOutboxService.ReadTaskNotificationDefinition(item.Scenario, item.ProtectedText, protector)?.Label,
             item.RecipientUserId,
             item.BodyPreview,
             item.Status,

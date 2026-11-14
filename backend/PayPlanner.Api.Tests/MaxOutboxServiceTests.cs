@@ -112,6 +112,41 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(0, JsonSerializer.SerializeToElement(response.Value).GetArrayLength());
     }
 
+    [Fact]
+    public async Task AdminDeliveryJournalShowsOnlyCatalogLabelsForRecognizedTaskEvents()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var assigned = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
+        {
+            TaskId = task.Id,
+            EventKey = $"task:{task.Id}:{new string('a', 90)}",
+            NotificationType = UserNotificationTypes.TaskAssigned,
+        }, default);
+        var comment = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
+        {
+            EventKey = $"task:{task.Id}:comment:2",
+            NotificationType = UserNotificationTypes.TaskComment,
+        }, default);
+        var corrupted = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
+        {
+            EventKey = $"task:{task.Id}:comment:3",
+            NotificationType = UserNotificationTypes.TaskComment,
+        }, default);
+        corrupted.ProtectedText = "invalid protected value";
+        var system = await fixture.Outbox.QueueAsync(fixture.Request(), default);
+        await fixture.Db.SaveChangesAsync();
+
+        var response = Assert.IsType<OkObjectResult>(await fixture.JournalController().GetMessages());
+        var rows = JsonSerializer.SerializeToElement(response.Value).EnumerateArray()
+            .ToDictionary(row => row.GetProperty("PublicId").GetGuid());
+        Assert.Equal("Новая задача", rows[assigned.PublicId].GetProperty("TaskEventLabel").GetString());
+        Assert.Equal("Комментарий по задаче", rows[comment.PublicId].GetProperty("TaskEventLabel").GetString());
+        Assert.Equal(JsonValueKind.Null, rows[corrupted.PublicId].GetProperty("TaskEventLabel").ValueKind);
+        Assert.Equal(JsonValueKind.Null, rows[system.PublicId].GetProperty("TaskEventLabel").ValueKind);
+        Assert.All(rows.Values, row => Assert.False(row.TryGetProperty("ProtectedText", out _)));
+    }
+
     [Theory]
     [InlineData(UserNotificationTypes.TaskReminder, "provider-timeout", true)]
     [InlineData(UserNotificationTypes.TaskReminder, "rate-limited", false)]
