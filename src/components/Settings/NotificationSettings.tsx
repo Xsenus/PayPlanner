@@ -2735,7 +2735,8 @@ export function MaxDiagnosticsPanel({
           {deliveries.map((item) => {
             const reminderKey = maxReminderGroupKey(item);
             const taskId = maxDeliveryTaskId(item);
-            const counts = reminderKey ? reminderDeliveryCounts.get(reminderKey) : undefined;
+            const counts = item.reminderCounts === undefined && reminderKey
+              ? reminderDeliveryCounts.get(reminderKey) : item.reminderCounts;
             const unconfirmed = item.status === 'failed'
               && (item.deliveryUnconfirmed === true || item.lastErrorCode === 'delivery-outcome-unknown');
             const canRetry = item.status === 'failed' && !unconfirmed && item.attemptCount < item.maxAttempts;
@@ -2753,7 +2754,7 @@ export function MaxDiagnosticsPanel({
                 <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
                 {counts && counts.total > 1 && (
                   <span className={counts.sent > 1 ? 'font-semibold text-amber-800' : 'text-slate-600'}>
-                    По этому напоминанию на странице {counts.total} · отправлено {counts.sent}
+                    По этому напоминанию {item.reminderCounts ? 'по фильтрам' : 'на странице'} {counts.total} · отправлено {counts.sent}
                   </span>
                 )}
                 {unconfirmed ? (

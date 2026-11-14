@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
@@ -149,6 +150,40 @@ public sealed class MaxMessengerController(
                 item.SentAt,
             })
             .ToListAsync(ct);
+        var reminders = items
+            .Where(item => item.Scenario == MaxMessengerScenarios.Notifications && item.RecipientUserId.HasValue)
+            .Select(item => (item.EventKey, item.RecipientUserId, TaskId: ScheduledReminderTaskId(item.EventKey, item.TaskId)))
+            .Where(item => item.TaskId.HasValue)
+            .Distinct()
+            .ToDictionary(item => (item.EventKey, item.RecipientUserId), item => item.TaskId!.Value);
+        var reminderCounts = new Dictionary<(string EventKey, int? RecipientUserId), (int Total, int Sent)>();
+        if (reminders.Count > 0)
+        {
+            var eventKeys = reminders.Keys.Select(item => item.EventKey).Distinct().ToArray();
+            var recipients = reminders.Keys.Select(item => item.RecipientUserId!.Value).Distinct().ToArray();
+            var groups = await query
+                .Where(item => item.Scenario == MaxMessengerScenarios.Notifications
+                    && item.RecipientUserId.HasValue && recipients.Contains(item.RecipientUserId.Value)
+                    && eventKeys.Contains(item.EventKey))
+                .GroupBy(item => new { item.EventKey, item.RecipientUserId, item.TaskId })
+                .Select(group => new
+                {
+                    group.Key.EventKey,
+                    group.Key.RecipientUserId,
+                    group.Key.TaskId,
+                    Total = group.Count(),
+                    Sent = group.Count(item => item.Status == MaxOutboxStatuses.Sent && item.SentAt != null),
+                })
+                .ToListAsync(ct);
+            foreach (var group in groups)
+            {
+                var key = (group.EventKey, group.RecipientUserId);
+                if (!reminders.TryGetValue(key, out var expectedTaskId)
+                    || (group.TaskId.HasValue && group.TaskId != expectedTaskId)) continue;
+                var previous = reminderCounts.GetValueOrDefault(key);
+                reminderCounts[key] = (previous.Total + group.Total, previous.Sent + group.Sent);
+            }
+        }
         var protector = dataProtectionProvider.CreateProtector(MaxOutboxService.ProtectorPurpose);
         return Ok(items.Select(item => new
         {
@@ -158,6 +193,10 @@ public sealed class MaxMessengerController(
             item.Scenario,
             TaskEventLabel = MaxOutboxService.ReadTaskNotificationDefinition(item.Scenario, item.ProtectedText, protector)?.Label,
             item.RecipientUserId,
+            ReminderCounts = item.Scenario == MaxMessengerScenarios.Notifications
+                && ScheduledReminderTaskId(item.EventKey, item.TaskId).HasValue
+                && reminderCounts.TryGetValue((item.EventKey, item.RecipientUserId), out var counts)
+                ? new { counts.Total, counts.Sent } : null,
             item.BodyPreview,
             item.Status,
             item.AttemptCount,
@@ -171,6 +210,16 @@ public sealed class MaxMessengerController(
                 ? DateTime.SpecifyKind(item.UpdatedAt, DateTimeKind.Utc) : (DateTime?)null,
             SentAt = item.SentAt.HasValue ? DateTime.SpecifyKind(item.SentAt.Value, DateTimeKind.Utc) : (DateTime?)null,
         }).ToList());
+    }
+
+    private static int? ScheduledReminderTaskId(string eventKey, int? taskId)
+    {
+        if (!eventKey.StartsWith("task:", StringComparison.Ordinal)) return null;
+        var suffix = eventKey.AsSpan("task:".Length);
+        var end = suffix.IndexOf(':');
+        return end > 0 && int.TryParse(suffix[..end], NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+            && id > 0 && (taskId is null || taskId == id) && MaxOutboxService.IsScheduledReminderKey(eventKey, id)
+            ? id : null;
     }
 
     [HttpPost("messages/{publicId:guid}/retry")]

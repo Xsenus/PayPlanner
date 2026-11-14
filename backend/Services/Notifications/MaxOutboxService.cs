@@ -404,7 +404,7 @@ public sealed class MaxOutboxService(
         return normalized.Length <= 64 ? normalized : $"sha256:{Sha256(normalized)[..57]}";
     }
 
-    private static bool IsScheduledReminderKey(string key, int taskId)
+    internal static bool IsScheduledReminderKey(string key, int taskId)
     {
         var parts = key.Split(':', 6);
         return parts.Length == 5 && parts[0] == "task" && parts[1] == taskId.ToString(CultureInfo.InvariantCulture)

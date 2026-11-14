@@ -1437,6 +1437,7 @@ export interface MaxOutboxMessageDto {
   taskEventLabel?: string | null;
   scenario: string;
   recipientUserId?: number | null;
+  reminderCounts?: { total: number; sent: number } | null;
   bodyPreview: string;
   status: string;
   attemptCount: number;

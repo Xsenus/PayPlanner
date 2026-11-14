@@ -79,6 +79,69 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Fact]
+    public async Task AdminDeliveryJournalCountsMatchingRemindersAcrossPages()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var from = new DateTimeOffset(2026, 11, 13, 0, 0, 0, TimeSpan.Zero);
+        fixture.MoveTimeTo(from);
+        var original = await fixture.Outbox.QueueAsync(fixture.Request() with
+        {
+            EventKey = "task:7:reminder:dailyOverdue:20261113",
+        }, default);
+        original.Status = MaxOutboxStatuses.Sent;
+        original.SentAt = from.UtcDateTime;
+        MaxOutboxMessage AddHistoricalRow(string key, int? taskId, int? recipientUserId, DateTimeOffset created)
+        {
+            var row = new MaxOutboxMessage
+            {
+                EventKey = key,
+                TaskId = taskId,
+                Scenario = original.Scenario,
+                RecipientLinkId = original.RecipientLinkId,
+                RecipientUserId = recipientUserId,
+                ProtectedText = original.ProtectedText,
+                IdempotencyKey = Guid.NewGuid().ToString("N"),
+                CreatedAt = created.UtcDateTime,
+                UpdatedAt = created.UtcDateTime,
+                Status = MaxOutboxStatuses.Sent,
+                SentAt = created.UtcDateTime,
+            };
+            fixture.Db.MaxOutboxMessages.Add(row);
+            return row;
+        }
+        var latest = AddHistoricalRow(original.EventKey, 7, fixture.UserId, from.AddMinutes(2));
+        AddHistoricalRow("task:7:reminder:atDue:20261113110000", 7, fixture.UserId, from.AddMinutes(1));
+        AddHistoricalRow(original.EventKey, 8, fixture.UserId, from.AddMinutes(3));
+        AddHistoricalRow(original.EventKey, 7, null, from.AddMinutes(4));
+        AddHistoricalRow(original.EventKey, 7, fixture.UserId, from.AddDays(1));
+        var cancelled = AddHistoricalRow(original.EventKey, 7, fixture.UserId, from.AddMinutes(5));
+        cancelled.Status = MaxOutboxStatuses.Cancelled;
+        cancelled.SentAt = null;
+        await fixture.Db.SaveChangesAsync();
+
+        var controller = fixture.JournalController();
+        var page = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, recipientUserId: fixture.UserId,
+            taskId: 7, sentFrom: from, sentBefore: from.AddDays(1)));
+        var result = Assert.Single(JsonSerializer.SerializeToElement(page.Value).EnumerateArray());
+        Assert.Equal(latest.PublicId, result.GetProperty("PublicId").GetGuid());
+        Assert.Equal(2, result.GetProperty("ReminderCounts").GetProperty("Total").GetInt32());
+        Assert.Equal(2, result.GetProperty("ReminderCounts").GetProperty("Sent").GetInt32());
+
+        var lastPage = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, recipientUserId: fixture.UserId,
+            taskId: 7, sentFrom: from, sentBefore: from.AddDays(1), skip: 2));
+        var earlier = Assert.Single(JsonSerializer.SerializeToElement(lastPage.Value).EnumerateArray());
+        Assert.Equal(original.PublicId, earlier.GetProperty("PublicId").GetGuid());
+        Assert.Equal(2, earlier.GetProperty("ReminderCounts").GetProperty("Sent").GetInt32());
+
+        var byCreation = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, recipientUserId: fixture.UserId,
+            taskId: 7, createdFrom: from, createdBefore: from.AddDays(1)));
+        var newest = Assert.Single(JsonSerializer.SerializeToElement(byCreation.Value).EnumerateArray());
+        Assert.Equal(cancelled.PublicId, newest.GetProperty("PublicId").GetGuid());
+        Assert.Equal(3, newest.GetProperty("ReminderCounts").GetProperty("Total").GetInt32());
+        Assert.Equal(2, newest.GetProperty("ReminderCounts").GetProperty("Sent").GetInt32());
+    }
+
+    [Fact]
     public async Task AdminDeliveryJournalFiltersByCreationTimeBeforeLimitIncludingCancelledRows()
     {
         await using var fixture = await Fixture.CreateAsync();

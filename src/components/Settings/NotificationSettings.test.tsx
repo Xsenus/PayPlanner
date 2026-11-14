@@ -234,17 +234,19 @@ describe('журнал доставки', () => {
         recipientUserId: 4, taskId: 71, status: 'cancelled', signal: expect.any(AbortSignal),
         cancelledFrom: new Date(2026, 10, 13).toISOString(), cancelledBefore: new Date(2026, 10, 14).toISOString(),
       };
-      const firstPage = Array.from({ length: 21 }, (_, index) => ({ ...cancelled, publicId: `page-${index}` }));
+      const firstPage = Array.from({ length: 21 }, (_, index) => ({ ...cancelled, publicId: `page-${index}`,
+        reminderCounts: { total: 21, sent: 0 } }));
       getMessages.mockResolvedValueOnce(firstPage);
       fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
       expect(await screen.findAllByText('Сотрудник №4')).toHaveLength(20);
 
-      getMessages.mockResolvedValueOnce([{ ...older, publicId: 'page-20' }]);
+      getMessages.mockResolvedValueOnce([{ ...older, publicId: 'page-20', reminderCounts: { total: 21, sent: 0 } }]);
       fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
       expect(await screen.findByText(/^Создано .*23:00:00$/)).toBeTruthy();
       expect(getMessages).toHaveBeenLastCalledWith(21, { ...cancelledFilters, skip: 20 });
       expect(screen.getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
       expect(screen.getByText('Страница 2')).toBeTruthy();
+      expect(screen.getByText('По этому напоминанию по фильтрам 21 · отправлено 0')).toBeTruthy();
 
       getMessages.mockResolvedValueOnce(firstPage.slice(0, 20));
       fireEvent.click(screen.getByRole('button', { name: 'Предыдущая страница' }));
