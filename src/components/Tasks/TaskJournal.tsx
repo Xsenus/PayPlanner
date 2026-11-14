@@ -2744,6 +2744,7 @@ export function TaskJournal({
   const [viewMode, setViewMode] = useState<ViewMode>(initialPreferences.viewMode);
   const calendarLayout = viewMode === 'calendar' || viewMode === 'timeline';
   const [calendarDepartment, setCalendarDepartment] = useState(initialPreferences.calendarDepartment ?? null);
+  const calendarSelectorContainer = useRef<HTMLDivElement>(null);
   const [calendarEmployee, setCalendarEmployee] = useState(initialPreferences.calendarEmployee ?? 'all');
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
   const shouldUseCalendarVisibility = calendarLayout;
@@ -6950,7 +6951,7 @@ export function TaskJournal({
         ) : null}
 
         {calendarLayout && canViewTaskCalendar && (
-          <div className="mb-3 flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
+          <div ref={calendarSelectorContainer} className="mb-3 flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
             <span>Показывать календари</span>
             <SystemSelect
               value={requestedCalendarDepartment ? 'department:' + requestedCalendarDepartment : effectiveAssigneeFilter}
@@ -7005,6 +7006,23 @@ export function TaskJournal({
                 <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${assigneeSnapshot.loading ? 'animate-spin' : ''}`} />
                 Обновить список календарей
               </button>
+            )}
+            {selectedCalendarDepartment && (
+              <details key={requestedCalendarDepartment} className="basis-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                <summary className="cursor-pointer">Сотрудники в календаре ({selectedCalendarDepartment.ids.size})</summary>
+                <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-normal">
+                  {calendarAssigneeLabels.filter(assignee => selectedCalendarDepartment.ids.has(assignee.id)).map(assignee => (
+                    <li key={assignee.id}>
+                      <button type="button" className="text-blue-700 underline" aria-label={`Открыть календарь: ${assignee.label}`}
+                        onClick={() => {
+                          calendarSelectorContainer.current?.querySelector<HTMLButtonElement>('button[role="combobox"]')?.focus();
+                          setCalendarDepartment(null);
+                          setCalendarEmployee(String(assignee.id));
+                        }}>{assignee.label}</button>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             )}
           </div>
         )}

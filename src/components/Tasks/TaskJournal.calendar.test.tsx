@@ -679,6 +679,9 @@ describe('TaskJournal', () => {
     expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
       expect.objectContaining({ responsibleUserIds: [7, 8] }), expect.anything()));
+    const members = screen.getByText('Сотрудники в календаре (2)');
+    members.closest('details')!.open = true;
+    expect(within(members.closest('details')!).getByRole('button', { name: /Открыть календарь: Анна/ })).toBeTruthy();
     const reads = apiMock.getCaseCalendarEvents.mock.calls.length;
 
     let resolveRoster!: (items: typeof assignees) => void;
@@ -691,6 +694,7 @@ describe('TaskJournal', () => {
     expect(caseCalendar.getByText('Сроки и судебные события появятся после проверки выбранного календаря.')).toBeTruthy();
     expect(caseCalendar.queryByText('На выбранный период сроков и судебных событий нет.')).toBeNull();
     expect(caseCalendar.queryByRole('button', { name: 'ICS' })).toBeNull();
+    expect(screen.queryByText('Сотрудники в календаре (2)')).toBeNull();
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
     expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledTimes(reads);
 
@@ -703,6 +707,13 @@ describe('TaskJournal', () => {
       expect.objectContaining({ responsibleUserId: 7 }), expect.anything());
     expect(refresh).toHaveProperty('disabled', false);
     expect(caseCalendar.queryByText('Сроки и судебные события появятся после проверки выбранного календаря.')).toBeNull();
+    const currentMembers = screen.getByText('Сотрудники в календаре (1)').closest('details')!;
+    currentMembers.open = true;
+    expect(within(currentMembers).queryByText('Анна')).toBeNull();
+    fireEvent.click(within(currentMembers).getByRole('button', { name: /Открыть календарь: Администратор/ }));
+    expect(selector).toHaveProperty('value', '7');
+    expect(document.activeElement).toBe(screen.getByRole('combobox', { name: /^Календарь сотрудника или отдела/ }));
+    expect(screen.queryByText('Сотрудники в календаре (1)')).toBeNull();
   });
 
   it('retries court events for the selected calendar and ignores the previous department response', async () => {
