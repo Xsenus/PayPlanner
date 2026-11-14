@@ -14,7 +14,7 @@ export type CaseDiskBindingStatus =
 
 const normalizeCopySearch = (value: string) => value.trim().toLocaleLowerCase('ru').replace(/ё/g, 'е');
 
-type FolderListing = { kind: 'ready'; page: CaseDiskFolderPage } | { kind: 'unavailable'; message: string };
+type FolderListing = { kind: 'ready'; page: CaseDiskFolderPage } | { kind: 'unavailable'; message: string; notFound: boolean };
 
 type Props = {
   caseId: number;
@@ -161,7 +161,13 @@ export function CaseDiskFolder({
         setCopySelection(null);
         onBindingStatus({ kind: 'unavailable', message });
       } else {
-        setListingResult({ request: listingRequest, listing: { kind: 'unavailable', message } });
+        const notFound = failure instanceof ApiHttpFailure && failure.status === 404;
+        if (notFound) {
+          setCopySelection(null);
+          setCopyReceipt(null);
+          setMessage('');
+        }
+        setListingResult({ request: listingRequest, listing: { kind: 'unavailable', message, notFound } });
       }
     });
     return () => controller.abort();
@@ -341,7 +347,19 @@ export function CaseDiskFolder({
             </button>
           </div>
           {!listing && <p role="status">Загружаем файлы…</p>}
-          {listing?.kind === 'unavailable' && <p role="alert" className="text-red-700">{listing.message}</p>}
+          {listing?.kind === 'unavailable' && (
+            <div className="space-y-1">
+              <p role="alert" className="text-red-700">{listing.notFound && relativePath
+                ? 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.'
+                : listing.message}</p>
+              {listing.notFound && (
+                <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
+                  onClick={relativePath ? () => navigate('') : refreshBinding}>
+                  {relativePath ? 'Вернуться в папку дела' : 'Перепроверить привязку папки'}
+                </button>
+              )}
+            </div>
+          )}
           {page && page.items.length === 0 && <p className="text-slate-600">На этой странице нет файлов и папок.</p>}
           {page && <ul className="divide-y divide-slate-100">
             {page.items.map(item => {

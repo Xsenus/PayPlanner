@@ -149,6 +149,36 @@ it('hides stale files during refresh and retries the same folder and page after 
   expect(screen.queryByRole('button', { name: 'Первая страница' })).toBeNull();
 });
 
+it('returns from an unavailable subfolder to the verified root without reusing the failed path', async () => {
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  list.mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
+    .mockRejectedValueOnce(new ApiHttpFailure(404, 'Папка или файл недоступны.'))
+    .mockResolvedValueOnce({ items: [{ name: 'Новая папка', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 });
+  render(<StaffDiskFolder />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.');
+  expect(screen.queryByRole('button', { name: 'Скачать' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Вернуться в папку дела' }));
+  await screen.findByText('Новая папка');
+  expect(list.mock.calls.map(call => call.slice(1, 4))).toEqual([['', 0, '"bound"'], ['Суд', 0, '"bound"'], ['', 0, '"bound"']]);
+});
+
+it('offers to recheck the binding when the root folder is unavailable', async () => {
+  const read = vi.mocked(apiService.getCaseDiskFolder);
+  read.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"bound"' })
+    .mockResolvedValueOnce({ linked: false, connectionId: null, path: null, version: null });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  list.mockRejectedValueOnce(new ApiHttpFailure(404, 'Папка или файл недоступны.'));
+  render(<StaffDiskFolder />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Перепроверить привязку папки' }));
+  expect(await screen.findByText('Папка к этому делу пока не привязана.')).toBeTruthy();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(list).toHaveBeenCalledOnce();
+});
+
 it('hides old files after a rejected download and lists the new folder only after refreshing the binding', async () => {
   vi.mocked(apiService.getCaseDiskFolder)
     .mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"old"' })
