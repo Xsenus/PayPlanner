@@ -315,7 +315,7 @@ public sealed class MaxOutboxService(
         if (message is null) return false;
         if (message.Status != MaxOutboxStatuses.Failed || message.AttemptCount >= message.MaxAttempts)
             throw new InvalidOperationException("Повтор доступен только для неокончательной ошибки MAX с оставшимися попытками.");
-        if (HasAmbiguousProviderError(message.LastErrorCode) && IsTaskDelivery(message, _protector))
+        if (HasUnconfirmedDelivery(message.Scenario, message.EventKey, message.ProtectedText, message.LastErrorCode, _protector))
             throw new InvalidOperationException("MAX мог доставить сообщение. Повтор может создать дубликат.");
         if (message.RecipientLink.Status != MaxRecipientLinkStatuses.Verified || !message.RecipientLink.MaxUserId.HasValue)
             throw new InvalidOperationException("Получатель MAX больше не привязан.");
@@ -366,13 +366,21 @@ public sealed class MaxOutboxService(
 
     internal static bool HasAmbiguousProviderError(string? code) => code is not null && AmbiguousProviderErrors.Contains(code);
 
+    internal static bool HasUnconfirmedDelivery(string scenario, string eventKey, string protectedText,
+        string? errorCode, IDataProtector protector)
+        => errorCode == UnknownDeliveryError || (HasAmbiguousProviderError(errorCode)
+            && IsTaskDelivery(scenario, eventKey, protectedText, protector));
+
     internal static bool IsTaskDelivery(MaxOutboxMessage message, IDataProtector protector)
+        => IsTaskDelivery(message.Scenario, message.EventKey, message.ProtectedText, protector);
+
+    private static bool IsTaskDelivery(string scenario, string eventKey, string protectedText, IDataProtector protector)
     {
-        if (message.Scenario != MaxMessengerScenarios.Notifications) return false;
-        if (message.EventKey.StartsWith("task:", StringComparison.Ordinal)) return true;
+        if (scenario != MaxMessengerScenarios.Notifications) return false;
+        if (eventKey.StartsWith("task:", StringComparison.Ordinal)) return true;
         try
         {
-            var type = MaxMessageTemplateCatalog.ResolveNotificationType(protector.Unprotect(message.ProtectedText), null);
+            var type = MaxMessageTemplateCatalog.ResolveNotificationType(protector.Unprotect(protectedText), null);
             return UserNotificationDomains.Resolve(type) == UserNotificationDomains.Task;
         }
         catch (CryptographicException)
@@ -545,9 +553,11 @@ public sealed class MaxOutboxProcessor(
             var linkIds = messages.Select(message => message.RecipientLinkId).Distinct().ToArray();
             var leasedIds = messages.Select(message => message.Id).ToArray();
             var uncertainTaskIds = messages.Where(message =>
-                    (message.Status == MaxOutboxStatuses.Processing || MaxOutboxService.HasAmbiguousProviderError(message.LastErrorCode))
-                    && message.LastErrorCode != MaxOutboxService.TaskDeliveryNotStarted
-                    && MaxOutboxService.IsTaskDelivery(message, _protector))
+                    MaxOutboxService.HasUnconfirmedDelivery(message.Scenario, message.EventKey, message.ProtectedText,
+                        message.LastErrorCode, _protector)
+                    || (message.Status == MaxOutboxStatuses.Processing
+                        && message.LastErrorCode != MaxOutboxService.TaskDeliveryNotStarted
+                        && MaxOutboxService.IsTaskDelivery(message, _protector)))
                 .Select(message => message.Id).ToHashSet();
             var uncertainQuotaIds = uncertainTaskIds.ToArray();
             // Одна агрегатная выборка на порцию. Processing резервирует место до

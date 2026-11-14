@@ -29,7 +29,7 @@ public sealed partial class MaxOutboxServiceTests
         cancelled.Status = MaxOutboxStatuses.Cancelled;
         await fixture.Db.SaveChangesAsync();
 
-        var controller = new MaxMessengerController(null!, fixture.Outbox, null!, fixture.Db);
+        var controller = fixture.JournalController();
         var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(1, CancellationToken.None, fixture.UserId, 7,
             MaxOutboxStatuses.Queued));
         var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
@@ -55,7 +55,7 @@ public sealed partial class MaxOutboxServiceTests
         await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "task:7:reminder:dailyOverdue:20261115" }, CancellationToken.None);
         await fixture.Db.SaveChangesAsync();
 
-        var controller = new MaxMessengerController(null!, fixture.Outbox, null!, fixture.Db);
+        var controller = fixture.JournalController();
         var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(take: 1, taskId: 7, sentFrom: from, sentBefore: before));
         var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
         Assert.Equal(match.PublicId, row.GetProperty("PublicId").GetGuid());
@@ -75,13 +75,52 @@ public sealed partial class MaxOutboxServiceTests
         Assert.StartsWith("sha256:", delivery.EventKey);
         Assert.Equal(task.Id, delivery.TaskId);
 
-        var controller = new MaxMessengerController(null!, fixture.Outbox, null!, fixture.Db);
+        var controller = fixture.JournalController();
         var response = Assert.IsType<OkObjectResult>(await controller.GetMessages(taskId: task.Id));
         var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
         Assert.Equal(delivery.PublicId, row.GetProperty("PublicId").GetGuid());
         Assert.Equal(task.Id, row.GetProperty("TaskId").GetInt32());
         response = Assert.IsType<OkObjectResult>(await controller.GetMessages(taskId: task.Id + 1));
         Assert.Equal(0, JsonSerializer.SerializeToElement(response.Value).GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData(UserNotificationTypes.TaskReminder, "provider-timeout", true)]
+    [InlineData(UserNotificationTypes.TaskReminder, "rate-limited", false)]
+    [InlineData(UserNotificationTypes.SystemAdminWarning, "provider-timeout", false)]
+    [InlineData(UserNotificationTypes.SystemAdminWarning, "delivery-outcome-unknown", true)]
+    public async Task AdminDeliveryJournalAndRetryAgreeOnUnconfirmedOutcome(string type, string errorCode, bool unconfirmed)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var delivery = await fixture.Outbox.QueueAsync(fixture.Request() with
+        {
+            EventKey = new string('e', 90),
+            NotificationType = type,
+        }, CancellationToken.None);
+        delivery.Status = MaxOutboxStatuses.Failed;
+        delivery.LastErrorCode = errorCode;
+        delivery.AttemptCount = 1;
+        await fixture.Db.SaveChangesAsync();
+
+        var response = Assert.IsType<OkObjectResult>(await fixture.JournalController().GetMessages());
+        var row = Assert.Single(JsonSerializer.SerializeToElement(response.Value).EnumerateArray());
+        Assert.Equal(unconfirmed, row.GetProperty("DeliveryUnconfirmed").GetBoolean());
+        Assert.False(row.TryGetProperty("ProtectedText", out _));
+        if (unconfirmed)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Outbox.RetryAsync(
+                delivery.PublicId, fixture.UserId, "Администратор", CancellationToken.None));
+            fixture.Db.ChangeTracker.Clear();
+            var api = new RecordingApiClient();
+            Assert.Equal(0, await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None));
+            Assert.Empty(api.Messages);
+            Assert.Equal("delivery-outcome-unknown",
+                (await fixture.Db.MaxOutboxMessages.SingleAsync()).LastErrorCode);
+        }
+        else
+        {
+            Assert.True(await fixture.Outbox.RetryAsync(delivery.PublicId, fixture.UserId, "Администратор", CancellationToken.None));
+        }
     }
 
     [Fact]
@@ -562,6 +601,7 @@ public sealed partial class MaxOutboxServiceTests
             => message.ProtectedText = _protection.CreateProtector("PayPlanner.Notifications.Max.Outbox.v1").Protect(payload);
         public string ReadPayload(MaxOutboxMessage message)
             => _protection.CreateProtector("PayPlanner.Notifications.Max.Outbox.v1").Unprotect(message.ProtectedText);
+        public MaxMessengerController JournalController() => new(null!, Outbox, null!, Db, _protection);
 
         private Fixture(SqliteConnection connection, DirectoryInfo keys, IDataProtectionProvider protection, SystemMaxNotificationService settings, FixedTimeProvider time, PaymentContext db, MaxOutboxService outbox, int userId)
         {

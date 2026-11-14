@@ -2689,6 +2689,9 @@ export function MaxDiagnosticsPanel({
           {deliveries.map((item) => {
             const reminderKey = maxReminderGroupKey(item);
             const counts = reminderKey ? reminderDeliveryCounts.get(reminderKey) : undefined;
+            const unconfirmed = item.status === 'failed'
+              && (item.deliveryUnconfirmed === true || item.lastErrorCode === 'delivery-outcome-unknown');
+            const canRetry = item.status === 'failed' && !unconfirmed && item.attemptCount < item.maxAttempts;
             return (
               <div key={item.publicId} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-600">
                 <span className="font-semibold text-gray-800">{maxReminderLabel(item) ?? item.scenario}</span>
@@ -2697,23 +2700,22 @@ export function MaxDiagnosticsPanel({
                 <span>Создано {formatDeliveryDate(item.createdAt)}</span>
                 <span className={`rounded-full border px-2 py-0.5 ${deliveryStatusClass(item.status)}`}>{deliveryStatusLabel(item.status)}</span>
                 {item.status === 'sent' && item.sentAt && <span>Отправлено {formatDeliveryDate(item.sentAt)}</span>}
-                {item.nextAttemptAt && (item.status === 'queued' || (
-                  item.status === 'failed' && item.attemptCount < item.maxAttempts && item.lastErrorCode !== 'delivery-outcome-unknown'
-                )) && <span>Следующая попытка {formatDeliveryDate(item.nextAttemptAt)}</span>}
+                {item.nextAttemptAt && (item.status === 'queued' || canRetry)
+                  && <span>Следующая попытка {formatDeliveryDate(item.nextAttemptAt)}</span>}
                 <span>попыток {item.attemptCount}/{item.maxAttempts}</span>
                 {counts && counts.total > 1 && (
                   <span className={counts.sent > 1 ? 'font-semibold text-amber-800' : 'text-slate-600'}>
                     По этому напоминанию в выдаче {counts.total} · отправлено {counts.sent}
                   </span>
                 )}
-                {item.status === 'failed' && item.lastErrorCode === 'delivery-outcome-unknown' ? (
+                {unconfirmed ? (
                   <span className="text-amber-700">MAX не подтвердил доставку</span>
                 ) : item.status === 'cancelled' && item.lastErrorCode ? (
                   <span className="text-slate-600" title={item.lastErrorCode}>{maxDeliveryCancellationReason(item.lastErrorCode)}</span>
                 ) : item.status !== 'processing' && item.lastErrorCode ? (
                   <span className="text-rose-600">{item.lastErrorCode}</span>
                 ) : null}
-                {item.status === 'failed' && item.lastErrorCode !== 'delivery-outcome-unknown' && item.attemptCount < item.maxAttempts && canEdit ? (
+                {canRetry && canEdit ? (
                   <button type="button" disabled={retryingId === item.publicId} onClick={() => void retryDelivery(item)} className="ml-auto rounded-lg border border-violet-200 px-2 py-1 font-semibold text-violet-700 disabled:opacity-60">
                     {retryingId === item.publicId ? 'Повторяем…' : 'Повторить'}
                   </button>

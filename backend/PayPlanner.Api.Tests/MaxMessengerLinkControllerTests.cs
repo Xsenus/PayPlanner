@@ -84,7 +84,7 @@ public sealed class MaxMessengerLinkControllerTests
             services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, FixtureAuthHandler>("fixture", _ => { });
             services.AddAuthorization();
             services.AddControllers().AddApplicationPart(typeof(MaxMessengerController).Assembly).AddControllersAsServices();
-            services.AddScoped(_ => new MaxMessengerController(service, null!, null!, null!));
+            services.AddScoped(_ => new MaxMessengerController(service, null!, null!, null!, null!));
         })
         .Configure(app =>
         {
@@ -151,7 +151,7 @@ public sealed class MaxMessengerLinkControllerTests
     private static MaxMessengerController Create(LinkService service, string? identity)
     {
         var claims = identity is null ? Array.Empty<Claim>() : new[] { new Claim(ClaimTypes.NameIdentifier, identity) };
-        return new MaxMessengerController(service, null!, null!, null!)
+        return new MaxMessengerController(service, null!, null!, null!, null!)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "test")) } }
         };

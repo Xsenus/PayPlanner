@@ -1441,6 +1441,7 @@ export interface MaxOutboxMessageDto {
   maxAttempts: number;
   nextAttemptAt?: string | null;
   lastErrorCode?: string | null;
+  deliveryUnconfirmed?: boolean;
   createdAt: string;
   sentAt?: string | null;
 }

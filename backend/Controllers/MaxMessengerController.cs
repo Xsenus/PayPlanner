@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
@@ -17,7 +18,8 @@ public sealed class MaxMessengerController(
     IMaxWebhookService service,
     IMaxOutboxService outbox,
     IMaxCorrespondenceService correspondence,
-    PaymentContext db) : ControllerBase
+    PaymentContext db,
+    IDataProtectionProvider dataProtectionProvider) : ControllerBase
 {
     [HttpGet("link")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -112,11 +114,30 @@ public sealed class MaxMessengerController(
                 item.MaxAttempts,
                 item.NextAttemptAt,
                 item.LastErrorCode,
-                CreatedAt = DateTime.SpecifyKind(item.CreatedAt, DateTimeKind.Utc),
-                SentAt = item.SentAt.HasValue ? DateTime.SpecifyKind(item.SentAt.Value, DateTimeKind.Utc) : (DateTime?)null
+                item.ProtectedText,
+                item.CreatedAt,
+                item.SentAt,
             })
             .ToListAsync(ct);
-        return Ok(items);
+        var protector = dataProtectionProvider.CreateProtector(MaxOutboxService.ProtectorPurpose);
+        return Ok(items.Select(item => new
+        {
+            item.PublicId,
+            item.EventKey,
+            item.TaskId,
+            item.Scenario,
+            item.RecipientUserId,
+            item.BodyPreview,
+            item.Status,
+            item.AttemptCount,
+            item.MaxAttempts,
+            item.NextAttemptAt,
+            item.LastErrorCode,
+            DeliveryUnconfirmed = item.Status == MaxOutboxStatuses.Failed && MaxOutboxService.HasUnconfirmedDelivery(
+                item.Scenario, item.EventKey, item.ProtectedText, item.LastErrorCode, protector),
+            CreatedAt = DateTime.SpecifyKind(item.CreatedAt, DateTimeKind.Utc),
+            SentAt = item.SentAt.HasValue ? DateTime.SpecifyKind(item.SentAt.Value, DateTimeKind.Utc) : (DateTime?)null,
+        }).ToList());
     }
 
     [HttpPost("messages/{publicId:guid}/retry")]

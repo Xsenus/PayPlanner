@@ -106,11 +106,13 @@ describe('журнал доставки', () => {
     const getMessages = vi.spyOn(apiService, 'getMaxOutboxMessages').mockResolvedValue([
       ['cancelled', 'task-assignment-no-longer-current'],
       ['failed', 'delivery-outcome-unknown'],
+      ['failed', 'provider-timeout'],
       ['cancelled', 'future-reason'],
       ['queued', ''],
     ].map(([status, lastErrorCode], index) => ({
       publicId: String(index + 1), eventKey: 'test', scenario: 'notifications', bodyPreview: 'Текст сообщения',
-      status, lastErrorCode, attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
+      status, lastErrorCode, deliveryUnconfirmed: lastErrorCode === 'provider-timeout' || undefined,
+      attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
       nextAttemptAt: '2026-11-13T03:00:00Z',
     })));
     const toast = { error: vi.fn() } as unknown as ToastContextValue;
@@ -131,7 +133,7 @@ describe('журнал доставки', () => {
       const reason = await screen.findByText('Назначение устарело, задача закрыта или получатель потерял доступ.');
       expect(reason.getAttribute('title')).toBe('task-assignment-no-longer-current');
       expect(screen.getByText('future-reason')).toBeTruthy();
-      expect(screen.getByText('MAX не подтвердил доставку')).toBeTruthy();
+      expect(screen.getAllByText('MAX не подтвердил доставку')).toHaveLength(2);
       expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
       expect(screen.queryByText('Текст сообщения')).toBeNull();
       expect(screen.getAllByText(/^Следующая попытка /)).toHaveLength(1);
