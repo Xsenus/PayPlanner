@@ -716,6 +716,39 @@ public partial class MoneyOperationsController : ControllerBase
         return Ok(rows);
     }
 
+    [HttpGet("planned-tax-payments")]
+    public async Task<ActionResult<PagedResponse<PlannedTaxPaymentDto>>> GetPlannedTaxPayments(
+        [FromQuery] DateTime from, [FromQuery] DateTime to, [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 5, CancellationToken ct = default)
+    {
+        var visibility = await ResolveMoneyVisibilityAsync(ct);
+        if (visibility is null) return User.GetUserId().HasValue ? Forbid() : Unauthorized();
+        if (from == default || to == default || from.Date > to.Date)
+            return BadRequest("Укажите корректный период плановых налоговых платежей.");
+        pageSize = Math.Clamp(pageSize, 5, 50);
+        page = Math.Clamp(page, 1, int.MaxValue / pageSize);
+
+        var result = await SqliteRetryHelper.ExecuteAsync(async token =>
+        {
+            await using var readTransaction = _db.Database.CurrentTransaction is null
+                ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token)
+                : null;
+            var query = ApplyMoneyOperationVisibility(BuildMoneyOperationsQuery(from, to, null,
+                    MoneyOperationDirection.Expense, MoneyOperationAccountingType.Plan, null, null, null, null), visibility)
+                .Where(item => item.Id > 0 && !item.IsInternalTransfer && item.Amount > 0m
+                    && item.CategoryName != null && item.CategoryName.Trim() == TaxesAndFeesCategoryName);
+            var total = await query.CountAsync(token);
+            var rows = await query.OrderBy(item => item.Date).ThenBy(item => item.Id)
+                .Skip((page - 1) * pageSize).Take(pageSize)
+                .Select(item => new PlannedTaxPaymentDto(item.Id, item.Date, item.Purpose, item.Amount, item.Currency))
+                .ToListAsync(token);
+            if (readTransaction is not null) await readTransaction.CommitAsync(token);
+            return new PagedResponse<PlannedTaxPaymentDto> { Items = rows, Total = total, Page = page, PageSize = pageSize };
+        }, _logger, ct);
+        Response.Headers.CacheControl = "no-store";
+        return Ok(result);
+    }
+
     [HttpGet("daily-balances")]
     public async Task<ActionResult<IReadOnlyList<MoneyOperationDailyBalanceDto>>> GetDailyBalances(
         [FromQuery] DateTime? from,

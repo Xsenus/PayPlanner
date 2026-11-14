@@ -9971,6 +9971,12 @@ export class ApiService {
     );
   }
 
+  async getPlannedTaxPayments(params: { from: string; to: string; page: number; pageSize: number }, options?: Pick<RequestInit, 'signal'>) {
+    return this.request<PagedResult<{ id: number; date: string; purpose?: string | null; amount: number; currency?: string | null }>>(
+      `/money-operations/planned-tax-payments${buildQuery(params)}`, { signal: options?.signal, cache: 'no-store' },
+    );
+  }
+
   async getMoneyOperationDailyBalances(params?: {
     from?: string;
     to?: string;

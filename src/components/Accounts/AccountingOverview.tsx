@@ -402,6 +402,48 @@ function Metrics({ rows, wide = false }: { rows: Array<[string, ReactNode]>; wid
   );
 }
 
+const plannedTaxPageSize = 5;
+const loadPlannedTaxPayments = ({ from, to, page }: Period & { page: number }, signal: AbortSignal) =>
+  apiService.getPlannedTaxPayments({ from, to, page, pageSize: plannedTaxPageSize }, { signal });
+
+function PlannedTaxPayments({ today, refreshCount, onOpen }: { today: string; refreshCount: number; onOpen: (id: number) => void }) {
+  const [pageSelection, setPageSelection] = useState<{ from: string; page: number }>();
+  const [retry, setRetry] = useState(0);
+  const page = pageSelection?.from === today ? pageSelection.page : 1;
+  const to = new Date(Date.parse(`${today}T00:00:00Z`) + 30 * millisecondsPerDay).toISOString().slice(0, 10);
+  const key = useMemo(() => ({ from: today, to, page, refreshCount, retry }), [today, to, page, refreshCount, retry]);
+  const result = useOverviewData(true, key, loadPlannedTaxPayments);
+  const data = result && 'data' in result ? result.data : null;
+  const lastPage = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : page;
+  const recoverPage = data?.items.length === 0 && page > lastPage;
+  useEffect(() => {
+    if (recoverPage) setPageSelection({ from: today, page: lastPage });
+  }, [recoverPage, today, lastPage]);
+
+  return <Panel title="Плановые налоговые платежи" result={recoverPage ? null : result}
+    retry={{ label: 'Повторить загрузку налоговых платежей', onClick: () => setRetry(value => value + 1) }}
+    footer={<OverviewPagination label="Страницы плановых налоговых платежей" page={page} displayedPage={data?.page}
+      total={data?.total ?? 0} pageSize={data?.pageSize ?? plannedTaxPageSize}
+      onPageChange={next => setPageSelection({ from: today, page: next })} />}>
+    {({ items }) => <>
+      <p className="mb-2 text-sm text-slate-600">
+        С {toRuDate(today)} по {toRuDate(to)}. Суммы и даты взяты из расходных операций «План» с категорией «Налоги и сборы».
+      </p>
+      {items.length === 0 ? <p className="text-sm text-slate-600">На этот период налоговых платежей в плане нет.</p>
+        : <ul className="divide-y divide-slate-100 text-sm">{items.map(item => (
+          <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+            <div className="min-w-0">
+              <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
+                onClick={() => onOpen(item.id)}>{item.purpose?.trim() || `Операция №${item.id}`}</button>
+              <p className="text-slate-600">Плановая дата {toRuDate(item.date.slice(0, 10))}</p>
+            </div>
+            <span className="font-medium tabular-nums">{money(item.amount, item.currency)}</span>
+          </li>
+        ))}</ul>}
+    </>}
+  </Panel>;
+}
+
 function InvoiceTotal({ count, amount }: { count: number; amount: number }) {
   return (
     <>
@@ -837,6 +879,7 @@ function RecentOperationDetail({ id, onClose, onOpenInvoice, onOpenOperation }: 
                 <Metrics rows={[
                   ['Операция', result.data.isInternalTransfer || result.data.direction === 'Transfer' ? internalTransferLabel
                     : result.data.direction === 'Income' ? 'Поступление' : 'Списание'],
+                  ...(result.data.accountingType === 'Plan' ? [['Учёт', 'План'] as [string, ReactNode]] : []),
                   ['Сумма', money(result.data.amount, result.data.currency?.trim().toUpperCase())],
                   ['Дата операции', toRuDate(result.data.date)],
                   ['Денежный счёт', result.data.moneyAccount?.name || result.data.accountName || '—'],
@@ -2146,6 +2189,7 @@ export default function AccountingOverview({
             </>
           )}</Panel>
         )}
+        {canViewMoney && <PlannedTaxPayments today={today} refreshCount={refreshCount} onOpen={setSelectedOperationId} />}
         {canViewTaxRegister && (
           <Panel title="Налоговый регистр" result={taxCompanies}>{companies => (
             <TaxRegisterOverview companies={companies} initialYear={Number(today.slice(0, 4))} refreshCount={refreshCount}

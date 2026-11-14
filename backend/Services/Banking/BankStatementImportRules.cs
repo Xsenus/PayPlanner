@@ -11,6 +11,8 @@ namespace PayPlanner.Api.Services.Banking;
 /// <summary>Existing statement parsing and matching rules shared by all import entry points.</summary>
 public static class BankStatementImportRules
 {
+    internal const string TaxesAndFeesCategoryName = "Налоги и сборы";
+
     public const string CashSourceToken = "\u043A\u0430\u0441";
 
     public const string CashSourceTitleToken = "\u041A\u0430\u0441";
@@ -75,7 +77,7 @@ public static class BankStatementImportRules
             "обслуживание счета",
             "эквайринг",
         ]),
-        new("Налоги и сборы", PaymentType.Expense,
+        new(TaxesAndFeesCategoryName, PaymentType.Expense,
         [
             "налог",
             "ндс",

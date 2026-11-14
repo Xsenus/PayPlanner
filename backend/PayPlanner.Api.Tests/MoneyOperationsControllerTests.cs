@@ -1767,6 +1767,43 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
     }
 
     [Fact]
+    public async Task GetPlannedTaxPayments_PagesOnlyVisibleExplicitExpensePlansByDate()
+    {
+        await using var db = await CreateContextAsync();
+        var today = new DateTime(2026, 11, 15);
+        MoneyOperation Plan(DateTime date, string purpose, string category = "Налоги и сборы") => new()
+        {
+            Source = MoneyOperationSource.Bank, Direction = MoneyOperationDirection.Expense,
+            AccountingType = MoneyOperationAccountingType.Plan, AccountName = "Расчётный счёт",
+            Date = date, CategoryName = category, Purpose = purpose, Amount = 120m, Currency = "RUB",
+        };
+        var plans = Enumerable.Range(0, 6).Select(day => Plan(today.AddDays(day), $"План {day}")).ToArray();
+        var fact = Plan(today, "Уже списано");
+        fact.AccountingType = MoneyOperationAccountingType.Fact;
+        var receipt = Plan(today, "Поступление");
+        receipt.Direction = MoneyOperationDirection.Income;
+        db.MoneyOperations.AddRange(plans.Reverse());
+        db.MoneyOperations.AddRange(fact, receipt, Plan(today, "Другая статья", "Налоги и сборы в составе расходов"),
+            Plan(today.AddDays(-1), "До выбранного периода"), Plan(today.AddDays(31), "За пределами периода"));
+        await db.SaveChangesAsync();
+
+        var controller = await CreateAuthorizedJournalControllerAsync(db);
+        var first = await controller.GetPlannedTaxPayments(today, today.AddDays(30));
+        var firstPage = Assert.IsType<PagedResponse<PlannedTaxPaymentDto>>(Assert.IsType<OkObjectResult>(first.Result).Value);
+        Assert.Equal(6, firstPage.Total);
+        Assert.Equal(plans.Take(5).Select(item => item.Id), firstPage.Items.Select(item => item.Id));
+        Assert.Equal(new PlannedTaxPaymentDto(plans[0].Id, today, "План 0", 120m, "RUB"), firstPage.Items[0]);
+        var second = await controller.GetPlannedTaxPayments(today, today.AddDays(30), page: 2);
+        var secondPage = Assert.IsType<PagedResponse<PlannedTaxPaymentDto>>(Assert.IsType<OkObjectResult>(second.Result).Value);
+        Assert.Equal(plans[5].Id, Assert.Single(secondPage.Items).Id);
+        Assert.IsType<BadRequestObjectResult>((await controller.GetPlannedTaxPayments(today, today.AddDays(-1))).Result);
+
+        var userWithoutAccess = await CreateUserAsync(db, "tax-no-access@fixture.local", "Сотрудник без доступа");
+        var denied = CreateController(db, userWithoutAccess.Id, isAdminClaim: false);
+        Assert.IsType<ForbidResult>((await denied.GetPlannedTaxPayments(today, today.AddDays(30))).Result);
+    }
+
+    [Fact]
     public async Task GetExpenseCategories_GroupsActualExpensesByCurrencyAndCategoryForSelectedPeriod()
     {
         await using var db = await CreateContextAsync();

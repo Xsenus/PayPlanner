@@ -18,6 +18,7 @@ vi.mock('../../services/api', () => ({
     getMoneyOperationInvoiceAllocations: vi.fn(),
     getMoneyOperationDailyBalances: vi.fn(),
     getMoneyExpenseCategories: vi.fn(),
+    getPlannedTaxPayments: vi.fn(),
     getMoneyOperationAccountSummaries: vi.fn(),
     getInvoicesSummary: vi.fn(),
     getAccountsRegistry: vi.fn(),
@@ -50,6 +51,7 @@ describe('AccountingOverview', () => {
     vi.resetAllMocks();
     vi.mocked(apiService.getMoneyOperationAccountSummaries).mockResolvedValue([]);
     vi.mocked(apiService.getMoneyExpenseCategories).mockResolvedValue([]);
+    vi.mocked(apiService.getPlannedTaxPayments).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 5 });
     vi.mocked(apiService.getInvoiceReceivables).mockResolvedValue({
       totalOutstanding: 0, invoiceCount: 0, counterpartyCount: 0, debtors: [],
     });
@@ -79,6 +81,7 @@ describe('AccountingOverview', () => {
     expect(apiService.getMoneyOperationsPaged).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationDailyBalances).not.toHaveBeenCalled();
     expect(apiService.getMoneyExpenseCategories).not.toHaveBeenCalled();
+    expect(apiService.getPlannedTaxPayments).not.toHaveBeenCalled();
     expect(apiService.getMoneyOperationAccountSummaries).not.toHaveBeenCalled();
     expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
     expect(apiService.getInvoices).not.toHaveBeenCalled();
@@ -103,6 +106,48 @@ describe('AccountingOverview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Договоры без указанной роли за всё время' }));
     expect(props.onOpenContracts).toHaveBeenLastCalledWith({ counterpartyRole: 'Unspecified' });
     expect(apiService.getContractStatusSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses recorded plans for the tax payment dates and opens the selected operation', async () => {
+    vi.setSystemTime(new Date('2026-11-15T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currency: 'RUB',
+        currencyStatus: 'single', incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const first = { id: 91, date: '2026-11-24T09:00:00Z', purpose: 'Налоговый платёж', amount: 25_000, currency: 'RUB' };
+    const second = { id: 92, date: '2026-12-02T09:00:00Z', purpose: 'Взносы', amount: 3_000, currency: 'RUB' };
+    vi.mocked(apiService.getPlannedTaxPayments)
+      .mockResolvedValueOnce({ items: [first], total: 6, page: 1, pageSize: 5 })
+      .mockRejectedValueOnce(new Error('Планы временно недоступны'))
+      .mockResolvedValueOnce({ items: [second], total: 6, page: 2, pageSize: 5 });
+    vi.mocked(apiService.getMoneyOperation).mockResolvedValue({
+      ...second, source: 'Bank', direction: 'Expense', accountingType: 'Plan', isAdvancePayment: false,
+      createdAt: '2026-11-14T11:00:00Z',
+    });
+    render(<AccountingOverview {...props} canViewMoney view={{
+      selection: { from: '2026-10-01', to: '2026-10-31' }, annualMovements: false, expandedInvoices: {},
+    }} />);
+
+    const panel = within(screen.getByRole('heading', { name: 'Плановые налоговые платежи' }).closest('section')!);
+    expect(await panel.findByText('Плановая дата 24.11.2026')).toBeTruthy();
+    expect(panel.getByText(formatCurrencySmart(first.amount).full)).toBeTruthy();
+    const bounds = { from: '2026-11-15', to: '2026-12-15', pageSize: 5 };
+    expect(apiService.getPlannedTaxPayments).toHaveBeenCalledExactlyOnceWith({ ...bounds, page: 1 }, { signal: expect.any(AbortSignal) });
+    fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+    expect(await panel.findByRole('alert')).toHaveTextContent('Планы временно недоступны');
+    fireEvent.click(panel.getByRole('button', { name: 'Повторить загрузку налоговых платежей' }));
+    expect(await panel.findByText('Плановая дата 02.12.2026')).toBeTruthy();
+    expect(apiService.getPlannedTaxPayments).toHaveBeenLastCalledWith({ ...bounds, page: 2 }, { signal: expect.any(AbortSignal) });
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
+
+    fireEvent.click(panel.getByRole('button', { name: 'Взносы' }));
+    const detail = within(await screen.findByRole('dialog', { name: 'Денежная операция' }));
+    expect(detail.getByRole('heading', { name: 'Денежная операция №92' })).toBeTruthy();
+    expect(await detail.findByText('План', { exact: true })).toBeTruthy();
+    expect(apiService.getMoneyOperation).toHaveBeenCalledExactlyOnceWith(92, expect.any(AbortSignal));
+    expect(apiService.getTaxRegisterBook).not.toHaveBeenCalled();
   });
 
   it('retries each financial panel separately with its original reporting period', async () => {

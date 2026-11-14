@@ -212,6 +212,8 @@ public sealed class MoneyOperationsPageResponse : PagedResponse<MoneyOperationLi
 
 public sealed record MoneyExpenseCategoryDto(string? Currency, string? Category, decimal Amount);
 
+public sealed record PlannedTaxPaymentDto(int Id, DateTime Date, string? Purpose, decimal Amount, string? Currency);
+
 public sealed class MoneyOperationTransferResponse
 {
     public MoneyOperation SourceOperation { get; init; } = new();
