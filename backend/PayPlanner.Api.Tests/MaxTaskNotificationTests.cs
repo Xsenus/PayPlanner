@@ -718,6 +718,36 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("current", true)]
+    [InlineData("rescheduled", false)]
+    [InlineData("done", false)]
+    [InlineData("cancelled", false)]
+    [InlineData("malformed", false)]
+    public async Task TaskDeadlineChange_RequiresOpenTaskAndCurrentDeadline(string scenario, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        task.DueAt = new DateTime(2026, 11, 15, 9, 10, 45, DateTimeKind.Utc);
+        await fixture.Db.SaveChangesAsync();
+        var stamp = scenario == "malformed" ? "unknown" : task.DueAt.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture);
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskChanged) with
+        {
+            EventKey = FormattableString.Invariant($"task:{task.Id}:due-at:{stamp}:1:{task.DueAt.Ticks}"),
+            TaskId = task.Id,
+        }, default);
+
+        if (scenario == "rescheduled") task.DueAt = task.DueAt.AddMinutes(1);
+        if (scenario is "done" or "cancelled") task.Status = scenario;
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal(shouldSend ? null : "task-due-at-no-longer-current", queued.LastErrorCode);
+    }
+
+    [Theory]
     [InlineData("current", UserNotificationTypes.TaskChanged, true, null)]
     [InlineData("removed", UserNotificationTypes.TaskChanged, false, "task-discussion-no-longer-current")]
     [InlineData("removed", UserNotificationTypes.TaskComment, false, "task-discussion-no-longer-current")]

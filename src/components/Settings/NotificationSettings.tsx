@@ -2981,6 +2981,7 @@ const maxDeliveryCancellationCodes = [
   'task-reminder-recipient-not-assigned',
   'task-reminder-settings-changed',
   'task-reminder-outside-current-schedule',
+  'task-due-at-no-longer-current',
   'task-access-revoked',
   'recipient-unlinked',
   'recipient-preference-disabled',
@@ -3010,6 +3011,8 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'Получателю недоступна задача.';
     case 'task-discussion-no-longer-current':
       return 'Получатель больше не участвует в задаче, задача недоступна или комментарий удалён.';
+    case 'task-due-at-no-longer-current':
+      return 'Срок изменился, задача закрыта или получатель больше не участвует в задаче.';
     case 'task-approval-no-longer-current':
       return 'Согласование, срок или получатель изменились либо задача недоступна.';
     case 'task-source-unresolved':

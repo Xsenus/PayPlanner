@@ -1016,7 +1016,10 @@ public sealed class MaxOutboxProcessor(
                     timeProvider.GetUtcNow().UtcDateTime, ct),
             _ => await tasks.Where(task => task.Id == taskId).Select(task => task.Title).SingleOrDefaultAsync(ct),
         };
-        return (title, null, title is null ? TaskDeliveryCancellationCode(notificationType) : null);
+        var cancellationCode = notificationType == UserNotificationTypes.TaskChanged && eventKey.StartsWith(TaskDueAtPrefix(taskId), StringComparison.Ordinal)
+            ? "task-due-at-no-longer-current"
+            : TaskDeliveryCancellationCode(notificationType);
+        return (title, null, title is null ? cancellationCode : null);
     }
 
     private static string TaskDeliveryCancellationCode(string notificationType) => notificationType switch
@@ -1081,6 +1084,23 @@ public sealed class MaxOutboxProcessor(
             if (!eventKey.StartsWith(formerAssigneePrefix, StringComparison.Ordinal)
                 && !IsExplicitTaskChangeRecipient(changeMetadata))
                 tasks = ForTaskParticipants(tasks, recipientId);
+
+            var dueAtPrefix = TaskDueAtPrefix(taskId);
+            if (eventKey.StartsWith(dueAtPrefix, StringComparison.Ordinal))
+            {
+                var stampAndActor = eventKey.AsSpan(dueAtPrefix.Length);
+                var separator = stampAndActor.IndexOf(':');
+                if (separator != 12 || !DateTime.TryParseExact(stampAndActor[..separator], "yyyyMMddHHmm",
+                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dueAt))
+                    return Task.FromResult<string?>(null);
+
+                tasks = tasks.WhereOpenForTaskNotification().Where(task => task.DueAt >= dueAt);
+                if (dueAt < DateTime.MaxValue.AddMinutes(-1))
+                {
+                    var nextMinute = dueAt.AddMinutes(1);
+                    tasks = tasks.Where(task => task.DueAt < nextMinute);
+                }
+            }
         }
         else
         {
@@ -1154,6 +1174,8 @@ public sealed class MaxOutboxProcessor(
     private static IQueryable<TaskJournalItem> ForTaskParticipants(IQueryable<TaskJournalItem> tasks, int recipientId)
         => tasks.Where(task => task.AuthorUserId == recipientId || task.AssigneeUserId == recipientId
             || task.Participants.Any(participant => participant.UserId == recipientId));
+
+    private static string TaskDueAtPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:due-at:");
 
     private static bool IsExplicitTaskChangeRecipient(string? metadata)
     {
