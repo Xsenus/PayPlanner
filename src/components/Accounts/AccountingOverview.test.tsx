@@ -905,7 +905,14 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getTaxRegisterBook)
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
       .mockImplementation(async (id, year, page, pageSize) => book(id, year, true, page, pageSize));
-    render(<AccountingOverview {...props} canViewTaxRegister />);
+    let savedView: AccountingOverviewView | undefined;
+    function OverviewWithSavedView() {
+      const [view, setView] = useState(savedView);
+      return <AccountingOverview {...props} canViewTaxRegister view={view}
+        onViewChange={next => { savedView = next; setView(next); }} />;
+    }
+    const renderOverview = () => render(<OverviewWithSavedView />);
+    const overview = renderOverview();
 
     const company = await screen.findByLabelText('Компания');
     await waitFor(() => expect(apiService.getTaxRegisterBook).toHaveBeenCalledWith(8, expect.any(Number), 1, 1, expect.any(Object)));
@@ -931,7 +938,18 @@ describe('AccountingOverview', () => {
     fireEvent.click(pages.getByRole('button', { name: 'Следующая страница' }));
     expect(await screen.findByRole('cell', { name: 'Документ компании 4, страница 2' })).toBeTruthy();
     expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(4, 2025, 2, 10, expect.any(Object));
-    fireEvent.change(company, { target: { value: '8' } });
+    overview.unmount();
+    const returned = renderOverview();
+    expect(await screen.findByRole('cell', { name: 'Документ компании 4, страница 2' })).toBeTruthy();
+    expect(screen.getByLabelText('Компания')).toHaveProperty('value', '4');
+    expect(screen.getByLabelText('Год налогового регистра')).toHaveProperty('value', '2025');
+    expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(4, 2025, 2, 10, expect.any(Object));
+    returned.unmount();
+
+    vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValue([
+      { id: 8, shortName: 'Основная компания', isDefault: true, branches: [] },
+    ]);
+    renderOverview();
     expect(screen.queryByText('Документ компании 4, страница 2')).toBeNull();
     expect(await screen.findByRole('cell', { name: 'Документ компании 8, страница 1' })).toBeTruthy();
     expect(apiService.getTaxRegisterBook).toHaveBeenLastCalledWith(8, 2025, 1, 10, expect.any(Object));

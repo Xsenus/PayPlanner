@@ -21,6 +21,7 @@ export type AccountingInvoicePeriod = Period & { workflowStatus?: InvoiceWorkflo
 export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
 export type AccountingMoneyPeriod = Period & { expenseSlice?: MoneyExpenseSlice; turnoverCurrency?: string };
 type QuickPeriod = 'today' | 'current_week' | 'current_month';
+type TaxRegisterView = { companyId?: number; year?: string; expanded?: boolean; page?: number };
 export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
   annualMovements: boolean;
@@ -36,6 +37,7 @@ export type AccountingOverviewView = {
   debtorPage?: number;
   debtorDocuments?: Record<string, number>;
   supplierDocuments?: Record<string, number>;
+  taxRegister?: TaxRegisterView;
 };
 const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
 type OverviewProps = {
@@ -354,22 +356,25 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
   );
 }
 
-function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
+function TaxRegisterOverview({ companies, initialYear, refreshCount, view, onViewChange }: {
   companies: OwnCompanyOption[];
   initialYear: number;
   refreshCount: number;
+  view?: TaxRegisterView;
+  onViewChange: (view: TaxRegisterView) => void;
 }) {
-  const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(null);
-  const [selectedYear, setSelectedYear] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
   const entriesId = useId();
-  const companyId = companies.find(company => company.id === selectedCompanyId)?.id
+  const companyId = companies.find(company => company.id === view?.companyId)?.id
     ?? companies.find(company => company.isDefault)?.id ?? companies[0]?.id ?? null;
-  const yearValue = selectedYear ?? String(initialYear);
+  const yearValue = view?.year ?? String(initialYear);
   const year = Number(yearValue);
   const validYear = /^\d{4}$/.test(yearValue) && year >= 2000 && year <= 2100;
+  const expanded = view?.expanded === true;
+  const page = expanded && view && view.companyId === companyId && view.year === yearValue ? view.page ?? 1 : 1;
+  const updateView = (changes: TaxRegisterView) => {
+    if (companyId !== null) onViewChange({ companyId, year: yearValue, expanded, page, ...changes });
+  };
   const bookKey = useMemo(() => ({ companyId, year, refreshCount, retry, page, pageSize: expanded ? taxEntriesPageSize : 1 }),
     [companyId, year, refreshCount, retry, page, expanded]);
   const result = useOverviewData(companyId !== null && validYear, bookKey, loadTaxBook);
@@ -380,15 +385,14 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
       <div className="mb-4 flex flex-wrap gap-3">
         <label className="grid min-w-0 gap-1 text-sm text-slate-700">Компания
           <select className="max-w-full rounded-lg border border-slate-300 px-3 py-2" value={companyId} onChange={event => {
-            setSelectedCompanyId(Number(event.target.value));
-            setPage(1);
+            updateView({ companyId: Number(event.target.value), page: 1 });
           }}>
             {companies.map(company => <option key={company.id} value={company.id}>{company.shortName}</option>)}
           </select>
         </label>
         <label className="grid gap-1 text-sm text-slate-700">Год налогового регистра
           <input type="number" min={2000} max={2100} step={1} className="w-32 rounded-lg border border-slate-300 px-3 py-2"
-            value={yearValue} onChange={event => { setSelectedYear(event.target.value); setPage(1); }} />
+            value={yearValue} onChange={event => updateView({ year: event.target.value, page: 1 })} />
         </label>
       </div>
       {!validYear ? <p role="alert" className="text-sm text-red-700">Укажите год от 2000 до 2100.</p>
@@ -410,7 +414,7 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
         <>
           <button type="button" aria-expanded={expanded} aria-controls={entriesId}
             className="mt-3 text-sm font-medium text-indigo-700 underline"
-            onClick={() => { setExpanded(value => !value); setPage(1); }}>
+            onClick={() => updateView({ expanded: !expanded, page: 1 })}>
             {expanded ? 'Скрыть записи регистра' : 'Показать записи регистра'}
           </button>
           <div id={entriesId} hidden={!expanded} className="mt-3">
@@ -438,7 +442,7 @@ function TaxRegisterOverview({ companies, initialYear, refreshCount }: {
                 </div> : <p className="text-sm text-slate-600">{page === 1
                   ? 'За выбранный год нет утверждённых записей.' : 'На этой странице записей нет.'}</p>}
                 <OverviewPagination label="Страницы налогового регистра" page={page} total={result.data.totals.entries}
-                  pageSize={taxEntriesPageSize} onPageChange={setPage} />
+                  pageSize={taxEntriesPageSize} onPageChange={page => updateView({ page })} />
               </>
             )}
           </div>
@@ -1376,7 +1380,8 @@ export default function AccountingOverview({
         )}
         {canViewTaxRegister && (
           <Panel title="Налоговый регистр" result={taxCompanies}>{companies => (
-            <TaxRegisterOverview companies={companies} initialYear={Number(today.slice(0, 4))} refreshCount={refreshCount} />
+            <TaxRegisterOverview companies={companies} initialYear={Number(today.slice(0, 4))} refreshCount={refreshCount}
+              view={currentView.taxRegister} onViewChange={taxRegister => setView({ taxRegister })} />
           )}</Panel>
         )}
       </div>
