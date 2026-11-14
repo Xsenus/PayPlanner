@@ -927,7 +927,7 @@ describe('AccountingOverview', () => {
     expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(52, 'Expense');
   });
 
-  it('locates the upcoming payment on its new page after returning from a payment', async () => {
+  it.each(['payment', 'invoice'] as const)('locates the upcoming payment on its new page after returning from a %s', async documentType => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     let rejectNextPage = true;
@@ -943,14 +943,16 @@ describe('AccountingOverview', () => {
         supplierCount: 6, paymentCount: 6, dueBuckets: [], suppliers: [],
         upcomingPaymentPage: page, upcomingPaymentCount: 6,
         upcomingPayments: [{ id: (page === 2) !== moved ? 75 : 70, supplierName: (page === 2) !== moved ? 'Последний поставщик' : 'Первый поставщик',
-          accountNumber: null, dueDate: '2026-11-18', outstandingAmount: 1000, canOpenPayment: true }],
+          accountNumber: null, dueDate: '2026-11-18', outstandingAmount: 1000, canOpenPayment: true,
+          ...(documentType === 'invoice' && { expenseInvoiceId: 52 }) }],
       };
     });
     function Harness() {
       const [view, setView] = useState<AccountingOverviewView>();
-      const [paymentId, setPaymentId] = useState<number | null>(null);
-      return paymentId !== null ? <button onClick={() => { moved = true; setPaymentId(null); }}>Вернуться из платежа {paymentId}</button>
-        : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView} onOpenPayment={setPaymentId} />;
+      const [documentId, setDocumentId] = useState<number | null>(null);
+      return documentId !== null ? <button onClick={() => { moved = true; setDocumentId(null); }}>Вернуться из документа {documentId}</button>
+        : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView}
+          onOpenPayment={setDocumentId} onOpenInvoice={setDocumentId} />;
     }
     render(<Harness />);
     fireEvent.click(await screen.findByRole('button', { name: 'Следующие платежи' }));
@@ -960,16 +962,18 @@ describe('AccountingOverview', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку ближайших платежей' }));
     expect(await screen.findByText('Последний поставщик')).toBeTruthy();
     expect(screen.getByText('Платежи 6–6 из 6.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Открыть расходный счёт платежа №75/ })).toBeNull();
+    if (documentType === 'payment') expect(screen.queryByRole('button', { name: /Открыть расходный счёт платежа №75/ })).toBeNull();
     expect(vi.mocked(apiService.getPayablesDashboard).mock.calls.map(([params]) => params?.upcomingPage ?? 1))
       .toEqual([1, 2, 2]);
     expect(screen.getByRole('button', { name: 'Следующие платежи' })).toHaveProperty('disabled', true);
-    fireEvent.click(screen.getByRole('button', { name: 'Открыть платёж №75 · Последний поставщик' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Вернуться из платежа 75' }));
+    const action = documentType === 'invoice' ? 'Открыть расходный счёт платежа №75' : 'Открыть платёж №75';
+    fireEvent.click(screen.getByRole('button', { name: `${action} · Последний поставщик` }));
+    fireEvent.click(screen.getByRole('button', { name: `Вернуться из документа ${documentType === 'invoice' ? 52 : 75}` }));
     await waitFor(() => expect(apiService.getPayablesDashboard).toHaveBeenCalledWith(
       { upcomingPage: 2, locateUpcomingPaymentId: 75, includeUpcomingPaymentAccess: true }, expect.anything()));
     expect(await screen.findByText('Страница 1')).toBeTruthy();
     expect(await screen.findByText('Последний поставщик')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: `${action} · Последний поставщик` })));
     expect(screen.queryByText('Страница 2')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Следующие платежи' }));
     expect(await screen.findByText('Первый поставщик')).toBeTruthy();
@@ -1012,6 +1016,7 @@ describe('AccountingOverview', () => {
     expect(upcoming().queryByText('Поставщик 6')).toBeNull();
     expect(upcoming().queryByRole('navigation', { name: 'Страницы ближайших платежей' })).toBeNull();
     expect(upcoming().getByText('500 ₽')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(upcoming().getByRole('heading', { name: 'Предстоящие расходные платежи' })));
   });
 
   it('changes the upcoming horizon without altering the supplier debt and resets the page', async () => {
