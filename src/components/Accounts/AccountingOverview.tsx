@@ -221,7 +221,7 @@ function Panel<T>({ title, headingRef, result, controls, children, footer }: {
   );
 }
 
-function Metrics({ rows, wide = false }: { rows: Array<[string, number | string]>; wide?: boolean }) {
+function Metrics({ rows, wide = false }: { rows: Array<[string, ReactNode]>; wide?: boolean }) {
   return (
     <dl className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${wide ? 'xl:grid-cols-4' : ''}`}>
       {rows.map(([label, value]) => (
@@ -231,6 +231,15 @@ function Metrics({ rows, wide = false }: { rows: Array<[string, number | string]
         </div>
       ))}
     </dl>
+  );
+}
+
+function InvoiceTotal({ count, amount }: { count: number; amount: number }) {
+  return (
+    <>
+      <span>{count}</span>
+      <span className="block text-sm font-medium text-slate-700">{money(amount, 'RUB')}</span>
+    </>
   );
 }
 
@@ -1271,8 +1280,8 @@ export default function AccountingOverview({
             )}>{summary => (
               <>
                 <Metrics rows={[
-                  ['Выставлено счетов', summary.total.count],
-                  ['Оплачено счетов', summary.paid.count],
+                  ['Выставлено счетов', <InvoiceTotal {...summary.total} />],
+                  ['Полностью оплачено счетов', summary.paid.count],
                   ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
                 ]} />
@@ -1288,8 +1297,8 @@ export default function AccountingOverview({
             )}>{summary => (
               <>
                 <Metrics rows={[
-                  ['Получено счетов', summary.total.count],
-                  ['Оплачено счетов', summary.paid.count],
+                  ['Получено счетов', <InvoiceTotal {...summary.total} />],
+                  ['Полностью оплачено счетов', summary.paid.count],
                   ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
                 ]} />
