@@ -16,6 +16,7 @@ type Params = {
   keepUnresolvedOnClose?: boolean;
   internalOnly?: boolean;
   canRetryTask?: (task: TaskJournalItem) => boolean;
+  onReconcileContract?: (task: TaskJournalItem) => boolean;
   onApplied: (result: TaskBillingBulkResult) => void;
   onResult?: (items: TaskBillingBulkItemResult[]) => void;
 };
@@ -306,6 +307,12 @@ export function useTaskBulkBilling(params: Params) {
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
       onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
       onIncludeCompletedAndContractTasks={includeCompletedAndContractTasks}
+      onReconcileContract={params.onReconcileContract ? task => {
+        if (saving.current || !currentScope() || !live.current.onReconcileContract?.(task)) return;
+        policyRequest.current += 1;
+        setPolicy(null);
+        setOpen(false);
+      } : undefined}
       onReplace={() => void replace()} onNarrowSelection={narrowSelection}
       originalSelectionSize={snapshot.originalTasks?.length} onRestoreSelection={restoreSelection} onClose={() => {
         if (saving.current) return;

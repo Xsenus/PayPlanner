@@ -5170,19 +5170,6 @@ export function TaskJournal({
     emitTaskChange(ids);
     void refreshTasks();
   };
-  const bulkBilling = useTaskBulkBilling({
-    tasks: selectedTasksForBulk,
-    scopeKey: `${currentUserId}:${listFilterKey}:${taskPage}:${viewMode}:${isRouteTaskPage}`,
-    scopeLabel: `Журнал задач, страница ${taskPage}`,
-    identityKey: String(currentUserId),
-    canEdit: Boolean(currentUserId && (isAdminUser || permissions.tasks.canEdit || permissions.tasks.canEditOthers) && !offlineCalendarSnapshot && !isRouteTaskPage),
-    loading: loading || !taskSettingsReady || bulkSaving || bulkDeleting,
-    onApplied: (result) => {
-      const ids = result.items.filter((item) => item.outcome === 'updated' || item.outcome === 'unchanged').map((item) => item.id);
-      onTaskBillingChanged(ids);
-    },
-  });
-
   const modalBillingReadScope = JSON.stringify([
     currentUserId, user?.role?.id ?? null, user?.departmentId ?? null, user?.companyIds ?? [],
     contextFilter?.clientId ?? null, contextFilter?.legalEntityId ?? null,
@@ -5262,6 +5249,34 @@ export function TaskJournal({
       owner: reconciliationOwner, initialIds: selectedTasksForInvoice.map(task => task.id), scope: reconciliationScope, ...filters,
     });
   };
+  const bulkBilling = useTaskBulkBilling({
+    tasks: selectedTasksForBulk,
+    scopeKey: `${currentUserId}:${listFilterKey}:${taskPage}:${viewMode}:${isRouteTaskPage}`,
+    scopeLabel: `Журнал задач, страница ${taskPage}`,
+    identityKey: String(currentUserId),
+    canEdit: Boolean(currentUserId && (isAdminUser || permissions.tasks.canEdit || permissions.tasks.canEditOthers) && !offlineCalendarSnapshot && !isRouteTaskPage),
+    loading: loading || !taskSettingsReady || bulkSaving || bulkDeleting,
+    onApplied: (result) => {
+      const ids = result.items.filter((item) => item.outcome === 'updated' || item.outcome === 'unchanged').map((item) => item.id);
+      onTaskBillingChanged(ids);
+    },
+    onReconcileContract: canReadReconciliation ? task => {
+      const contractId = task.billingContractId;
+      if (!contractId || (contextFilter?.clientId && contextFilter.clientId !== task.clientId)
+        || (contextFilter?.legalEntityId && contextFilter.legalEntityId !== task.legalEntityId)) return false;
+      setBillingReconciliation({
+        owner: {
+          clientId: task.clientId,
+          legalEntityId: task.legalEntityId,
+          name: task.clientName || task.legalEntityName || task.objectName,
+        },
+        initialIds: [task.id],
+        initialContract: { id: contractId, number: task.billingContractNumber || String(contractId) },
+        scope: reconciliationScope,
+      });
+      return true;
+    } : undefined,
+  });
   const modalBillingReadScopeRef = useRef(modalBillingReadScope);
   modalBillingReadScopeRef.current = modalBillingReadScope;
   const canReadModalBilling = Boolean(currentUserId && (isAdminUser || permissions.tasks.canView) && !offlineCalendarSnapshot);

@@ -455,6 +455,33 @@ describe('TaskJournal', () => {
     })));
   });
 
+  it('opens contract reconciliation from a bulk skip and preserves the bulk result', async () => {
+    const task = createTask({ id: 341, title: 'Работа для сверки договора', billingStatus: 'unbilled',
+      billingContractId: 501, billingContractNumber: 'А-501', billingMode: 'Actual', updatedAt: '2026-10-24T02:03:04.7654321Z' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([task], { billingAnalysisMode: true });
+    apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({ requested: 1, updated: 0, unchanged: 0, skipped: 1, conflicted: 0,
+      items: [{ id: task.id, outcome: 'skipped', reason: 'contractual', updatedAt: task.updatedAt }] });
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    const bulk = within(await screen.findByRole('dialog', { name: 'Массовая смена учёта задач' }));
+    const submit = bulk.getByRole('button', { name: 'Изменить учёт' });
+    await waitFor(() => expect(submit).toHaveProperty('disabled', false));
+    fireEvent.click(submit);
+    fireEvent.click(await bulk.findByRole('button', { name: 'Сверить задачи и счета по договору' }));
+    const reconciliation = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(screen.queryByRole('dialog', { name: 'Массовая смена учёта задач' })).toBeNull();
+    await reconciliation.findByText('Выбрано задач: 1');
+    expect(reconciliation.getByRole('heading', { name: 'Счета договора №А-501' })).toBeTruthy();
+    await waitFor(() => expect(apiMock.getInvoices).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contractId: 501, clientId: task.clientId }), expect.anything(),
+    ));
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Закрыть' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть зафиксированный учёт задач' }));
+    expect(await screen.findByText(/Пропущено: 1/)).toBeTruthy();
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledOnce();
+  });
+
   it('opens tasks and invoices for one selected contract and keeps marks when widening the invoice search', async () => {
     const first = createTask({ id: 341, title: 'Первая работа', billingStatus: 'unbilled', billingContractId: 101, billingContractNumber: 'А-101' });
     const second = createTask({ ...first, id: 342, title: 'Вторая работа', clientCaseId: 104 });

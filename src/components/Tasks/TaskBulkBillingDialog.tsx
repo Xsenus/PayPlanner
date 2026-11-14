@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import type { ContractTaskBillingMode } from '../../services/api';
-import type { TaskBillingBulkItemResult, TaskBillingBulkReason } from '../../utils/taskJournalStore';
+import type { TaskBillingBulkItemResult, TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_PREVIEW_GROUPS, BILLING_REASONS, billingPreview, billingSummary, getBillingPreviewReason, groupBillingPreview, type BillingPreviewGroup, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, candidateIds, refreshedTaskIds, excludedRetryIds, onRetrySelection, onNarrowRetry, readErrors, canReplace, onTarget, onIncludeCompleted, onIncludeCompletedAndContractTasks, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, candidateIds, refreshedTaskIds, excludedRetryIds, onRetrySelection, onNarrowRetry, readErrors, canReplace, onTarget, onIncludeCompleted, onIncludeCompletedAndContractTasks, onReconcileContract, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   internalOnly?: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
@@ -15,6 +15,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   onNarrowRetry: (ids: number[]) => void;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   onIncludeCompletedAndContractTasks: () => void;
+  onReconcileContract?: (task: TaskJournalItem) => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
   onNarrowSelection: (ids: number[]) => void;
   originalSelectionSize?: number;
@@ -281,6 +282,11 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               && item.updatedAt != null && item.updatedAt === task.updatedAt));
             const showInvoiceLink = scopeCurrent && !readErrors[task.id]
               && (refreshed ? hasInvoiceId : item?.reason === 'invoiced');
+            const canReconcileContract = scopeCurrent && !readErrors[task.id] && item?.reason === 'contractual'
+              && (refreshed || (item.updatedAt ?? null) === (task.updatedAt ?? null))
+              && task.billingStatus === 'unbilled' && task.billingInvoiceId == null && task.billingMode === 'Actual'
+              && Number.isSafeInteger(task.billingContractId) && Number(task.billingContractId) > 0
+              && Boolean(task.clientId) !== Boolean(task.legalEntityId);
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               {scopeCurrent && contractGroups.size > 1 && <div className="text-xs text-slate-600">{getContractGroup(task).label}</div>}
               {item && <div>{refreshed && 'Предыдущая попытка. '}{item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.'}</div>}
@@ -296,6 +302,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
                   className="mt-1 inline-block text-sm font-medium text-blue-700 underline">
                   {canOpenLinkedInvoice ? 'Открыть связанный счёт в новой вкладке' : 'Проверить связанный счёт в задаче'}
                 </a>
+              ) : null}
+              {canReconcileContract && onReconcileContract ? (
+                <button type="button" disabled={busy} onClick={() => onReconcileContract(task)}
+                  className="mt-1 block text-sm font-medium text-blue-700 underline disabled:opacity-50">
+                  Сверить задачи и счета по договору
+                </button>
               ) : null}
               {(!showInvoiceLink && scopeCurrent && !readErrors[task.id] && (protectedPreviewIds.has(task.id)
                 || item?.reason === 'paid' || item?.reason === 'contractorPaymentProtected'
