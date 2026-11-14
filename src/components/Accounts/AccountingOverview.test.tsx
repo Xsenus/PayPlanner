@@ -1629,6 +1629,68 @@ describe('AccountingOverview', () => {
     expect(income.getByRole('button', { name: 'Счёт № Д-17' })).toBeTruthy();
   });
 
+  it('remembers the valid outstanding invoice pages for both directions after payment', async () => {
+    const empty = { amount: 0, count: 0 };
+    const summary = { total: empty, pending: empty, paid: empty, overdue: empty };
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0,
+      supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
+    const initialView: AccountingOverviewView = {
+      selection: { from: '2026-11-01', to: '2026-11-13' },
+      annualMovements: false,
+      expandedInvoices: {},
+      expandedOutstandingInvoices: { Income: true, Expense: true },
+      outstandingInvoicePages: { from: '2026-11-01', to: '2026-11-13', pages: { Income: 2, Expense: 2 } },
+    };
+    let paid = false;
+    vi.mocked(apiService.getInvoicesSummary).mockImplementation(async () =>
+      ({ ...summary, outstandingInvoiceCount: paid ? 5 : 6 }));
+    const invoices = vi.mocked(apiService.getInvoices);
+    invoices.mockImplementation(async query => {
+      const type = query?.type ?? 'Income';
+      const page = paid || query?.to === '2026-11-12' ? 1 : query?.page ?? 1;
+      const id = (type === 'Income' ? 100 : 200) + page;
+      return {
+        total: paid ? 5 : 6, page, pageSize: 5,
+        items: [{ id, number: String(id), date: '2026-11-12', createdAt: '2026-11-12',
+          type, amount: 150, outstandingAmount: 100, status: 'Pending', isPaid: false }],
+      };
+    });
+
+    function OverviewRoute() {
+      const [view, setView] = useState(initialView);
+      const [opened, setOpened] = useState(false);
+      return opened ? <button type="button" onClick={() => { paid = true; setOpened(false); }}>Оплатить и вернуться</button>
+        : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView} onOpenInvoice={() => setOpened(true)} />;
+    }
+    render(<OverviewRoute />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Счёт № 102' }));
+    expect(invoices).toHaveBeenCalledWith(expect.objectContaining({ type: 'Expense', page: 2, outstandingOnly: true }), expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: 'Оплатить и вернуться' }));
+    await waitFor(() => {
+      for (const type of ['Income', 'Expense']) {
+        expect(invoices).toHaveBeenCalledWith(expect.objectContaining({
+          type, page: 1, outstandingOnly: true, from: '2026-11-01', to: '2026-11-13',
+        }), expect.anything());
+      }
+    });
+    expect(screen.queryByRole('button', { name: 'Счёт № 102' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Счёт № 201' }));
+    invoices.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Оплатить и вернуться' }));
+    await screen.findByRole('button', { name: 'Счёт № 101' });
+    await screen.findByRole('button', { name: 'Счёт № 201' });
+    expect(invoices.mock.calls.map(([query]) => [query?.type, query?.page]).sort())
+      .toEqual([['Expense', 1], ['Income', 1]]);
+    invoices.mockClear();
+    fireEvent.change(screen.getByLabelText('Конец периода'), { target: { value: '2026-11-12' } });
+    await screen.findByRole('button', { name: 'Счёт № 101' });
+    await screen.findByRole('button', { name: 'Счёт № 201' });
+    expect(invoices.mock.calls.map(([query]) => [query?.type, query?.page, query?.to]).sort())
+      .toEqual([['Expense', 1, '2026-11-12'], ['Income', 1, '2026-11-12']]);
+  });
+
   it('restores the invoice page after returning, retries locally and resets the page for a new period', async () => {
     vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     const empty = { amount: 0, count: 0 };

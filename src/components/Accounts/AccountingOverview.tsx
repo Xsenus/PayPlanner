@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
@@ -1350,6 +1350,10 @@ export default function AccountingOverview({
   const payablesHeading = useRef<HTMLHeadingElement>(null);
   const currentDebtTitleId = useId();
   const currentView = view ?? localView;
+  const latestView = useRef(currentView);
+  useLayoutEffect(() => {
+    latestView.current = currentView;
+  }, [currentView]);
   const [debtorToLocate] = useState(view?.returnToDebtorGroup);
   const [supplierToLocate] = useState(view?.returnToSupplierGroup);
   const [upcomingPaymentToLocate] = useState(view?.returnToUpcomingPaymentId);
@@ -1359,11 +1363,13 @@ export default function AccountingOverview({
   const upcomingHeading = useRef<HTMLHeadingElement>(null);
   const upcomingDocumentButton = useRef<HTMLButtonElement>(null);
   const { selection, annualMovements, expandedInvoices, expandedDebtDocuments } = currentView;
-  const setView = useCallback((patch: Partial<AccountingOverviewView>) => {
-    const next = { ...currentView, ...patch };
+  const setView = useCallback((patch: Partial<AccountingOverviewView> | ((previous: AccountingOverviewView) => Partial<AccountingOverviewView>)) => {
+    const previous = latestView.current;
+    const next = { ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) };
+    latestView.current = next;
     if (onViewChange) onViewChange(next);
     else setLocalView(next);
-  }, [currentView, onViewChange]);
+  }, [onViewChange]);
   const setWorkflowExpanded = (group: Invoice['type'] | 'Acts', expanded: boolean) => {
     setView({ expandedWorkflow: { ...currentView.expandedWorkflow, [group]: expanded } });
   };
@@ -1400,8 +1406,12 @@ export default function AccountingOverview({
   const to = presetPeriod?.to ?? selection?.to ?? today;
   const savedInvoicePages = currentView.invoicePages;
   const invoicePages = savedInvoicePages?.from === from && savedInvoicePages.to === to ? savedInvoicePages.pages : undefined;
-  const setInvoicePage = (type: Invoice['type'], page: number) =>
-    setView({ invoicePages: { from, to, pages: { ...invoicePages, [type]: page } } });
+  const setInvoicePage = (key: 'invoicePages' | 'outstandingInvoicePages', type: Invoice['type'], page: number) =>
+    setView(previous => {
+      const saved = previous[key];
+      const pages = saved?.from === from && saved.to === to ? saved.pages : undefined;
+      return { [key]: { from, to, pages: { ...pages, [type]: page } } };
+    });
   const savedOutstandingPages = currentView.outstandingInvoicePages;
   const outstandingPages = savedOutstandingPages?.from === from && savedOutstandingPages.to === to
     ? savedOutstandingPages.pages : undefined;
@@ -1583,11 +1593,11 @@ export default function AccountingOverview({
   const renderOutstandingInvoices = (type: Invoice['type']) => (
     <RecentInvoices type={type} period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} outstandingOnly
       expanded={currentView.expandedOutstandingInvoices?.[type] === true}
-      onExpandedChange={expanded => setView({
-        expandedOutstandingInvoices: { ...currentView.expandedOutstandingInvoices, [type]: expanded },
-      })}
+      onExpandedChange={expanded => setView(previous => ({
+        expandedOutstandingInvoices: { ...previous.expandedOutstandingInvoices, [type]: expanded },
+      }))}
       page={outstandingPages?.[type] ?? 1}
-      onPageChange={page => setView({ outstandingInvoicePages: { from, to, pages: { ...outstandingPages, [type]: page } } })} />
+      onPageChange={page => setInvoicePage('outstandingInvoicePages', type, page)} />
   );
   return (
     <div className="mx-auto max-w-7xl space-y-5">
@@ -1884,7 +1894,7 @@ export default function AccountingOverview({
           <>
             <Panel title="Доходные счета за период" result={incomeInvoices} footer={(
               <RecentInvoices type="Income" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
-                page={invoicePages?.Income ?? 1} onPageChange={page => setInvoicePage('Income', page)}
+                page={invoicePages?.Income ?? 1} onPageChange={page => setInvoicePage('invoicePages', 'Income', page)}
                 expanded={expandedInvoices.Income === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Income: expanded } })} />
             )}>{summary => (
               <>
@@ -1901,7 +1911,7 @@ export default function AccountingOverview({
             )}</Panel>
             <Panel title="Расходные счета за период" result={expenseInvoices} footer={(
               <RecentInvoices type="Expense" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
-                page={invoicePages?.Expense ?? 1} onPageChange={page => setInvoicePage('Expense', page)}
+                page={invoicePages?.Expense ?? 1} onPageChange={page => setInvoicePage('invoicePages', 'Expense', page)}
                 expanded={expandedInvoices.Expense === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Expense: expanded } })} />
             )}>{summary => (
               <>
