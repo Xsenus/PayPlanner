@@ -124,6 +124,7 @@ vi.mock('../../services/api', () => ({
     deleteCaseDocument: vi.fn(),
     addCaseHistoryEntry: vi.fn(),
     getCaseConversation: vi.fn(),
+    getCaseConversationSendStatus: vi.fn(),
     getCaseTaskConversation: vi.fn(),
     getCaseConversationFeed: vi.fn(),
     addCaseConversationEntry: vi.fn(),
@@ -4744,7 +4745,7 @@ describe('CaseDetailPage', () => {
     expect(screen.getByText('Сообщение добавлено в переписку по делу.')).toBeTruthy();
   });
 
-  it.each([true, false])('retains a message and attachment during reconnect with an unsettled send (%s)', async succeeds => {
+  it.each(['sent', 'saved', 'retry'])('retains a message and attachment during reconnect with an unsettled send (%s)', async outcome => {
     const props = { caseId: 15, onBack: vi.fn() };
     const message = { id: 19, clientCaseId: 15, text: 'Документы для сверки', kind: 'message' as const };
     const file = new File(['test'], 'сверка.pdf', { type: 'application/pdf' });
@@ -4770,10 +4771,23 @@ describe('CaseDetailPage', () => {
     expect(composer()).toHaveProperty('value', message.text);
     expect(screen.getByText(file.name)).toBeTruthy();
     expect(sendButton()).toHaveProperty('disabled', true);
-    if (succeeds) {
+    if (outcome === 'sent') {
       vi.mocked(apiService.getCaseConversation).mockResolvedValue([message]);
       await act(async () => complete([message]));
       expect(await screen.findByText(message.text)).toBeTruthy();
+      expect(composer()).toHaveProperty('value', '');
+      expect(screen.queryByText(file.name)).toBeNull();
+    } else if (outcome === 'saved') {
+      await act(async () => fail(new TypeError('Connection lost')));
+      const status = vi.mocked(apiService.getCaseConversationSendStatus);
+      status.mockResolvedValueOnce({ saved: false }).mockResolvedValueOnce({ saved: true });
+      fireEvent.click(await screen.findByRole('button', { name: 'Проверить отправку' }));
+      expect(await screen.findByText('Сервер пока не подтвердил отправку. Черновик сохранён.')).toBeTruthy();
+      expect(composer()).toHaveProperty('value', message.text);
+      vi.mocked(apiService.getCaseConversation).mockResolvedValue([message]);
+      fireEvent.click(screen.getByRole('button', { name: 'Проверить отправку' }));
+      expect(await screen.findByText('Сообщение уже сохранено в переписке по делу.')).toBeTruthy();
+      expect(status).toHaveBeenLastCalledWith(15, originalPayload.sendId);
       expect(composer()).toHaveProperty('value', '');
       expect(screen.queryByText(file.name)).toBeNull();
     } else {
@@ -4796,7 +4810,7 @@ describe('CaseDetailPage', () => {
       await screen.findByText(message.text);
       expect(send).toHaveBeenLastCalledWith(15, originalPayload);
     }
-    expect(send).toHaveBeenCalledTimes(succeeds ? 1 : 2);
+    expect(send).toHaveBeenCalledTimes(outcome === 'retry' ? 2 : 1);
   });
 
   it('retries a failed case conversation read and searches the messages by text, author and attachment', async () => {

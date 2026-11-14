@@ -14729,6 +14729,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(document.Id, Assert.Single(Assert.Single(retriedItems).Attachments).DocumentId);
         Assert.Equal(1, await db.ClientCaseDocuments.CountAsync());
         Assert.Equal(1, await db.ObjectAuditEvents.CountAsync(item => item.ObjectType == "case-conversation-send" && item.ObjectId == clientCase.Id));
+        var saved = Assert.IsType<OkObjectResult>(await controller.GetConversationSendStatus(clientCase.Id, sendId, CancellationToken.None));
+        Assert.True(JsonSerializer.SerializeToElement(saved.Value).GetProperty("Saved").GetBoolean());
+        var missing = Assert.IsType<OkObjectResult>(await controller.GetConversationSendStatus(clientCase.Id, Guid.NewGuid(), CancellationToken.None));
+        Assert.False(JsonSerializer.SerializeToElement(missing.Value).GetProperty("Saved").GetBoolean());
 
         await db.Entry(clientCase).ReloadAsync();
         Assert.Contains($"Вложения: {document.Id}.", clientCase.EventHistory, StringComparison.Ordinal);

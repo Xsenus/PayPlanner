@@ -7541,6 +7541,10 @@ export class ApiService {
     );
   }
 
+  async getCaseConversationSendStatus(caseId: number, sendId: string) {
+    return this.request<{ saved: boolean }>(`/v2/cases/${caseId}/conversation/sends/${encodeURIComponent(sendId)}`, { cache: 'no-store' });
+  }
+
   async addCaseConversationEntry(caseId: number, payload: { text: string; files?: File[]; sendId?: string }) {
     if (payload.files?.length) {
       const form = new FormData();

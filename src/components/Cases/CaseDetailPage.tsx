@@ -1884,6 +1884,7 @@ function CaseDetailScreen({
   const [conversationDraft, setConversationDraft] = useState(retainedConversation.text ?? '');
   const [conversationFiles, setConversationFiles] = useState<File[]>(retainedConversation.files ?? []);
   const [conversationSendNeedsReview, setConversationSendNeedsReview] = useState(retainedConversation.sendNeedsReview === true);
+  const [checkingConversationSend, setCheckingConversationSend] = useState(false);
   useEffect(() => {
     const pendingSend = retainedConversation.pendingSend;
     if (!pendingSend) {
@@ -3489,6 +3490,40 @@ function CaseDetailScreen({
     } finally {
       retainedConversation.pendingSend = undefined;
       if (operation.isCurrent()) setAddingConversationEntry(false);
+      operation.finish();
+    }
+  };
+
+  const checkConversationSend = async () => {
+    const { sendId, sendNeedsReview } = retainedConversation;
+    if (!sendId || !sendNeedsReview || !canEdit || checkingConversationSend) return;
+    const operation = beginCaseOperation('case:conversation-send-status');
+    if (!operation) return;
+    setCheckingConversationSend(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const status = await apiService.getCaseConversationSendStatus(caseId, sendId);
+      if (!operation.isCurrent() || retainedConversation.sendId !== sendId) return;
+      if (status.saved !== true) {
+        setNotice('Сервер пока не подтвердил отправку. Черновик сохранён.');
+        return;
+      }
+      retainedConversation.sendNeedsReview = false;
+      retainedConversation.sendId = undefined;
+      retainedConversation.text = '';
+      retainedConversation.files = [];
+      setConversationSendNeedsReview(false);
+      setConversationDraft('');
+      setConversationFiles([]);
+      if (conversationFileInput.current) conversationFileInput.current.value = '';
+      setConversationReadAttempt(value => value + 1);
+      setConversationPublication(value => value + 1);
+      setNotice('Сообщение уже сохранено в переписке по делу.');
+    } catch (err) {
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось проверить отправку сообщения.'));
+    } finally {
+      if (operation.isCurrent()) setCheckingConversationSend(false);
       operation.finish();
     }
   };
@@ -5645,7 +5680,7 @@ function CaseDetailScreen({
                   <textarea
                     aria-label="Сообщение во внутреннюю переписку дела"
                     value={conversationDraft}
-                    disabled={addingConversationEntry}
+                    disabled={addingConversationEntry || checkingConversationSend || conversationSendNeedsReview}
                     onChange={(event) => {
                       retainedConversation.text = event.target.value;
                       retainedConversation.sendId = undefined;
@@ -5674,7 +5709,7 @@ function CaseDetailScreen({
                       aria-label="Файлы к сообщению"
                       type="file"
                       multiple
-                      disabled={addingConversationEntry}
+                      disabled={addingConversationEntry || checkingConversationSend || conversationSendNeedsReview}
                       className="sr-only"
                       onChange={(event) => {
                         const files = Array.from(event.target.files ?? []);
@@ -5691,7 +5726,7 @@ function CaseDetailScreen({
                     {conversationFiles.length > 0 ? (
                       <button
                         type="button"
-                        disabled={addingConversationEntry}
+                        disabled={addingConversationEntry || checkingConversationSend || conversationSendNeedsReview}
                         onClick={() => {
                           retainedConversation.files = [];
                           retainedConversation.sendId = undefined;
@@ -5716,13 +5751,20 @@ function CaseDetailScreen({
                   {conversationSendNeedsReview && (
                     <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-amber-900">
                       <span>Отправка не подтверждена. Проверьте, появилось ли сообщение в переписке по делу.</span>
+                      {retainedConversation.sendId && (
+                        <button type="button" className="font-semibold underline disabled:opacity-50"
+                          disabled={checkingConversationSend} onClick={() => void checkConversationSend()}>
+                          {checkingConversationSend ? 'Проверяем отправку…' : 'Проверить отправку'}
+                        </button>
+                      )}
                       {canViewTasks && conversationSource !== 'case' && (
                         <button type="button" className="font-semibold underline" onClick={() => setConversationSource('case')}>
                           Открыть переписку по делу
                         </button>
                       )}
                       {(!canViewTasks || conversationSource === 'case') && (
-                        <button type="button" className="font-semibold underline" disabled={conversationLoading || Boolean(conversationLoadError)}
+                        <button type="button" className="font-semibold underline"
+                          disabled={checkingConversationSend || conversationLoading || Boolean(conversationLoadError)}
                           onClick={() => {
                             if (!captureScreen() || conversationLoading || conversationLoadError) return;
                             retainedConversation.sendNeedsReview = false;

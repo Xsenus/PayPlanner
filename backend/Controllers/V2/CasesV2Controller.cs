@@ -4479,6 +4479,32 @@ public partial class CasesV2Controller : ControllerBase
         return Ok(conversation);
     }
 
+    [HttpGet("{id:int}/conversation/sends/{sendId:guid}")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetConversationSendStatus(int id, Guid sendId, CancellationToken ct)
+    {
+        if (User.GetUserId() is not > 0) return Unauthorized();
+        if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
+            return forbidden;
+        var visibility = await ResolveCasesVisibilityAsync(ct);
+        if (visibility is null) return Unauthorized();
+
+        var receipts = ConversationSendReceipts(id, visibility.UserId, sendId);
+        var result = await _db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(visibility)
+            .Where(item => item.Id == id)
+            .Select(item => new { Saved = receipts.Any() })
+            .SingleOrDefaultAsync(ct);
+        return result is null ? NotFound() : Ok(result);
+    }
+
+    private IQueryable<ObjectAuditEvent> ConversationSendReceipts(int caseId, int actorId, Guid sendId)
+    {
+        var sendKey = JsonSerializer.Serialize(sendId.ToString("N"));
+        return _db.ObjectAuditEvents.AsNoTracking().Where(item =>
+            item.ObjectType == CaseConversationSendAuditType && item.ObjectId == caseId
+            && item.ActorUserId == actorId && item.Action == "Sent" && item.MetadataJson == sendKey);
+    }
+
     /// <summary>
     /// Возвращает компактную сводку одного дела, не загружая поля полной карточки.
     /// Суммы и статистика задач рассчитываются пакетными агрегатами.
@@ -5682,9 +5708,9 @@ public partial class CasesV2Controller : ControllerBase
         var commitStarted = false;
         var actorUserId = User.GetUserId();
         var sendKey = sendId.HasValue ? JsonSerializer.Serialize(sendId.Value.ToString("N")) : null;
-        async Task<bool> WasSentAsync() => sendKey is not null && await _db.ObjectAuditEvents.AsNoTracking().AnyAsync(item =>
-            item.ObjectType == CaseConversationSendAuditType && item.ObjectId == clientCase.Id
-            && item.ActorUserId == actorUserId && item.Action == "Sent" && item.MetadataJson == sendKey, ct);
+        Task<bool> WasSentAsync() => sendId is { } key && actorUserId is { } actor
+            ? ConversationSendReceipts(clientCase.Id, actor, key).AnyAsync(ct)
+            : Task.FromResult(false);
 
         if (sendId.HasValue && actorUserId is not > 0) return Unauthorized();
         if (await WasSentAsync()) return await GetConversation(clientCase.Id, ct);
