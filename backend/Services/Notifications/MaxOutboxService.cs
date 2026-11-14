@@ -152,6 +152,7 @@ public sealed class MaxOutboxService(
     internal const string UnknownDeliveryError = "delivery-outcome-unknown";
     internal const string TaskDeliveryNotStarted = "task-delivery-not-started";
     internal const string DuplicateTaskReminder = "task-reminder-duplicate";
+    internal const string DuplicateTaskCompletion = "task-completion-duplicate";
     private static readonly string[] AmbiguousProviderErrors =
         [UnknownDeliveryError, "provider-timeout", "invalid-response", "provider-error", "service-unavailable"];
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector(ProtectorPurpose);
@@ -200,19 +201,25 @@ public sealed class MaxOutboxService(
             ?? throw new InvalidOperationException("Получатель не привязал MAX или отозвал согласие.");
 
         var normalizedEventKey = NormalizeEventKey(request.EventKey);
-        var reminderTaskId = request.TaskId.GetValueOrDefault();
-        var hasReminderIdentity = notificationType == UserNotificationTypes.TaskReminder
-            && reminderTaskId > 0
+        var taskId = request.TaskId.GetValueOrDefault();
+        var taskDeliveryScope = taskId > 0
             && MaxTaskNotificationPresentation.TryTaskId(actionUri, MaxTaskNotificationPresentation.FrontendUri(configuration), out var linkedTaskId)
-            && linkedTaskId == reminderTaskId && IsScheduledReminderKey(normalizedEventKey, reminderTaskId);
+            && linkedTaskId == taskId
+            ? notificationType switch
+            {
+                UserNotificationTypes.TaskReminder when IsScheduledReminderKey(normalizedEventKey, taskId) => "task-reminder:v1",
+                UserNotificationTypes.TaskCompleted when IsTaskCompletionKey(request.EventKey.Trim(), taskId) => "task-completion:v1",
+                _ => null,
+            }
+            : null;
         var legacyIdempotencyKey = Sha256($"{normalizedEventKey}|{scenario}|{link.Id}|{Sha256(text)}|{actionUri?.AbsoluteUri}");
-        var idempotencyKey = hasReminderIdentity ? Sha256($"task-reminder:v1|{link.Id}|{normalizedEventKey}") : legacyIdempotencyKey;
+        var idempotencyKey = taskDeliveryScope is not null ? Sha256($"{taskDeliveryScope}|{link.Id}|{normalizedEventKey}") : legacyIdempotencyKey;
         var existing = await db.MaxOutboxMessages.FirstOrDefaultAsync(item => item.IdempotencyKey == idempotencyKey, ct);
         if (existing is not null)
         {
-            if (hasReminderIdentity && existing.Status == MaxOutboxStatuses.Queued && existing.AttemptCount == 0)
+            if (taskDeliveryScope is not null && existing.Status == MaxOutboxStatuses.Queued && existing.AttemptCount == 0)
             {
-                // A queued reminder can follow the new address until the worker claims it.
+                // A queued event can follow the new address until the worker claims it.
                 var previousUrl = existing.ProtectedActionUrl;
                 var currentUrl = actionUri!.AbsoluteUri;
                 if (previousUrl is null || !MatchesProtectedUrl(previousUrl, currentUrl))
@@ -228,17 +235,17 @@ public sealed class MaxOutboxService(
             return existing;
         }
 
-        if (hasReminderIdentity)
+        if (taskDeliveryScope is not null)
         {
             existing = await db.MaxOutboxMessages.FirstOrDefaultAsync(item => item.IdempotencyKey == legacyIdempotencyKey, ct);
             if (existing is not null) return existing;
 
-            // A change of CRM address or MAX link must not repeat a reminder that may have reached this employee.
-            var previousDeliveries = await PriorReminderDeliveries(db, request.RecipientUserId, normalizedEventKey, link.Id)
+            // A change of CRM address or MAX link must not repeat an event that may have reached this employee.
+            var previousDeliveries = await PriorTaskDeliveries(db, request.RecipientUserId, normalizedEventKey, link.Id)
                 .OrderByDescending(item => item.Status == MaxOutboxStatuses.Sent)
                 .ThenBy(item => item.Id)
                 .ToListAsync(ct);
-            existing = previousDeliveries.FirstOrDefault(message => MatchesPreviousTaskReminder(message, reminderTaskId, _protector));
+            existing = previousDeliveries.FirstOrDefault(message => MatchesPreviousTaskDelivery(message, taskId, notificationType!, _protector));
             if (existing is not null) return existing;
         }
 
@@ -431,13 +438,22 @@ public sealed class MaxOutboxService(
             });
     }
 
+    internal static bool IsTaskCompletionKey(string key, int taskId)
+    {
+        var prefix = FormattableString.Invariant($"task:{taskId}:");
+        if (!key.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        var kind = key.AsSpan(prefix.Length);
+        return kind.Equals("completed", StringComparison.Ordinal)
+            || (kind.StartsWith("status:", StringComparison.Ordinal) && kind.Length > "status:".Length);
+    }
+
     private bool MatchesProtectedUrl(string protectedUrl, string url)
     {
         try { return string.Equals(_protector.Unprotect(protectedUrl), url, StringComparison.Ordinal); }
         catch (CryptographicException) { return false; }
     }
 
-    internal static IQueryable<MaxOutboxMessage> PriorReminderDeliveries(PaymentContext db, int? recipientUserId,
+    internal static IQueryable<MaxOutboxMessage> PriorTaskDeliveries(PaymentContext db, int? recipientUserId,
         string eventKey, int? includeClaimedForLink = null)
         => db.MaxOutboxMessages.Where(item => item.RecipientUserId == recipientUserId
             && item.Scenario == MaxMessengerScenarios.Notifications && item.EventKey == eventKey
@@ -446,18 +462,18 @@ public sealed class MaxOutboxService(
                     && (item.RecipientLinkId == includeClaimedForLink || item.LastErrorCode != TaskDeliveryNotStarted))
                 || (item.LastErrorCode != null && AmbiguousProviderErrors.Contains(item.LastErrorCode))));
 
-    internal static bool MatchesPreviousTaskReminder(MaxOutboxMessage message, int taskId, IDataProtector protector)
+    internal static bool MatchesPreviousTaskDelivery(MaxOutboxMessage message, int taskId, string notificationType, IDataProtector protector)
     {
         if (message.TaskId is int recordedTaskId && recordedTaskId != taskId) return false;
         try
         {
             return MaxMessageTemplateCatalog.ResolveNotificationType(protector.Unprotect(message.ProtectedText), null)
-                == UserNotificationTypes.TaskReminder;
+                == notificationType;
         }
         catch (CryptographicException)
         {
             // The caller already matched the employee, canonical event key and delivery state.
-            // The stored task ID can still corroborate the reminder after loss of a protection key.
+            // The stored task ID can still corroborate the event after loss of a protection key.
             return message.TaskId == taskId;
         }
     }
@@ -883,8 +899,11 @@ public sealed class MaxOutboxProcessor(
                 {
                     // Отдельно фиксируем начало запроса. Ожидавшие своей очереди записи можно восстановить.
                     var startedAt = timeProvider.GetUtcNow().UtcDateTime;
-                    var reminderTaskId = notificationType == UserNotificationTypes.TaskReminder ? validatedTaskId : null;
-                    if (!await TryStartTaskDeliveryAsync(message, reminderTaskId, startedAt, ct)) continue;
+                    var deduplicatedTaskId = notificationType == UserNotificationTypes.TaskReminder
+                        || (notificationType == UserNotificationTypes.TaskCompleted && validatedTaskId is int completionTaskId
+                            && MaxOutboxService.IsTaskCompletionKey(sourceEventKey, completionTaskId))
+                        ? validatedTaskId : null;
+                    if (!await TryStartTaskDeliveryAsync(message, deduplicatedTaskId, notificationType!, startedAt, ct)) continue;
                     var entry = db.Entry(message);
                     var updatedAt = entry.Property(item => item.UpdatedAt);
                     updatedAt.OriginalValue = updatedAt.CurrentValue = startedAt;
@@ -957,8 +976,8 @@ public sealed class MaxOutboxProcessor(
         return messages.Count;
     }
 
-    private async Task<bool> TryStartTaskDeliveryAsync(MaxOutboxMessage message, int? reminderTaskId,
-        DateTime startedAt, CancellationToken ct)
+    private async Task<bool> TryStartTaskDeliveryAsync(MaxOutboxMessage message, int? deduplicatedTaskId,
+        string notificationType, DateTime startedAt, CancellationToken ct)
     {
         var claimed = db.MaxOutboxMessages.Where(item => item.Id == message.Id
             && item.Status == MaxOutboxStatuses.Processing && item.AttemptCount == message.AttemptCount
@@ -966,18 +985,20 @@ public sealed class MaxOutboxProcessor(
         // The history read and start marker must commit together when two workers own different rows.
         try
         {
-            await using var transaction = reminderTaskId.HasValue
+            await using var transaction = deduplicatedTaskId.HasValue
                 ? await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct) : null;
             var duplicate = false;
-            if (reminderTaskId is int taskId)
+            if (deduplicatedTaskId is int taskId)
             {
-                var previous = await MaxOutboxService.PriorReminderDeliveries(db, message.RecipientUserId, message.EventKey)
+                var previous = await MaxOutboxService.PriorTaskDeliveries(db, message.RecipientUserId, message.EventKey)
                     .AsNoTracking().Where(item => item.Id != message.Id).ToListAsync(ct);
-                duplicate = previous.Any(item => MaxOutboxService.MatchesPreviousTaskReminder(item, taskId, _protector));
+                duplicate = previous.Any(item => MaxOutboxService.MatchesPreviousTaskDelivery(item, taskId, notificationType, _protector));
             }
+            var duplicateCode = notificationType == UserNotificationTypes.TaskReminder
+                ? MaxOutboxService.DuplicateTaskReminder : MaxOutboxService.DuplicateTaskCompletion;
             var updated = await claimed.ExecuteUpdateAsync(set => set
                 .SetProperty(item => item.Status, duplicate ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Processing)
-                .SetProperty(item => item.LastErrorCode, duplicate ? MaxOutboxService.DuplicateTaskReminder : MaxOutboxService.UnknownDeliveryError)
+                .SetProperty(item => item.LastErrorCode, duplicate ? duplicateCode : MaxOutboxService.UnknownDeliveryError)
                 .SetProperty(item => item.UpdatedAt, startedAt), ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
             return updated != 0 && !duplicate;

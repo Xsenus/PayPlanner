@@ -170,24 +170,36 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
-    [InlineData(MaxOutboxStatuses.Queued)]
-    [InlineData(MaxOutboxStatuses.Sent)]
-    [InlineData(MaxOutboxStatuses.Failed)]
-    public async Task TaskReminder_ProcessorSuppressesAnAlreadyQueuedDuplicate(string previousStatus)
+    [InlineData(MaxOutboxStatuses.Queued, UserNotificationTypes.TaskReminder)]
+    [InlineData(MaxOutboxStatuses.Sent, UserNotificationTypes.TaskReminder)]
+    [InlineData(MaxOutboxStatuses.Failed, UserNotificationTypes.TaskReminder)]
+    [InlineData(MaxOutboxStatuses.Queued, UserNotificationTypes.TaskCompleted)]
+    [InlineData(MaxOutboxStatuses.Sent, UserNotificationTypes.TaskCompleted)]
+    [InlineData(MaxOutboxStatuses.Failed, UserNotificationTypes.TaskCompleted)]
+    [InlineData("known-failure", UserNotificationTypes.TaskCompleted)]
+    public async Task TaskProcessorSuppressesAnAlreadyQueuedDuplicate(string previousStatus, string notificationType)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
         task.DueAt = fixture.Now;
         task.ChannelsJson = """["inApp"]""";
         task.RemindersJson = """["atDue"]""";
-        await fixture.Db.SaveChangesAsync();
-        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskReminder);
-        var first = await fixture.Outbox.QueueAsync(request, default);
-        first.Status = previousStatus;
-        if (previousStatus == MaxOutboxStatuses.Sent) first.SentAt = fixture.Now;
-        if (previousStatus == MaxOutboxStatuses.Failed)
+        var completion = notificationType == UserNotificationTypes.TaskCompleted;
+        if (completion)
         {
-            first.LastErrorCode = MaxOutboxService.UnknownDeliveryError;
+            task.Status = "done";
+            task.AuthorUserId = fixture.UserId;
+        }
+        await fixture.Db.SaveChangesAsync();
+        var request = TaskRequest(fixture, task, notificationType);
+        if (completion) request = request with { EventKey = $"task:{task.Id}:completed" };
+        var first = await fixture.Outbox.QueueAsync(request, default);
+        var knownFailure = previousStatus == "known-failure";
+        first.Status = knownFailure ? MaxOutboxStatuses.Failed : previousStatus;
+        if (previousStatus == MaxOutboxStatuses.Sent) first.SentAt = fixture.Now;
+        if (first.Status == MaxOutboxStatuses.Failed)
+        {
+            first.LastErrorCode = knownFailure ? "rate-limited" : MaxOutboxService.UnknownDeliveryError;
             first.AttemptCount = first.MaxAttempts;
         }
         // An old user-link or frontend identity could give the same reminder a different queue key.
@@ -212,11 +224,72 @@ public sealed partial class MaxOutboxServiceTests
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
         await fixture.Db.Entry(duplicate).ReloadAsync();
 
-        Assert.Equal(previousStatus == MaxOutboxStatuses.Queued ? 1 : 0, api.Messages.Count);
-        Assert.Equal(previousStatus == MaxOutboxStatuses.Failed ? MaxOutboxStatuses.Failed : MaxOutboxStatuses.Sent, first.Status);
-        Assert.Equal(MaxOutboxStatuses.Cancelled, duplicate.Status);
-        Assert.Equal(MaxOutboxService.DuplicateTaskReminder, duplicate.LastErrorCode);
-        Assert.Null(duplicate.SentAt);
+        Assert.Equal(previousStatus == MaxOutboxStatuses.Queued || knownFailure ? 1 : 0, api.Messages.Count);
+        Assert.Equal(previousStatus == MaxOutboxStatuses.Failed || knownFailure ? MaxOutboxStatuses.Failed : MaxOutboxStatuses.Sent, first.Status);
+        Assert.Equal(knownFailure ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, duplicate.Status);
+        if (knownFailure)
+        {
+            Assert.Null(duplicate.LastErrorCode);
+            Assert.NotNull(duplicate.SentAt);
+        }
+        else
+        {
+            Assert.Equal(completion ? MaxOutboxService.DuplicateTaskCompletion : MaxOutboxService.DuplicateTaskReminder, duplicate.LastErrorCode);
+            Assert.Null(duplicate.SentAt);
+        }
+    }
+
+    [Theory]
+    [InlineData("changed-address", true)]
+    [InlineData("relinked-after-send", true)]
+    [InlineData("relinked-after-unknown-outcome", true)]
+    [InlineData("relinked-after-cancellation", false)]
+    public async Task CompletionQueueKeepsOneDeliveryAcrossAddressAndLinkChanges(string scenario, bool reuseOriginal)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskCompleted) with
+        {
+            EventKey = $"task:{task.Id}:status:{Guid.NewGuid():N}",
+            TaskId = task.Id,
+        };
+        var original = await fixture.QueueForFrontend(TaskFrontend).QueueAsync(request, default);
+        var originalUrl = original.ProtectedActionUrl;
+        if (scenario != "changed-address")
+        {
+            var priorLink = await fixture.Db.MaxRecipientLinks.SingleAsync();
+            priorLink.Status = MaxRecipientLinkStatuses.Blocked;
+            fixture.Db.MaxRecipientLinks.Add(new MaxRecipientLink
+            {
+                UserId = fixture.UserId,
+                MaxUserId = priorLink.MaxUserId,
+                Status = MaxRecipientLinkStatuses.Verified,
+                LinkTokenHash = Guid.NewGuid().ToString("N"),
+                VerifiedAt = fixture.Now,
+            });
+            original.Status = scenario switch
+            {
+                "relinked-after-send" => MaxOutboxStatuses.Sent,
+                "relinked-after-unknown-outcome" => MaxOutboxStatuses.Failed,
+                _ => MaxOutboxStatuses.Cancelled,
+            };
+            if (original.Status == MaxOutboxStatuses.Sent) original.SentAt = fixture.Now;
+            if (original.Status == MaxOutboxStatuses.Failed) original.LastErrorCode = MaxOutboxService.UnknownDeliveryError;
+            await fixture.Db.SaveChangesAsync();
+        }
+
+        var updatedFrontend = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://new-crm.example.test/" }).Build();
+        var queue = fixture.QueueForFrontend(updatedFrontend);
+        var updated = request with { ActionUrl = $"https://new-crm.example.test/tasks/{task.Id}" };
+        var saved = await queue.QueueAsync(updated, default);
+        Assert.Equal(reuseOriginal, saved.Id == original.Id);
+        if (scenario == "changed-address") Assert.NotEqual(originalUrl, saved.ProtectedActionUrl);
+        Assert.Equal(saved.Id, (await queue.QueueAsync(updated, default)).Id);
+
+        var newCompletion = await queue.QueueAsync(updated with { EventKey = $"task:{task.Id}:status:{Guid.NewGuid():N}" }, default);
+        Assert.NotEqual(saved.Id, newCompletion.Id);
+        Assert.Equal(reuseOriginal ? 2 : 3, await fixture.Db.MaxOutboxMessages.CountAsync());
     }
 
     [Theory]

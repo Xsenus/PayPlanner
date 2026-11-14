@@ -161,10 +161,12 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
         Assert.Equal(2, await secondDb.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Sent));
     }
 
-    [Fact]
-    public async Task ConcurrentWorkersStartingDifferentRowsForTheSameReminderCallMaxOnce()
+    [Theory]
+    [InlineData(UserNotificationTypes.TaskReminder, MaxOutboxService.DuplicateTaskReminder)]
+    [InlineData(UserNotificationTypes.TaskCompleted, MaxOutboxService.DuplicateTaskCompletion)]
+    public async Task ConcurrentWorkersStartingDifferentRowsForTheSameTaskEventCallMaxOnce(string notificationType, string cancellationCode)
     {
-        await using var lease = await databases.CreateDatabaseAsync("pp_max_reminder_duplicate_");
+        await using var lease = await databases.CreateDatabaseAsync("pp_max_task_duplicate_");
         var race = new ReminderStartRace();
         var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString)
             .AddInterceptors(race).Options;
@@ -210,12 +212,19 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
             ChannelsJson = """["inApp"]""",
             RemindersJson = """["atDue"]""",
         };
+        var completion = notificationType == UserNotificationTypes.TaskCompleted;
+        if (completion)
+        {
+            task.Status = "done";
+            task.AuthorUserId = user.Id;
+        }
         firstDb.TaskJournalItems.Add(task);
         await firstDb.SaveChangesAsync();
+        var eventKey = completion ? $"task:{task.Id}:completed"
+            : FormattableString.Invariant($"task:{task.Id}:reminder:atDue:{task.DueAt:yyyyMMddHHmmss}");
         var first = await new MaxOutboxService(firstDb, settings, protection, clock, configuration).QueueAsync(
-            new MaxQueueRequest(user.Id, MaxMessengerScenarios.Notifications,
-                FormattableString.Invariant($"task:{task.Id}:reminder:atDue:{task.DueAt:yyyyMMddHHmmss}"), string.Empty,
-                "Открыть задачу", $"https://crm.example.test/tasks/{task.Id}", UserNotificationTypes.TaskReminder, TaskId: task.Id),
+            new MaxQueueRequest(user.Id, MaxMessengerScenarios.Notifications, eventKey, string.Empty,
+                "Открыть задачу", $"https://crm.example.test/tasks/{task.Id}", notificationType, TaskId: task.Id),
             CancellationToken.None);
         var duplicate = new MaxOutboxMessage
         {
@@ -267,7 +276,7 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
         Assert.Equal(2, rows.Count);
         Assert.NotNull(Assert.Single(rows, row => row.Status == MaxOutboxStatuses.Sent).SentAt);
         var cancelled = Assert.Single(rows, row => row.Status == MaxOutboxStatuses.Cancelled);
-        Assert.Equal(MaxOutboxService.DuplicateTaskReminder, cancelled.LastErrorCode);
+        Assert.Equal(cancellationCode, cancelled.LastErrorCode);
         Assert.Null(cancelled.SentAt);
         Assert.Equal(1, api.Calls);
     }
