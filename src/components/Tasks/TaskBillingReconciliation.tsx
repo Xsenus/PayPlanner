@@ -389,19 +389,27 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     });
   }
   const positionsByTask = new Map<number, { item: InvoiceLineItem; position: number }[]>();
-  const taskWorkCounts = new Map<string, number>();
+  const taskWorkIds = new Map<string, Set<number>>();
   if (invoiceWorkPositions.size) {
+    const knownTasks = new Map(selected.map(task => [task.id, task]));
+    for (const task of pageTasks) knownTasks.set(task.id, task);
+    for (const task of knownTasks.values()) {
+      const name = normalizeWorkName(task.title);
+      if (!invoiceWorkPositions.has(name) || linkBlockReason(task)) continue;
+      const ids = taskWorkIds.get(name) ?? new Set<number>();
+      ids.add(task.id);
+      taskWorkIds.set(name, ids);
+    }
     for (const task of pageTasks) {
       const name = normalizeWorkName(task.title);
       const positions = invoiceWorkPositions.get(name);
       if (!positions || linkBlockReason(task)) continue;
       positionsByTask.set(task.id, positions);
-      taskWorkCounts.set(name, (taskWorkCounts.get(name) ?? 0) + 1);
     }
   }
   const repeatedNameTaskIds = new Set(pageTasks
     .filter(task => positionsByTask.has(task.id)
-      && (positionsByTask.get(task.id)?.length !== 1 || taskWorkCounts.get(normalizeWorkName(task.title)) !== 1))
+      && (positionsByTask.get(task.id)?.length !== 1 || taskWorkIds.get(normalizeWorkName(task.title))?.size !== 1))
     .map(task => task.id));
   const onlyNamedMatches = invoiceReady && matchFilterInvoiceId === invoice.id;
   const shownPageTasks = onlyNamedMatches ? pageTasks.filter(task => positionsByTask.has(task.id)) : pageTasks;
@@ -1134,7 +1142,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                           <span><span className="block font-medium">{task.title}</span>
                             <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
                             {positions && <span className="block text-xs font-medium text-indigo-700">
-                              {repeatedNameTaskIds.has(task.id) ? 'Название повторяется в счёте или среди задач на странице' : 'Название совпадает с позицией счёта'}
+                              {repeatedNameTaskIds.has(task.id) ? 'Название повторяется в счёте или среди задач для сверки' : 'Название совпадает с позицией счёта'}
                             </span>}
                           </span>
                         </label>

@@ -920,7 +920,7 @@ describe('TaskJournal', () => {
     fireEvent.click(await screen.findByRole('option', { name: /SYNTHETIC-987/ }));
 
     fireEvent.click(await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' }));
-    expect(dialog.getAllByText('Название повторяется в счёте или среди задач на странице')).toHaveLength(3);
+    expect(dialog.getAllByText('Название повторяется в счёте или среди задач для сверки')).toHaveLength(3);
     expect(dialog.getByText(/Быстрая отметка их пропускает/)).toBeTruthy();
     expect(dialog.queryByRole('button', { name: /^Выбрать все задачи:/ })).toBeNull();
     const reportTask = dialog.getByRole('checkbox', { name: /№333/ }).closest('li')!;
@@ -1656,6 +1656,41 @@ describe('TaskJournal', () => {
     expect(dialog.getByRole('checkbox', { name: /Подача заявления/ })).toHaveProperty('checked', true);
     expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(1);
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
+  it('leaves a match for manual review when a selected task on another page has the same name', async () => {
+    const first = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
+    const repeated = createTask({ ...first, id: 800, title: ' ПОДГОТОВКА  заявления ' });
+    const unique = createTask({ ...first, id: 801, title: 'Отправка документов' });
+    const tasks = [first, ...Array.from({ length: 99 }, (_, i) => createTask({
+      ...first, id: 701 + i, title: `Работа ${i + 1}`,
+    })), repeated, unique];
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: first.clientId, lineItems: [first.title, unique.title].map((name, index) => ({
+        id: index + 1, name, quantity: 1, unit: 'шт', price: 500,
+      })) };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: /№700/ }));
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Следующие задачи' }));
+    const repeatedCheckbox = await dialog.findByRole('checkbox', { name: /№800/ });
+    expect(within(repeatedCheckbox.closest('li')!).getByText('Название повторяется в счёте или среди задач для сверки')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
+    expect(repeatedCheckbox).toHaveProperty('checked', false);
+    expect(dialog.getByRole('checkbox', { name: /№801/ })).toHaveProperty('checked', true);
+    fireEvent.click(dialog.getByText('Выбрано вне текущего списка (1)'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Снять отметку с задачи №700' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
+    expect(repeatedCheckbox).toHaveProperty('checked', true);
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
