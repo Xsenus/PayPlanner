@@ -5148,6 +5148,9 @@ export function TaskJournal({
   );
   const canExportTaskCsv = !calendarLayout || (canViewTaskCalendar
     && loadedCalendarTaskScope === calendarTaskScope && !calendarScopeUnconfirmed && !calendarLoadError && !loading);
+  const waitingForCalendarTasks = loading || (!calendarLoadError && loadedCalendarTaskScope !== calendarTaskScope);
+  const showCalendarTasks = !calendarScopeUnconfirmed
+    && (!calendarLoadError || loadedCalendarTaskScope === calendarTaskScope);
 
   useEffect(() => {
     setSelectedTaskIds((previous) => {
@@ -7934,7 +7937,7 @@ export function TaskJournal({
               onExport={() => void handleCaseCalendarExport()}
             />
             ) : null}
-            <TaskCalendar
+            {showCalendarTasks && <TaskCalendar
               tasks={calendarTasks}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               mode={periodMode}
@@ -7944,7 +7947,7 @@ export function TaskJournal({
               anchorDate={calendarAnchorDate}
               selectedDate={calendarSelectedDate}
               highlightedTaskId={highlightedTaskId}
-              loading={loading}
+              loading={waitingForCalendarTasks}
               onPrevious={() => shiftCalendarPeriod(-1)}
               onNext={() => shiftCalendarPeriod(1)}
               onToday={resetCalendarPeriod}
@@ -7962,7 +7965,7 @@ export function TaskJournal({
               movingTaskId={calendarMovingTaskId}
               resizingTaskId={calendarResizingTaskId}
               readOnly={Boolean(offlineCalendarSnapshot)}
-            />
+            />}
           </>
         ) : (
           <>
@@ -7982,14 +7985,14 @@ export function TaskJournal({
               onExport={() => void handleCaseCalendarExport()}
             />
             ) : null}
-            <TaskTimelineCalendar
+            {showCalendarTasks && <TaskTimelineCalendar
               tasks={calendarTasks}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               colorMode={calendarColorMode}
               completedTaskCalendarAction={completedTaskCalendarAction}
               anchorDate={calendarAnchorDate}
               highlightedTaskId={highlightedTaskId}
-              loading={loading}
+              loading={waitingForCalendarTasks}
               assigneeFilter={effectiveAssigneeFilter}
               workloadAssigneeIds={workloadAssigneeIds}
               onPrevious={() => shiftTimelineWeek(-1)}
@@ -8006,7 +8009,7 @@ export function TaskJournal({
               taskPermissions={permissions.tasks}
               movingTaskId={calendarMovingTaskId}
               readOnly={Boolean(offlineCalendarSnapshot)}
-            />
+            />}
           </>
         )}
       </div>
@@ -10562,9 +10565,9 @@ function TaskTimelineCalendar({
             Календарь нагрузки
           </div>
           <h2 className="mt-2 text-xl font-semibold text-slate-900">{formatPeriodTitle(anchorDate, 'week')}</h2>
-          <p className="mt-1 text-sm text-slate-500">
+          {!loading && <p className="mt-1 text-sm text-slate-500">
             {weekTasks.length > 0 ? `В недельной шкале задач: ${weekTasks.length}` : 'На неделе задач нет'}
-          </p>
+          </p>}
           <div className="mt-3 flex flex-wrap gap-2">
             {legend.map((item) => (
               <span key={item.label} className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600">
@@ -11010,9 +11013,9 @@ function TaskCalendar({
             Календарь задач
           </div>
           <h2 className="mt-2 text-xl font-semibold text-slate-900">{formatPeriodTitle(anchorDate, mode)}</h2>
-          <p className="mt-1 text-sm text-slate-500">
+          {!loading && <p className="mt-1 text-sm text-slate-500">
             {periodTaskCount > 0 ? `Найдено задач в периоде: ${periodTaskCount}` : 'На выбранный период задач нет'}
-          </p>
+          </p>}
         </div>
 
         <div className="flex flex-wrap gap-2">

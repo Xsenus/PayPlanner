@@ -207,6 +207,7 @@ describe('TaskJournal', () => {
       expect.objectContaining({ calendarView: true }), expect.anything());
     expect(apiMock.getTaskJournalAssignees).toHaveBeenCalledWith(
       { calendarView: true }, expect.anything());
+    expect(screen.queryByText('На неделе задач нет')).toBeNull();
 
     await act(async () => {
       finish({ items: [createTask({ id: 102 })], page: 1, pageSize: 200, total: 1 });
@@ -732,6 +733,12 @@ describe('TaskJournal', () => {
     expect(screen.queryByText('Сотрудники в календаре (2)')).toBeNull();
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
     expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledTimes(reads);
+    expect(screen.queryByText('На выбранный период задач нет')).toBeNull();
+    expect(screen.queryByTestId('task-calendar-layout')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Нагрузка' }));
+    expect(screen.queryByText('На неделе задач нет')).toBeNull();
+    expect(screen.queryByTestId('task-timeline-header-grid')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Календарь' }));
 
     await act(async () => resolveRoster([admin, { ...colleague, departmentId: 2, department: 'Юристы' }]));
     expect(selector).toHaveProperty('value', 'department:1');
