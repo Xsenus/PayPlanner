@@ -1812,7 +1812,11 @@ function CaseDetailScreen({
     documentDeletePrompt.current?.abort();
   }, [documentReadOwner.scope]);
   const childDocumentRead = useRef<AbortController | null>(null);
-  useEffect(() => () => childDocumentRead.current?.abort(), [childCaseOwner.scope]);
+  const diskCopyRetryPrompt = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    childDocumentRead.current?.abort();
+    diskCopyRetryPrompt.current?.abort();
+  }, [childCaseOwner.scope]);
   const [stageTransitionPrompt, setStageTransitionPrompt] = useState<StageTransitionPromptState | null>(null);
   const [statusDraft, setStatusDraft] = useState('Open');
   const [priorityDraft, setPriorityDraft] = useState('normal');
@@ -1857,12 +1861,16 @@ function CaseDetailScreen({
   const caseDiskFolder = caseDiskBindingStatus.kind === 'ready' ? caseDiskBindingStatus.folder : null;
   const caseDiskFolderLinked = caseDiskFolder?.linked === true;
   const diskCopyVersion = caseDiskFolderLinked ? caseDiskFolder.version : null;
+  const currentDiskCopyVersion = useRef(diskCopyVersion);
+  currentDiskCopyVersion.current = diskCopyVersion;
   const [diskCopySelection, setDiskCopySelection] = useState<{ file: File; version: string } | null>(null);
   const selectedDiskCopyVersion = diskCopySelection && diskCopySelection.file === documentFile
     && diskCopySelection.version === diskCopyVersion ? diskCopySelection.version : null;
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
   const [diskBindingRevision, setDiskBindingRevision] = useState(0);
-  const [pendingDiskCopies, setPendingDiskCopies] = useState<{ id: number; fileName: string; error: string; version: string }[]>([]);
+  const [pendingDiskCopies, setPendingDiskCopies] = useState<{
+    id: number; fileName: string; error: string; version: string; outcomeUnknown: boolean;
+  }[]>([]);
   const handleCaseDiskBindingStatus = useCallback((status: CaseDiskBindingStatus) => {
     setCaseDiskBindingStatus(status);
     setDiskCopySelection(null);
@@ -3223,10 +3231,13 @@ function CaseDetailScreen({
     } catch (err) {
       if (!isCurrent() || err instanceof StaleUiOperationError) return;
       const error = extractDisplayErrorMessage(err, 'не удалось подтвердить выгрузку.');
+      const outcomeUnknown = !(err instanceof ApiHttpFailure) || err.status === 408 || err.status >= 500;
       if (err instanceof ApiHttpFailure && err.status === 412) {
         handleCaseDiskBindingStatus({ kind: 'unavailable', message: error });
       }
-      setPendingDiskCopies(copies => [...copies.filter(copy => copy.id !== documentId), { id: documentId, fileName, error, version }]);
+      setPendingDiskCopies(copies => [
+        ...copies.filter(copy => copy.id !== documentId), { id: documentId, fileName, error, version, outcomeUnknown },
+      ]);
       setDiskFolderRevision(value => value + 1);
     }
   };
@@ -3236,10 +3247,23 @@ function CaseDetailScreen({
     if (!caseItem || !canManageDocuments || !diskCopyVersion || !copy) return;
     const operation = childCaseOwner.begin('document:retryDiskCopy');
     if (!operation) return;
+    const controller = new AbortController();
+    diskCopyRetryPrompt.current = controller;
     setNotice(null);
     try {
+      if (copy.outcomeUnknown) {
+        const approved = await confirm({
+          title: 'Повторить отправку на Яндекс.Диск?',
+          description: `Файл «${copy.fileName}» мог уже сохраниться. CRM повторит отправку в папку дела, проверит содержимое при совпадении имени и сохранит существующий файл при расхождении.`,
+          confirmLabel: 'Повторить отправку',
+          cancelLabel: 'Отмена',
+          signal: controller.signal,
+        });
+        if (!approved || controller.signal.aborted || !operation.isCurrent() || currentDiskCopyVersion.current !== diskCopyVersion) return;
+      }
       await copyDocumentToBoundFolder(caseItem.id, copy.id, copy.fileName, diskCopyVersion, operation.isCurrent);
     } finally {
+      if (diskCopyRetryPrompt.current === controller) diskCopyRetryPrompt.current = null;
       operation.finish();
     }
   };
@@ -5594,6 +5618,7 @@ function CaseDetailScreen({
                 {pendingDiskCopies.map(copy => (
                   <div key={copy.id} className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
                     <p role="alert">Документ «{copy.fileName}» сохранён в CRM. Яндекс.Диск: {copy.error}</p>
+                    {copy.outcomeUnknown && <p>Копия могла сохраниться на Яндекс.Диске.</p>}
                     {diskCopyVersion ? (
                       <button type="button" disabled={childCaseOwner.busy} onClick={() => void retryDiskCopy(copy.id)}
                         aria-label={`${diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}: ${copy.fileName}`}

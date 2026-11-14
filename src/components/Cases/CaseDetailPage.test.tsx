@@ -5237,12 +5237,13 @@ describe('CaseDetailPage', () => {
     expect(copy).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['success', 'error', 'unconfirmed', 'changed'] as const)('keeps the CRM upload when the bound folder copy returns %s', async outcome => {
+  it.each(['success', 'error', 'unconfirmed', 'unknown server result', 'changed'] as const)('keeps the CRM upload when the bound folder copy returns %s', async outcome => {
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"original"' });
     const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
     copy.mockReset();
     if (outcome === 'error') copy.mockRejectedValueOnce(new Error('Диск недоступен'));
+    else if (outcome === 'unknown server result') copy.mockRejectedValueOnce(new ApiHttpFailure(502, 'Результат записи неизвестен.'));
     else if (outcome === 'changed') copy.mockRejectedValueOnce(new ApiHttpFailure(412, 'Папка изменилась.'));
     else copy.mockResolvedValueOnce({ success: outcome === 'success', path: 'claim.pdf' });
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
@@ -5258,7 +5259,8 @@ describe('CaseDetailPage', () => {
     if (outcome === 'success') {
       expect(await screen.findByText(success)).toBeTruthy();
     } else {
-      const message = outcome === 'error' ? 'Диск недоступен' : outcome === 'changed' ? 'Папка изменилась.' : 'не удалось подтвердить выгрузку.';
+      const message = outcome === 'error' ? 'Диск недоступен' : outcome === 'changed' ? 'Папка изменилась.'
+        : outcome === 'unknown server result' ? 'Результат записи неизвестен.' : 'не удалось подтвердить выгрузку.';
       expect(await screen.findByText(`Документ «claim.pdf» сохранён в CRM. Яндекс.Диск: ${message}`)).toBeTruthy();
       copy.mockResolvedValueOnce({ success: true, path: 'claim.pdf' });
       if (outcome === 'changed') {
@@ -5271,7 +5273,14 @@ describe('CaseDetailPage', () => {
         expect(copy).toHaveBeenCalledTimes(1);
         fireEvent.click(send);
       } else {
-        fireEvent.click(screen.getByRole('button', { name: 'Повторить отправку на Яндекс.Диск: claim.pdf' }));
+        const retry = screen.getByRole('button', { name: 'Повторить отправку на Яндекс.Диск: claim.pdf' });
+        expect(screen.getByText('Копия могла сохраниться на Яндекс.Диске.')).toBeTruthy();
+        dialogMock.confirm.mockResolvedValueOnce(false);
+        fireEvent.click(retry);
+        await waitFor(() => expect(retry).toHaveProperty('disabled', false));
+        expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Повторить отправку на Яндекс.Диск?' }));
+        expect(copy).toHaveBeenCalledTimes(1);
+        fireEvent.click(retry);
       }
       expect(await screen.findByText(success)).toBeTruthy();
       expect(screen.queryByRole('button', { name: /Повторить отправку на Яндекс.Диск/ })).toBeNull();
