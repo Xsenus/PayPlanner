@@ -1658,6 +1658,40 @@ describe('TaskJournal', () => {
     });
   });
 
+  it.each([101, 102])('refreshes the current queue page after linking from page two with %s tasks', async count => {
+    const first = createTask({ id: 700, billingStatus: 'unbilled' });
+    const tasks = Array.from({ length: count }, (_, index) => createTask({
+      ...first, id: first.id + index, title: `Работа очереди ${index + 1}`,
+    }));
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: first.clientId, description: 'Работы по счёту' };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Следующие задачи' }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: /Работа очереди 101$/ }));
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    const link = await dialog.findByRole('button', { name: 'Привязать к счёту' });
+    await waitFor(() => expect(link).toHaveProperty('disabled', false));
+    apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
+      const linked = { ...tasks[100], billingStatus: 'invoiced' as const, billingInvoiceId: invoice.id };
+      tasks[100] = linked;
+      return [linked];
+    });
+    fireEvent.click(link);
+    await dialog.findByText('К счёту №СВ-987 привязано задач: 1.');
+    const remainingTitle = count === 102 ? /Работа очереди 102$/ : /Работа очереди 100$/;
+    expect(await dialog.findByRole('checkbox', { name: remainingTitle })).toHaveProperty('checked', false);
+    expect(dialog.queryByRole('checkbox', { name: /Работа очереди 101$/ })).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 0')).toBeTruthy();
+    expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledOnce();
+  });
+
   it('prepares one invoice draft from selected unbilled client tasks', async () => {
     const onCreateInvoiceDraft = vi.fn();
     const unbilledTask = createTask({

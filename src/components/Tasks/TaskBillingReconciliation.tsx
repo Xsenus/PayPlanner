@@ -425,7 +425,6 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   };
   const reloadRows = (ids: number[]) => {
     reloadTasks(ids);
-    setTaskPage(1);
     setInvoice(null);
     setInvoices(null);
     setReload(value => value + 1);
