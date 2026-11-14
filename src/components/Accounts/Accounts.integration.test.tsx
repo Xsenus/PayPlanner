@@ -843,7 +843,7 @@ describe('Accounts integration', () => {
     const periodKey = 'pp.accounts.7.period';
     const viewKey = 'pp.accounts.7.viewState.Income.v1';
     const storedPeriod = JSON.stringify({ mode: 'custom', from: '2026-04-10', to: '2026-04-12' });
-    const storedView = JSON.stringify({ statusFilter: 'paid', search: 'Другой клиент' });
+    const storedView = JSON.stringify({ statusFilter: 'paid', workflowStatusFilter: 'Draft', search: 'Другой клиент' });
     window.localStorage.setItem(periodKey, storedPeriod);
     window.sessionStorage.setItem(viewKey, storedView);
     const back = vi.fn();
@@ -853,6 +853,9 @@ describe('Accounts integration', () => {
       from: '2026-06-01', to: '2026-06-30', type: 'Income', search: undefined, status: 'all', workflowStatus: 'OnApproval',
     }));
     expect(screen.getByText('Статус документа: На согласовании')).toBeTruthy();
+    fireEvent.click(screen.getByRole('combobox', { name: /^Статус документа/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Согласован', exact: true }));
+    expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({ workflowStatus: 'Approved' }));
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор бухгалтерии' }));
     expect(back).toHaveBeenCalledOnce();
     expect(window.localStorage.getItem(periodKey)).toBe(storedPeriod);
@@ -860,8 +863,26 @@ describe('Accounts integration', () => {
     unmount();
     render(<Accounts defaultType="Income" lockType />);
     expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({
-      from: '2026-04-10', to: '2026-04-12', type: 'Income', search: 'Другой клиент', status: 'paid', workflowStatus: undefined,
+      from: '2026-04-10', to: '2026-04-12', type: 'Income', search: 'Другой клиент', status: 'paid', workflowStatus: 'Draft',
     }));
+  });
+
+  it('keeps the document status in the regular invoice journal and clears it with the filters', () => {
+    const { unmount } = render(<Accounts defaultType="Expense" lockType />);
+    fireEvent.click(screen.getByRole('combobox', { name: /^Статус документа/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'На подписании', exact: true }));
+    expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'Expense', status: 'all', workflowStatus: 'OnSigning',
+    }));
+    unmount();
+
+    render(<Accounts defaultType="Expense" lockType />);
+    expect(screen.getByText('Статус документа: На подписании')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить все' }));
+    expect(getAccountsRegistryResultMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'Expense', workflowStatus: undefined,
+    }));
+    expect(screen.queryByText('Статус документа: На подписании')).toBeNull();
   });
 
   it('resets the type filter back to all accounts', async () => {
@@ -1412,9 +1433,9 @@ describe('Accounts integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Показать все акты счета 24/i }));
 
-    expect(screen.getByText('Подписан клиентом')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: /Акт №ACT-902/i }));
+    const secondaryActButton = screen.getByRole('button', { name: /Акт №ACT-902/i });
+    expect(within(secondaryActButton).getByText('Подписан клиентом')).toBeTruthy();
+    fireEvent.click(secondaryActButton);
 
     expect(onOpenActPage).toHaveBeenCalledWith(902, {
       invoiceId: null,

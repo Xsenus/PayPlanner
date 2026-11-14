@@ -134,6 +134,7 @@ type SortState = { key: 'date' | 'number' | 'amount' | 'counterparty' | 'dueDate
 
 type AccountsViewState = {
   statusFilter: 'all' | AccountStatus;
+  workflowStatusFilter?: InvoiceWorkflowStatus;
   typeFilter: FilterType;
   selectedCounterparty: CounterpartySelection | null;
   contractId: number | null;
@@ -608,7 +609,9 @@ export function Accounts({
     ? { mode: 'custom', from: overviewPeriod.from, to: overviewPeriod.to } : normalizeAccountsPeriod(savedPeriod, defaultPeriod));
   const periodRange = useMemo(() => resolvePeriod(period), [period]);
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>(() => savedViewState?.statusFilter ?? 'all');
-  const [workflowStatusFilter, setWorkflowStatusFilter] = useState<InvoiceWorkflowStatus | undefined>(() => overviewPeriod?.workflowStatus);
+  const [workflowStatusFilter, setWorkflowStatusFilter] = useState<InvoiceWorkflowStatus | undefined>(
+    () => overviewPeriod?.workflowStatus ?? savedViewState?.workflowStatusFilter,
+  );
   const [typeFilter, setTypeFilter] = useState<FilterType>(() => (
     lockType && defaultType ? defaultType : savedViewState?.typeFilter ?? defaultType ?? 'All'
   ));
@@ -883,6 +886,7 @@ export function Accounts({
 
     writeSessionViewState<AccountsViewState>(viewStateKey, {
       statusFilter,
+      workflowStatusFilter,
       typeFilter,
       selectedCounterparty: counterparty,
       contractId: effectiveSelectedContractId,
@@ -906,6 +910,7 @@ export function Accounts({
     statusFilter,
     typeFilter,
     viewStateKey,
+    workflowStatusFilter,
   ]);
 
   useEffect(() => {
@@ -2846,18 +2851,17 @@ export function Accounts({
                     <option value="cancelled">{accountStatusLabels.cancelled}</option>
                   </SystemSelect>
                 </label>
-                {overviewPeriod?.workflowStatus && (
-                  <label className="flex flex-col gap-1 text-sm">
-                    <span className="font-medium text-gray-700">Статус документа</span>
-                    <SystemSelect value={workflowStatusFilter ?? ''} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                      onChange={event => setWorkflowStatusFilter(event.target.value ? event.target.value as InvoiceWorkflowStatus : undefined)}>
-                      <option value="">Все статусы документов</option>
-                      {(Object.keys(invoiceWorkflowStatusLabels) as InvoiceWorkflowStatus[]).map(status => (
-                        <option key={status} value={status}>{invoiceWorkflowStatusLabels[status]}</option>
-                      ))}
-                    </SystemSelect>
-                  </label>
-                )}
+                <label className="flex flex-col gap-1 text-sm">
+                  <span className="font-medium text-gray-700">Статус документа</span>
+                  <SystemSelect aria-label="Статус документа" value={workflowStatusFilter ?? ''}
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                    onChange={event => setWorkflowStatusFilter(event.target.value ? event.target.value as InvoiceWorkflowStatus : undefined)}>
+                    <option value="">Все статусы документов</option>
+                    {(Object.keys(invoiceWorkflowStatusLabels) as InvoiceWorkflowStatus[]).map(status => (
+                      <option key={status} value={status}>{invoiceWorkflowStatusLabels[status]}</option>
+                    ))}
+                  </SystemSelect>
+                </label>
                 <div className="sm:col-span-2 lg:col-span-2">
                   <div className="flex flex-col gap-1 text-sm">
                     <span className="flex min-h-7 items-center font-medium text-gray-700">Клиент / поставщик</span>
