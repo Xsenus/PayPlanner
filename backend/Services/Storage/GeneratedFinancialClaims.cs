@@ -80,6 +80,30 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
             || await NumberClaims(GeneratedFinancialDocumentKind.Act, date).AnyAsync(claim => claim.Number == number, ct);
     }
 
+    internal async Task<string> NextAnnualCorrectionActNumberAsync(DateTime date, string originalNumber, CancellationToken ct)
+    {
+        RequireTransaction();
+        const int maximumActNumberLength = 100;
+        for (long first = 1; first <= int.MaxValue; first += 128)
+        {
+            var candidates = Enumerable.Range(0, (int)Math.Min(128, int.MaxValue - first + 1))
+                .Select(offset =>
+                {
+                    var suffix = "-К" + (first + offset).ToString(CultureInfo.InvariantCulture);
+                    var baseLength = Math.Min(originalNumber.Length, maximumActNumberLength - suffix.Length);
+                    if (baseLength > 0 && char.IsHighSurrogate(originalNumber[baseLength - 1])) baseLength--;
+                    return originalNumber[..baseLength] + suffix;
+                }).ToArray();
+            var ledger = await LedgerNumbersAsync(GeneratedFinancialDocumentKind.Act, date, candidates, ct);
+            var pending = await MatchingNumberClaims(GeneratedFinancialDocumentKind.Act, date, candidates)
+                .Select(claim => claim.Number).ToArrayAsync(ct);
+            var occupied = ledger.Concat(pending).ToHashSet(StringComparer.Ordinal);
+            var available = candidates.FirstOrDefault(number => !occupied.Contains(number));
+            if (available is not null) return available;
+        }
+        throw new InvalidOperationException("Correction act number suffixes are exhausted.");
+    }
+
     public async Task<bool> ClaimAsync(GeneratedFinancialDocumentAttempt attempt, GeneratedFinancialDomainSnapshot domain, CancellationToken ct)
     {
         RequireTransaction();

@@ -724,7 +724,8 @@ public class ActsControllerTests
         });
         await db.SaveChangesAsync();
 
-        var controller = CreateAdminController(db);
+        var controller = CreateAdminController(db, timeProvider: new FixedActTimeProvider(
+            new DateTimeOffset(2026, 11, 14, 12, 0, 0, TimeSpan.Zero)));
 
         var action = await controller.CreateCorrection(
             original.Id,
@@ -755,6 +756,40 @@ public class ActsControllerTests
         var correctionLink = Assert.Single(originalDto.CorrectionActs);
         Assert.Equal(correction.Id, correctionLink.Id);
         Assert.Equal(correction.Number, correctionLink.Number);
+    }
+
+    [Fact]
+    public async Task CreateCorrection_UsesLocalYearAndSkipsNumbersFromOtherActsInThatYear()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var now = new DateTimeOffset(2026, 12, 31, 17, 30, 0, TimeSpan.Zero);
+        var controller = CreateAdminController(db, timeProvider: new FixedActTimeProvider(now));
+        db.UserSettings.Add(new UserSetting
+        {
+            UserId = 1,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = "Asia/Novosibirsk",
+        });
+        var original = new Act { Number = "7", Date = new DateTime(2026, 12, 12), ClientId = client.Id };
+        var otherOriginal = new Act { Number = "7", Date = new DateTime(2025, 12, 12), ClientId = client.Id };
+        db.Acts.AddRange(original, otherOriginal);
+        db.Acts.AddRange(
+            new Act { Number = "7-К1", Date = new DateTime(2026, 12, 30), OriginalAct = original, ClientId = client.Id },
+            new Act { Number = "7-К2", Date = new DateTime(2027, 5, 1), ClientId = client.Id });
+        await db.SaveChangesAsync();
+
+        var first = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(
+            (await controller.CreateCorrection(original.Id, null, default)).Result).Value);
+        var second = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(
+            (await controller.CreateCorrection(otherOriginal.Id, null, default)).Result).Value);
+
+        Assert.Equal(new DateTime(2027, 1, 1), first.Date);
+        Assert.Equal("7-К1", first.Number);
+        Assert.Equal("7-К3", second.Number);
+        Assert.Equal(otherOriginal.Id, second.OriginalActId);
+        Assert.Equal("7", original.Number);
+        Assert.Equal("7", otherOriginal.Number);
     }
 
     [Fact]
@@ -3882,7 +3917,13 @@ public class ActsControllerTests
         return claims.ToArray();
     }
 
-    private static ActsController CreateAdminController(PaymentContext db, IYandexDiskService? yandexDiskService = null)
+    private sealed class FixedActTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private static ActsController CreateAdminController(
+        PaymentContext db, IYandexDiskService? yandexDiskService = null, TimeProvider? timeProvider = null)
     {
         var adminRole = db.Roles.SingleOrDefault(role => role.Name == "admin");
         if (adminRole is null)
@@ -3925,7 +3966,8 @@ public class ActsControllerTests
         var controller = new ActsController(
             db,
             new NoopFormRequirementsService(),
-            yandexDiskService: yandexDiskService)
+            yandexDiskService: yandexDiskService,
+            timeProvider: timeProvider)
         {
             ControllerContext = new ControllerContext
             {

@@ -45,6 +45,7 @@ public class ActsController : ControllerBase
     private readonly IEmailService? _emailService;
     private readonly IYandexDiskService? _yandexDiskService;
     private readonly INotificationService? _notificationService;
+    private readonly TimeProvider _timeProvider;
 
     public ActsController(
         PaymentContext db,
@@ -53,7 +54,8 @@ public class ActsController : ControllerBase
         IEmailService? emailService = null,
         IYandexDiskService? yandexDiskService = null,
         INotificationService? notificationService = null,
-        IDocumentSellerService? documentSellerService = null)
+        IDocumentSellerService? documentSellerService = null,
+        TimeProvider? timeProvider = null)
     {
         _db = db;
         _documentSeller = documentSellerService ?? new DocumentSellerService(db);
@@ -62,6 +64,7 @@ public class ActsController : ControllerBase
         _emailService = emailService;
         _yandexDiskService = yandexDiskService;
         _notificationService = notificationService;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     private Task<DataVisibilityAccess?> ResolveActsVisibilityAsync(CancellationToken ct)
@@ -854,13 +857,15 @@ public class ActsController : ControllerBase
         var reason = Normalize(request?.Reason);
         ApplyAuditReason(reason);
 
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+        var correctionDate = ActDomainService.NormalizeLocalDate(CalendarTimeZoneHelper.ToUserLocal(now, timeZone));
         await using var correctionTransaction = await DocumentSellerLease.BeginForCreationAsync(_db, ct);
-        var now = DateTime.UtcNow;
         var correction = new Act
         {
-            Number = await BuildCorrectionActNumberAsync(original.Id, original.Number, ct),
+            Number = await BuildCorrectionActNumberAsync(original.Id, original.Number, correctionDate, ct),
             Title = $"Корректировка к акту №{original.Number}",
-            Date = ActDomainService.NormalizeLocalDate(now),
+            Date = correctionDate,
             Amount = original.Amount,
             CreationMode = ActCreationMode.Manual,
             InvoiceNumber = original.InvoiceNumber,
@@ -2497,11 +2502,18 @@ public class ActsController : ControllerBase
             : $"{comment.Trim()}{Environment.NewLine}{note}";
     }
 
-    private async Task<string> BuildCorrectionActNumberAsync(int originalActId, string originalNumber, CancellationToken ct)
+    private async Task<string> BuildCorrectionActNumberAsync(int originalActId, string originalNumber, DateTime date, CancellationToken ct)
     {
         var baseNumber = string.IsNullOrWhiteSpace(originalNumber)
             ? $"Акт-{originalActId}"
             : originalNumber.Trim();
+
+        if (GeneratedFinancialClaims.UsesAnnualActNumbers(date))
+        {
+            var claims = new GeneratedFinancialClaims(_db);
+            await claims.LockNumberScopeAsync(GeneratedFinancialDocumentKind.Act, ct);
+            return await claims.NextAnnualCorrectionActNumberAsync(date, baseNumber, ct);
+        }
 
         var existingNumbers = await _db.Acts
             .AsNoTracking()
