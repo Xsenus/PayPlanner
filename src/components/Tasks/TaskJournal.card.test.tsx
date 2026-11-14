@@ -50,6 +50,33 @@ describe('TaskJournal', () => {
     }
   });
 
+  it.each(['legacy', 'modern'] as const)('distinguishes a history read failure from no changes by the MAX timestamp in the %s card', async mode => {
+    const previousUrl = window.location.href;
+    window.history.replaceState({}, '', `/tasks/101#task-activity-101@${Date.parse('2026-11-13T10:04:00Z')}`);
+    apiMock.getTaskJournalItem.mockResolvedValue(createTask());
+    apiMock.getTaskJournalComments
+      .mockRejectedValueOnce(new Error('temporary failure'))
+      .mockResolvedValueOnce([{
+        id: 503, taskJournalItemId: 101, authorUserId: null, authorName: 'Система',
+        kind: 'system', text: 'Задача завершена позже.', createdAt: '2026-11-13T10:05:00Z',
+      }]);
+    try {
+      await renderJournal([createTask()], { settings: { taskCardWindowMode: mode }, withRoute: true, initialTaskId: 101 });
+      const noMatch = 'К этому времени в истории нет системных изменений.';
+      const retry = await screen.findByRole('button', { name: 'Повторить загрузку истории' });
+      expect(screen.queryByText(noMatch)).toBeNull();
+
+      fireEvent.click(retry);
+      expect(await screen.findByText(noMatch)).toBeTruthy();
+      expect(screen.getByText('Задача завершена позже.')).toBeTruthy();
+      expect(screen.queryByText('Последнее изменение к этому времени')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Повторить загрузку истории' })).toBeNull();
+      expect(apiMock.getTaskJournalComments).toHaveBeenCalledTimes(2);
+    } finally {
+      window.history.replaceState({}, '', previousUrl);
+    }
+  });
+
   it.each(['legacy', 'modern'] as const)('opens the chat on arrival in the %s card without opening the next task chat', async (mode) => {
     const nextTask = createTask({ id: 102, title: 'Следующая задача' });
     apiMock.getTaskJournalItem.mockImplementation(async (id: number) => id === 102 ? nextTask : createTask());

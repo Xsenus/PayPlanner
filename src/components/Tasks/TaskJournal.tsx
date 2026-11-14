@@ -12520,6 +12520,8 @@ function TaskModal({
   const [tagText, setTagText] = useState(() => form.tags.join(', '));
   const [comments, setComments] = useState<TaskJournalComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
+  const [historyReadState, setHistoryReadState] = useState<'idle' | 'ready' | 'error'>('idle');
+  const [historyReadAttempt, setHistoryReadAttempt] = useState(0);
   const [commentSaving, setCommentSaving] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [commentExternalCalendarVisible, setCommentExternalCalendarVisible] = useState(false);
@@ -12653,7 +12655,7 @@ function TaskModal({
     [comments],
   );
   const referenceActivityId = useMemo(() => {
-    if (activityReferenceTime === undefined) return undefined;
+    if (activityReferenceTime === undefined || historyReadState !== 'ready') return undefined;
     let latest = -Infinity;
     let id: number | undefined;
     for (const comment of activityComments) {
@@ -12664,12 +12666,24 @@ function TaskModal({
       }
     }
     return id;
-  }, [activityComments, activityReferenceTime]);
+  }, [activityComments, activityReferenceTime, historyReadState]);
   const activityReference = activityReferenceTime === undefined ? null : (
-    <p className="text-xs text-slate-600">
-      Время записи в журнале MAX: <TaskHistoryTimestamp value={activityReferenceTime} />
-    </p>
+    <div className="space-y-1 text-xs text-slate-600">
+      <p>Время записи в журнале MAX: <TaskHistoryTimestamp value={activityReferenceTime} /></p>
+      {historyReadState === 'ready' && referenceActivityId === undefined && (
+        <p>К этому времени в истории нет системных изменений.</p>
+      )}
+    </div>
   );
+  const activityReadError = activityReferenceTime !== undefined && historyReadState === 'error' ? (
+    <div role="alert" className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900">
+      <p>Не удалось загрузить историю задачи.</p>
+      <button type="button" className="mt-1 font-semibold underline"
+        onClick={() => setHistoryReadAttempt(previous => previous + 1)}>
+        Повторить загрузку истории
+      </button>
+    </div>
+  ) : null;
 
   useEffect(() => {
     setActiveDetailsTab(initialDetailsTab);
@@ -13380,19 +13394,23 @@ function TaskModal({
     if (!taskId) {
       setComments([]);
       setCommentsLoading(false);
+      setHistoryReadState('idle');
       return;
     }
 
     let active = true;
     setCommentsLoading(true);
+    setHistoryReadState('idle');
     apiService.getTaskJournalComments(taskId)
       .then((items) => {
         if (active) {
           setComments(items);
+          setHistoryReadState('ready');
         }
       })
       .catch((error) => {
         if (active) {
+          setHistoryReadState('error');
           toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить историю задачи.'), 'Журнал задач');
         }
       })
@@ -13405,7 +13423,7 @@ function TaskModal({
     return () => {
       active = false;
     };
-  }, [taskId, state?.task?.result, toast]);
+  }, [taskId, state?.task?.result, historyReadAttempt, toast]);
 
   useEffect(() => {
     if (!taskId) {
@@ -14823,7 +14841,7 @@ function TaskModal({
                   {activeDetailsTab === 'activity' ? (
                     <>
                     {activityReference}
-                    {!taskId ? (
+                    {activityReadError ?? (!taskId ? (
                       <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-sm text-slate-500">История изменений появится после сохранения задачи.</div>
                     ) : commentsLoading ? (
                       <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">Загружаем активность...</div>
@@ -14842,7 +14860,7 @@ function TaskModal({
                           </article>
                         ))}
                       </div>
-                    )}
+                    ))}
                     </>
                   ) : null}
                 </div>
@@ -16358,7 +16376,7 @@ function TaskModal({
 
                 <div className="mt-4 space-y-3">
                   {activityReference}
-                  {commentsLoading ? (
+                  {activityReadError ?? (commentsLoading ? (
                     <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">Загружаем историю...</div>
                   ) : comments.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">История пока пустая.</div>
@@ -16404,7 +16422,7 @@ function TaskModal({
                         <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{comment.text}</p>
                       </article>
                     );
-                  })}
+                  }))}
                 </div>
               </>
             )}
