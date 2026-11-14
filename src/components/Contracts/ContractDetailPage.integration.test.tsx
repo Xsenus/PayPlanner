@@ -2642,6 +2642,50 @@ describe('ContractDetailPage integration', () => {
     expect(terminate.mock.calls[1].slice(4)).toEqual(['Оплаты и возврат сверены. Итоговая сумма 900 ₽.', undefined]);
   });
 
+  it.each([950, 900.01])('shows the valid split after the updated payment falls to %s', async paid => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, outstanding: 0, ownershipConfirmed: true };
+    const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
+      invoiceCount: 1, hasStandalonePayments: false };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({ ...check, settlementVersion: 'first', invoices: [{ ...invoice, paid: 1000 }] })
+      .mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [{ ...invoice, paid }] });
+    const terminate = vi.mocked(apiService.terminateContract);
+    terminate.mockResolvedValueOnce({ ...contractFixture, status: 'Terminated' } as Contract);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.change(await dialog.findByLabelText('Согласованная итоговая сумма по договору'), { target: { value: '900' } });
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'Согласовано' } });
+    fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'split' } });
+    fireEvent.change(dialog.getByLabelText('Сумма к зачёту'), { target: { value: '75' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета и платежи' }));
+
+    const review = await dialog.findByRole('button', { name: 'Подтвердить новый расчёт' });
+    const offset = dialog.getByRole('textbox', { name: 'Сумма к зачёту' });
+    expect(offset).toHaveProperty('value', '75');
+    expect(review).toHaveProperty('disabled', true);
+    expect(terminate).not.toHaveBeenCalled();
+    if (paid === 950) {
+      expect(dialog.getByRole('textbox', { name: 'Сумма к зачёту', description: /от 0,01\s₽ до 49,99\s₽/ })).toBe(offset);
+      fireEvent.change(offset, { target: { value: '50' } });
+      expect(review).toHaveProperty('disabled', true);
+      fireEvent.change(offset, { target: { value: '49,99' } });
+      expect(dialog.getByText(/К возврату 0,01\s₽/)).toBeTruthy();
+    } else {
+      expect(dialog.getByRole('textbox', { name: 'Сумма к зачёту', description: /Переплата составляет одну копейку/ })).toBe(offset);
+      expect(offset).toHaveProperty('disabled', true);
+      expect(dialog.getByRole('option', { name: 'Часть вернуть, часть зачесть' })).toHaveProperty('disabled', true);
+      fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'offset' } });
+    }
+    fireEvent.click(review);
+    fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
+    await waitFor(() => expect(terminate).toHaveBeenCalledTimes(1));
+    expect(terminate.mock.calls[0][5]).toEqual({
+      agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: paid === 950 ? 49.99 : 0.01,
+    });
+  });
+
   it.each(['refresh', 'conflict', 'failed refresh', 'invoice replaced'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, outstanding: 0, ownershipConfirmed: true };

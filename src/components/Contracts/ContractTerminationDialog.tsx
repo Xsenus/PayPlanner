@@ -63,6 +63,7 @@ function previewInstallmentClosure(invoice: TerminationInvoice, amount: number, 
 export function ContractTerminationDialog({ contractId, number, initialDate, requiresReason, canCancelInstallments, owner, onClose, onSubmit }: Props) {
   const headingId = useId();
   const outstandingNoticeId = useId();
+  const offsetHintId = useId();
   const container = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
   const [date, setDate] = useState(initialDate);
@@ -360,14 +361,21 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                       onChange={event => setOverpaymentMode(event.target.value as typeof overpaymentMode)}>
                       <option value="refund">Вернуть клиенту</option>
                       <option value="offset">Зачесть</option>
-                      <option value="split">Часть вернуть, часть зачесть</option>
+                      <option value="split" disabled={overpaymentCents < 2}>Часть вернуть, часть зачесть</option>
                     </select>
                   </label>
                   {overpaymentMode === 'split' && <label className="grid gap-1">Сумма к зачёту
                     <input value={offsetAmount} inputMode="decimal" maxLength={18} className={inputClass}
-                      aria-invalid={invalidOffset} onChange={event => setOffsetAmount(event.target.value)} />
+                      aria-invalid={invalidOffset} aria-describedby={offsetHintId} disabled={overpaymentCents < 2}
+                      onChange={event => setOffsetAmount(event.target.value)} />
                   </label>}
-                  {invalidOffset && <p className="text-red-700">Введите сумму к зачёту больше нуля и меньше переплаты, с точностью до копеек.</p>}
+                  {(overpaymentMode === 'split' || overpaymentCents < 2) && (
+                    <p id={offsetHintId} className={invalidOffset ? 'text-red-700' : 'text-slate-600'}>
+                      {overpaymentCents < 2
+                        ? 'Переплата составляет одну копейку. Выберите возврат или зачёт всей суммы.'
+                        : `Можно зачесть от ${money(0.01)} до ${money((overpaymentCents - 1) / 100)} с точностью до копеек.`}
+                    </p>
+                  )}
                 </>}
                 {settlementNeedsReview && settlementBeforeRefresh && (
                   <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
