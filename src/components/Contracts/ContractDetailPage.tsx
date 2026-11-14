@@ -3015,9 +3015,20 @@ export function ContractDetailPage({
                     className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
                     Счета договора
                   </button>
-                  {accountingInvoiceCount !== null && <p id={`${accountingCountId}-invoices`} className="mt-1 text-xs text-slate-600">
-                    Действующих счетов: {accountingInvoiceCount}
-                  </p>}
+                  {accountingInvoiceCount !== null && settlementResult && !('error' in settlementResult) ? (
+                    <div className="mt-1 space-y-1 text-xs text-slate-600">
+                      <p id={`${accountingCountId}-invoices`}>Действующих счетов: {accountingInvoiceCount}</p>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1">
+                        <button type="button" onClick={() => openFinancialList('invoices', 'Income')}
+                          className="text-blue-700 underline">Доходные счета · действующих: {settlementResult.income.count}</button>
+                        <button type="button" onClick={() => openFinancialList('invoices', 'Expense')}
+                          className="text-blue-700 underline">Расходные счета · действующих: {settlementResult.expense.count}</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-xs text-slate-600" role="status">{settlementResult
+                      ? 'Не удалось загрузить число счетов.' : 'Загружаем число счетов…'}</p>
+                  )}
                 </div>
               )}
               {canViewActs && (
@@ -3027,10 +3038,17 @@ export function ContractDetailPage({
                     className="rounded border border-slate-200 px-3 py-2 text-sm text-blue-700 hover:bg-slate-50">
                     Акты договора
                   </button>
-                  {accountingActCount !== null && <p id={`${accountingCountId}-acts`} className="mt-1 text-xs text-slate-600">
-                    Всего актов: {accountingActCount}
-                  </p>}
+                  {accountingActCount !== null ? (
+                    <p id={`${accountingCountId}-acts`} className="mt-1 text-xs text-slate-600">Всего актов: {accountingActCount}</p>
+                  ) : (
+                    <p className="mt-1 text-xs text-slate-600" role="status">{actSummaryResult
+                      ? 'Не удалось загрузить число актов.' : 'Загружаем число актов…'}</p>
+                  )}
                 </div>
+              )}
+              {((settlementResult && 'error' in settlementResult) || (actSummaryResult && accountingActCount === null)) && (
+                <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
+                  className="self-center text-sm font-medium text-blue-700 underline">Обновить число документов</button>
               )}
             </div>
           )}

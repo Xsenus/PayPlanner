@@ -670,9 +670,9 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getInvoicesSummary).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
     expect(apiService.getActsSummary).not.toHaveBeenCalled();
     expect(apiService.getInvoices).not.toHaveBeenCalled();
-    fireEvent.click(group.getByRole('button', { name: 'Счета договора' }));
+    fireEvent.click(group.getByRole('button', { name: 'Расходные счета · действующих: 1' }));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Счета в договоре' }));
-    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1 }));
+    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1, type: 'Expense' }));
     expect(apiService.getActs).not.toHaveBeenCalled();
 
     rolePermissionsResult.accounts.canView = false;
@@ -685,6 +685,27 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(updatedDocuments.getByRole('button', { name: 'Акты договора' }));
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Акты в договоре' }));
     expect(apiService.getActs).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, page: 1 }));
+  });
+
+  it('retries a failed accounting count without loading the document lists', async () => {
+    const invoices = await apiService.getInvoicesSummary();
+    vi.mocked(apiService.getInvoicesSummary).mockClear()
+      .mockRejectedValue(new Error('Временно недоступно'));
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const documents = await openContractDocuments();
+    const group = within(documents.getByRole('group', { name: 'Связанные бухгалтерские документы' }));
+    expect(await group.findByText('Не удалось загрузить число счетов.')).toBeTruthy();
+    expect(await group.findByText('Всего актов: 0')).toBeTruthy();
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
+      ...invoices,
+      incomeSettlement: { count: 2, paid: 20, outstanding: 30 },
+      expenseSettlement: { count: 0, paid: 0, outstanding: 0 },
+    });
+    fireEvent.click(group.getByRole('button', { name: 'Обновить число документов' }));
+    expect(await group.findByRole('button', { name: 'Доходные счета · действующих: 2' })).toBeTruthy();
+    expect(group.queryByText('Не удалось загрузить число счетов.')).toBeNull();
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+    expect(apiService.getActs).not.toHaveBeenCalled();
   });
 
   it('shows the three newest contract attachments and opens the complete list with the same export rights', async () => {
