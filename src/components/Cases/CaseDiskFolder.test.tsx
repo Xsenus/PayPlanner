@@ -328,15 +328,20 @@ it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сер
   },
 );
 
-it('copies into the open subfolder and keeps that folder open', async () => {
+it.each(['Суд/Решение.pdf', 'Другая папка/Решение.pdf'])('keeps the subfolder open after a copy with receipt %s', async savedPath => {
   vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
+  let copied = false;
+  const file = { name: 'Решение.pdf', isDirectory: false, size: 321, modified: null };
   list.mockImplementation(async (_caseId, path) => ({
-    items: path ? [] : [{ name: 'Суд', isDirectory: true, size: null, modified: null }],
+    items: path ? (copied ? [file] : []) : [{ name: 'Суд', isDirectory: true, size: null, modified: null }],
     nextOffset: null, pageSize: 100,
   }));
   const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
-  copy.mockResolvedValue({ success: true, path: 'Суд/Решение.pdf' });
+  copy.mockImplementationOnce(async () => {
+    copied = true;
+    return { success: true, path: savedPath };
+  });
   const document: ClientCaseDocument = {
     id: 17, clientCaseId: 42, documentKey: 'decision', version: 1, documentType: 'decision', status: 'ready',
     originalFileName: 'Решение.pdf', contentType: 'application/pdf', sizeBytes: 321,
@@ -355,15 +360,24 @@ it('copies into the open subfolder and keeps that folder open', async () => {
   fireEvent.change(selection, { target: { value: '17' } });
   fireEvent.click(save);
   expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
+  await screen.findByRole('button', { name: 'Скачать' });
+  if (savedPath.startsWith('Суд/')) {
+    expect(screen.getByText('Путь внутри папки дела: Суд/Решение.pdf')).toBeTruthy();
+    expect(screen.getByText('Сохранённая копия').closest('li')?.textContent).toContain('Решение.pdf');
+  } else {
+    expect(screen.queryByText(/Путь внутри папки дела:/)).toBeNull();
+    expect(screen.queryByText('Сохранённая копия')).toBeNull();
+  }
   expect(copy).toHaveBeenCalledExactlyOnceWith(42, 17, '"bound"', undefined, 'Суд');
   expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
   fireEvent.click(screen.getByRole('button', { name: 'На уровень выше' }));
   expect(screen.queryByText('Документ сохранён в папке дела.')).toBeNull();
+  expect(screen.queryByText(/Путь внутри папки дела:/)).toBeNull();
   await screen.findByRole('button', { name: 'Открыть' });
   expect(list).toHaveBeenLastCalledWith(42, '', 0, '"bound"', expect.any(AbortSignal));
 
   fireEvent.click(screen.getByRole('button', { name: 'Открыть' }));
-  await screen.findByText('На этой странице нет файлов и папок.');
+  await screen.findByRole('button', { name: 'Скачать' });
   fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
   rerender(<StaffDiskFolder documents={[document]} bindingRevision={1} />);
   await screen.findByRole('button', { name: 'Открыть' });

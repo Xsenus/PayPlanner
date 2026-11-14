@@ -76,6 +76,9 @@ export function CaseDiskFolder({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [copyReceipt, setCopyReceipt] = useState<{ version: string; folder: string; name: string } | null>(null);
+  const savedCopyName = copyReceipt && copyReceipt.version === binding?.version && copyReceipt.folder === relativePath
+    ? copyReceipt.name : null;
   const { capture, begin } = owner;
   const listingRequest = useMemo(
     () => open && binding?.linked ? { caseId, relativePath, offset, capture, binding, revision, listingRevision } : null,
@@ -95,6 +98,7 @@ export function CaseDiskFolder({
     setCopySelection(null);
     setCopySearch('');
     setMessage('');
+    setCopyReceipt(null);
     void apiService.getCaseDiskFolder(caseId, controller.signal).then(value => {
       if (!current()) return;
       setRelativePath('');
@@ -156,6 +160,7 @@ export function CaseDiskFolder({
       setCopySelection(null);
       setCopySearch('');
       setMessage('');
+      setCopyReceipt(null);
     }
     setRelativePath(path);
     setOffset(nextOffset);
@@ -166,6 +171,7 @@ export function CaseDiskFolder({
     setChoosingFolder(false);
     navigate('');
     setMessage('');
+    setCopyReceipt(null);
     onBindingStatus({ kind: 'loading' });
     setBindingRetry(value => value + 1);
   }
@@ -204,6 +210,9 @@ export function CaseDiskFolder({
       {open && <div className="mt-3 space-y-3 text-sm">
         {error && <p role="alert" className="text-red-700">{error}</p>}
         {message && <p role="status" className="text-emerald-800">{message}</p>}
+        {savedCopyName && (
+          <p className="break-all text-emerald-800">Путь внутри папки дела: {relativePath ? `${relativePath}/${savedCopyName}` : savedCopyName}</p>
+        )}
         {bindingStatus.kind === 'unavailable' ? (
           <div>
             <p role="alert" className="text-red-700">{bindingStatus.message}</p>
@@ -308,7 +317,12 @@ export function CaseDiskFolder({
             {page.items.map(item => {
               const path = relativePath ? `${relativePath}/${item.name}` : item.name;
               return <li key={item.name} className="flex items-center justify-between gap-2 py-2">
-                <span className="break-all">{item.name}</span>
+                <span className="break-all">
+                  {item.name}
+                  {!item.isDirectory && item.name === savedCopyName && (
+                    <span className="ml-2 text-xs font-medium text-emerald-800">Сохранённая копия</span>
+                  )}
+                </span>
                 {item.isDirectory ? <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(path)}>Открыть</button>
                   : <button type="button" disabled={busy} className="text-indigo-700 disabled:opacity-50" onClick={() => void run(async current => {
                     const version = binding.version;
@@ -358,11 +372,14 @@ export function CaseDiskFolder({
               className="rounded-md border px-3 py-1.5 disabled:opacity-50" onClick={() => void run(async current => {
                 const version = binding.version;
                 if (!version || !documentId) return;
+                setCopyReceipt(null);
+                let savedPath: string | undefined;
                 try {
                   const result = relativePath
                     ? await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version, undefined, relativePath)
                     : await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, Number(documentId), version);
                   if (!result.success) throw new Error('Яндекс.Диск не подтвердил сохранение.');
+                  savedPath = result.path;
                 } catch (failure) {
                   if (!current()) return;
                   if (failure instanceof ApiHttpFailure && failure.status < 500 && failure.status !== 408) throw failure;
@@ -379,6 +396,11 @@ export function CaseDiskFolder({
                 setCopySelection(null);
                 onCopied?.(Number(documentId));
                 navigate(relativePath, offset);
+                const prefix = relativePath ? `${relativePath}/` : '';
+                const name = typeof savedPath === 'string' && savedPath.startsWith(prefix) ? savedPath.slice(prefix.length) : '';
+                if (name && name !== '.' && name !== '..' && !/[/\\]/.test(name)) {
+                  setCopyReceipt({ version, folder: relativePath, name });
+                }
                 setMessage('Документ сохранён в папке дела.');
               })}>{copyUnconfirmed ? 'Повторить сохранение копии'
                 : relativePath ? 'Сохранить в открытую подпапку' : 'Сохранить в папку дела'}</button>
