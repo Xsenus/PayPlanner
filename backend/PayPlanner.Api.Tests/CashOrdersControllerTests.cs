@@ -847,6 +847,36 @@ public class CashOrdersControllerTests
     }
 
     [Fact]
+    public async Task Create_DoesNotReuseArchivedDraftNumberOrRestartAtNumberLengthLimit()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canCreate: true, canDelete: true);
+        var controller = CreateController(db, actor, isAdminClaim: false);
+        const string prefix = "ПКО-2027-";
+        const string archivedNumber = prefix + "0042";
+        var date = new DateTime(2027, 1, 1);
+        CashOrder Draft(string number) => new()
+        {
+            Number = number, Date = date, Type = CashOrderType.Incoming, Status = CashOrderStatus.Draft, Amount = 100m,
+        };
+
+        Assert.IsType<CreatedResult>(await controller.Create(Draft(archivedNumber), default));
+        var originalId = await db.CashOrders.Where(order => order.Number == archivedNumber).Select(order => order.Id).SingleAsync();
+        Assert.IsType<NoContentResult>(await controller.Delete(originalId, default));
+        db.ChangeTracker.Clear();
+        Assert.False(await db.CashOrders.AnyAsync(order => order.Id == originalId));
+        Assert.True(await db.CashOrders.IgnoreQueryFilters().AnyAsync(order => order.Id == originalId && order.Number == archivedNumber));
+
+        var longestNumber = prefix + new string('9', 64 - prefix.Length);
+        Assert.IsType<CreatedResult>(await controller.Create(Draft(longestNumber), default));
+        var preview = Assert.IsType<OkObjectResult>(await controller.GetNextNumber(CashOrderType.Incoming, date, default)).Value;
+        Assert.Equal(prefix + "0043", preview?.GetType().GetProperty("number")?.GetValue(preview));
+        Assert.IsType<ConflictObjectResult>(await controller.Create(Draft(archivedNumber), default));
+        Assert.IsType<CreatedResult>(await controller.Create(Draft(""), default));
+        Assert.True(await db.CashOrders.AnyAsync(order => order.Number == prefix + "0043"));
+    }
+
+    [Fact]
     public async Task DefaultDates_UseProfileTimeZoneForCashOrderToday()
     {
         await using var db = await CreateContextAsync();

@@ -39,13 +39,14 @@ internal static class CashOrderNumbering
             // The displayed number reserves the series even if the order was cancelled
             // or entered manually. Do not advance it for unrelated custom labels.
             var latest = BigInteger.Zero;
+            var lastWithSuccessor = BigInteger.Pow(10, MaxNumberLength - prefix.Length) - 2;
             await foreach (var number in series.Select(order => order.Number).AsAsyncEnumerable().WithCancellation(ct))
-                latest = BigInteger.Max(latest, ReadSeriesSequence(number, prefix));
+                latest = BigInteger.Max(latest, ReadSeriesSequence(number, prefix, lastWithSuccessor));
             foreach (var number in pending)
-                latest = BigInteger.Max(latest, ReadSeriesSequence(number, prefix));
+                latest = BigInteger.Max(latest, ReadSeriesSequence(number, prefix, lastWithSuccessor));
             var next = prefix + (latest + 1).ToString("0000", CultureInfo.InvariantCulture);
-            if (next.Length <= MaxNumberLength) return next;
-            // A manually assigned maximum-length number must not prevent future automatic issuance.
+            if (latest < lastWithSuccessor || !await IsReservedAsync(db, next, null, ct)) return next;
+            throw new InvalidOperationException("Достигнут предел автоматической нумерации кассовых ордеров.");
         }
 
         var sequence = await series.CountAsync(ct) + 1;
@@ -58,12 +59,13 @@ internal static class CashOrderNumbering
         }
     }
 
-    private static BigInteger ReadSeriesSequence(string number, string prefix)
+    private static BigInteger ReadSeriesSequence(string number, string prefix, BigInteger lastWithSuccessor)
     {
         if (!number.StartsWith(prefix, StringComparison.Ordinal)) return BigInteger.Zero;
         var suffix = number.AsSpan(prefix.Length);
         return BigInteger.TryParse(suffix, NumberStyles.None, CultureInfo.InvariantCulture, out var sequence)
-            && sequence > 0 && suffix.SequenceEqual(sequence.ToString("0000", CultureInfo.InvariantCulture).AsSpan())
+            && sequence > 0 && sequence <= lastWithSuccessor
+            && suffix.SequenceEqual(sequence.ToString("0000", CultureInfo.InvariantCulture).AsSpan())
             ? sequence : BigInteger.Zero;
     }
 
