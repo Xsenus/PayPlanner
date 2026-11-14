@@ -114,6 +114,12 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(report.TotalOutstanding, debt.OutstandingAmount);
         Assert.Equal(debt.OutstandingAmount, card.OutstandingAmount);
 
+        var summaryResponse = await controller.GetSummary(issued, issued, null, clientId, type: PaymentType.Income);
+        var summary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(summaryResponse.Result).Value);
+        Assert.Equal(report.OverdueOutstanding, summary.OverdueOutstanding);
+        Assert.Equal(report.TotalOutstanding, summary.Pending.Amount + summary.Overdue.Amount);
+        Assert.Equal(1, summary.OutstandingInvoiceCount);
+
         Payment Installment(int day, decimal amount, decimal paid, PaymentStatus status) => new()
         {
             InvoiceId = invoice.InvoiceId,
@@ -121,6 +127,52 @@ public class InvoicesControllerCoverageTests
             Date = issued,
             PlannedDate = new DateTime(2026, 11, day),
             Type = PaymentType.Income,
+            DocumentKind = DocumentKind.Payment,
+            Amount = amount,
+            PaidAmount = paid,
+            Status = status,
+            SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+        };
+    }
+
+    [Fact]
+    public async Task GetSummary_UsesOverdueInstallmentBalanceForScopedExpenseInvoices()
+    {
+        await using var db = await CreateContextAsync();
+        var today = new DateTime(2026, 11, 13);
+        var clock = new FixedReceivablesClock(new DateTimeOffset(2026, 11, 13, 12, 0, 0, TimeSpan.Zero));
+        var issued = today.AddDays(-3);
+        var clientId = await CreateClientAsync(db, "Поставщик");
+        var id = await CreateInvoicePaymentAsync(db, "EXP-SCHEDULE", clientId, issued, 600m,
+            PaymentStatus.Processing, PaymentType.Expense);
+        var invoiceId = await db.Payments.Where(payment => payment.Id == id).Select(payment => payment.InvoiceId).SingleAsync();
+        db.Payments.AddRange(
+            Installment(today.AddDays(-1), 300m, 100m, PaymentStatus.Processing),
+            Installment(today, 100m, 0m, PaymentStatus.Pending),
+            Installment(today.AddDays(1), 200m, 0m, PaymentStatus.Pending));
+        await CreateInvoicePaymentAsync(db, "OTHER-DIRECTION", clientId, issued, 1000m,
+            PaymentStatus.Overdue, PaymentType.Income);
+        await CreateInvoicePaymentAsync(db, "OTHER-PERIOD", clientId, issued.AddDays(-1), 2000m,
+            PaymentStatus.Overdue, PaymentType.Expense);
+        db.ChangeTracker.Clear();
+
+        var controller = CreateController(db, isAdmin: true, userId: null, timeProvider: clock);
+        var response = await controller.GetSummary(issued, issued, null, clientId, type: PaymentType.Expense);
+        var summary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal(1, summary.Total.Count);
+        Assert.Equal(600m, summary.Total.Amount);
+        Assert.Equal(500m, summary.Pending.Amount);
+        Assert.Equal(0m, summary.Overdue.Amount);
+        Assert.Equal(200m, summary.OverdueOutstanding);
+        Assert.Equal(1, summary.OutstandingInvoiceCount);
+
+        Payment Installment(DateTime dueDate, decimal amount, decimal paid, PaymentStatus status) => new()
+        {
+            InvoiceId = invoiceId,
+            ClientId = clientId,
+            Date = issued,
+            PlannedDate = dueDate,
+            Type = PaymentType.Expense,
             DocumentKind = DocumentKind.Payment,
             Amount = amount,
             PaidAmount = paid,

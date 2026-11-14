@@ -1965,7 +1965,7 @@ export default function AccountingOverview({
                   ['Полностью оплачено счетов', summary.paid.count],
                   ['Счетов с остатком', summary.outstandingInvoiceCount ?? 'Нет данных'],
                   ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
-                  ['Просрочено к получению', money(summary.overdue.amount, 'RUB')],
+                  ['Просрочено к получению', money(summary.overdueOutstanding ?? null, 'RUB')],
                 ]} />
                 {summary.outstandingInvoiceCount !== undefined && renderOutstandingInvoices('Income')}
                 {open('accountsIncome', 'Открыть доходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Income', { from, to })))}
@@ -1982,7 +1982,7 @@ export default function AccountingOverview({
                   ['Полностью оплачено счетов', summary.paid.count],
                   ['Счетов с остатком', summary.outstandingInvoiceCount ?? 'Нет данных'],
                   ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
-                  ['Просрочено к оплате', money(summary.overdue.amount, 'RUB')],
+                  ['Просрочено к оплате', money(summary.overdueOutstanding ?? null, 'RUB')],
                 ]} />
                 {summary.outstandingInvoiceCount !== undefined && renderOutstandingInvoices('Expense')}
                 {open('accountsExpense', 'Открыть расходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Expense', { from, to })))}

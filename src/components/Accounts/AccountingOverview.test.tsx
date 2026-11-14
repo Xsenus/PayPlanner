@@ -958,12 +958,12 @@ describe('AccountingOverview', () => {
       if (query?.type === 'Income') return {
         total: { amount: 8500.15, count: 3 }, paid: { amount: 3000, count: 1 },
         pending: { amount: 1240, count: 1 }, overdue: { amount: 500, count: 1 },
-        outstandingInvoiceCount: 2,
+        outstandingInvoiceCount: 2, overdueOutstanding: 650,
       };
       return {
         total: { amount: 4200, count: 2 }, paid: { amount: 2000, count: 1 },
-        pending: { amount: 0, count: 0 }, overdue: { amount: 700, count: 1 },
-        outstandingInvoiceCount: 1,
+        pending: { amount: 700, count: 1 }, overdue: { amount: 0, count: 0 },
+        outstandingInvoiceCount: 1, overdueOutstanding: 250,
       };
     });
     const openJournal = vi.fn();
@@ -975,21 +975,21 @@ describe('AccountingOverview', () => {
     expect(within(issued as HTMLElement).getByText('3')).toBeTruthy();
     expect(within(issued as HTMLElement).getByText(/^8 500,15 ₽$/)).toBeTruthy();
     expect(income.getByText('Остаток к получению').nextElementSibling?.textContent).toBe(formatCurrencySmart(1740).full);
-    expect(income.getByText('Просрочено к получению').nextElementSibling?.textContent).toBe(formatCurrencySmart(500).full);
+    expect(income.getByText('Просрочено к получению').nextElementSibling?.textContent).toBe(formatCurrencySmart(650).full);
     expect(income.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('2');
     expect(income.getByText('Полностью оплачено счетов').nextElementSibling?.textContent).toBe('1');
     const received = (await expense.findByText('Получено счетов')).nextElementSibling!;
     expect(within(received as HTMLElement).getByText('2')).toBeTruthy();
     expect(within(received as HTMLElement).getByText(/^4 200 ₽$/)).toBeTruthy();
     expect(expense.getByText('Остаток к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(700).full);
-    expect(expense.getByText('Просрочено к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(700).full);
+    expect(expense.getByText('Просрочено к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(250).full);
     expect(expense.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('1');
 
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     vi.mocked(apiService.getInvoices).mockResolvedValueOnce({
       total: 1, page: 1, pageSize: 5,
       items: [{ id: 48, number: 'Р-48', date: '2026-11-12', createdAt: '2026-11-12',
-        amount: 1250, outstandingAmount: 700, type: 'Expense', status: 'Overdue', isPaid: false }],
+        amount: 1250, outstandingAmount: 700, type: 'Expense', status: 'Processing', isPaid: false }],
     });
     const outstandingToggle = expense.getByText('Посмотреть счета с остатком');
     fireEvent.click(outstandingToggle);
@@ -1012,6 +1012,7 @@ describe('AccountingOverview', () => {
     const emptyIssued = (await income.findByText('Выставлено счетов')).nextElementSibling!;
     expect(within(emptyIssued as HTMLElement).getByText(/^0 ₽$/)).toBeTruthy();
     expect(income.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('0');
+    expect(income.getByText('Просрочено к получению').nextElementSibling?.textContent).toBe('—');
     expect(apiService.getInvoicesSummary).toHaveBeenCalledTimes(4);
     expect(apiService.getInvoices).toHaveBeenCalledOnce();
   });

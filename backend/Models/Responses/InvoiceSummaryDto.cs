@@ -6,6 +6,7 @@ public class InvoiceSummaryDto
     public InvoiceSummaryBucketDto Pending { get; set; } = new();
     public InvoiceSummaryBucketDto Paid { get; set; } = new();
     public InvoiceSummaryBucketDto Overdue { get; set; } = new();
+    public decimal OverdueOutstanding { get; set; }
     public int OutstandingInvoiceCount { get; set; }
     public InvoiceSettlementSummaryDto? IncomeSettlement { get; set; }
     public InvoiceSettlementSummaryDto? ExpenseSettlement { get; set; }

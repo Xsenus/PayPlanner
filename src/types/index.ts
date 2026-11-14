@@ -4461,6 +4461,7 @@ export interface InvoiceSummary {
   pending: InvoiceSummaryBucket;
   paid: InvoiceSummaryBucket;
   overdue: InvoiceSummaryBucket;
+  overdueOutstanding?: number;
   outstandingInvoiceCount?: number;
   incomeSettlement?: InvoiceSettlementSummary;
   expenseSettlement?: InvoiceSettlementSummary;
