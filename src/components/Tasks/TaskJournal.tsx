@@ -4466,9 +4466,9 @@ export function TaskJournal({
     ? Array.from(selectedCalendarDepartment.ids).sort((left, right) => left - right)
     : calendarResponsibleUserId != null ? [calendarResponsibleUserId] : undefined,
   [selectedCalendarDepartment, calendarResponsibleUserId]);
-  const workloadAssigneeIds = useMemo(() => taskCalendarAssigneeIds
-    ? new Set(taskCalendarAssigneeIds) : visibleTaskCalendarUserIds,
-  [taskCalendarAssigneeIds, visibleTaskCalendarUserIds]);
+  const selectedCalendarAssigneeIds = useMemo(() => taskCalendarAssigneeIds
+    ? new Set(taskCalendarAssigneeIds) : null, [taskCalendarAssigneeIds]);
+  const workloadAssigneeIds = selectedCalendarAssigneeIds ?? visibleTaskCalendarUserIds;
   const taskCalendarExportRange = calendarLayout
     ? getCaseCalendarRange(calendarAnchorDate, viewMode === 'timeline' ? 'week' : periodMode)
     : null;
@@ -4829,13 +4829,12 @@ export function TaskJournal({
       const due = new Date(task.dueAt);
       const approvalScopeOk = !isApprovalsMode || isTaskInApprovalsScope(task, currentUserId, isAdminUser);
       const quickOk = matchesQuickFilter(task, activeQuickFilter, currentUserId, currentUserName);
-      const assigneeOk =
-        selectedCalendarDepartment
-          ? (task.assigneeUserId != null && selectedCalendarDepartment.ids.has(task.assigneeUserId))
-            || getTaskParticipants(task, 'assignee').some(participant => participant.userId != null && selectedCalendarDepartment.ids.has(participant.userId))
-          : effectiveAssigneeFilter === 'all'
-            || String(task.assigneeUserId ?? task.assigneeName) === effectiveAssigneeFilter
-            || hasAssigneeParticipant(task, effectiveAssigneeFilter);
+      const assigneeOk = calendarLayout
+        ? selectedCalendarAssigneeIds === null
+          || (task.assigneeUserId != null && selectedCalendarAssigneeIds.has(task.assigneeUserId))
+          || getTaskParticipants(task, 'assignee').some(participant => participant.userId != null && selectedCalendarAssigneeIds.has(participant.userId))
+        : assigneeFilter === 'all' || String(task.assigneeUserId ?? task.assigneeName) === assigneeFilter
+          || hasAssigneeParticipant(task, assigneeFilter);
       const taskCounterpartyKey = task.clientId
         ? `client:${task.clientId}`
         : task.legalEntityId
@@ -4859,7 +4858,7 @@ export function TaskJournal({
 
       return approvalScopeOk && quickOk && assigneeOk && counterpartyOk && caseOk && typeOk && priorityOk && dateOk && searchOk;
     });
-  }, [activeQuickFilter, effectiveAssigneeFilter, caseFilter, counterpartyFilter, currentUserId, currentUserName, dateRangeBounds, isAdminUser, isApprovalsMode, priorityFilter, search, selectedCalendarDepartment, tasks, typeFilter]);
+  }, [activeQuickFilter, assigneeFilter, calendarLayout, caseFilter, counterpartyFilter, currentUserId, currentUserName, dateRangeBounds, isAdminUser, isApprovalsMode, priorityFilter, search, selectedCalendarAssigneeIds, tasks, typeFilter]);
 
   const statusAndPeriodFilteredTasks = useMemo(() => {
     const nowDate = getCurrentCalendarDate();
