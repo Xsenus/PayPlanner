@@ -202,14 +202,15 @@ export function DialogProvider({ children }: { children: ReactNode }) {
                 aria-modal="true"
                 aria-label={confirmRequest.title}
                 onKeyDown={handleConfirmKeyDown}
-                className="w-full max-w-md rounded-2xl bg-white shadow-xl">
-                <div className="border-b border-slate-200 px-6 py-4">
+                className="flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col rounded-2xl bg-white shadow-xl">
+                <div className="shrink-0 border-b border-slate-200 px-6 py-4">
                   <h2 className="text-lg font-semibold text-slate-900">{confirmRequest.title}</h2>
                 </div>
-                <div className="px-6 py-4">
+                <div className="min-h-0 space-y-3 overflow-y-auto px-6 py-4">
                   {confirmRequest.description ? <p className="text-sm text-slate-600 [overflow-wrap:anywhere]">{confirmRequest.description}</p> : null}
+                  {confirmRequest.content}
                 </div>
-                <div className="flex items-center justify-end gap-3 border-t border-slate-200 px-6 py-4">
+                <div className="flex shrink-0 items-center justify-end gap-3 border-t border-slate-200 px-6 py-4">
                   <button
                     ref={confirmCancelButtonRef}
                     type="button"

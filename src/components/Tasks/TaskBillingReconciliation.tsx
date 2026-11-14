@@ -234,6 +234,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const root = useRef<HTMLDivElement>(null);
   const active = useRef(false);
   const saving = useRef(false);
+  const pendingLinkConfirmation = useRef<AbortController | null>(null);
   const [selection, setSelection] = useState(() => new Map<number, TaskJournalItem>());
   const initialSelection = useRef([...new Set(initialIds)]);
   const [taskPage, setTaskPage] = useState(1);
@@ -365,7 +366,13 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   const close = () => { if (!saving.current && !bulk.busy) onClose(); };
   const keyDown = useModalFocusTrap(root, !bulk.dialog, close);
 
-  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      pendingLinkConfirmation.current?.abort();
+    };
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     setTaskError('');
@@ -571,16 +578,33 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
   };
   const linkSelected = async () => {
     if (saving.current || bulk.busy || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
+    const confirmation = new AbortController();
+    pendingLinkConfirmation.current = confirmation;
     saving.current = true;
     setBusy(true);
     setResult(null);
     try {
       const accepted = await confirm({
+        signal: confirmation.signal,
         title: `Привязать выбранные задачи к счёту №${invoice.number} от ${toRuDate(invoice.date)}?`,
         description: `Выбранный счёт: ${formatReconciliationInvoiceOption(invoice, true)}. Подтвердите, что все выбранные работы (${selected.length}) уже учтены в этом счёте.`,
+        content: <section aria-label="Задачи к привязке" tabIndex={0}
+          className="max-h-52 overflow-y-auto rounded border px-2 text-sm text-slate-700">
+          <ul className="divide-y">
+            {selected.map(task => <li key={task.id} className="break-words py-1">
+              <span className="font-medium">№{task.id} {task.title}</span>
+              {!visibleTaskIds.has(task.id) && <span className="ml-1 text-xs text-slate-600">· Вне текущего списка</span>}
+              <span className="block text-xs text-slate-600">
+                {task.clientCaseTitle || `Дело №${task.clientCaseId}`}
+                {task.billingContractId != null && ` · Договор №${task.billingContractNumber || task.billingContractId}`}
+              </span>
+            </li>)}
+          </ul>
+        </section>,
         confirmLabel: 'Привязать к счёту',
       });
-      if (!accepted || !active.current) return;
+      pendingLinkConfirmation.current = null;
+      if (!accepted || confirmation.signal.aborted || !active.current) return;
       const versions = Object.fromEntries(selected.map(task => [task.id, task.updatedAt ?? null]));
       const linked = await apiService.bulkLinkTaskBillingInvoice(invoice.id, invoice.billingReconciliationUpdatedAt ?? null, versions);
       if (!active.current) return;
@@ -593,6 +617,7 @@ export function TaskBillingReconciliation({ owner, initialCase, ownerOptions, on
     } catch (error) {
       if (active.current) setWriteError(extractDisplayErrorMessage(error, 'Не удалось подтвердить привязку. Обновите данные.'));
     } finally {
+      pendingLinkConfirmation.current = null;
       saving.current = false;
       if (active.current) setBusy(false);
     }

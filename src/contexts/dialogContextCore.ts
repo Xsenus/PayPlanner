@@ -1,4 +1,4 @@
-import { createContext } from 'react';
+import { createContext, type ReactNode } from 'react';
 
 export type DialogVariant = 'primary' | 'danger' | 'success' | 'error';
 
@@ -7,6 +7,7 @@ export interface ConfirmOptions {
   signal?: AbortSignal;
   title: string;
   description?: string;
+  content?: ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   variant?: DialogVariant;

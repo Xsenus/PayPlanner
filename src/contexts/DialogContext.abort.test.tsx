@@ -66,10 +66,16 @@ describe('DialogProvider owned confirmation', () => {
 
   it('removes old private text and settles false when its owner aborts', async () => {
     const { api } = setup(); const controller = new AbortController(); let result!: Promise<boolean>;
-    act(() => { result = api.confirm({ title: 'Old owner', description: 'Private old company', signal: controller.signal }); });
+    act(() => { result = api.confirm({
+      title: 'Old owner', description: 'Private old company',
+      content: <ul aria-label="Work to review"><li>Private work item</li></ul>,
+      signal: controller.signal,
+    }); });
     expect(screen.getByText('Private old company')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Work to review' })).getByRole('listitem').textContent).toBe('Private work item');
     await act(async () => { controller.abort(); expect(await result).toBe(false); });
     expect(screen.queryByRole('dialog')).toBeNull(); expect(screen.queryByText('Private old company')).toBeNull();
+    expect(screen.queryByText('Private work item')).toBeNull();
   });
 
   it('does not close another confirmation when an older owner aborts', async () => {

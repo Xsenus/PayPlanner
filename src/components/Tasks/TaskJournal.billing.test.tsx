@@ -1,5 +1,5 @@
 import { setupTaskJournalTests, apiMock, toastMock, dialogMock, authState, permissionsState, todayAt, createTask, renderJournal, openFirstTaskForEdit, openNewTaskFormAsGlobalInternal } from './TaskJournal.test-support';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskJournal } from './TaskJournal';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
@@ -690,6 +690,12 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
     dialogMock.confirm.mockResolvedValueOnce(false);
     fireEvent.click(linkButton);
+    const review = render(dialogMock.confirm.mock.lastCall?.[0].content);
+    const reviewList = within(review.getByRole('region', { name: 'Задачи к привязке' }));
+    expect(reviewList.getAllByRole('listitem')).toHaveLength(2);
+    expect(reviewList.getByText(`№${first.id} ${first.title}`)).toBeTruthy();
+    expect(reviewList.getByText(`№${second.id} ${second.title}`)).toBeTruthy();
+    review.unmount();
     await waitFor(() => expect((linkButton as HTMLButtonElement).disabled).toBe(false));
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
     fireEvent.change(linkedSearch, { target: { value: 'Подача заявления' } });
@@ -1134,6 +1140,12 @@ describe('TaskJournal', () => {
       title: 'Привязать выбранные задачи к счёту №СВ-987 от 30.10.2026?',
       description: expect.stringMatching(/1\s000,00\s*₽.*ID 987.*работы \(2\)/),
     }));
+    const review = render(dialogMock.confirm.mock.lastCall?.[0].content);
+    const reviewList = within(review.getByRole('region', { name: 'Задачи к привязке' }));
+    expect(reviewList.getAllByRole('listitem')).toHaveLength(2);
+    expect(reviewList.getByText(`№${first.id} ${first.title}`).closest('li')?.textContent).toContain('Договор №А-101');
+    expect(reviewList.getByText('· Вне текущего списка').closest('li')?.textContent).toContain(`№${last.id} ${last.title}`);
+    review.unmount();
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(987, invoice.billingReconciliationUpdatedAt, {
       [first.id]: first.updatedAt, [last.id]: last.updatedAt,
     });
