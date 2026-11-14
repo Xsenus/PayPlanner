@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiHttpFailure, apiService, type TaskJournalListParams } from '../../services/api';
 import type { Invoice, InvoiceLineItem, PaymentStatus } from '../../types';
 import type { TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
@@ -379,7 +379,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [busy, setBusy] = useState(false);
   const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(() =>
     initialSelection.current.length ? initialSelection.current : null);
-  const [refreshNotice, setRefreshNotice] = useState('');
+  const [refreshNotice, setRefreshNotice] = useState<ReactNode>(null);
   const [linkCheckResult, setLinkCheckResult] = useState<LinkCheckResult | null>(null);
   const [linkCheckDetailsCollapsed, setLinkCheckDetailsCollapsed] = useState(false);
 
@@ -1005,15 +1005,30 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         }
         if (confirmation.signal.aborted || !active.current) return;
         setLinkedMatchNames(currentLinkedNames ? { invoice, names: currentLinkedNames } : null);
-        const needsReview = quickTasks.filter(task => {
+        const needsReview = quickTasks.flatMap(task => {
           const name = normalizeWorkName(task.title);
-          const position = quickMatchPosition(invoice.id, invoiceWorkPositions.get(name));
-          return !currentLinkedNames || position !== quickSelections.current.get(task.id)
-            || currentLinkedNames.has(name) || (taskWorkIds.get(name)?.size ?? 0) > 1;
+          const positions = invoiceWorkPositions.get(name);
+          const position = quickMatchPosition(invoice.id, positions);
+          let reason: string;
+          if (!positions?.length) reason = 'В счёте больше нет позиции с таким названием.';
+          else if (positions.length > 1) reason = 'В счёте несколько позиций с таким названием.';
+          else if (position !== quickSelections.current.get(task.id)) reason = 'Изменился счёт или его позиция.';
+          else if (currentLinkedNames?.has(name)) reason = 'К счёту уже привязана задача с таким названием.';
+          else if ((taskWorkIds.get(name)?.size ?? 0) > 1) reason = 'Среди задач для сверки есть одноимённые работы.';
+          else if (!currentLinkedNames) reason = 'Не удалось проверить задачи, уже привязанные к счёту.';
+          else return [];
+          return [{ task, reason }];
         });
         if (needsReview.length > 0) {
-          unselectTasks(needsReview.map(task => task.id));
-          setRefreshNotice(`Сняты быстрые отметки, которые больше не удалось подтвердить: ${needsReview.length}. Проверьте эти задачи и при необходимости отметьте их вручную: ${needsReview.map(task => `№${task.id}`).join(', ')}.`);
+          unselectTasks(needsReview.map(({ task }) => task.id));
+          setRefreshNotice(<>
+            <p>Сняты быстрые отметки, которые больше не удалось подтвердить: {needsReview.length}. Проверьте задачи перед ручной отметкой.</p>
+            <ul className="ml-5 list-disc">
+              {needsReview.map(({ task, reason }) => <li key={task.id} className="break-words">
+                <CheckedTaskLinks ids={[task.id]} /> {task.title}. {reason}
+              </li>)}
+            </ul>
+          </>);
           return;
         }
       }
@@ -1482,7 +1497,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             </button>
           </div>
         ) : bulk.error ? <p role="alert" className="text-sm text-rose-700">{bulk.error}</p> : null}
-        {refreshNotice && <p role="status" className="text-sm text-slate-700">{refreshNotice}</p>}
+        {refreshNotice && <div role="status" className="text-sm text-slate-700">{refreshNotice}</div>}
         {draftError && <p role="alert" className="text-sm text-rose-700">{draftError}</p>}
         {linkCheckResult && (
           <section aria-label={linkCheckResult.confirmedAtSave ? 'Итог последней привязки' : 'Итог последней проверки привязки'}

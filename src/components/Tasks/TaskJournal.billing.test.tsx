@@ -1782,7 +1782,13 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(link).toHaveProperty('disabled', false));
     fireEvent.click(link);
 
-    expect(await dialog.findByText(/Сняты быстрые отметки, которые больше не удалось подтвердить: 1.*№700/)).toBeTruthy();
+    const notice = await dialog.findByText(/Сняты быстрые отметки, которые больше не удалось подтвердить: 1/);
+    const reviewTasks = within(notice.closest('[role="status"]')! as HTMLElement);
+    const taskLink = reviewTasks.getByRole('link', { name: 'Открыть задачу №700 в новой вкладке' });
+    expect(taskLink.getAttribute('href')).toBe('/tasks/700');
+    expect(reviewTasks.getByText(change === 'linked duplicate'
+      ? /Подготовка заявления.*К счёту уже привязана задача с таким названием/
+      : /Подготовка заявления.*Изменился счёт или его позиция/)).toBeTruthy();
     expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
     expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
     expect(dialogMock.confirm).toHaveBeenCalledOnce();
