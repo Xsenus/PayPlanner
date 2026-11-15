@@ -18,6 +18,10 @@ public partial class MoneyOperationsController
                 if (response is OkObjectResult or CreatedResult or NoContentResult) await mutation.CommitAsync(ct);
                 return response;
             }
+            catch (CashOrderNumberingExhaustedException error) when (!ct.IsCancellationRequested && _db.Database.CurrentTransaction is null)
+            {
+                return Conflict(error.Message);
+            }
             catch (Exception error) when (!ct.IsCancellationRequested && _db.Database.CurrentTransaction is null
                 && CashOrderNumbering.IsNumberConflict(error))
             {
@@ -38,6 +42,10 @@ public partial class MoneyOperationsController
                 await lease.CommitAsync(ct);
             }
             return response;
+        }
+        catch (CashOrderNumberingExhaustedException error) when (!ct.IsCancellationRequested)
+        {
+            return Conflict(error.Message);
         }
         catch (MoneyInvoiceOutstandingChangedException error) { return StatusCode(StatusCodes.Status412PreconditionFailed, error.Message); }
         catch (MoneyInvoiceAllocationException error) { return BadRequest(error.Message); }

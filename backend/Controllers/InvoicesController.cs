@@ -1114,6 +1114,10 @@ public class InvoicesController : ControllerBase
             result = await CancelCoreAsync(id, request, scope, ct);
             if (result.Result is OkObjectResult) await lease.CommitAsync(ct);
         }
+        catch (CashOrderNumberingExhaustedException error) when (!ct.IsCancellationRequested)
+        {
+            return Conflict(new { message = error.Message });
+        }
         catch (Exception error) when (BalanceApplicationLease.IsConflict(error)
             && (lease?.CommitStarted != true || BalanceApplicationLease.IsDefiniteDatabaseAbort(error)))
         { return Conflict(new { message = FinancialConcurrencyGuard.ConflictMessage }); }

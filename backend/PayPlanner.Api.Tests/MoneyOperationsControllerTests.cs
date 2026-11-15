@@ -132,6 +132,66 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Null(order.Currency);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CashMovement_RejectsExhaustedAnnualSeriesWithoutKeepingAnySide(bool transfer)
+    {
+        await using var db = await CreateContextAsync();
+        var companyId = await RegisterAccountCompanyAsync(db);
+        var sourceCash = await CreateRegisteredMoneyAccountAsync(db, companyId, MoneyOperationSource.Cash, "Касса списания", "RUB");
+        var targetCash = await CreateRegisteredMoneyAccountAsync(db, companyId, MoneyOperationSource.Cash, "Касса поступления", "RUB");
+        var controller = await CreateAuthorizedJournalControllerAsync(db);
+        var date = new DateTime(2027, 1, 4);
+        const string prefix = "ПКО-2027-";
+        var leading = prefix + new string('9', CashOrderNumbering.MaxNumberLength - prefix.Length - 1);
+        db.CashOrders.AddRange(
+            new CashOrder { Number = leading + "8", Type = CashOrderType.Incoming, Status = CashOrderStatus.Posted, Date = date, Amount = 100m },
+            new CashOrder { Number = leading + "9", Type = CashOrderType.Incoming, Status = CashOrderStatus.Posted, Date = date, Amount = 100m });
+        await db.SaveChangesAsync();
+
+        async Task<IActionResult> SubmitAsync(DateTime operationDate)
+        {
+            if (transfer)
+            {
+                var response = await controller.CreateTransfer(new MoneyOperationTransferRequest
+                {
+                    SourceMoneyAccountId = sourceCash.Id,
+                    TargetMoneyAccountId = targetCash.Id,
+                    Currency = "RUB",
+                    Date = operationDate,
+                    Amount = 10m,
+                    Purpose = "Перевод между кассами",
+                });
+                return response.Result!;
+            }
+
+            return await controller.Create(new MoneyOperation
+            {
+                MoneyAccountId = targetCash.Id,
+                Source = MoneyOperationSource.Cash,
+                Direction = MoneyOperationDirection.Income,
+                AccountingType = MoneyOperationAccountingType.Fact,
+                Amount = 10m,
+                Currency = "RUB",
+                Date = operationDate,
+                Purpose = "Поступление в кассу",
+            });
+        }
+
+        var conflict = Assert.IsType<ConflictObjectResult>(await SubmitAsync(date));
+        Assert.Contains("ПКО за 2027 год", Assert.IsType<string>(conflict.Value), StringComparison.Ordinal);
+        db.ChangeTracker.Clear();
+        Assert.Empty(await db.MoneyOperations.ToListAsync());
+        Assert.Equal(2, await db.CashOrders.CountAsync());
+        Assert.False(await db.CashOrders.AnyAsync(order => order.Type == CashOrderType.Outgoing));
+
+        Assert.IsType<CreatedResult>(await SubmitAsync(date.AddYears(1)));
+        Assert.Equal(transfer ? 2 : 1, await db.MoneyOperations.CountAsync());
+        Assert.True(await db.CashOrders.AnyAsync(order => order.Number == "ПКО-2028-0001"));
+        Assert.Equal(transfer, await db.CashOrders.AnyAsync(order => order.Number == "РКО-2028-0001"));
+    }
+
     [Fact]
     public async Task CreateTransfer_CreatesPairedOperations_AndCashOrderForCashSide()
     {

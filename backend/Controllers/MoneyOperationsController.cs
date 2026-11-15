@@ -1559,6 +1559,10 @@ public partial class MoneyOperationsController : ControllerBase
     {
         var ownsWrite = _db.Database.CurrentTransaction is null;
         try { return await CreateTransferCoreAsync(request, ct); }
+        catch (CashOrderNumberingExhaustedException error) when (ownsWrite && !ct.IsCancellationRequested)
+        {
+            return Conflict(error.Message);
+        }
         catch (Exception error) when (ownsWrite && !ct.IsCancellationRequested && CashOrderNumbering.IsNumberConflict(error))
         {
             return Conflict(CashOrderNumbering.ConflictMessage);

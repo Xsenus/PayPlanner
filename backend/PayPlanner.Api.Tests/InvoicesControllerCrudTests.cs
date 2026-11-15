@@ -2117,8 +2117,10 @@ public class InvoicesControllerCrudTests
         Assert.Equal(0m, balance);
     }
 
-    [Fact]
-    public async Task Cancel_PaidCashInvoiceWithRefundAction_CreatesExpenseOperationAndCashOrder()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cancel_PaidCashInvoiceWithRefundAction_CreatesExpenseOperationAndCashOrder(bool exhausted)
     {
         await using var db = await CreateContextAsync();
         await ConfigureInvoiceRulesAsync(db, maxClientCases: 2, maxActs: 2);
@@ -2139,9 +2141,19 @@ public class InvoicesControllerCrudTests
         var created = Assert.IsType<CreatedResult>(createAction.Result);
         var createdDto = Assert.IsType<InvoiceDto>(created.Value);
 
+        const string series = "РКО-2027-";
+        var leading = series + new string('9', CashOrderNumbering.MaxNumberLength - series.Length - 1);
+        if (exhausted)
+        {
+            db.CashOrders.Add(new CashOrder
+            {
+                Number = leading + "9", Type = CashOrderType.Outgoing, Status = CashOrderStatus.Posted,
+                Date = new DateTime(2027, 1, 1), Amount = 100m,
+            });
+        }
         db.CashOrders.Add(new CashOrder
         {
-            Number = "РКО-2027-0002",
+            Number = exhausted ? leading + "8" : series + "0002",
             Type = CashOrderType.Outgoing,
             Status = CashOrderStatus.Posted,
             Date = new DateTime(2027, 1, 1),
@@ -2157,6 +2169,21 @@ public class InvoicesControllerCrudTests
                 RefundDate = new DateTime(2027, 1, 2),
             },
             CancellationToken.None);
+
+        if (exhausted)
+        {
+            var conflict = Assert.IsType<ConflictObjectResult>(cancelAction.Result);
+            Assert.Contains("РКО за 2027 год",
+                JsonSerializer.SerializeToElement(conflict.Value).GetProperty("message").GetString(), StringComparison.Ordinal);
+            db.ChangeTracker.Clear();
+            var unchanged = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == createdDto.Id);
+            Assert.Equal(PaymentStatus.Completed, unchanged.Status);
+            Assert.Equal(12_000m, unchanged.PaidAmount);
+            Assert.Empty(await db.MoneyOperations.ToListAsync());
+            Assert.Equal(2, await db.CashOrders.CountAsync());
+            Assert.Empty(await db.ClientBalanceTransactions.ToListAsync());
+            return;
+        }
 
         var ok = Assert.IsType<OkObjectResult>(cancelAction.Result);
         var dto = Assert.IsType<InvoiceDto>(ok.Value);
