@@ -2153,7 +2153,7 @@ describe('PaymentModal integration', () => {
     })));
   });
 
-  it('retains an explicitly selected cash order day across a save failure and retry', async () => {
+  it('retains the new cash order day across a failed save and prints only after saving it', async () => {
     const payment = doc04Payment({
       date: '2098-12-29', plannedDate: '2099-12-20', paidDate: '2098-12-30',
       lastPaymentDate: '2098-12-31', paymentDocumentDate: '2099-01-01',
@@ -2167,9 +2167,16 @@ describe('PaymentModal integration', () => {
     const date = document.querySelector<HTMLInputElement>('input[name="paymentDocumentDate"]');
     expect(date?.value).toBe('2099-01-01');
     fireEvent.change(date!, { target: { value: '2099-01-02' } });
+    const print = screen.getByRole('button', { name: 'Печать' });
+    expect(print).toHaveProperty('disabled', true);
+    expect(screen.getByText('Сохраните новую дату, чтобы распечатать кассовый ордер.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать другую печатную форму' }));
+    expect(screen.getByRole('menuitem', { name: /ПКО \(форма КО-1\)/ })).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('button', { name: 'save' }));
     expect(await screen.findByText('Временный сбой сохранения')).toBeTruthy();
     expect(date?.value).toBe('2099-01-02');
+    expect(print).toHaveProperty('disabled', true);
+    expect(getCashOrderPrintHtmlForPaymentMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'save' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
     for (const [payload] of onSubmit.mock.calls) {
@@ -2177,6 +2184,11 @@ describe('PaymentModal integration', () => {
     }
     expect(await screen.findByText('Платёж сохранён.')).toBeTruthy();
     expect(document.querySelector<HTMLInputElement>('input[name="paymentDocumentDate"]')?.value).toBe('2099-01-02');
+    expect(print).toHaveProperty('disabled', false);
+    getCashOrderPrintHtmlForPaymentMock.mockResolvedValueOnce('<html><body>ПКО от 02.01.2099</body></html>');
+    fireEvent.click(print);
+    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledExactlyOnceWith(payment.id));
+    expect(await waitFor(() => getLastPrintHtml())).toContain('ПКО от 02.01.2099');
   });
 
   it('prints an incoming cash payment as a cash receipt order', async () => {

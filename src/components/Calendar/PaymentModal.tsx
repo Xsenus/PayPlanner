@@ -2638,6 +2638,13 @@ export function PaymentModal({
   );
   const hasCashOrderPrintChoice = paymentPrintTitle === 'Приходный кассовый ордер'
     || paymentPrintTitle === 'Расходный кассовый ордер';
+  const cashOrderDateNeedsSave = Boolean(hasCashOrderPrintChoice && payment && cashOrderDate !== resolveCashOrderDate({
+    paymentDocumentDate: toDateInputValue(payment.paymentDocumentDate) || '',
+    lastPaymentDate: toDateInputValue(payment.lastPaymentDate) || '',
+    paidDate: toDateInputValue(payment.paidDate) || '',
+    date: toDateInputValue(payment.date) || '',
+  }, defaultDate));
+  const cashOrderPrintHintId = useId();
   const cashOrderPrintOptionLabel = formData.type === 'Expense'
     ? 'РКО (форма КО-2)'
     : 'ПКО (форма КО-1)';
@@ -2650,8 +2657,8 @@ export function PaymentModal({
 
   const buildPaymentPrintHtml = () => {
     const documentNumber = formData.paymentOrderNumber.trim() || (payment ? `#${payment.id}` : 'Без номера');
-    const documentDate =
-      formData.paymentDocumentDate ||
+    const documentDate = hasCashOrderPrintChoice ? cashOrderDate
+      : formData.paymentDocumentDate ||
       formData.paidDate ||
       formData.lastPaymentDate ||
       formData.date;
@@ -2747,7 +2754,7 @@ export function PaymentModal({
   };
 
   const handlePrintPayment = async (format: 'legacy' | 'cashOrder' = 'legacy') => {
-    if (sourceRefreshBlocked) return;
+    if (sourceRefreshBlocked || (format === 'cashOrder' && cashOrderDateNeedsSave)) return;
     let printWindow: Window | null = null;
     try {
       setPrintMenuOpen(false);
@@ -4445,7 +4452,8 @@ export function PaymentModal({
                         <button
                           type="button"
                           onClick={() => void handlePrintPayment(hasCashOrderPrintChoice ? 'cashOrder' : 'legacy')}
-                          disabled={loading || paymentPrinting}
+                          disabled={loading || paymentPrinting || cashOrderDateNeedsSave}
+                          aria-describedby={cashOrderDateNeedsSave ? cashOrderPrintHintId : undefined}
                           title={`Печать: ${hasCashOrderPrintChoice ? cashOrderPrintOptionLabel : paymentPrintTitle}`}
                           className={`inline-flex min-w-40 items-center justify-center gap-2 bg-slate-50 px-4 py-2 font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-60 ${hasCashOrderPrintChoice ? 'rounded-l-lg' : 'rounded-lg'}`}>
                           <Printer className="h-4 w-4" />
@@ -4476,7 +4484,9 @@ export function PaymentModal({
                             type="button"
                             role="menuitem"
                             onClick={() => void handlePrintPayment('cashOrder')}
-                            className="w-full rounded-lg px-3 py-2 text-left transition hover:bg-blue-50">
+                            disabled={cashOrderDateNeedsSave}
+                            aria-describedby={cashOrderDateNeedsSave ? cashOrderPrintHintId : undefined}
+                            className="w-full rounded-lg px-3 py-2 text-left transition hover:bg-blue-50 disabled:opacity-50">
                             <span className="block text-sm font-semibold text-blue-700">{cashOrderPrintOptionLabel}</span>
                             <span className="mt-0.5 block text-xs text-slate-500">Официальная кассовая форма с квитанцией · по умолчанию</span>
                           </button>
@@ -4489,6 +4499,11 @@ export function PaymentModal({
                             <span className="mt-0.5 block text-xs text-slate-500">Краткая форма платежного ордера</span>
                           </button>
                         </div>
+                      )}
+                      {cashOrderDateNeedsSave && (
+                        <p id={cashOrderPrintHintId} className="mt-1 text-sm text-amber-800">
+                          Сохраните новую дату, чтобы распечатать кассовый ордер.
+                        </p>
                       )}
                     </div>
                   )}
