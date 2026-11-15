@@ -8,6 +8,8 @@ namespace PayPlanner.Api.Models;
 /// </summary>
 public class Contract : PayPlanner.Api.Services.Companies.IDocumentSeller
 {
+    public const int NumberMaxLength = 100;
+
     /// <summary>
     /// Уникальный идентификатор договора.
     /// </summary>

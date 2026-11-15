@@ -483,7 +483,7 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<Contract>(entity =>
         {
             entity.HasKey(e => e.Id);
-            entity.Property(e => e.Number).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.Number).HasMaxLength(Contract.NumberMaxLength).IsRequired();
             entity.Property(e => e.Title).HasMaxLength(200);
             entity.Property(e => e.SellerSnapshotJson).HasMaxLength(16000);
             entity.Property(e => e.SellerSnapshotPolicy).HasMaxLength(32);

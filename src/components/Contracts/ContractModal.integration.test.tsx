@@ -135,6 +135,40 @@ describe('ContractModal', () => {
     ));
   });
 
+  it.each(['dialog', 'page'])('requires a manual number only while the selected series is exhausted in the %s', async kind => {
+    const submit = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(apiService.createContract).mockImplementation(submit);
+    getNextContractNumberMock.mockImplementation(async (date: string) => ({
+      number: date.startsWith('2027') ? '' : '1/2028',
+      autoGenerateWhenEmpty: true, allowManualNumberEdit: !date.endsWith('01-02'),
+      automaticNumberUnavailable: date.startsWith('2027'),
+    }));
+    render(kind === 'dialog'
+      ? <ContractModal open mode="create" contract={null} onClose={vi.fn()} onSubmit={submit} submitting={false}
+          defaultClients={[{ id: 51, name: 'Контрагент' }]} />
+      : <ContractCreatePage onBack={vi.fn()} onCreated={vi.fn()} />);
+    const date = screen.getByLabelText('Дата договора');
+    const number = screen.getByLabelText('Номер договора');
+    const save = screen.getByRole('button', { name: kind === 'dialog' ? 'Создать' : 'Сохранить' });
+    fireEvent.change(date, { target: { value: '2027-01-01' } });
+    await screen.findByText(/Укажите свободный номер вручную/);
+    expect(number).toHaveProperty('required', true);
+    fireEvent.submit(save.closest('form')!);
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.change(number, { target: { value: 'Д-резерв' } });
+    fireEvent.change(date, { target: { value: '2027-01-02' } });
+    await screen.findByText(/Проверьте настройки нумерации договоров/);
+    expect(number).toHaveProperty('disabled', true);
+    fireEvent.submit(save.closest('form')!);
+    expect(submit).not.toHaveBeenCalled();
+
+    fireEvent.change(date, { target: { value: '2028-01-01' } });
+    await screen.findByPlaceholderText('1/2028');
+    expect(number).toHaveProperty('required', false);
+    expect(number).toHaveProperty('disabled', false);
+    expect(number).toHaveProperty('value', 'Д-резерв');
+  });
+
   it.each(['dialog', 'page'])('retries the original creation in the %s with its original request id', async kind => {
     const submit = vi.fn().mockRejectedValueOnce(new Error('Ответ потерян')).mockResolvedValueOnce({ id: 82 });
     if (kind === 'page') vi.mocked(apiService.createContract).mockImplementation((request) => submit(request));

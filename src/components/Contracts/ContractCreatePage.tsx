@@ -87,11 +87,15 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
   const [form, setForm] = useState<FormState>(() => createInitialForm(profileTimeZoneId));
   const [localError, setLocalError] = useState<string | null>(null);
   const [sellerSelection, setSellerSelection] = useState<{ companyId: number | null; branchId: number | null }>({ companyId: null, branchId: null });
-  const [numberPreview, setNumberPreview] = useState<{ date: string; number: string } | null>(null);
+  const [numberPreview, setNumberPreview] = useState<{ date: string; number: string; unavailable: boolean } | null>(null);
   const [contractRules, setContractRules] = useState<ContractRulesSettingsDto>({
     autoGenerateWhenEmpty: true,
     allowManualNumberEdit: true,
   });
+  const numberUnavailable = numberPreview?.date === form.date && numberPreview.unavailable;
+  const numberUnavailableHint = contractRules.allowManualNumberEdit
+    ? 'Следующий номер договора слишком длинный. Укажите свободный номер вручную.'
+    : 'Следующий номер договора слишком длинный. Проверьте настройки нумерации договоров.';
   const [selectedCounterparties, setSelectedCounterparties] = useState<ContractCounterparty[]>([]);
   const [selectedPage, setSelectedPage] = useState(1);
   const [selectedPageSize, setSelectedPageSize] = useState(CLIENT_PAGE_SIZE_OPTIONS[0]);
@@ -125,7 +129,9 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
           allowManualNumberEdit: nextNumber.allowManualNumberEdit,
         });
 
-        setNumberPreview(nextNumber.autoGenerateWhenEmpty ? { date: requestDate, number: nextNumber.number } : null);
+        setNumberPreview(nextNumber.autoGenerateWhenEmpty ? {
+          date: requestDate, number: nextNumber.number, unavailable: nextNumber.automaticNumberUnavailable === true,
+        } : null);
       } catch {
         if (!controller.signal.aborted) {
           setContractRules({
@@ -199,6 +205,10 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
     if (submitting) return;
     setLocalError(null);
 
+    if (numberUnavailable && (!contractRules.allowManualNumberEdit || !form.number.trim())) {
+      setLocalError(numberUnavailableHint);
+      return;
+    }
     if (!form.number.trim() && !contractRules.autoGenerateWhenEmpty) {
       setLocalError('Номер договора обязателен');
       return;
@@ -312,11 +322,13 @@ export function ContractCreatePage({ onBack, onCreated }: ContractCreatePageProp
                 }}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
                 disabled={!contractRules.allowManualNumberEdit}
-                required={!contractRules.autoGenerateWhenEmpty}
+                required={!contractRules.autoGenerateWhenEmpty || numberUnavailable}
               />
-              {contractRules.autoGenerateWhenEmpty && (
-                <span className="text-xs text-slate-500">Номер присваивается при сохранении, если поле оставить пустым.</span>
-              )}
+              {numberUnavailable
+                ? <span className="text-xs text-amber-800">{numberUnavailableHint}</span>
+                : contractRules.autoGenerateWhenEmpty && (
+                  <span className="text-xs text-slate-500">Номер присваивается при сохранении, если поле оставить пустым.</span>
+                )}
             </label>
             <label className="flex flex-col gap-1 text-sm">
               <span className="font-medium text-slate-700">Дата договора</span>

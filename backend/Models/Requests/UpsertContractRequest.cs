@@ -16,7 +16,7 @@ public class UpsertContractRequest
     [Range(1, int.MaxValue)]
     public int? SellerBranchId { get; set; }
 
-    [StringLength(100)]
+    [StringLength(Contract.NumberMaxLength)]
     public string Number { get; set; } = string.Empty;
 
     [Required]

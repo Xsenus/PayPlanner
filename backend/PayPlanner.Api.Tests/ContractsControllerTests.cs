@@ -88,6 +88,68 @@ public class ContractsControllerTests
     }
 
     [Theory]
+    [InlineData("first-free", int.MaxValue, 2147483647)]
+    [InlineData("max-plus-one", 1, 1)]
+    public async Task ContractNumbers_ContinuePastTheInt32LimitAndUseTheNextYearsStart(string strategy, int start, int nextYearStart)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "contracts.numbering.startNumber", Value = start.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+            new SystemSetting { Key = "contracts.numbering.strategy", Value = strategy });
+        await db.SaveChangesAsync();
+        var controller = new ContractsController(db, new FormRequirementsService(db));
+        var date = new DateTime(2027, 1, 1);
+        var first = BuildContractRequest(client.Id, "2147483647-01/01-27");
+        first.Date = date;
+        Assert.IsType<CreatedResult>((await controller.Create(first, default)).Result);
+
+        var january = await controller.GetNextNumber(date.AddDays(1), null, default);
+        var preview = Assert.IsType<NextContractNumberDto>(Assert.IsType<OkObjectResult>(january.Result).Value);
+        Assert.Equal("2147483648-02/01-27", preview.Number);
+        Assert.False(preview.AutomaticNumberUnavailable);
+        var second = BuildContractRequest(client.Id, "");
+        second.Date = date.AddDays(1);
+        Assert.Equal(preview.Number, Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(
+            (await controller.Create(second, default)).Result).Value).Number);
+
+        var nextYear = await controller.GetNextNumber(date.AddYears(1), null, default);
+        Assert.Equal($"{nextYearStart}-01/01-28", Assert.IsType<NextContractNumberDto>(
+            Assert.IsType<OkObjectResult>(nextYear.Result).Value).Number);
+    }
+
+    [Fact]
+    public async Task ContractNumbers_KeepManualSaveAvailableWhenTheAutomaticNumberWouldBeTooLong()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = new ContractsController(db, new FormRequirementsService(db));
+        const string suffix = "-01/01-27";
+        var date = new DateTime(2027, 1, 1);
+        var seed = BuildContractRequest(client.Id, new string('9', Contract.NumberMaxLength - suffix.Length) + suffix);
+        seed.Date = date;
+        Assert.IsType<CreatedResult>((await controller.Create(seed, default)).Result);
+
+        var checkedNumber = await controller.GetNextNumber(date, null, default);
+        var preview = Assert.IsType<NextContractNumberDto>(Assert.IsType<OkObjectResult>(checkedNumber.Result).Value);
+        Assert.True(preview.AutomaticNumberUnavailable);
+        Assert.True(preview.AllowManualNumberEdit);
+        Assert.Empty(preview.Number);
+        var draft = BuildContractRequest(client.Id, "");
+        draft.Date = date;
+        Assert.IsType<ConflictObjectResult>((await controller.Create(draft, default)).Result);
+        Assert.Single(await db.Contracts.AsNoTracking().ToListAsync());
+
+        draft.Number = "Резерв-27";
+        Assert.Equal(draft.Number, Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(
+            (await controller.Create(draft, default)).Result).Value).Number);
+        var nextYear = await controller.GetNextNumber(date.AddYears(1), null, default);
+        var nextPreview = Assert.IsType<NextContractNumberDto>(Assert.IsType<OkObjectResult>(nextYear.Result).Value);
+        Assert.Equal("1-01/01-28", nextPreview.Number);
+        Assert.False(nextPreview.AutomaticNumberUnavailable);
+    }
+
+    [Theory]
     [InlineData("first-free")]
     [InlineData("max-plus-one")]
     public async Task ContractNumbers_KeepGlobalUniquenessForTemplatesWithoutYear(string strategy)

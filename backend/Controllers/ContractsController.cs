@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -41,6 +42,7 @@ public class ContractsController : ControllerBase
     private const string MainCompanyIdsSettingKey = "legalEntities.mainCompanyIds";
     private const string DefaultMainCompanyIdSettingKey = "legalEntities.defaultMainCompanyId";
     private const string DefaultContractNumberTemplate = "{N}-{DD}/{MM}-{YY}";
+    private const string ContractNumberExhausted = "Следующий номер договора не помещается в допустимую длину.";
     private const string ContractTerminationClientEmailsEnabledKey = "notifications.email.contractTerminationClientEnabled";
 
     private readonly PaymentContext _db;
@@ -1778,7 +1780,8 @@ public class ContractsController : ControllerBase
         var number = await GenerateNextContractNumberAsync(ContractDomainService.NormalizeLocalDate(date), excludeId, ct, numbering);
         return Ok(new NextContractNumberDto
         {
-            Number = number,
+            Number = number ?? string.Empty,
+            AutomaticNumberUnavailable = rules.AutoGenerateWhenEmpty && number is null,
             StartNumber = numbering.StartNumber,
             AllocationStrategy = numbering.AllocationStrategy,
             Template = numbering.Template,
@@ -2931,14 +2934,15 @@ public class ContractsController : ControllerBase
                     .Select(x => x.Number)
                     .FirstOrDefaultAsync(ct);
             }
-            if (string.IsNullOrEmpty(number) && rules.AutoGenerateWhenEmpty)
-            {
-                number = await GenerateNextContractNumberAsync(ContractDomainService.NormalizeLocalDate(request.Date), contractId, ct);
-            }
         }
         if (string.IsNullOrEmpty(number) && rules.AutoGenerateWhenEmpty)
         {
             number = await GenerateNextContractNumberAsync(ContractDomainService.NormalizeLocalDate(request.Date), contractId, ct);
+            if (number is null)
+            {
+                var action = rules.AllowManualNumberEdit ? "Укажите свободный номер вручную." : "Проверьте настройки нумерации договоров.";
+                return (Conflict(new { message = $"{ContractNumberExhausted} {action}" }), null, null, false, null, null, [], [], [], [], []);
+            }
         }
         if (string.IsNullOrEmpty(number))
         {
@@ -3027,7 +3031,7 @@ public class ContractsController : ControllerBase
         => await ContractsForNumbering(excludeId).AnyAsync(contract => contract.Number == number, ct)
             || await new GeneratedFinancialClaims(_db).PendingContractNumbers().AnyAsync(reserved => reserved == number, ct);
 
-    private async Task<string> GenerateNextContractNumberAsync(DateTime date, int? excludeId, CancellationToken ct, ContractNumberingSettingsDto? settings = null)
+    private async Task<string?> GenerateNextContractNumberAsync(DateTime date, int? excludeId, CancellationToken ct, ContractNumberingSettingsDto? settings = null)
     {
         settings ??= await GetContractNumberingSettingsAsync(ct);
         if (date.Year >= 2027) return await GenerateAnnualContractNumberAsync(date, excludeId, settings, ct);
@@ -3044,7 +3048,7 @@ public class ContractsController : ControllerBase
         return FormatGeneratedContractNumber(nextSequence, date, settings.Template);
     }
 
-    private async Task<string> GenerateAnnualContractNumberAsync(
+    private async Task<string?> GenerateAnnualContractNumberAsync(
         DateTime date, int? excludeId, ContractNumberingSettingsDto settings, CancellationToken ct)
     {
         var yearStart = new DateTime(date.Year, 1, 1);
@@ -3068,7 +3072,7 @@ public class ContractsController : ControllerBase
 
         var nextSequence = ResolveNextSequence(sequences, settings.StartNumber, settings.AllocationStrategy);
         var number = FormatGeneratedContractNumber(nextSequence, date, settings.Template);
-        if (!await ContractNumberExistsAsync(number, excludeId, ct)) return number;
+        if (number is null || !await ContractNumberExistsAsync(number, excludeId, ct)) return number;
 
         // A custom template may print the same number for different years.
         var (prefix, suffix) = ContractNumberAffixes(date, settings.Template);
@@ -3081,14 +3085,14 @@ public class ContractsController : ControllerBase
         {
             nextSequence++;
             number = FormatGeneratedContractNumber(nextSequence, date, settings.Template);
-        } while (sequences.Contains(nextSequence) || occupiedNumbers.Contains(number));
+        } while (number is not null && (sequences.Contains(nextSequence) || occupiedNumbers.Contains(number)));
 
         return number;
     }
 
-    private static int ResolveNextSequence(IEnumerable<int> existingSequences, int startNumber, string allocationStrategy)
+    private static BigInteger ResolveNextSequence(IEnumerable<BigInteger> existingSequences, int startNumber, string allocationStrategy)
     {
-        var normalizedStart = Math.Max(1, startNumber);
+        var normalizedStart = new BigInteger(Math.Max(1, startNumber));
         var sorted = existingSequences.Where(sequence => sequence >= normalizedStart).Distinct().OrderBy(sequence => sequence).ToList();
         if (ParseContractAllocationStrategy(allocationStrategy) == "first-free")
         {
@@ -3111,7 +3115,7 @@ public class ContractsController : ControllerBase
         return sorted.Count == 0 ? normalizedStart : sorted[^1] + 1;
     }
 
-    private static string FormatGeneratedContractNumber(int sequence, DateTime date, string template)
+    private static string? FormatGeneratedContractNumber(BigInteger sequence, DateTime date, string template)
     {
         var normalizedTemplate = NormalizeContractTemplate(template);
         if (!TryExtractSequenceToken(normalizedTemplate, out var sequenceToken))
@@ -3125,7 +3129,8 @@ public class ContractsController : ControllerBase
             ? sequence.ToString(CultureInfo.InvariantCulture)
             : sequence.ToString(CultureInfo.InvariantCulture).PadLeft(sequenceWidth, '0');
 
-        return RenderContractTemplate(normalizedTemplate, date, sequenceText);
+        var number = RenderContractTemplate(normalizedTemplate, date, sequenceText);
+        return number.Length <= Contract.NumberMaxLength ? number : null;
     }
 
     private static (string Prefix, string Suffix) ContractNumberAffixes(DateTime date, string template)
@@ -3136,9 +3141,9 @@ public class ContractsController : ControllerBase
             RenderContractTemplate(template[(tokenIndex + sequenceToken.Length)..], date, string.Empty));
     }
 
-    private static int ContractSequence(string? number, DateTime date, string template)
+    private static BigInteger ContractSequence(string? number, DateTime date, string template)
     {
-        if (string.IsNullOrWhiteSpace(number)) return 0;
+        if (string.IsNullOrWhiteSpace(number) || number.Length > Contract.NumberMaxLength) return BigInteger.Zero;
 
         var (prefix, suffix) = ContractNumberAffixes(date, template);
         if (!number.StartsWith(prefix, StringComparison.Ordinal) || !number.EndsWith(suffix, StringComparison.Ordinal)) return 0;
@@ -3147,7 +3152,8 @@ public class ContractsController : ControllerBase
         if (middleLength <= 0) return 0;
 
         var middle = number.AsSpan(prefix.Length, middleLength);
-        return int.TryParse(middle, NumberStyles.None, CultureInfo.InvariantCulture, out var sequence) ? sequence : 0;
+        return BigInteger.TryParse(middle, NumberStyles.None, CultureInfo.InvariantCulture, out var sequence)
+            ? sequence : BigInteger.Zero;
     }
 
     private async Task<ContractNumberingSettingsDto> GetContractNumberingSettingsAsync(CancellationToken ct)

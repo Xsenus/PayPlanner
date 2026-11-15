@@ -2441,6 +2441,7 @@ export interface ContractRulesSettingsDto {
 
 export interface NextContractNumberDto extends ContractNumberingSettingsDto {
   number: string;
+  automaticNumberUnavailable?: boolean;
   autoGenerateWhenEmpty: boolean;
   allowManualNumberEdit: boolean;
 }
