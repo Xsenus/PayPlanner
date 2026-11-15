@@ -1312,7 +1312,10 @@ export function ContractDetailPage({
     let updated: Contract;
     let statusRecovered = false;
     try {
-      updated = await apiService.terminateContract(id, input.date, input.terms, input.reason, input.financialTerms, input.settlement);
+      const financialReview = input.financialReviewVersion
+        ? { ...input.settlement, financialReviewVersion: input.financialReviewVersion }
+        : input.settlement;
+      updated = await apiService.terminateContract(id, input.date, input.terms, input.reason, input.financialTerms, financialReview);
       if (updated.id !== id || updated.status !== 'Terminated') {
         throw new Error('CRM не подтвердила расторжение договора.');
       }

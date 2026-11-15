@@ -85,6 +85,7 @@ public sealed class ContractTerminationCheckDto
     public bool RequiresSettlementReconciliation { get; set; }
     public IReadOnlyList<ContractTerminationPaymentDto> StandalonePayments { get; set; } = [];
     public string? SettlementVersion { get; set; }
+    public string? FinancialReviewVersion { get; set; }
 }
 
 public sealed record ContractTerminationPaymentDto(

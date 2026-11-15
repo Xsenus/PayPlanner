@@ -2771,6 +2771,39 @@ describe('ContractDetailPage integration', () => {
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-direct' });
   });
 
+  it('preserves manual terms and requires confirmation when a standalone payment changes', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const payment = { id: 44, reference: 'Доплата по договору', direction: 'Income' as const, dueDate: '2026-05-15',
+      paid: 300, outstanding: 700 };
+    const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, invoiceCount: 0,
+      hasStandaloneOutstanding: true, hasStandalonePayments: true, standalonePayments: [payment], financialReviewVersion: 'review-one' };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check).mockResolvedValue({
+      ...check, financialReviewVersion: 'review-two', standalonePayments: [{ ...payment, paid: 450, outstanding: 550 }],
+    });
+    vi.mocked(apiService.terminateContract).mockResolvedValue({
+      ...contractFixture, status: 'Terminated',
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const element = await screen.findByRole('dialog', { name: /Расторжение договора/ });
+    const dialog = within(element);
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'Договор прекращается по соглашению' } });
+    fireEvent.change(await dialog.findByLabelText('Финансовые условия', { exact: true }), { target: { value: 'Остаток 700 руб.' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета и платежи' }));
+    const accept = await dialog.findByRole('button', { name: 'Подтвердить сверку' });
+    const save = dialog.getByRole('button', { name: 'Оформить расторжение' });
+    expect(dialog.getByLabelText('Финансовые условия', { exact: true })).toHaveProperty('value', 'Остаток 700 руб.');
+    expect(dialog.getByText('550 ₽')).toBeTruthy();
+    expect(save).toHaveProperty('disabled', true);
+    fireEvent.submit(element.querySelector('form')!);
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+    fireEvent.change(dialog.getByLabelText('Финансовые условия', { exact: true }), { target: { value: 'Остаток 550 руб.' } });
+    fireEvent.click(accept);
+    fireEvent.click(save);
+    await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledExactlyOnceWith(
+      77, expect.any(String), 'Договор прекращается по соглашению', null, 'Остаток 550 руб.', { financialReviewVersion: 'review-two' }));
+  });
+
   it('keeps the closing draft after a conflict and uses the refreshed invoice on retry', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;

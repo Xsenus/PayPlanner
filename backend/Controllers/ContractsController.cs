@@ -1275,6 +1275,7 @@ public class ContractsController : ControllerBase
         var check = BuildTerminationCheck(contract);
         await RestrictTerminationFinancialDetailsAsync(contract, check, ct, includeReferencedInvoices: true);
         await CheckPriorTerminationCompensationAsync(contract, check, ct);
+        check.FinancialReviewVersion = BuildTerminationFinancialReviewVersion(contract, check);
         if (CanCalculateTerminationSettlement(check))
             check.SettlementVersion = BuildTerminationSettlementVersion(contract, check);
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
@@ -1372,6 +1373,23 @@ public class ContractsController : ControllerBase
         => check.Invoices.Count > 0 && check.Invoices.Count == check.InvoiceCount && !check.HasStandalonePayments && !check.HasStandaloneOutstanding
             && !check.RequiresSettlementReconciliation
             && check.Invoices.All(invoice => invoice.Direction == nameof(PaymentType.Income) && invoice.OwnershipConfirmed);
+
+    private static string BuildTerminationFinancialReviewVersion(Contract contract, ContractTerminationCheckDto check)
+        // Hash the same projected rows and flags the employee could review in the dialog.
+        => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            contract.Id,
+            contract.Status,
+            contract.UpdatedAt,
+            check.InvoiceCount,
+            check.HasUnpaidInvoices,
+            check.Invoices,
+            check.HasStandalonePayments,
+            check.HasStandaloneOutstanding,
+            check.HasRestrictedStandalonePayments,
+            check.StandalonePayments,
+            check.RequiresSettlementReconciliation,
+        })));
 
     private static string BuildTerminationSettlementVersion(Contract contract, ContractTerminationCheckDto check)
         => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
@@ -1626,11 +1644,16 @@ public class ContractsController : ControllerBase
 
         var terminationCheck = BuildTerminationCheck(contract);
         var financialTerms = Normalize(request.FinancialTerms);
-        if (request.AgreedAmount.HasValue || financialTerms is null)
+        if (request.AgreedAmount.HasValue || financialTerms is null || request.FinancialReviewVersion is not null)
         {
-            await RestrictTerminationFinancialDetailsAsync(contract, terminationCheck, ct);
+            await RestrictTerminationFinancialDetailsAsync(contract, terminationCheck, ct,
+                includeReferencedInvoices: request.FinancialReviewVersion is not null);
             await CheckPriorTerminationCompensationAsync(contract, terminationCheck, ct);
         }
+        if (request.FinancialReviewVersion is not null
+            && !string.Equals(request.FinancialReviewVersion, BuildTerminationFinancialReviewVersion(contract, terminationCheck), StringComparison.Ordinal))
+            return Conflict("Счета или платежи изменились. Проверьте текущие расчёты и подтвердите расторжение повторно.");
+
         if (terminationCheck.RequiresSettlementReconciliation)
         {
             const string reconcileMessage = "По счетам уже оформлялся возврат или перенос оплаты в аванс. Сверьте проведённые операции и укажите финансовые условия вручную.";

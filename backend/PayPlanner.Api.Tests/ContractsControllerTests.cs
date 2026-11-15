@@ -2204,9 +2204,31 @@ public class ContractsControllerTests
         };
         Assert.IsType<BadRequestObjectResult>((await controller.Terminate(contract.Id, request, CancellationToken.None)).Result);
         request.FinancialTerms = "Клиент оплатит остаток 700 руб.";
-        Assert.IsType<OkObjectResult>((await controller.Terminate(contract.Id, request, CancellationToken.None)).Result);
+        request.FinancialReviewVersion = check.FinancialReviewVersion;
+        Assert.False(string.IsNullOrEmpty(request.FinancialReviewVersion));
+        var changedPayment = await db.Payments.SingleAsync(item => item.Id == payment.Id);
+        changedPayment.PaidAmount = 450m;
+        await db.SaveChangesAsync();
+
+        var staleResult = await controller.Terminate(contract.Id, request, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(staleResult.Result);
+        Assert.NotEqual(ContractStatus.Terminated, (await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == contract.Id)).Status);
+
+        var restrictedAgain = await CreateControllerForUser(db, viewer.Id).GetTerminationCheck(contract.Id, default);
+        var hidden = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(restrictedAgain.Result).Value);
+        Assert.Equal(restrictedCheck.FinancialReviewVersion, hidden.FinancialReviewVersion);
+
+        var reread = await controller.GetTerminationCheck(contract.Id, default);
+        var fresh = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(reread.Result).Value);
+        Assert.Equal(550m, Assert.Single(fresh.StandalonePayments).Outstanding);
+        Assert.NotEqual(request.FinancialReviewVersion, fresh.FinancialReviewVersion);
+        request.FinancialReviewVersion = fresh.FinancialReviewVersion;
+        request.FinancialTerms = "Клиент оплатит остаток 550 руб.";
+        var saved = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>((await controller.Terminate(contract.Id, request, default)).Result).Value);
+        Assert.Equal(request.FinancialTerms, saved.TerminationFinancialTerms);
+
         var storedPayment = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == payment.Id);
-        Assert.Equal(300m, storedPayment.PaidAmount);
+        Assert.Equal(450m, storedPayment.PaidAmount);
         Assert.Equal(1000m, storedPayment.Amount);
         Assert.Equal(PaymentStatus.Processing, storedPayment.Status);
     }

@@ -13,6 +13,7 @@ export type ContractTerminationInput = {
   terms: string;
   reason: string | null;
   financialTerms: string | null;
+  financialReviewVersion?: string;
   settlement?: { agreedAmount: number; settlementVersion: string; overpaymentToOffset?: number };
 };
 
@@ -128,6 +129,7 @@ export function ContractTerminationDialog({
     invoices: Map<number, SettlementInvoice>;
   } | null>(null);
   const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
+  const [reviewedFinancialVersion, setReviewedFinancialVersion] = useState<string | null>(null);
   const [checkError, setCheckError] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -166,6 +168,7 @@ export function ContractTerminationDialog({
         }
         closureToVerify.current = null;
       }
+      setReviewedFinancialVersion(previous => previous ?? value.financialReviewVersion ?? null);
       setCheck(value);
     }).catch(error => {
       if (current()) setCheckError(extractDisplayErrorMessage(error, 'Не удалось проверить неоплаченные счета договора.'));
@@ -186,7 +189,10 @@ export function ContractTerminationDialog({
     setBusy(true);
     setSubmitError('');
     try {
-      await onSubmit({ date, terms: terms.trim(), reason: reason.trim() || null, financialTerms: financialTerms.trim() || null, settlement });
+      await onSubmit({
+        date, terms: terms.trim(), reason: reason.trim() || null, financialTerms: financialTerms.trim() || null,
+        financialReviewVersion: check.financialReviewVersion ?? undefined, settlement,
+      });
     } catch (error) {
       if (owner.isCurrent()) {
         setSubmitError(extractDisplayErrorMessage(error, 'Не удалось оформить расторжение.'));
@@ -336,8 +342,16 @@ export function ContractTerminationDialog({
     ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
     : [];
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
-  const settlementNeedsReview = difference !== null && settlementBeforeRefresh !== null
+  const financialReviewChanged = Boolean(check?.financialReviewVersion && reviewedFinancialVersion
+    && check.financialReviewVersion !== reviewedFinancialVersion);
+  const calculatedSettlementChanged = difference !== null && settlementBeforeRefresh !== null
     && check?.settlementVersion !== settlementBeforeRefresh.version;
+  const settlementNeedsReview = financialReviewChanged || calculatedSettlementChanged;
+  const confirmFinancialReview = () => {
+    setReviewedFinancialVersion(check?.financialReviewVersion ?? null);
+    setSettlementBeforeRefresh(null);
+    setSubmitError('');
+  };
   const previousOutcome = settlementBeforeRefresh?.outcome;
   const changedSettlementAmounts = previousOutcome && settlementOutcome
     ? ([
@@ -350,7 +364,7 @@ export function ContractTerminationDialog({
     ] as const).filter(([, previous, current]) => previous !== current)
     : [];
   const changedInvoices: { id: number; previous?: SettlementInvoice; current?: SettlementInvoice }[] = [];
-  if (settlementNeedsReview && settlementBeforeRefresh) {
+  if (calculatedSettlementChanged && settlementBeforeRefresh) {
     const removed = new Map(settlementBeforeRefresh.invoices);
     for (const invoice of invoices) {
       const previous = removed.get(invoice.id);
@@ -492,7 +506,7 @@ export function ContractTerminationDialog({
                     </p>
                   )}
                 </>}
-                {settlementNeedsReview && settlementBeforeRefresh && (
+                {calculatedSettlementChanged && settlementBeforeRefresh && (
                   <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
                     <p role="status">Данные счетов обновились. Проверьте новый расчёт, прежде чем сохранять соглашение.</p>
                     {(settlementBeforeRefresh.paidCents !== paidCents || settlementBeforeRefresh.outstandingCents !== outstandingCents) && (
@@ -560,10 +574,7 @@ export function ContractTerminationDialog({
                         </table>
                       </div>
                     )}
-                    <button type="button" className="font-semibold underline disabled:opacity-50" disabled={invalidOffset} onClick={() => {
-                      setSettlementBeforeRefresh(null);
-                      setSubmitError('');
-                    }}>Подтвердить новый расчёт</button>
+                    <button type="button" className="font-semibold underline disabled:opacity-50" disabled={invalidOffset} onClick={confirmFinancialReview}>Подтвердить новый расчёт</button>
                   </div>
                 )}
               </div>
@@ -891,6 +902,12 @@ export function ContractTerminationDialog({
               <textarea required={requiresFinancialTerms} maxLength={2000} rows={2} value={financialTerms}
                 onChange={event => setFinancialTerms(event.target.value)} className={inputClass} />
             </label>
+            {financialReviewChanged && !calculatedSettlementChanged && (
+              <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+                <p role="status">Счета или платежи изменились. Сверьте текущие суммы и проверьте введённые финансовые условия.</p>
+                <button type="button" className="font-medium underline" onClick={confirmFinancialReview}>Подтвердить сверку</button>
+              </div>
+            )}
             <p className="text-sm text-slate-600">Финансовые условия сохраняются в договоре. Возврат и зачёт оформляются отдельно.</p>
           </fieldset>
           {submitError && <p role="alert" className="text-sm text-red-700">{submitError}</p>}

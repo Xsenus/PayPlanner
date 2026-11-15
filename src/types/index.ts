@@ -4061,6 +4061,7 @@ export interface ContractTerminationCheck {
     referencedInvoice?: { id: number; direction: 'Income' | 'Expense' } | null;
   }[];
   settlementVersion?: string | null;
+  financialReviewVersion?: string | null;
   invoices?: {
     id: number;
     number: string | null;
