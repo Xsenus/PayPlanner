@@ -76,6 +76,13 @@ function isBankPaymentSourceName(name?: string | null): boolean {
   return Boolean(name && /банк|банков|безнал|перевод|плат[её]жн|payment|bank/i.test(name));
 }
 
+function resolveCashOrderDate(
+  payment: { paymentDocumentDate: string; lastPaymentDate: string; paidDate: string; date: string },
+  defaultDate: string,
+): string {
+  return payment.paymentDocumentDate || payment.lastPaymentDate || payment.paidDate || payment.date || defaultDate;
+}
+
 function isCashOrderNumberForType(value: string, type: CashOrderType): boolean {
   const prefix = type === 'Incoming' ? 'ПКО' : 'РКО';
   return value.trim().toLocaleUpperCase('ru-RU').startsWith(prefix);
@@ -706,7 +713,8 @@ export function PaymentModal({
   const isIncomingCashPayment = formData.type === 'Income' && isCashPaymentSource;
   const isOutgoingCashPayment = formData.type === 'Expense' && isCashPaymentSource;
   const cashOrderType: CashOrderType = formData.type === 'Expense' ? 'Outgoing' : 'Incoming';
-  const cashOrderDate = formData.paymentDocumentDate || formData.lastPaymentDate || formData.paidDate || formData.date || defaultDate;
+  const cashOrderDate = resolveCashOrderDate(formData, defaultDate);
+  const cashOrderSourceId = formData.paymentSourceId;
   const autoCashOrder = autoCashOrderDraftRef.current;
   const obsoleteCashOrderNumber = autoCashOrder?.number === formData.paymentOrderNumber.trim()
     && (!isCashPaymentSource || autoCashOrder.date !== cashOrderDate || autoCashOrder.type !== cashOrderType);
@@ -931,6 +939,7 @@ export function PaymentModal({
     }
 
     const documentDate = cashOrderDate;
+    const paymentType = formData.type;
     const currentNumber = formData.paymentOrderNumber.trim();
     const currentDraft = autoCashOrderDraftRef.current;
     if (currentNumber && manualCashOrderEdit.current === currentNumber) return;
@@ -970,7 +979,8 @@ export function PaymentModal({
         if (!current() || !result?.number || result.type !== cashOrderType || toDateInputValue(result.date) !== documentDate) return;
 
         setFormData((prev) => {
-          if (!current()) return prev;
+          if (!current() || prev.paymentSourceId !== cashOrderSourceId || prev.type !== paymentType
+            || resolveCashOrderDate(prev, defaultDate) !== documentDate) return prev;
           const prevNumber = prev.paymentOrderNumber.trim();
           if (prevNumber && manualCashOrderEdit.current === prevNumber) return prev;
           if (
@@ -987,15 +997,7 @@ export function PaymentModal({
             type: cashOrderType,
           };
 
-          if (prev.paymentOrderNumber === result.number && prev.paymentDocumentDate === documentDate) {
-            return prev;
-          }
-
-          return {
-            ...prev,
-            paymentOrderNumber: result.number,
-            paymentDocumentDate: prev.paymentDocumentDate || documentDate,
-          };
+          return { ...prev, paymentOrderNumber: result.number };
         });
       })
       .catch(() => {
@@ -1007,7 +1009,10 @@ export function PaymentModal({
     captureConfirmationOwner,
     cashOrderType,
     cashOrderDate,
+    cashOrderSourceId,
+    defaultDate,
     formData.paymentOrderNumber,
+    formData.type,
     isCashPaymentSource,
     isOpen,
   ]);
@@ -4122,7 +4127,8 @@ export function PaymentModal({
                         <SystemDateInput
                           type="date"
                           name="paymentDocumentDate"
-                          value={formData.paymentDocumentDate}
+                          value={isCashPaymentSource ? cashOrderDate : formData.paymentDocumentDate}
+                          showInlineClear={!isCashPaymentSource || Boolean(formData.paymentDocumentDate)}
                           onChange={handleChange}
                           className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-blue-500 focus:ring-2 focus:ring-blue-500"
                         />
