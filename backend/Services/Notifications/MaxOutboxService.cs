@@ -611,6 +611,7 @@ public sealed class MaxOutboxProcessor(
                             && (!notification.TaskJournalItemId.HasValue || notification.TaskJournalItemId == notification.ObjectId)
                                 ? notification.ObjectId : null,
                         ChangeMetadata = notification.Type == UserNotificationTypes.TaskChanged
+                            || notification.Type == UserNotificationTypes.TaskComment
                             || notification.Type == UserNotificationTypes.TaskReminder
                             || notification.Type == UserNotificationTypes.TaskAssigned
                             || notification.Type == UserNotificationTypes.TaskApprovalOverdue
@@ -1295,7 +1296,8 @@ public sealed class MaxOutboxProcessor(
             if (!MaxTaskNotificationPresentation.TryReadCommentId(eventKey, taskId, out var commentId))
                 return Task.FromResult<string?>(null);
 
-            tasks = ForTaskParticipants(tasks, recipientId)
+            var (_, transitionToken, _, _, _) = ReadTaskChangeContext(changeMetadata);
+            tasks = ForTaskParticipants(tasks.WhereOpenForTaskNotification(transitionToken), recipientId)
                 .Where(task => db.TaskJournalComments.Any(comment => comment.Id == commentId
                     && comment.TaskJournalItemId == task.Id && comment.ExternalDeletedAt == null
                     && (comment.AuthorUserId == null || comment.AuthorUserId != recipientId)));

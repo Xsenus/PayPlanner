@@ -1288,7 +1288,12 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("change-former-assignee-invalid-timestamp", false)]
     [InlineData("comment-removed-recipient", false)]
     [InlineData("comment-current", true)]
-    [InlineData("comment-on-closed-task", true)]
+    [InlineData("comment-before-close", false)]
+    [InlineData("comment-before-cancellation", false)]
+    [InlineData("comment-legacy-before-close", false)]
+    [InlineData("comment-after-close", true)]
+    [InlineData("comment-before-active-status-change", true)]
+    [InlineData("comment-before-reclose", false)]
     [InlineData("comment-deleted", false)]
     [InlineData("comment-missing", false)]
     [InlineData("comment-without-reference", false)]
@@ -1300,6 +1305,11 @@ public sealed partial class MaxOutboxServiceTests
         (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
         var isComment = scenario.StartsWith("comment-", StringComparison.Ordinal);
         var type = isComment ? UserNotificationTypes.TaskComment : UserNotificationTypes.TaskChanged;
+        if (scenario is "comment-after-close" or "comment-before-reclose")
+        {
+            task.Status = "done";
+            await fixture.Db.SaveChangesAsync();
+        }
         var key = $"task:{task.Id}:changed:example";
         TaskJournalComment? comment = null;
         if (isComment)
@@ -1309,6 +1319,21 @@ public sealed partial class MaxOutboxServiceTests
             await fixture.Db.SaveChangesAsync();
             key = scenario == "comment-without-reference" ? $"task:{task.Id}:comment"
                 : $"task:{task.Id}:comment:{comment.Id}";
+        }
+        if (isComment)
+        {
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId,
+                Type = type,
+                EventKey = key,
+                ObjectType = "task",
+                ObjectId = task.Id,
+                MetadataJson = scenario == "comment-legacy-before-close"
+                    ? JsonSerializer.Serialize(new { commentId = comment!.Id })
+                    : JsonSerializer.Serialize(new { statusTransitionToken = task.StatusTransitionToken }),
+            });
+            await fixture.Db.SaveChangesAsync();
         }
         var isRemoval = scenario.StartsWith("change-former-assignee", StringComparison.Ordinal);
         if (isRemoval)
@@ -1340,7 +1365,16 @@ public sealed partial class MaxOutboxServiceTests
                 Role = scenario == "change-former-assignee-co-assignee" ? "assignee" : "observer",
                 DisplayName = "Участник",
             });
-        if (scenario is "change-former-assignee-closed" or "change-explicit-after-close" or "comment-on-closed-task") task.Status = "done";
+        if (scenario == "comment-before-reclose")
+        {
+            task.Status = "new";
+            await fixture.Db.SaveChangesAsync();
+        }
+        if (scenario is "change-former-assignee-closed" or "change-explicit-after-close"
+            or "comment-before-close" or "comment-legacy-before-close" or "comment-before-reclose")
+            task.Status = "done";
+        if (scenario == "comment-before-cancellation") task.Status = "cancelled";
+        if (scenario == "comment-before-active-status-change") task.Status = "inProgress";
         if (scenario == "comment-deleted") comment!.ExternalDeletedAt = fixture.Now;
         if (scenario == "comment-missing") fixture.Db.TaskJournalComments.Remove(comment!);
         if (scenario == "comment-by-recipient") comment!.AuthorUserId = fixture.UserId;

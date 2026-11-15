@@ -4343,7 +4343,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     "emerald",
                     task,
-                    new { commentId = comment.Id, comment.AuthorUserId, comment.AuthorName },
+                    new { commentId = comment.Id, comment.AuthorUserId, comment.AuthorName, statusTransitionToken = task.StatusTransitionToken },
                     cancellationToken,
                     recipientNotificationChannels[userId]);
             }

@@ -4334,6 +4334,8 @@ public partial class NotificationServiceTests
             Assert.Equal("emerald", notification.Tone);
             Assert.Contains("Комментарий по задаче", notification.Title, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("Клиент прислал документы.", notification.BodyPreview, StringComparison.OrdinalIgnoreCase);
+            using var metadata = JsonDocument.Parse(notification.MetadataJson!);
+            Assert.Equal(task.StatusTransitionToken, metadata.RootElement.GetProperty("statusTransitionToken").GetString());
         });
         Assert.Equal(
             notifications.Select(item => item.Id).OrderBy(id => id),

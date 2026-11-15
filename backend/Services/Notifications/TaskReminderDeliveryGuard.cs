@@ -161,7 +161,9 @@ internal static class TaskReminderDeliveryGuard
                 || task.Participants.Any(participant => participant.UserId == recipientUserId
                     && participant.Role.ToLower() == "assignee"));
 
-    internal static IQueryable<TaskJournalItem> WhereOpenForTaskNotification(this IQueryable<TaskJournalItem> tasks)
-        => tasks.Where(task => task.Status.Trim().ToLower() != "done"
-            && task.Status.Trim().ToLower() != "cancelled");
+    internal static IQueryable<TaskJournalItem> WhereOpenForTaskNotification(
+        this IQueryable<TaskJournalItem> tasks, string? sameTransitionToken = null)
+        => tasks.Where(task => (task.Status.Trim().ToLower() != "done"
+                && task.Status.Trim().ToLower() != "cancelled")
+            || (sameTransitionToken != null && task.StatusTransitionToken == sameTransitionToken));
 }
