@@ -820,6 +820,32 @@ describe('ForcedTaskRevisionModal', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('ignores late navigation when the completion leaves the queue before the read acknowledgement', async () => {
+    const onOpenTask = vi.fn();
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
+    const next = createNotification({ id: 43, type: 'taskCompleted', taskId: 203, forcedModalEnabled: true,
+      title: 'Задача выполнена: Следующая задача' });
+    mockNotificationPages([], [], [], [], [], [completion]);
+    let finish!: () => void;
+    apiMock.markUserNotificationRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 202, status: 'done' }));
+    render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
+    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42));
+
+    mockNotificationPages([], [], [], [], [], [next]);
+    fireEvent(window, new CustomEvent(TASK_JOURNAL_REALTIME_EVENT));
+    await dialog.findByText('Следующая задача');
+    expect(dialog.getByRole('button', { name: 'Понятно' })).toHaveProperty('disabled', true);
+    await act(async () => finish());
+    expect(onOpenTask).not.toHaveBeenCalled();
+    expect(dialog.getByText('Следующая задача')).toBeVisible();
+    expect(dialog.getByRole('button', { name: 'Понятно' })).toHaveProperty('disabled', false);
+    fireEvent.click(dialog.getByRole('button', { name: 'Понятно' }));
+    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenNthCalledWith(2, 43));
+  });
+
   it('ignores a late acknowledgement from a previous user after switching accounts', async () => {
     const openTask = vi.fn();
     const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });

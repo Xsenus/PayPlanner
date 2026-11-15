@@ -461,7 +461,8 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
           setItems(previous => {
             const retained = previous.filter(item => !pages.has(item.rule.type)
               && !acknowledgedIdsRef.current.has(item.notification.id));
-            return [...retained, ...nextItems.values()].sort(sortQueueItems);
+            const refreshed = [...nextItems.values()].filter(item => !acknowledgedIdsRef.current.has(item.notification.id));
+            return [...retained, ...refreshed].sort(sortQueueItems);
           });
         } catch (error) {
           if (!state.mounted) return;
@@ -553,15 +554,17 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
 
   const finishNotificationById = useCallback(async (notificationId: number, reason: string) => {
     await apiService.markUserNotificationRead(notificationId);
-    if (!loadStateRef.current.mounted) return;
+    if (!loadStateRef.current.mounted) return false;
+    const wasCurrent = currentNotificationId.current === notificationId;
     acknowledgedIdsRef.current.add(notificationId);
     setItems((previous) => previous.filter((item) => item.notification.id !== notificationId));
     emitUserNotificationsChanged({
       source: 'system',
       reason,
-      unreadDelta: -1,
+      unreadDelta: wasCurrent ? -1 : undefined,
       notificationId,
     });
+    return wasCurrent;
   }, []);
 
   useEffect(() => {
@@ -836,6 +839,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     if (decisionKind === 'completion') completionDialog.current?.focus();
     setAcknowledgeError(null);
     setAcknowledgingId(current.id);
+    let wasCurrent = false;
     try {
       if (openTask && decisionKind === 'completion' && current.taskId) {
         const controller = new AbortController();
@@ -857,7 +861,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
         }
       }
 
-      await finishCurrentNotification('forced-task-action-read');
+      wasCurrent = await finishNotificationById(current.id, 'forced-task-action-read');
     } catch (error) {
       if (!loadStateRef.current.mounted) return;
       console.error('Failed to acknowledge task action message.', error);
@@ -867,7 +871,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
       acknowledgementPending.current = false;
       if (loadStateRef.current.mounted) setAcknowledgingId(null);
     }
-    if (openTask && current.taskId && loadStateRef.current.mounted) {
+    if (openTask && current.taskId && loadStateRef.current.mounted && (decisionKind !== 'completion' || wasCurrent)) {
       openTaskRef.current?.(current.taskId);
     }
   };
@@ -1498,6 +1502,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   }
 
   const isCompletion = decisionKind === 'completion';
+  const acknowledgementInFlight = acknowledgingId !== null;
   const isCompletedApproval = decisionKind === 'completedApproval';
   const isCompletionNotice = isCompletion || isCompletedApproval;
   const modalTitle = isCompletion ? 'Задача выполнена'
@@ -1547,7 +1552,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
               {modalDescription}
             </p>}
           </div>
-          <SnoozeMenu disabled={acknowledgingId === current.id} onSnooze={snoozeCurrent} />
+          <SnoozeMenu disabled={acknowledgementInFlight} onSnooze={snoozeCurrent} />
         </div>
         {snoozeError ? <p role="alert" className="mt-2 text-sm text-red-700">{snoozeError}</p> : null}
 
@@ -1567,7 +1572,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
             <button
               type="button"
               onClick={openCurrentTask}
-              disabled={acknowledgingId === current.id}
+              disabled={acknowledgementInFlight}
               className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 sm:w-auto"
             >
               <ExternalLink className="h-4 w-4" />
@@ -1578,10 +1583,10 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
             ref={isCompletion ? completionConfirm : undefined}
             type="button"
             onClick={() => void acknowledge(false)}
-            disabled={acknowledgingId === current.id}
+            disabled={acknowledgementInFlight}
             className={buttonClassName}
           >
-            {acknowledgingId === current.id || loading ? <Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 inline h-4 w-4" />}
+            {acknowledgementInFlight || loading ? <Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 inline h-4 w-4" />}
             {primaryButtonText}
           </button>
         </div>
