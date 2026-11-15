@@ -1292,6 +1292,54 @@ describe('AccountingOverview', () => {
     expect(props.onNavigate).toHaveBeenCalledWith('accountsExpense');
   });
 
+  it.each([1, 2])('retries the failed debtor request on page %s without losing saved debt pages', async failedDebtorPage => {
+    const empty = { amount: 0, count: 0 };
+    const invoiceSummary = vi.mocked(apiService.getInvoicesSummary)
+      .mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    let failedDebtor = false;
+    const receivables = vi.mocked(apiService.getInvoiceReceivables).mockImplementation(async options => {
+      const page = options?.debtorPage ?? 1;
+      if (page === failedDebtorPage && !failedDebtor) {
+        failedDebtor = true;
+        throw new Error('Не получен список должников.');
+      }
+      return { totalOutstanding: 7000, invoiceCount: 6, counterpartyCount: 6, debtorPage: page,
+        debtors: [{ name: `Клиент со страницы ${page}`, outstanding: 300, invoiceCount: 1 }] };
+    });
+    let failedSupplier = false;
+    const payables = vi.mocked(apiService.getPayablesDashboard).mockImplementation(async options => {
+      const page = options?.supplierPage ?? 1;
+      if (page === 2 && !failedSupplier) {
+        failedSupplier = true;
+        throw new Error('Не получен список поставщиков.');
+      }
+      return { totalOutstanding: 4100, overdueOutstanding: 0, upcomingOutstanding: 0,
+        supplierCount: 6, supplierGroupCount: 6, supplierPage: page, paymentCount: 6, dueBuckets: [],
+        suppliers: [{ supplierName: `Поставщик со страницы ${page}`, totalOutstanding: 300,
+          overdueOutstanding: 0, paymentCount: 1, caseCount: 0 }] };
+    });
+    const view: AccountingOverviewView = {
+      selection: { from: '2026-11-01', to: '2026-11-13' }, annualMovements: false,
+      expandedInvoices: {}, debtorPage: 2, supplierPage: 2,
+    };
+    render(<AccountingOverview {...props} canViewAccounts view={view} />);
+    const debtorPanel = within(screen.getByRole('heading', { name: 'Нам должны' }).closest('section')!);
+    const supplierPanel = within(screen.getByRole('heading', { name: 'Мы должны' }).closest('section')!);
+    expect((await debtorPanel.findByRole('alert')).textContent).toContain('Не получен список должников.');
+    expect((await supplierPanel.findByRole('alert')).textContent).toContain('Не получен список поставщиков.');
+
+    fireEvent.click(debtorPanel.getByRole('button', { name: 'Повторить загрузку должников' }));
+    expect(await debtorPanel.findByText('Клиент со страницы 2')).toBeTruthy();
+    expect(payables.mock.calls.map(([options]) => options?.supplierPage ?? 1)).toEqual([1, 2]);
+
+    fireEvent.click(supplierPanel.getByRole('button', { name: 'Повторить загрузку поставщиков' }));
+    expect(await supplierPanel.findByText('Поставщик со страницы 2')).toBeTruthy();
+    expect(payables.mock.calls.map(([options]) => options?.supplierPage ?? 1)).toEqual([1, 2, 2]);
+    expect(receivables.mock.calls.map(([options]) => options?.debtorPage ?? 1))
+      .toEqual(failedDebtorPage === 1 ? [1, 1, 2] : [1, 2, 2]);
+    expect(invoiceSummary).toHaveBeenCalledTimes(2);
+  });
+
   it('shows current debtors separately from period invoice totals and links to income invoices', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
