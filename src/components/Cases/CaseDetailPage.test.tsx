@@ -5541,7 +5541,7 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Документ «claim.pdf» загружен.')).toBeTruthy();
   });
 
-  it('copies only the selected file and resets the disk choice on file replacement and after upload', async () => {
+  it.each([401, 403, 404, 412])('copies only the selected file and clears the download after HTTP %s', async failureStatus => {
     vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
     const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
     copy.mockReset().mockResolvedValue({ success: true, path: 'second.pdf' });
@@ -5565,10 +5565,10 @@ describe('CaseDetailPage', () => {
     expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9, '"bound"');
     expect(checkbox).toHaveProperty('checked', false);
 
-    const download = vi.mocked(apiService.downloadCaseDiskFile);
+    const download = vi.mocked(apiService.downloadCaseDiskFile).mockReset();
     const blob = new Blob(['second']);
     download.mockResolvedValueOnce({ blob, fileName: second.name })
-      .mockRejectedValueOnce(new ApiHttpFailure(412, 'Настройки папки уже изменились.'));
+      .mockRejectedValueOnce(new ApiHttpFailure(failureStatus, 'Не удалось подтвердить доступ к папке.'));
     const old = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
     const createUrl = vi.fn(() => 'blob:saved-disk-copy');
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
@@ -5581,6 +5581,9 @@ describe('CaseDetailPage', () => {
     await waitFor(() => expect(createUrl).toHaveBeenCalledExactlyOnceWith(blob));
     expect(download).toHaveBeenCalledExactlyOnceWith(15, 'second.pdf', '"bound"');
     await waitFor(() => expect(downloadCopy).toHaveProperty('disabled', false));
+    if (failureStatus === 404) {
+      vi.mocked(apiService.getCaseDiskFolder).mockRejectedValueOnce(new ApiHttpFailure(404, 'Дело недоступно.'));
+    }
     fireEvent.click(downloadCopy);
     await screen.findByRole('button', { name: 'Проверить папку ещё раз' });
     expect(screen.queryByRole('button', { name: 'Скачать копию с Яндекс.Диска' })).toBeNull();
@@ -5602,8 +5605,8 @@ describe('CaseDetailPage', () => {
     vi.mocked(apiService.getYandexDiskConnections).mockResolvedValue({ connections: [] });
     vi.mocked(apiService.listCaseDiskFolder).mockResolvedValue({ items: [], nextOffset: null, pageSize: 100 });
     const crm = vi.mocked(apiService.uploadCaseDocument);
-    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
-    copy.mockResolvedValue({ success: true, path: 'claim.pdf' });
+    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder)
+      .mockReset().mockResolvedValue({ success: true, path: 'claim.pdf' });
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} canConfigureCaseDiskFolder />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Документы' }));

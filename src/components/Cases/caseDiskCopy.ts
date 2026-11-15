@@ -1,6 +1,20 @@
-import { ApiHttpFailure, type YandexDiskOperationResultDto } from '../../services/api';
+import { ApiHttpFailure, apiService, type YandexDiskOperationResultDto } from '../../services/api';
 
 export const CHANGED_DISK_SUBFOLDER_MESSAGE = 'Подпапка дела изменилась. Выберите папку заново.';
+export const UNCONFIRMED_DISK_BINDING_MESSAGE = 'Не удалось подтвердить доступ к прежней папке дела. Повторите проверку привязки.';
+
+export function invalidatesCaseDiskBinding(error: unknown): boolean {
+  return error instanceof ApiHttpFailure && [401, 403, 412].includes(error.status);
+}
+
+export async function confirmsCaseDiskBinding(caseId: number, version: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    const folder = await apiService.getCaseDiskFolder(caseId, signal);
+    return folder?.linked === true && folder.version === version;
+  } catch {
+    return false;
+  }
+}
 
 export function isChangedCaseDiskSubfolder(error: unknown): boolean {
   return error instanceof ApiHttpFailure && error.status === 409 && typeof error.details === 'object'

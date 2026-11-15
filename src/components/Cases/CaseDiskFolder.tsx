@@ -9,7 +9,8 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatFileSize } from '../../utils/formatFileSize';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
-import { CHANGED_DISK_SUBFOLDER_MESSAGE, confirmedCaseDiskCopyPath, isChangedCaseDiskSubfolder } from './caseDiskCopy';
+import { CHANGED_DISK_SUBFOLDER_MESSAGE, confirmsCaseDiskBinding, confirmedCaseDiskCopyPath,
+  invalidatesCaseDiskBinding, isChangedCaseDiskSubfolder, UNCONFIRMED_DISK_BINDING_MESSAGE } from './caseDiskCopy';
 
 export type CaseDiskBindingStatus =
   | { kind: 'loading' }
@@ -101,6 +102,8 @@ export function CaseDiskFolder({
   const markBindingUnavailable = useCallback((message: string) => {
     invalidateBindingEpoch();
     setCopySelection(null);
+    setChoosingFolder(false);
+    setError('');
     setMessage('');
     setCopyReceipt(null);
     onBindingStatus({ kind: 'unavailable', message });
@@ -241,18 +244,27 @@ export function CaseDiskFolder({
         return;
       }
       setListingResult({ request: listingRequest, listing: { kind: 'ready', page: value } });
-    }).catch(failure => {
+    }).catch(async failure => {
       if (!current()) return;
       const message = extractDisplayErrorMessage(failure, 'Не удалось открыть папку дела.');
-      if (failure instanceof ApiHttpFailure && failure.status === 412) {
+      if (invalidatesCaseDiskBinding(failure)) {
         markBindingUnavailable(message);
-      } else {
-        const changedSubfolder = failure instanceof ApiHttpFailure && failure.status === 409 && Boolean(relativePath);
-        const notFound = failure instanceof ApiHttpFailure && failure.status === 404;
-        const displayMessage = changedSubfolder ? changedFolder
-          : notFound && relativePath ? 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.' : message;
-        unavailable(displayMessage, notFound || changedSubfolder);
+        return;
       }
+      const notFound = failure instanceof ApiHttpFailure && failure.status === 404;
+      if (notFound) {
+        // The list endpoint uses 404 for both a missing folder and a case the employee can no longer view.
+        const bindingConfirmed = await confirmsCaseDiskBinding(caseId, binding.version, controller.signal);
+        if (!current()) return;
+        if (!bindingConfirmed) {
+          markBindingUnavailable(UNCONFIRMED_DISK_BINDING_MESSAGE);
+          return;
+        }
+      }
+      const changedSubfolder = failure instanceof ApiHttpFailure && failure.status === 409 && Boolean(relativePath);
+      const displayMessage = changedSubfolder ? changedFolder
+        : notFound && relativePath ? 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.' : message;
+      unavailable(displayMessage, notFound || changedSubfolder);
     });
     return () => controller.abort();
   }, [listingRequest, captureBindingEpoch, isCurrentBindingEpoch, markBindingUnavailable, ownerScope]);
@@ -337,7 +349,7 @@ export function CaseDiskFolder({
     } catch (failure) {
       if (current()) {
         const message = extractDisplayErrorMessage(failure, 'Не удалось выполнить действие.');
-        if (failure instanceof ApiHttpFailure && failure.status === 412) {
+        if (invalidatesCaseDiskBinding(failure)) {
           markBindingUnavailable(message);
         } else {
           setError(message);

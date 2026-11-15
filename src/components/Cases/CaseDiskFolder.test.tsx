@@ -353,7 +353,8 @@ it.each([false, true])('requires the same subfolder on the next page and opens i
 
 it('offers to recheck the binding when the root folder is unavailable', async () => {
   const read = vi.mocked(apiService.getCaseDiskFolder);
-  read.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"bound"' })
+  const bound = { linked: true, connectionId: null, path: null, version: '"bound"' };
+  read.mockResolvedValueOnce(bound).mockResolvedValueOnce(bound)
     .mockResolvedValueOnce({ linked: false, connectionId: null, path: null, version: null });
   const list = vi.mocked(apiService.listCaseDiskFolder);
   list.mockRejectedValueOnce(new ApiHttpFailure(404, 'Папка или файл недоступны.'));
@@ -361,8 +362,51 @@ it('offers to recheck the binding when the root folder is unavailable', async ()
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Перепроверить привязку папки' }));
   expect(await screen.findByText('Папка к этому делу пока не привязана.')).toBeTruthy();
-  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(3);
   expect(list).toHaveBeenCalledOnce();
+});
+
+it('checks access to the case when a previously opened subfolder is no longer available', async () => {
+  const read = vi.mocked(apiService.getCaseDiskFolder);
+  const bound = { linked: true, connectionId: null, path: null, version: '"bound"' };
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  const empty = { items: [], nextOffset: null, pageSize: 100 };
+  read.mockResolvedValueOnce(bound).mockRejectedValueOnce(new ApiHttpFailure(404, 'Дело недоступно.'))
+    .mockResolvedValueOnce({ ...bound, version: '"new"' });
+  list.mockResolvedValueOnce({ ...empty, items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }] })
+    .mockResolvedValueOnce({ ...empty, folderVersion: 'court', items: [{ name: 'Решение.pdf', isDirectory: false, size: 10, modified: null }] })
+    .mockRejectedValueOnce(new ApiHttpFailure(404, 'Папка или файл недоступны.'))
+    .mockResolvedValueOnce({ ...empty, items: [{ name: 'Новая папка', isDirectory: true, size: null, modified: null }] });
+  render(<StaffDiskFolder />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+  await screen.findByText('Решение.pdf');
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить список' }));
+
+  const recheck = await screen.findByRole('button', { name: 'Повторить проверку привязки' });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('navigation', { name: 'Путь к папке на Яндекс.Диске' })).toBeNull();
+  expect(screen.queryByText('Решение.pdf')).toBeNull();
+  fireEvent.click(recheck);
+  await screen.findByText('Новая папка');
+  expect(list).toHaveBeenLastCalledWith(42, '', 0, '"new"', expect.any(AbortSignal));
+});
+
+it.each([401, 403])('hides the folder after a download is denied (%s)', async status => {
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+  vi.mocked(apiService.listCaseDiskFolder).mockResolvedValue({ items: [
+    { name: 'Решение.pdf', isDirectory: false, size: 10, modified: null },
+  ], nextOffset: null, pageSize: 100 });
+  vi.mocked(apiService.downloadCaseDiskFile).mockRejectedValueOnce(new ApiHttpFailure(status, 'Доступ закрыт.'));
+  render(<StaffDiskFolder />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Скачать' }));
+
+  await screen.findByRole('button', { name: 'Повторить проверку привязки' });
+  expect(screen.queryByText('Решение.pdf')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Скачать' })).toBeNull();
+  expect(downloadBlob).not.toHaveBeenCalled();
 });
 
 it.each([404, 409])('uses the confirmed subfolder when recovering from a rejected download (%s)', async status => {

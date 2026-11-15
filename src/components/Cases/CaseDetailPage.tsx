@@ -21,8 +21,8 @@ import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
 import { CaseDiskFolder, type CaseDiskBindingStatus, type CaseDiskFolderRequest } from './CaseDiskFolder';
 import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
-import { CHANGED_DISK_SUBFOLDER_MESSAGE, confirmedCaseDiskCopyPath, DIFFERENT_DISK_FILE_MESSAGE, hasDifferentCaseDiskFile,
-  isChangedCaseDiskSubfolder } from './caseDiskCopy';
+import { CHANGED_DISK_SUBFOLDER_MESSAGE, confirmsCaseDiskBinding, confirmedCaseDiskCopyPath, DIFFERENT_DISK_FILE_MESSAGE, hasDifferentCaseDiskFile,
+  invalidatesCaseDiskBinding, isChangedCaseDiskSubfolder, UNCONFIRMED_DISK_BINDING_MESSAGE } from './caseDiskCopy';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
@@ -3345,7 +3345,7 @@ function CaseDetailScreen({
       const outcomeUnknown = !(err instanceof ApiHttpFailure) || err.status === 408 || err.status >= 500;
       recordPendingCopy(error, outcomeUnknown, true, changedSubfolder);
       if (currentDiskCopyVersion.current === version) {
-        if (err instanceof ApiHttpFailure && err.status === 412) {
+        if (invalidatesCaseDiskBinding(err)) {
           handleCaseDiskBindingStatus({ kind: 'unavailable', message: error });
         }
         setDiskFolderRevision(value => value + 1);
@@ -3418,7 +3418,7 @@ function CaseDetailScreen({
       const changedSubfolder = isChangedCaseDiskSubfolder(error);
       const message = changedSubfolder ? CHANGED_DISK_SUBFOLDER_MESSAGE : extractDisplayErrorMessage(error, 'Не удалось проверить копию на Яндекс.Диске.');
       recordError(message, false, changedSubfolder);
-      if (error instanceof ApiHttpFailure && error.status === 412) {
+      if (invalidatesCaseDiskBinding(error)) {
         handleCaseDiskBindingStatus({ kind: 'unavailable', message });
       }
     } finally {
@@ -3444,10 +3444,15 @@ function CaseDetailScreen({
       }
     } catch (failure) {
       if (!isCurrent() || failure instanceof StaleUiOperationError) return;
+      const notFound = failure instanceof ApiHttpFailure && failure.status === 404;
+      const bindingConfirmed = !notFound || await confirmsCaseDiskBinding(caseItem.id, version);
+      if (!isCurrent()) return;
       const message = extractDisplayErrorMessage(failure, 'Не удалось скачать копию с Яндекс.Диска.');
-      if (failure instanceof ApiHttpFailure && failure.status === 412) {
-        handleCaseDiskBindingStatus({ kind: 'unavailable', message });
-      } else if (failure instanceof ApiHttpFailure && (failure.status === 404 || (failure.status === 409 && folderVersion))) {
+      if (!bindingConfirmed || invalidatesCaseDiskBinding(failure)) {
+        setNotice(null);
+        handleCaseDiskBindingStatus({ kind: 'unavailable', message: bindingConfirmed
+          ? message : UNCONFIRMED_DISK_BINDING_MESSAGE });
+      } else if (failure instanceof ApiHttpFailure && (notFound || (failure.status === 409 && folderVersion))) {
         setDiskCopyReceipt(previous => previous === savedDiskCopy
           ? { ...previous, unavailable: true, subfolderChanged: failure.status === 409 } : previous);
         setNotice(null);
