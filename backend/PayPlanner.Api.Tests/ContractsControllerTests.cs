@@ -2102,9 +2102,11 @@ public class ContractsControllerTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Terminate_ReportsOnlyVisibleInvoiceBalances(bool canSeeOneInvoice)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Terminate_ReportsOnlyVisibleInvoiceBalances(bool canSeeOneInvoice, bool hiddenInvoiceHasNoAggregate)
     {
         await using var db = await CreateContextAsync();
         var viewer = await CreateContractUserAsync(db, "contracts-restricted-balances", canCreate: false, canEdit: true, canDelete: false);
@@ -2121,7 +2123,17 @@ public class ContractsControllerTests
         await db.SaveChangesAsync();
 
         var ownInvoice = await CreateInvoicePaymentAsync(db, "VISIBLE-BALANCE", date, 420m);
-        var otherInvoice = await CreateInvoicePaymentAsync(db, "HIDDEN-BALANCE", date, 15_000m);
+        var otherInvoice = hiddenInvoiceHasNoAggregate
+            ? new Payment
+            {
+                Account = "HIDDEN-BALANCE",
+                Date = date,
+                Amount = 15_000m,
+                DocumentKind = DocumentKind.Invoice,
+                Type = PaymentType.Income,
+            }
+            : await CreateInvoicePaymentAsync(db, "HIDDEN-BALANCE", date, 15_000m);
+        if (hiddenInvoiceHasNoAggregate) db.Payments.Add(otherInvoice);
         ownInvoice.ContractId = contract.Id;
         otherInvoice.ContractId = contract.Id;
         if (canSeeOneInvoice)
@@ -2368,6 +2380,85 @@ public class ContractsControllerTests
                 Assert.Equal(0m, installment.Outstanding);
                 Assert.False(installment.HasReceivedMoney);
             });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminationCountsPartiallyPaidDirectLegacyInvoiceOnce(bool alsoLinked)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var date = new DateTime(2026, 6, 1);
+        var contract = new Contract
+        {
+            Number = "CT-TERM-DIRECT",
+            Date = date,
+            Amount = 500m,
+            Status = ContractStatus.Concluded,
+            ClientContracts = [new ClientContract { ClientId = client.Id }],
+        };
+        var invoice = new Payment
+        {
+            Contract = contract,
+            ClientId = client.Id,
+            Account = "INV-TERM-DIRECT",
+            Date = date,
+            Amount = 500m,
+            PaidAmount = 200m,
+            PaidDate = date.AddDays(1),
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Status = PaymentStatus.Processing,
+        };
+        db.Payments.Add(invoice);
+        if (alsoLinked)
+        {
+            db.ContractInvoices.Add(new ContractInvoice { Contract = contract, Invoice = invoice });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = CreateAdminController(db);
+        var checkedContract = await controller.GetTerminationCheck(contract.Id, CancellationToken.None);
+        var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(checkedContract.Result).Value);
+        var row = Assert.Single(check.Invoices);
+        Assert.Equal(1, check.InvoiceCount);
+        Assert.Equal(invoice.Id, row.Id);
+        Assert.Equal("INV-TERM-DIRECT", row.Number);
+        Assert.Equal(200m, row.Paid);
+        Assert.Equal(300m, row.Outstanding);
+        Assert.Equal(300m, check.UnpaidInvoiceAmount);
+        Assert.Empty(check.StandalonePayments);
+        Assert.Null(row.InstallmentCancellationVersion);
+        Assert.NotNull(check.SettlementVersion);
+
+        var statusChange = await controller.UpdateStatus(contract.Id,
+            new UpdateNamedStatusRequest { Status = ContractStatus.Terminated }, CancellationToken.None);
+        Assert.IsType<BadRequestObjectResult>(statusChange.Result);
+
+        var request = new TerminateContractRequest
+        {
+            TerminationDate = date.AddDays(2),
+            Terms = "Соглашение сторон",
+            Reason = "Заявление клиента",
+            FinancialReviewVersion = check.FinancialReviewVersion,
+        };
+        Assert.IsType<BadRequestObjectResult>((await controller.Terminate(contract.Id, request, CancellationToken.None)).Result);
+        request.AgreedAmount = 250m;
+        request.SettlementVersion = check.SettlementVersion;
+        var response = await controller.Terminate(contract.Id, request, CancellationToken.None);
+        var result = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal(ContractStatus.Terminated, result.Status);
+        Assert.Contains("Учтено оплат: 200,00 ₽.", result.TerminationFinancialTerms);
+        Assert.Contains("К доплате: 50,00 ₽.", result.TerminationFinancialTerms);
+        Assert.Contains("подлежит отмене часть текущего долга: 250,00 ₽.", result.TerminationFinancialTerms);
+        var stored = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoice.Id);
+        Assert.Null(stored.InvoiceId);
+        Assert.Equal(500m, stored.Amount);
+        Assert.Equal(200m, stored.PaidAmount);
+        Assert.Equal(invoice.PaidDate, stored.PaidDate);
+        Assert.Equal(PaymentStatus.Processing, stored.Status);
     }
 
     [Theory]

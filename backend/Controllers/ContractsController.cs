@@ -1311,7 +1311,7 @@ public class ContractsController : ControllerBase
         }
         else if (!invoiceVisibility.SeesAll && check.Invoices.Count > 0)
         {
-            var payments = GetContractInvoicePayments(contract);
+            var payments = GetContractInvoicePayments(contract, includeDirectLegacyInvoices: true);
             var ids = payments.SelectMany(payment => payment.Invoice?.Payments.Select(related => related.Id) ?? [])
                 .Concat(payments.Select(payment => payment.Id)).Distinct().ToArray();
             var visibleIds = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(invoiceVisibility)
@@ -1355,7 +1355,7 @@ public class ContractsController : ControllerBase
     {
         // Expose only the need for reconciliation, and only to readers who can see the entire invoice set.
         if (check.Invoices.Count == 0 || check.Invoices.Count != check.InvoiceCount) return;
-        var invoices = GetContractInvoicePayments(contract);
+        var invoices = GetContractInvoicePayments(contract, includeDirectLegacyInvoices: true);
         var paymentIds = invoices.Select(invoice => invoice.Id).ToArray();
         var invoiceIds = invoices.Where(invoice => invoice.InvoiceId.HasValue)
             .Select(invoice => invoice.InvoiceId!.Value).Distinct().ToArray();
@@ -2536,7 +2536,7 @@ public class ContractsController : ControllerBase
     private static ContractTerminationCheckDto BuildTerminationCheck(Contract contract)
     {
         var now = DateTime.UtcNow;
-        var invoicePayments = GetContractInvoicePayments(contract);
+        var invoicePayments = GetContractInvoicePayments(contract, includeDirectLegacyInvoices: true);
         var invoices = invoicePayments
             .OrderBy(payment => payment.Date).ThenBy(payment => payment.Id)
             .Select(payment =>
@@ -2662,13 +2662,14 @@ public class ContractsController : ControllerBase
             && status != PaymentStatus.Cancelled
             && InvoiceWorkflowStatus.Normalize(workflowStatus) != InvoiceWorkflowStatus.Cancelled;
 
-    private static List<Payment> GetContractInvoicePayments(Contract contract)
+    private static List<Payment> GetContractInvoicePayments(Contract contract, bool includeDirectLegacyInvoices = false)
     {
         var legacyInvoices = contract.ContractInvoices
             .Where(link => link.Invoice != null)
             .Select(link => link.Invoice!);
         var canonicalInvoices = contract.Payments
-            .Where(payment => payment.DocumentKind == DocumentKind.Invoice && payment.InvoiceId.HasValue);
+            .Where(payment => payment.DocumentKind == DocumentKind.Invoice
+                && (payment.InvoiceId.HasValue || includeDirectLegacyInvoices));
 
         return legacyInvoices
             .Concat(canonicalInvoices)
