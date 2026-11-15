@@ -340,12 +340,10 @@ const upcomingPaymentPageSize = 5;
 const debtPageSize = 5;
 const lastDebtPage = (count: number) => Math.max(1, Math.ceil(count / debtPageSize));
 
-function matchesInvoiceDebt(invoice: Invoice, type: Invoice['type'], { from, to }: Period, filter: InvoiceDebtFilter) {
-  if (invoice?.type !== type || !['Pending', 'Processing', 'Overdue'].includes(invoice.status) || invoice.workflowStatus === 'Cancelled') return false;
-  const date = typeof invoice.date === 'string' ? invoice.date.slice(0, 10) : '';
+function matchesInvoiceDebt(invoice: Invoice, filter: InvoiceDebtFilter) {
+  if (!['Pending', 'Processing', 'Overdue'].includes(invoice.status) || invoice.workflowStatus === 'Cancelled') return false;
   const outstanding = invoice.outstandingAmount;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < from || date > to
-    || typeof outstanding !== 'number' || !Number.isFinite(outstanding) || outstanding <= 0) return false;
+  if (typeof outstanding !== 'number' || !Number.isFinite(outstanding) || outstanding <= 0) return false;
   const overdue = invoice.overdueOutstanding;
   if (overdue == null) return filter === 'outstanding';
   return Number.isFinite(overdue) && overdue >= 0 && overdue <= outstanding && (filter === 'outstanding' || overdue > 0);
@@ -357,9 +355,18 @@ const loadRecentInvoices = async ({ from, to, type, page, debtFilter }: Period &
   const result = await apiService.getInvoices({ from, to, type, page, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc',
     ...(debtFilter === 'outstanding' && { outstandingOnly: true }),
     ...(debtFilter === 'overdue' && { overdueOnly: true }) }, debtFilter ? { signal, cache: 'no-store' } : { signal });
-  if (debtFilter && (!Array.isArray(result?.items) || result.items.some(invoice => !matchesInvoiceDebt(invoice, type, { from, to }, debtFilter)))) {
+  if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.total) || result.total < 0
+    || result.pageSize !== recentInvoiceLimit || result.page !== Math.min(page, Math.max(1, Math.ceil(result.total / recentInvoiceLimit)))
+    || result.items.length > Math.min(result.total, recentInvoiceLimit)
+    || result.items.some(invoice => {
+      const day = typeof invoice?.date === 'string' ? invoice.date.slice(0, 10) : '';
+      return invoice?.type !== type || !Number.isSafeInteger(invoice.id) || invoice.id <= 0
+        || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < from || day > to
+        || (debtFilter !== undefined && !matchesInvoiceDebt(invoice, debtFilter));
+    }) || new Set(result.items.map(invoice => invoice.id)).size !== result.items.length) {
     throw new Error(debtFilter === 'overdue' ? 'Не удалось подтвердить список просроченных счетов. Повторите загрузку.'
-      : 'Не удалось подтвердить список счетов с остатком. Повторите загрузку.');
+      : debtFilter === 'outstanding' ? 'Не удалось подтвердить список счетов с остатком. Повторите загрузку.'
+        : 'Не удалось подтвердить список счетов за выбранный период.');
   }
   return result;
 };

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AccountingOverview, { type AccountingOverviewView } from './AccountingOverview';
 import { apiService } from '../../services/api';
 import { documentCopyTestSession } from '../../test/documentCopySession';
-import type { MoneyPeriodTurnover } from '../../types';
+import type { Invoice, MoneyPeriodTurnover } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { formatCurrencySmart } from '../../utils/formatters';
 
@@ -2453,6 +2453,39 @@ describe('AccountingOverview', () => {
     await screen.findByRole('button', { name: 'Счёт № 201' });
     expect(invoices.mock.calls.map(([query]) => [query?.type, query?.page, query?.to]).sort())
       .toEqual([['Expense', 1, '2026-11-12'], ['Income', 1, '2026-11-12']]);
+  });
+
+  it.each(['direction', 'period', 'page', 'duplicate'] as const)('rejects an unconfirmed page of recent invoices (%s)', async mismatch => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
+      total: { amount: 1250, count: 2 }, pending: empty, paid: empty, overdue: empty,
+    });
+    const invoice: Invoice = { id: 17, number: 'Д-17', date: '2026-11-12', createdAt: '2026-11-12',
+      amount: 1250, type: 'Income', status: 'Pending', isPaid: false };
+    const correct = { total: 6, page: 1, pageSize: 5, items: [invoice] };
+    const invalid = {
+      direction: { ...correct, items: [{ ...invoice, type: 'Expense' as const }] },
+      period: { ...correct, items: [{ ...invoice, date: '2026-11-14' }] },
+      page: { ...correct, page: 2 },
+      duplicate: { ...correct, items: [invoice, invoice] },
+    }[mismatch];
+    const invoices = vi.mocked(apiService.getInvoices).mockResolvedValueOnce(invalid).mockResolvedValueOnce(correct);
+    render(<AccountingOverview {...props} canViewAccounts />);
+    fireEvent.click(await screen.findByText('Последние доходные счета'));
+    const income = within(screen.getByRole('heading', { name: 'Доходные счета за период' }).closest('section')!);
+    const retry = await income.findByRole('button', { name: 'Повторить загрузку счетов' });
+    expect(income.getByRole('alert').textContent).toContain('Не удалось подтвердить список счетов за выбранный период.');
+    expect(income.queryByRole('button', { name: 'Счёт № Д-17' })).toBeNull();
+    const issued = (await income.findByText('Выставлено счетов')).nextElementSibling as HTMLElement;
+    expect(within(issued).getByText(/^1 250 ₽$/)).toBeTruthy();
+    fireEvent.click(retry);
+    const open = await income.findByRole('button', { name: 'Счёт № Д-17' });
+    expect(invoices.mock.calls.map(([query]) => [query?.type, query?.to, query?.page])).toEqual([
+      ['Income', '2026-11-13', 1], ['Income', '2026-11-13', 1],
+    ]);
+    fireEvent.click(open);
+    expect(props.onOpenInvoice).toHaveBeenCalledWith(17, 'Income');
   });
 
   it('restores the invoice page after returning, retries locally and resets the page for a new period', async () => {
