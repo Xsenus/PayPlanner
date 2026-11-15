@@ -2427,11 +2427,10 @@ public partial class MoneyOperationsController : ControllerBase
                 return BadRequest(moneyAccountError);
             }
 
-            var imported = entity.BankStatementImportBatchId.HasValue || entity.SourceMovementKey is not null;
             var changesMoney = MoneyFactsChanged(entity, model);
             if (originalLinkedInvoiceId.HasValue && changesMoney)
                 return BadRequest("Финансовые данные связанной со счётом операции защищены от изменения через редактирование.");
-            if (imported && changesMoney)
+            if (entity.HasImportedBankFacts && changesMoney)
                 return BadRequest("Финансовые данные импортированной операции защищены от изменения. Можно изменить её описание или категорию.");
             if (changesMoney && await _db.MoneyOperationInvoiceReversals.AnyAsync(receipt => receipt.MoneyOperationId == id, ct))
                 return BadRequest("Финансовые данные операции с историей отмены распределения защищены от изменения.");
@@ -2722,6 +2721,7 @@ public partial class MoneyOperationsController : ControllerBase
             PaidAccountName = row.PaidAccountName,
             LinkedInvoiceId = row.LinkedInvoiceId,
             IsInvoiceLinkProtected = row.IsInvoiceLinkProtected,
+            HasImportedBankFacts = row.HasImportedBankFacts,
             LinkedInvoiceNumber = row.LinkedInvoiceNumber,
             LinkedInvoiceDate = row.LinkedInvoiceDate,
             LinkedContractId = row.LinkedContractId,

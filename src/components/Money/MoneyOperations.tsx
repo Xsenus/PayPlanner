@@ -2045,7 +2045,8 @@ function MoneyOperationModal({
     && form.moneyAccountId === initialData.moneyAccountId);
   const appliedInvoiceLocked = Boolean(initialData && (isAppliedToInvoice(initialData) || initialData.isInvoiceLinkProtected));
   const financialFieldsLocked = appliedInvoiceLocked || Boolean(initialData && !matchingAccountAvailable);
-  const bankFactFieldsLocked = financialFieldsLocked || preserveBankFact;
+  const hasImportedBankFacts = preserveBankFact || initialData?.hasImportedBankFacts === true;
+  const bankFactFieldsLocked = financialFieldsLocked || hasImportedBankFacts;
   const isPlannedOperation = form.accountingType === 'Plan';
   const operationDateLabel = isPlannedOperation ? 'Плановая дата операции' : 'Дата движения денег';
   const recognitionDateLabel = form.direction === 'Transfer' ? 'Дата признания'
@@ -2483,8 +2484,8 @@ function MoneyOperationModal({
 
         <div className="min-h-0 flex-1 overflow-y-auto">
         <fieldset disabled={historicalReadOnly || reconciliationSaving || unconfirmedReconciliation !== null} className="m-0 min-w-0 space-y-3 border-0 p-3">
-          {preserveBankFact && <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
-            Сумма, дата, направление и денежный счёт взяты из выписки. Здесь можно уточнить описание, категорию или выбрать счёт для сверки.
+          {hasImportedBankFacts && <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
+            Сумма, дата, направление и денежный счёт взяты из выписки. Дату признания можно указать отдельно.
           </p>}
           {historicalReadOnly && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -2685,7 +2686,7 @@ function MoneyOperationModal({
                 onChange={(event) => setField('date', event.target.value)}
                 className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none"
               />
-              <span id={`${dateHelpId}-operation`} className="text-xs text-slate-500">{preserveBankFact
+              <span id={`${dateHelpId}-operation`} className="text-xs text-slate-500">{hasImportedBankFacts
                 ? 'Фактическая дата из банковской выписки.'
                 : isPlannedOperation ? 'Когда ожидается поступление или списание.' : 'Когда деньги поступили или были списаны.'}</span>
             </label>

@@ -46,6 +46,7 @@ public class MoneyOperation
     // Assigned by the import service, never by the public money-operation form.
     [JsonIgnore]
     public string? SourceMovementKey { get; set; }
+    public bool HasImportedBankFacts => BankStatementImportBatchId.HasValue || SourceMovementKey is not null;
     [JsonIgnore]
     public Guid? InternalTransferId { get; internal set; }
     public bool IsInternalTransfer => InternalTransferId.HasValue;

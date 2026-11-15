@@ -3008,6 +3008,7 @@ describe('MoneyOperations integration', () => {
     await screen.findByText('Редактировать операцию по банку');
 
     expect(screen.getByLabelText('Дата движения денег')).toHaveProperty('value', '2026-04-20');
+    expect(screen.getByLabelText('Дата движения денег')).toHaveProperty('disabled', false);
     expect(screen.getByLabelText(/^Дата признания расхода$/)).toHaveProperty('value', '2026-04-18');
 
     await user.clear(screen.getByLabelText(/^Назначение$/));
@@ -3026,6 +3027,28 @@ describe('MoneyOperations integration', () => {
     );
     expect(toastSuccessMock).toHaveBeenCalledWith('Операция обновлена.', 'Деньги');
     await screen.findByText('Обновлённое назначение');
+  }, 15000);
+
+  it('keeps imported money facts read-only when editing from the journal and saves a separate recognition date', async () => {
+    const user = userEvent.setup();
+    operations = [{
+      ...createOperation({ moneyAccountId: 101, amount: 2500, date: '2026-04-20', purpose: 'Списание из банковской выписки' }),
+      hasImportedBankFacts: true,
+      recognitionDate: null,
+    }];
+    render(<MoneyOperations source="Bank" />);
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' }));
+    expect(dialog.getByLabelText('Дата движения денег')).toHaveProperty('disabled', true);
+    expect(dialog.getByLabelText('Тип учёта денежной операции')).toHaveProperty('disabled', true);
+    expect(dialog.getByRole('spinbutton', { name: /Сумма, / })).toHaveProperty('disabled', true);
+    expect(dialog.getByText('Фактическая дата из банковской выписки.')).toBeTruthy();
+    await user.click(dialog.getByRole('button', { name: 'Указать дату признания' }));
+    fireEvent.change(dialog.getByLabelText('Дата признания расхода'), { target: { value: '2026-04-18' } });
+    await user.click(dialog.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(
+      1, expect.objectContaining({ accountingType: 'Fact', date: '2026-04-20', amount: 2500, recognitionDate: '2026-04-18' }),
+    ));
   }, 15000);
 
   it('keeps the recognition date optional and independent of the operation date', async () => {

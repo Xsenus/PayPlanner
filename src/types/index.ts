@@ -2112,6 +2112,7 @@ export interface MoneyOperation {
   linkedInvoiceNumber?: string | null;
   linkedInvoiceDate?: string | null;
   isInvoiceLinkProtected?: boolean;
+  hasImportedBankFacts?: boolean;
   linkedContractId?: number | null;
   linkedContractNumber?: string | null;
   linkedActId?: number | null;

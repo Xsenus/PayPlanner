@@ -390,6 +390,43 @@ public partial class MoneyOperationsControllerTests
         Assert.Equal(before, await CaptureManualCompanyAsync(db));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualCompany_JournalIdentifiesImportedFactsFromEitherBankSource(bool postgres)
+    {
+        await using var fixture = await CreateAccountSessionsFixtureAsync(postgres, admin: false);
+        await using var db = fixture.Open();
+        var seed = fixture.Seed;
+        await PrepareManualCompanyAsync(db, seed);
+        var manual = ManualCompanyOperation(seed, seed.Own.Id);
+        var file = ManualCompanyOperation(seed, seed.Own.Id);
+        file.BankStatementImportBatch = new BankStatementImportBatch
+        {
+            CompanyId = seed.Company.Id,
+            MoneyAccountId = seed.Own.Id,
+            Source = BankStatementImportSources.File,
+            FileName = "synthetic.csv",
+            FileHash = "synthetic"
+        };
+        var native = ManualCompanyOperation(seed, seed.Own.Id);
+        native.SourceMovementKey = "synthetic-native-movement";
+        db.MoneyOperations.AddRange(manual, file, native);
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db, seed.Actor.Id);
+        var result = await controller.GetPaged(null, null, null, null, null);
+        var page = result.Value ?? Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.False(Assert.Single(page.Items, item => item.Id == manual.Id).HasImportedBankFacts);
+        Assert.True(Assert.Single(page.Items, item => item.Id == file.Id).HasImportedBankFacts);
+        Assert.True(Assert.Single(page.Items, item => item.Id == native.Id).HasImportedBankFacts);
+
+        var detail = Assert.IsType<OkObjectResult>(await controller.GetById(native.Id, default));
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(detail.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        Assert.True(json.RootElement.GetProperty("hasImportedBankFacts").GetBoolean());
+        Assert.False(json.RootElement.TryGetProperty("sourceMovementKey", out _));
+    }
+
     private sealed class ManualCashSaveFault : SaveChangesInterceptor
     {
         public bool Enabled { get; set; }

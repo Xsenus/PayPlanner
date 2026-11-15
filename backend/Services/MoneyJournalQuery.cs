@@ -331,6 +331,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 PaidAccountName = allocatedKopecks > 0 ? null : operation.PaidAccountName,
                 LinkedInvoiceId = visibleInvoiceId,
                 IsInvoiceLinkProtected = operation.LinkedInvoiceId.HasValue && !visibleInvoiceId.HasValue,
+                HasImportedBankFacts = operation.BankStatementImportBatchId.HasValue || operation.SourceMovementKey != null,
                 LinkedInvoiceNumber = requestedInvoiceId.HasValue
                     ? _db.Invoices.Where(invoice => invoice.Id == visibleInvoiceId).Select(invoice => invoice.Number).FirstOrDefault()
                     : readable.LinkedInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Number : null,
@@ -503,6 +504,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 PaidAccountName = payment.Account,
                 LinkedInvoiceId = payment.InvoiceId,
                 IsInvoiceLinkProtected = false,
+                HasImportedBankFacts = false,
                 LinkedInvoiceNumber = payment.Invoice != null ? payment.Invoice.Number : payment.Account,
                 LinkedInvoiceDate = payment.Invoice != null ? payment.Invoice.Date : payment.AccountDate,
                 LinkedContractId = contractReferences.Where(reference => reference.PaymentId == payment.Id)
