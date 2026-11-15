@@ -210,7 +210,14 @@ describe('RealtimeNotificationToasts', () => {
     render(<RealtimeNotificationToasts userId={5} onOpenTask={openTask} />);
 
     await waitFor(() => expect(connectionState.start).toHaveBeenCalledTimes(1));
-    act(() => {
+    apiMock.getUserNotifications.mockImplementation(async ({ notificationId }: { notificationId?: number }) => ({
+      items: notificationId === 142 ? [{
+        id: 142, type: 'taskCompleted', eventKey: 'task:223:completed', title: 'Задача выполнена',
+        bodyPreview: 'Исполнитель отметил задачу выполненной.', tone: 'blue', objectType: 'task', objectId: 223,
+        taskId: 223, toastEnabled: true, isRead: false, isArchived: false, createdAt: '2026-09-21T10:00:00Z',
+      }] : [],
+    }));
+    await act(async () => {
       connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
         id: 142,
         recipientUserId: 5,
@@ -617,18 +624,25 @@ describe('RealtimeNotificationToasts', () => {
       createdAt: '2026-09-27T10:00:00Z',
     };
 
-    act(() => {
+    apiMock.getUserNotifications.mockImplementation(async ({ notificationId }: { notificationId?: number }) => ({
+      items: notificationId === 80 ? [{
+        ...first, id: 80, type: 'taskCompleted', eventKey: 'task:778:completed', title: 'Задача выполнена',
+        bodyPreview: 'Готово.', taskId: 778, toastEnabled: true, isRead: false, isArchived: false,
+      }] : [],
+    }));
+
+    await act(async () => {
       handler?.({ ...first, id: 80, type: 'taskCompleted', eventKey: 'task:778:completed', title: 'Задача выполнена', bodyPreview: 'Готово.' });
       handler?.({ ...first, id: 81, type: 'taskChanged', eventKey: 'task:778:changed:1', title: 'Сменился постановщик', bodyPreview: 'Новый постановщик.' });
       handler?.({ ...first, id: 82, type: 'taskChanged', eventKey: 'task:778:due-at:2', title: 'Изменён срок задачи', bodyPreview: 'Новый срок.' });
     });
 
     expect(toastMock.showToast.mock.calls.map(([options]) => options.dedupeKey)).toEqual([
-      'task:778:notification:80',
       'task:778:notification:81',
       'task:778:notification:82',
+      'task:778:notification:80',
     ]);
-    expect(toastMock.showToast.mock.calls[0][0].durationMs).toBe(0);
+    expect(toastMock.showToast.mock.calls[2][0].durationMs).toBe(0);
   });
 
   it('shows changed deadline and author before a long task description in the toast', async () => {
@@ -1231,9 +1245,10 @@ describe('RealtimeNotificationToasts', () => {
     visibility.mockRestore();
   });
 
-  it.each(['allowed', 'superseded', 'read', 'unavailable'] as const)(
-    'checks queued completion against the current inbox before displaying it (%s)',
-    async outcome => {
+  it.each((['visible', 'hidden'] as const).flatMap(tab =>
+    (['allowed', 'superseded', 'read', 'unavailable'] as const).map(outcome => [tab, outcome] as const)))(
+    'checks completion against the current inbox before displaying it in a %s tab (%s)',
+    async (tab, outcome) => {
       const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
       const { unmount } = render(<RealtimeNotificationToasts userId={5} />);
       const createdAt = new Date().toISOString();
@@ -1246,22 +1261,29 @@ describe('RealtimeNotificationToasts', () => {
             bodyPreview: 'Проверено.', tone: 'blue', toastEnabled: outcome === 'allowed', objectType: 'task',
             objectId: 223, taskId: 223, isRead: false, isArchived: false, createdAt }] };
         });
-        visibility.mockReturnValue('hidden');
+        visibility.mockReturnValue(tab);
         act(() => document.dispatchEvent(new Event('visibilitychange')));
-        act(() => {
-          connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
+        await act(async () => {
+          const receive = connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT);
+          const realtime = {
             id: 905, recipientUserId: 5, type: 'taskCompleted', eventKey: 'task:223:completed',
             title: 'Первое сообщение', bodyPreview: 'Предыдущий текст.', tone: 'blue', toastEnabled: true,
             objectType: 'task', objectId: 223, taskJournalItemId: 223, createdAt,
-          });
+          };
+          receive?.(realtime);
+          receive?.(realtime);
+          expect(toastMock.showToast).not.toHaveBeenCalled();
         });
-        expect(toastMock.showToast).not.toHaveBeenCalled();
-        visibility.mockReturnValue('visible');
-        await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+        if (tab === 'hidden') {
+          expect(toastMock.showToast).not.toHaveBeenCalled();
+          visibility.mockReturnValue('visible');
+          await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+        }
 
         expect(apiMock.getUserNotifications).toHaveBeenCalledWith(
           { notificationId: 905, status: 'unread', type: 'taskCompleted', page: 1, pageSize: 1 }, expect.any(AbortSignal),
         );
+        expect(apiMock.getUserNotifications.mock.calls.filter(([params]) => params.notificationId === 905)).toHaveLength(1);
         if (outcome === 'allowed') {
           expect(toastMock.showToast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'Актуальное завершение' }));
         } else {
@@ -1273,6 +1295,22 @@ describe('RealtimeNotificationToasts', () => {
       }
     },
   );
+
+  it('ignores a late completion event from the previous account connection', async () => {
+    const { rerender } = render(<RealtimeNotificationToasts userId={5} />);
+    await flushRealtimeStart();
+    const previousReceive = connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT);
+    rerender(<RealtimeNotificationToasts userId={6} />);
+    await flushRealtimeStart();
+
+    act(() => previousReceive?.({
+      id: 906, recipientUserId: 5, type: 'taskCompleted', eventKey: 'task:223:completed',
+      title: 'Сообщение прошлой сессии', bodyPreview: 'Готово.', tone: 'blue',
+      objectType: 'task', objectId: 223, taskJournalItemId: 223, createdAt: new Date().toISOString(),
+    }));
+    expect(apiMock.getUserNotifications.mock.calls.some(([params]) => params.notificationId === 906)).toBe(false);
+    expect(toastMock.showToast).not.toHaveBeenCalled();
+  });
 
   it('does not increment unread notifications twice when the same event is delivered again', async () => {
     const listener = vi.fn();

@@ -718,7 +718,7 @@ export function RealtimeNotificationToasts({
         return;
       }
 
-      // A hidden tab can hold a completion past a task or preference change.
+      // Check current inbox state before displaying any completion, including live delivery.
       const controller = new AbortController();
       queuedCompletionCheck = controller;
       const timeout = window.setTimeout(() => controller.abort(), COMPLETION_POPUP_CHECK_TIMEOUT_MS);
@@ -753,7 +753,7 @@ export function RealtimeNotificationToasts({
       reason: 'created' | 'fallback-poll' | 'missed-replay' | 'visibility-resume',
       delivery: 'immediate' | 'queued' = 'immediate',
     ) => {
-      if (!notification || notification.recipientUserId !== userId) {
+      if (disposed || !notification || notification.recipientUserId !== userId) {
         return;
       }
 
@@ -774,7 +774,7 @@ export function RealtimeNotificationToasts({
         clientCaseId: getClientCaseIdFromNotification(notification),
       });
 
-      if (delivery === 'queued' || document.visibilityState === 'hidden') {
+      if (notification.type === 'taskCompleted' || delivery === 'queued' || document.visibilityState === 'hidden') {
         enqueueToastNotification(notification);
         return;
       }
