@@ -1724,12 +1724,30 @@ public class PaymentsControllerTests
         Assert.Equal(editedPayment.Description, unchangedPayment.Description);
     }
 
+    private static async Task AddExhaustedCashOrderSeriesAsync(PaymentContext db, CashOrderType type, DateTime date)
+    {
+        var prefix = $"{(type == CashOrderType.Incoming ? "ПКО" : "РКО")}-{date.Year}-";
+        var tail = new string('9', CashOrderNumbering.MaxNumberLength - prefix.Length - 1);
+        db.CashOrders.AddRange(new[] { "8", "9" }.Select(digit => new CashOrder
+        {
+            Number = prefix + tail + digit,
+            Type = type,
+            Date = date,
+            Status = CashOrderStatus.Posted,
+            Currency = "RUB",
+            Amount = 1m,
+        }));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+    }
+
     [Theory]
-    [InlineData(false, 2026)]
-    [InlineData(true, 2026)]
-    [InlineData(false, 2027)]
-    [InlineData(true, 2027)]
-    public async Task UpdateInvoiceManaged_UsesFreeCashOrderNumberAndPreservesAnIssuedAnnualNumber(bool archived, int orderYear)
+    [InlineData(false, 2026, false)]
+    [InlineData(true, 2026, false)]
+    [InlineData(false, 2027, false)]
+    [InlineData(true, 2027, false)]
+    [InlineData(false, 2027, true)]
+    public async Task UpdateInvoiceManaged_UsesFreeCashOrderNumberAndPreservesAnIssuedAnnualNumber(bool archived, int orderYear, bool exhausted)
     {
         await using var db = await CreateContextAsync();
 
@@ -1808,12 +1826,24 @@ public class PaymentsControllerTests
             }
             update.PaymentOrderNumber = occupiedNumber;
         }
+        if (exhausted)
+        {
+            await AddExhaustedCashOrderSeriesAsync(db, CashOrderType.Incoming, orderDate);
+            update.PaymentOrderNumber = null;
+            var conflict = Assert.IsType<ConflictObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, update, default));
+            Assert.Contains("Укажите свободный номер вручную", JsonSerializer.SerializeToElement(conflict.Value).GetProperty("message").GetString());
+            db.ChangeTracker.Clear();
+            Assert.False(await db.CashOrders.AnyAsync(order => order.PaymentId == installment.Id));
+            Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id)).PaidAmount);
+            update.PaymentOrderNumber = "ПКО-2027-0011";
+        }
         var actionResult = await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(actionResult);
         var updated = Assert.IsType<Payment>(ok.Value);
         Assert.NotEqual(occupiedNumber, updated.PaymentOrderNumber);
         Assert.StartsWith($"ПКО-{orderYear}-", updated.PaymentOrderNumber);
+        if (exhausted) Assert.Equal("ПКО-2027-0011", updated.PaymentOrderNumber);
 
         db.ChangeTracker.Clear();
         Assert.Equal(1, await db.CashOrders.IgnoreQueryFilters().CountAsync(order => order.Number == occupiedNumber));
@@ -3523,8 +3553,10 @@ public class PaymentsControllerTests
         Assert.Empty(await db.ClientBalanceTransactions.AsNoTracking().ToListAsync());
     }
 
-    [Fact]
-    public async Task UpdateInvoiceManaged_WithRefundOverpayment_CreatesRefundOperationAndCashOrder()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateInvoiceManaged_WithRefundOverpayment_CreatesRefundOperationAndCashOrder(bool exhausted)
     {
         await using var db = await CreateContextAsync();
 
@@ -3569,6 +3601,20 @@ public class PaymentsControllerTests
         update.OverpaymentComment = "Вернуть клиенту";
 
         await AuthenticatePaymentWriterAsync(db, controller);
+        if (exhausted)
+        {
+            var refundDate = new DateTime(2027, 1, 4);
+            update.PaidDate = refundDate;
+            update.LastPaymentDate = refundDate;
+            await AddExhaustedCashOrderSeriesAsync(db, CashOrderType.Outgoing, refundDate);
+            var conflict = Assert.IsType<ConflictObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, update, default));
+            Assert.Contains("нет свободного автоматического номера", JsonSerializer.SerializeToElement(conflict.Value).GetProperty("message").GetString());
+            db.ChangeTracker.Clear();
+            Assert.Empty(await db.MoneyOperations.AsNoTracking().ToListAsync());
+            Assert.False(await db.CashOrders.AnyAsync(order => order.PaymentId == installment.Id));
+            Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id)).PaidAmount);
+            return;
+        }
         var actionResult = await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None);
 
         Assert.IsType<OkObjectResult>(actionResult);

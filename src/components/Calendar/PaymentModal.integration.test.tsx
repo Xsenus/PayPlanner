@@ -2104,6 +2104,22 @@ describe('PaymentModal integration', () => {
     })));
   });
 
+  it('shows when the selected cash order series is exhausted and accepts a manual number', async () => {
+    getNextCashOrderNumberMock.mockRejectedValue(new Error('HTTP 409 Conflict'));
+    const payment = doc04Payment({ paymentSourceId: 6, paymentOrderNumber: '', paymentDocumentDate: '2027-01-01' });
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<PaymentModal isOpen onClose={vi.fn()} onSubmit={onSubmit} payment={payment} />);
+    const hint = await screen.findByText('В годовой серии нет следующего номера. Укажите свободный номер вручную.');
+    const number = document.querySelector<HTMLInputElement>('input[name="paymentOrderNumber"]')!;
+    expect(number).toHaveAttribute('aria-describedby', hint.id);
+    fireEvent.change(number, { target: { value: 'ПКО-2027-0011' } });
+    expect(number).not.toHaveAttribute('aria-describedby');
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      paymentOrderNumber: 'ПКО-2027-0011', paymentDocumentDate: '2027-01-01',
+    })));
+  });
+
   it('hides the old cash order number at New Year and preserves a manual number entered while waiting', async () => {
     let finish!: (value: { number: string; type: string; date: string }) => void;
     getNextCashOrderNumberMock.mockImplementation((type: string, date: string) => date === '2027-01-01'

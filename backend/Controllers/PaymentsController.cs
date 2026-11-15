@@ -3334,9 +3334,19 @@ public class PaymentsController : ControllerBase
 
         if (orderToUpdate is null)
         {
+            string orderNumber;
+            try
+            {
+                orderNumber = await GenerateCashOrderNumberAsync(CashOrderType.Outgoing, refundDate, ct);
+            }
+            catch (CashOrderNumberingExhaustedException error)
+            {
+                return Conflict(new { message = error.Message });
+            }
+
             _db.CashOrders.Add(new CashOrder
             {
-                Number = await GenerateCashOrderNumberAsync(CashOrderType.Outgoing, refundDate, ct),
+                Number = orderNumber,
                 Type = CashOrderType.Outgoing,
                 Status = CashOrderStatus.Posted,
                 Date = refundDate,
@@ -3421,13 +3431,16 @@ public class PaymentsController : ControllerBase
             && !CashOrderNumbering.MatchesAssignedSeries(requestedNumber, orderType, orderDate))
             return BadRequest(new { message = CashOrderNumbering.WrongSeriesMessage });
 
-        var orderNumber = await ResolveCashOrderNumberAsync(
-            orderType,
-            orderDate,
-            requestedNumber,
-            orderToUpdate?.Number,
-            orderToUpdate?.Id,
-            ct);
+        string orderNumber;
+        try
+        {
+            orderNumber = await ResolveCashOrderNumberAsync(
+                orderType, orderDate, requestedNumber, orderToUpdate?.Number, orderToUpdate?.Id, ct);
+        }
+        catch (CashOrderNumberingExhaustedException error)
+        {
+            return Conflict(new { message = $"{error.Message} Укажите свободный номер вручную." });
+        }
 
         payment.PaymentOrderNumber = orderNumber;
         payment.PaymentDocumentDate = orderDate;

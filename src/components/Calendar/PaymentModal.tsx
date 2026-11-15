@@ -31,6 +31,7 @@ import type {
 } from '../../types';
 import { toDateInputValue, fromInputToApiDate, todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { buildOptionsWithSelected } from '../../utils/formOptions';
+import { isHttpErrorStatus } from '../../utils/errorUtils';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import { useDialog } from '../../hooks/useDialog';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
@@ -377,6 +378,8 @@ export function PaymentModal({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const canSavePayment = remainderPending ? canCreatePayment : payment ? canEditPayment : canCreatePayment;
   const autoCashOrderDraftRef = useRef<{ number: string; date: string; type: CashOrderType } | null>(null);
+  const [exhaustedCashOrderSeries, setExhaustedCashOrderSeries] = useState<{ date: string; type: CashOrderType } | null>(null);
+  const cashOrderNumberHintId = useId();
   const manualCashOrderEdit = useRef<string | null>(null);
 
   const { t } = useTranslation();
@@ -718,6 +721,8 @@ export function PaymentModal({
   const autoCashOrder = autoCashOrderDraftRef.current;
   const obsoleteCashOrderNumber = autoCashOrder?.number === formData.paymentOrderNumber.trim()
     && (!isCashPaymentSource || autoCashOrder.date !== cashOrderDate || autoCashOrder.type !== cashOrderType);
+  const cashOrderNeedsManualNumber = isCashPaymentSource && exhaustedCashOrderSeries?.date === cashOrderDate
+    && exhaustedCashOrderSeries.type === cashOrderType && (!formData.paymentOrderNumber.trim() || obsoleteCashOrderNumber);
   const showPaymentDocumentFields = Boolean(
     formData.paymentOrderNumber
     || formData.paymentDocumentDate
@@ -933,6 +938,7 @@ export function PaymentModal({
   }, [formData.clientId, formData.legalEntityId, isOpen]);
 
   useEffect(() => {
+    setExhaustedCashOrderSeries(null);
     if (!isOpen || !isCashPaymentSource) {
       if (!isOpen) autoCashOrderDraftRef.current = null;
       return;
@@ -1000,8 +1006,10 @@ export function PaymentModal({
           return { ...prev, paymentOrderNumber: result.number };
         });
       })
-      .catch(() => {
-        // Если номер заранее получить не удалось, сервер присвоит его при сохранении платежа.
+      .catch(error => {
+        if (current() && isHttpErrorStatus(error, 409)) {
+          setExhaustedCashOrderSeries({ date: documentDate, type: cashOrderType });
+        }
       });
 
     return () => controller.abort();
@@ -4113,12 +4121,18 @@ export function PaymentModal({
                         <input
                           type="text"
                           name="paymentOrderNumber"
+                          aria-describedby={cashOrderNeedsManualNumber ? cashOrderNumberHintId : undefined}
                           value={obsoleteCashOrderNumber ? '' : formData.paymentOrderNumber}
                           onChange={handleChange}
                           maxLength={100}
                           placeholder={paymentDocumentNumberPlaceholder}
                           className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-blue-500 focus:ring-2 focus:ring-blue-500"
                         />
+                        {cashOrderNeedsManualNumber && (
+                          <p id={cashOrderNumberHintId} role="status" className="mt-1 text-sm text-amber-800">
+                            В годовой серии нет следующего номера. Укажите свободный номер вручную.
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-2">
