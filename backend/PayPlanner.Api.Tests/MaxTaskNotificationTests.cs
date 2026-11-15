@@ -18,6 +18,52 @@ public sealed partial class MaxOutboxServiceTests
     private static IConfiguration TaskFrontend => new ConfigurationBuilder().AddInMemoryCollection(
         new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://crm.example.test/" }).Build();
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QuotaRechecksTheSlotReservedForAnUnsentTask(bool closesBeforeDelivery)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.ConfigureLimitsAsync(quietHoursEnabled: false, dailyLimit: 1);
+        var task = await AddMaxTaskAsync(fixture);
+        var assignment = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task) with
+        {
+            EventKey = $"task:{task.Id}:assigned",
+            TaskId = task.Id,
+        }, default);
+        var next = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "quota:next-notification" }, default);
+        var initialDay = fixture.Now;
+        Assert.Equal(initialDay, next.NextAttemptAt);
+
+        if (closesBeforeDelivery)
+        {
+            task.Status = "done";
+            await fixture.Db.SaveChangesAsync();
+        }
+        var api = new RecordingApiClient();
+        var processor = fixture.Processor(api, TaskFrontend);
+        Assert.Equal(2, await processor.ProcessBatchAsync(default));
+        Assert.Equal(closesBeforeDelivery ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Sent, assignment.Status);
+        Assert.Equal(closesBeforeDelivery ? 0 : 1, api.Messages.Count);
+        Assert.Equal(initialDay.AddMinutes(1), next.NextAttemptAt);
+        Assert.Equal(0, next.AttemptCount);
+
+        fixture.MoveTimeTo(new DateTimeOffset(next.NextAttemptAt));
+        Assert.Equal(1, await processor.ProcessBatchAsync(default));
+        if (closesBeforeDelivery)
+        {
+            Assert.Single(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Sent, next.Status);
+        }
+        else
+        {
+            Assert.Single(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Queued, next.Status);
+            Assert.Equal(new DateTime(2026, 7, 31, 17, 0, 0, DateTimeKind.Utc), next.NextAttemptAt);
+            Assert.Equal(0, next.AttemptCount);
+        }
+    }
+
     private static async Task<TaskJournalItem> AddMaxTaskAsync(Fixture fixture, string title = "Подготовить договор")
     {
         var user = await fixture.Db.Users.SingleAsync(x => x.Id == fixture.UserId);

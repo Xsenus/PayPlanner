@@ -262,15 +262,19 @@ public sealed class MaxOutboxService(
         var localDayStart = DateTime.SpecifyKind(scheduledLocal.Date, DateTimeKind.Unspecified);
         var dayStartUtc = TimeZoneInfo.ConvertTimeToUtc(localDayStart, timeZone);
         var dayEndUtc = TimeZoneInfo.ConvertTimeToUtc(localDayStart.AddDays(1), timeZone);
-        var sentToday = await db.MaxOutboxMessages.AsNoTracking()
+        var isNotification = scenario == MaxMessengerScenarios.Notifications;
+        var reservedSlots = await db.MaxOutboxMessages.AsNoTracking()
             .CountAsync(item => item.RecipientLinkId == link.Id
-                && ((item.NextAttemptAt >= dayStartUtc && item.NextAttemptAt < dayEndUtc
+                && ((!isNotification && item.NextAttemptAt >= dayStartUtc && item.NextAttemptAt < dayEndUtc
                         && item.Status != MaxOutboxStatuses.Cancelled)
                     || (item.SentAt >= dayStartUtc && item.SentAt < dayEndUtc)
-                    || item.Status == MaxOutboxStatuses.Processing), ct);
-        if (sentToday >= runtime.DailyLimitPerRecipient)
+                    || (item.Status == MaxOutboxStatuses.Processing
+                        && (!isNotification || item.LastErrorCode != TaskDeliveryNotStarted))
+                    || (isNotification && item.Status == MaxOutboxStatuses.Failed && item.LastErrorCode == UnknownDeliveryError
+                        && item.UpdatedAt >= dayStartUtc && item.UpdatedAt < dayEndUtc)), ct);
+        if (reservedSlots >= runtime.DailyLimitPerRecipient)
         {
-            if (scenario != MaxMessengerScenarios.Notifications)
+            if (!isNotification)
                 throw new InvalidOperationException("Достигнут дневной лимит MAX для получателя.");
             // Уведомление CRM уже сохранено и не будет создано повторно. Сохраняем
             // доставку MAX до следующих суток, а worker проверит свободный лимит.
@@ -650,9 +654,10 @@ public sealed class MaxOutboxProcessor(
             // Одна агрегатная выборка на порцию. Processing резервирует место до
             // ответа провайдера, включая отправки другого worker через полночь.
             // Попытки с неизвестным исходом резервируются до обработки всей порции.
-            var dailyUsage = quietHoursActive || linkIds.Length == 0
-                ? new Dictionary<int, int>()
-                : await db.MaxOutboxMessages.AsNoTracking()
+            var dailyUsage = new Dictionary<int, (int Used, int ProvisionalTasks)>();
+            if (!quietHoursActive && linkIds.Length > 0)
+            {
+                var usage = await db.MaxOutboxMessages.AsNoTracking()
                     .Where(item => linkIds.Contains(item.RecipientLinkId)
                         && ((item.SentAt >= dayStartUtc && item.SentAt < dayEndUtc)
                             || (item.Status == MaxOutboxStatuses.Processing
@@ -662,8 +667,17 @@ public sealed class MaxOutboxProcessor(
                             || (item.Status == MaxOutboxStatuses.Failed && item.LastErrorCode == MaxOutboxService.UnknownDeliveryError
                                 && item.UpdatedAt >= dayStartUtc && item.UpdatedAt < dayEndUtc)))
                     .GroupBy(item => item.RecipientLinkId)
-                    .Select(group => new { LinkId = group.Key, Count = group.Count() })
-                    .ToDictionaryAsync(item => item.LinkId, item => item.Count, ct);
+                    .Select(group => new
+                    {
+                        LinkId = group.Key,
+                        Count = group.Count(),
+                        ProvisionalTasks = group.Count(item => item.Status == MaxOutboxStatuses.Processing
+                            && item.LastErrorCode == MaxOutboxService.TaskDeliveryNotStarted),
+                    })
+                    .ToListAsync(ct);
+                foreach (var item in usage)
+                    dailyUsage[item.LinkId] = (item.Count, item.ProvisionalTasks);
+            }
             foreach (var message in messages)
             {
                 if (uncertainTaskIds.Contains(message.Id))
@@ -783,18 +797,23 @@ public sealed class MaxOutboxProcessor(
                     continue;
                 }
 
-                var used = dailyUsage.GetValueOrDefault(message.RecipientLinkId);
+                var (used, provisionalTasks) = dailyUsage.GetValueOrDefault(message.RecipientLinkId);
                 if (used >= settings.DailyLimitPerRecipient)
                 {
                     message.Status = MaxOutboxStatuses.Queued;
-                    message.NextAttemptAt = MaxOutboxService.NextQuotaDayUtc(localNow, settings, timeZone);
+                    var nextQuotaDay = MaxOutboxService.NextQuotaDayUtc(localNow, settings, timeZone);
+                    // Task claims that have not reached MAX may be cancelled without using a slot.
+                    var nextPoll = now.AddMinutes(1);
+                    message.NextAttemptAt = used - provisionalTasks < settings.DailyLimitPerRecipient && nextPoll < nextQuotaDay
+                        ? nextPoll : nextQuotaDay;
                     message.UpdatedAt = now;
                     continue;
                 }
-                dailyUsage[message.RecipientLinkId] = used + 1;
                 message.Status = MaxOutboxStatuses.Processing;
-                if (UserNotificationDomains.Resolve(resolvedNotificationType) == UserNotificationDomains.Task)
+                var isTask = UserNotificationDomains.Resolve(resolvedNotificationType) == UserNotificationDomains.Task;
+                if (isTask)
                     message.LastErrorCode = MaxOutboxService.TaskDeliveryNotStarted;
+                dailyUsage[message.RecipientLinkId] = (used + 1, isTask ? provisionalTasks + 1 : provisionalTasks);
                 message.AttemptCount++;
                 message.UpdatedAt = now;
                 processableMessages.Add((message, recipientId, resolvedNotificationType, sourceEventKey, source));
