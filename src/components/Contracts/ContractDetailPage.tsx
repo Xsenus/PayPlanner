@@ -1562,7 +1562,9 @@ export function ContractDetailPage({
     label: string; date?: string | null; target?: 'invoices' | 'acts' | 'money'; direction?: Invoice['type'];
     paymentId?: number | null; invoice?: { id?: number | null; number?: string | null };
     detail?: { label: string; amount?: number | null };
+    scheduled?: boolean;
   }[] = [
+    { label: 'Начало действия по договору', date: timelineContract.startDate, scheduled: true },
     { label: 'Передан на подписание', date: timelineContract.sentForSigningAt },
     { label: 'Договор заключён', date: timelineContract.concludedAt },
     { label: 'Последнее поступление по счетам', date: invoiceSettlement?.income.lastPaymentDate, target: 'invoices', direction: 'Income',
@@ -1580,6 +1582,7 @@ export function ContractDetailPage({
     })) : []),
     { label: 'Последний подписанный акт', date: loadedActSummary?.lastSignedAt, target: 'acts',
       detail: { label: 'Сумма акта', amount: loadedActSummary?.lastSignedActAmount } },
+    { label: 'Окончание срока по договору', date: timelineContract.isOpenEnded ? null : timelineContract.validUntil, scheduled: true },
     { label: 'Договор расторгнут', date: timelineContract.terminationDate },
     { label: 'Договор аннулирован', date: timelineContract.cancelledAt },
   ];
@@ -1589,12 +1592,12 @@ export function ContractDetailPage({
   const chronologyReturn = activeTab === 'chronology' ? { returnTab: 'chronology' as const } : {};
   const renderLifecycle = (events: typeof datedLifecycle, className: string) => (
     <ol className={className}>
-      {events.map(({ label, date, target, direction, paymentId, invoice, detail }) => {
+      {events.map(({ label, date, target, direction, paymentId, invoice, detail, scheduled }) => {
         const id = invoice?.id;
         const number = invoice?.number?.trim();
         const actId = target === 'acts' ? loadedActSummary?.lastSignedActId : null;
         const actNumber = target === 'acts' ? loadedActSummary?.lastSignedActNumber?.trim() : null;
-        return <li key={label} className="border-l-2 border-blue-200 pl-2 text-sm">
+        return <li key={label} className={`border-l-2 pl-2 text-sm ${scheduled ? 'border-dashed border-slate-300' : 'border-blue-200'}`}>
           {target ? (
             <button type="button" onClick={() => openFinancialList(target, direction, true)}
               className="block text-left font-medium text-blue-700 hover:underline">{label}</button>
@@ -1630,7 +1633,6 @@ export function ContractDetailPage({
 
   const chronologyEvents = activeTab === 'chronology' ? sortDatedEvents([
     { label: 'Дата договора', date: timelineContract.date },
-    { label: 'Начало действия', date: timelineContract.startDate },
     { label: 'Последний доходный счёт', date: invoiceSettlement?.income.lastInvoiceDate, target: 'invoices', direction: 'Income',
       invoice: { id: invoiceSettlement?.income.lastInvoiceId, number: invoiceSettlement?.income.lastInvoiceNumber } },
     { label: 'Последний расходный счёт', date: invoiceSettlement?.expense.lastInvoiceDate, target: 'invoices', direction: 'Expense',
@@ -2190,7 +2192,7 @@ export function ContractDetailPage({
           </div>
         </div>
         <div hidden={activeTab !== 'overview'} className="space-y-3">
-          {!editMode && (datedLifecycle.length > 0 || canViewAudit) && (
+          {!editMode && (
             <section aria-label="Этапы договора" className="rounded border bg-white p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-semibold">Этапы договора</h3>
@@ -2205,9 +2207,17 @@ export function ContractDetailPage({
                   )}
                 </div>
               </div>
-              {datedLifecycle.length > 0
-                ? renderLifecycle(datedLifecycle, 'mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4')
-                : <p className="mt-2 text-sm text-slate-600">Даты этапов пока не указаны.</p>}
+              {datedLifecycle.length > 0 && renderLifecycle(datedLifecycle, 'mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4')}
+              {chronologyLoading && <p role="status" className="mt-2 text-sm text-slate-600">Загружаем события по счетам, актам и платежам…</p>}
+              {chronologyErrors.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-x-2 text-sm text-rose-700">
+                  <p>Часть этапов по документам недоступна.</p>
+                  <button type="button" onClick={retryChronologySummaries} className="font-medium underline">Повторить загрузку этапов</button>
+                </div>
+              )}
+              {datedLifecycle.length === 0 && !chronologyLoading && chronologyErrors.length === 0 && (
+                <p className="mt-2 text-sm text-slate-600">Даты этапов пока не указаны.</p>
+              )}
             </section>
           )}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

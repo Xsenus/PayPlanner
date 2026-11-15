@@ -1032,7 +1032,7 @@ describe('ContractDetailPage integration', () => {
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     const stages = await screen.findByRole('region', { name: 'Этапы договора' });
     expect(within(stages).getAllByRole('listitem').map(item => item.textContent)).toEqual([
-      'Передан на подписание10.04.2026', 'Договор заключён11.04.2026', 'Договор расторгнут12.11.2026',
+      'Начало действия по договору10.04.2026', 'Передан на подписание10.04.2026', 'Договор заключён11.04.2026', 'Договор расторгнут12.11.2026',
     ]);
     const history = within(stages).getByRole('button', { name: 'Открыть историю договора' });
     expect(apiService.getObjectAuditHistory).not.toHaveBeenCalled();
@@ -1048,6 +1048,53 @@ describe('ContractDetailPage integration', () => {
     expect(within(stages).getByText('Договор расторгнут')).toBeTruthy();
     expect(screen.queryByText('Первоначальная редакция договора')).toBeNull();
     expect(apiService.getObjectAuditHistory).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('separates the contractual term from actual termination (open-ended: %s)', async isOpenEnded => {
+    rolePermissionsResult.accounts.canView = false;
+    rolePermissionsResult.payments.canView = false;
+    rolePermissionsResult.acts.canView = false;
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture, status: 'Terminated', startDate: '2026-04-13',
+      isOpenEnded, validUntil: '2027-04-13', terminationDate: '2026-11-12',
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const stages = within(await screen.findByRole('region', { name: 'Этапы договора' }));
+    const expectedTail = [
+      'Начало действия по договору13.04.2026',
+      'Договор расторгнут12.11.2026',
+      ...(!isOpenEnded ? ['Окончание срока по договору13.04.2027'] : []),
+    ];
+    expect(stages.getAllByRole('listitem').map(item => item.textContent)).toEqual(expectedTail);
+    fireEvent.click(stages.getByRole('button', { name: 'Открыть хронологию' }));
+    const chronology = within(await screen.findByRole('region', { name: 'Хронология договора' }));
+    expect(chronology.getAllByRole('listitem').map(item => item.textContent)).toEqual(['Дата договора10.04.2026', ...expectedTail]);
+    expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
+    expect(apiService.getStandaloneContractSettlement).not.toHaveBeenCalled();
+    expect(apiService.getActsSummary).not.toHaveBeenCalled();
+  });
+
+  it('keeps dates in the overview and retries only the unavailable document events', async () => {
+    rolePermissionsResult.accounts.canView = false;
+    rolePermissionsResult.payments.canView = false;
+    let rejectActs!: (error: Error) => void;
+    const summary = await apiService.getActsSummary();
+    vi.mocked(apiService.getActsSummary).mockClear()
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectActs = reject; }))
+      .mockResolvedValue({ ...summary, lastSignedAt: '2026-04-17T10:00:00Z' });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const stages = within(await screen.findByRole('region', { name: 'Этапы договора' }));
+    expect(stages.getByText('Начало действия по договору')).toBeTruthy();
+    expect(stages.getByRole('status').textContent).toContain('Загружаем события');
+    await act(async () => rejectActs(new Error('Offline')));
+    expect(stages.getByText('Начало действия по договору')).toBeTruthy();
+    expect(stages.getByText('Часть этапов по документам недоступна.')).toBeTruthy();
+    fireEvent.click(stages.getByRole('button', { name: 'Повторить загрузку этапов' }));
+    expect(await stages.findByRole('button', { name: 'Последний подписанный акт' })).toBeTruthy();
+    expect(stages.queryByText('Часть этапов по документам недоступна.')).toBeNull();
+    expect(apiService.getActsSummary).toHaveBeenCalledTimes(2);
+    expect(apiService.getInvoicesSummary).not.toHaveBeenCalled();
+    expect(apiService.getStandaloneContractSettlement).not.toHaveBeenCalled();
   });
 
   it('opens contract chronology with saved dates and retries financial events without opening audit', async () => {
@@ -1067,7 +1114,7 @@ describe('ContractDetailPage integration', () => {
     expect(document.activeElement).toBe(chronology.getByRole('heading'));
     expect(screen.getByRole('button', { name: 'Хронология' }).getAttribute('aria-current')).toBe('true');
     expect(chronology.getAllByRole('listitem').map(item => item.textContent)).toEqual([
-      'Дата договора10.04.2026', 'Передан на подписание11.04.2026', 'Договор заключён12.04.2026', 'Начало действия13.04.2026',
+      'Дата договора10.04.2026', 'Передан на подписание11.04.2026', 'Договор заключён12.04.2026', 'Начало действия по договору13.04.2026',
     ]);
     expect((await chronology.findByRole('alert')).textContent).toContain('Не удалось загрузить дату подписания акта.');
     expect(apiService.getActsSummary).toHaveBeenCalledOnce();
@@ -1387,6 +1434,7 @@ describe('ContractDetailPage integration', () => {
 
     const stages = within(within(overview).getByRole('region', { name: 'Этапы договора' }));
     expect(stages.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'Начало действия по договору10.04.2026',
       'Последнее поступление по счетам04.11.2026Получено по счёту 180 ₽Открыть счёт №Д-86',
       'Последняя оплата расходного счёта05.11.2026Оплачено по счёту 50 ₽',
       'Последний подписанный акт06.11.2026Сумма акта 95 ₽Открыть акт №А-219',
