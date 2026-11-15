@@ -557,7 +557,17 @@ public sealed class MaxOutboxProcessor(
 {
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector(MaxOutboxService.ProtectorPurpose);
 
-    private sealed record NotificationSource(string Type, int? TaskId, string? ChangeMetadata);
+    private sealed record NotificationSource(
+        string Type, string ObjectType, int? ObjectId, int? TaskJournalItemId, string? ChangeMetadata)
+    {
+        public int? TaskId => TaskJournalItemId ?? (ObjectType == "task" ? ObjectId : null);
+
+        public bool HasConflictingTaskReference =>
+            (!string.IsNullOrEmpty(ObjectType) && ObjectType != "task")
+            || TaskJournalItemId is <= 0
+            || (ObjectType == "task" && ObjectId is <= 0)
+            || (TaskJournalItemId.HasValue && ObjectId.HasValue && TaskJournalItemId != ObjectId);
+    }
 
     public async Task<int> ProcessBatchAsync(CancellationToken ct)
     {
@@ -607,9 +617,7 @@ public sealed class MaxOutboxProcessor(
                     .Select(notification => new
                     {
                         notification.RecipientUserId, notification.EventKey, notification.Type,
-                        TaskId = notification.ObjectType == "task"
-                            && (!notification.TaskJournalItemId.HasValue || notification.TaskJournalItemId == notification.ObjectId)
-                                ? notification.ObjectId : null,
+                        notification.ObjectType, notification.ObjectId, notification.TaskJournalItemId,
                         ChangeMetadata = notification.Type == UserNotificationTypes.TaskChanged
                             || notification.Type == UserNotificationTypes.TaskComment
                             || notification.Type == UserNotificationTypes.TaskReminder
@@ -623,7 +631,8 @@ public sealed class MaxOutboxProcessor(
                     .ToDictionary(group => group.Key, group =>
                     {
                         var source = group.First();
-                        return new NotificationSource(source.Type, source.TaskId, source.ChangeMetadata);
+                        return new NotificationSource(
+                            source.Type, source.ObjectType, source.ObjectId, source.TaskJournalItemId, source.ChangeMetadata);
                     });
             var localDayStart = DateTime.SpecifyKind(localNow.Date, DateTimeKind.Unspecified);
             var dayStartUtc = TimeZoneInfo.ConvertTimeToUtc(localDayStart, timeZone);
@@ -837,9 +846,11 @@ public sealed class MaxOutboxProcessor(
                         var sourceTaskId = source?.TaskId;
                         var expectedTaskId = message.TaskId ?? keyTaskId ?? sourceTaskId;
                         var hasTaskLink = MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var linkedTaskId);
-                        if (expectedTaskId is int expected
-                            && ((keyTaskId.HasValue && keyTaskId != expected) || (sourceTaskId.HasValue && sourceTaskId != expected)
-                                || (hasTaskLink && linkedTaskId != expected)))
+                        if (source is { HasConflictingTaskReference: true }
+                            || (expectedTaskId is int expected
+                                && ((keyTaskId.HasValue && keyTaskId != expected)
+                                    || (sourceTaskId.HasValue && sourceTaskId != expected)
+                                    || (hasTaskLink && linkedTaskId != expected))))
                         {
                             await CancelAsync(message, "task-link-invalid", ct);
                             continue;

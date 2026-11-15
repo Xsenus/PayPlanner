@@ -785,7 +785,11 @@ public sealed partial class MaxOutboxServiceTests
 
     [Theory]
     [InlineData("matched", true)]
+    [InlineData("legacy-task-reference-only", true)]
+    [InlineData("legacy-no-reference", false)]
     [InlineData("different-task", false)]
+    [InlineData("conflicting-task-references", false)]
+    [InlineData("different-object-type", false)]
     [InlineData("invalid-json", false)]
     public async Task TaskChangeNotification_UsesOnlyAllowlistedFieldsFromTheMatchingTask(string source, bool includesFields)
     {
@@ -795,13 +799,32 @@ public sealed partial class MaxOutboxServiceTests
         {
             EventKey = $"task:{task.Id}:changed:{new string('x', 72)}",
         };
+        int? otherTaskId = null;
+        if (source == "conflicting-task-references")
+        {
+            var otherTask = new TaskJournalItem { Title = "Другая задача", ObjectName = task.ObjectName };
+            fixture.Db.TaskJournalItems.Add(otherTask);
+            await fixture.Db.SaveChangesAsync();
+            otherTaskId = otherTask.Id;
+        }
         fixture.Db.UserNotifications.Add(new UserNotification
         {
             RecipientUserId = fixture.UserId,
             Type = UserNotificationTypes.TaskChanged,
             EventKey = request.EventKey,
-            ObjectType = "task",
-            ObjectId = source == "different-task" ? task.Id + 1 : task.Id,
+            ObjectType = source switch
+            {
+                "different-object-type" => "case",
+                "legacy-task-reference-only" or "legacy-no-reference" => string.Empty,
+                _ => "task",
+            },
+            ObjectId = source switch
+            {
+                "different-task" => task.Id + 1,
+                "legacy-task-reference-only" or "legacy-no-reference" => null,
+                _ => task.Id,
+            },
+            TaskJournalItemId = otherTaskId ?? (source == "legacy-task-reference-only" ? task.Id : null),
             MetadataJson = source == "invalid-json" ? "{invalid" : JsonSerializer.Serialize(new
             {
                 changeLabels = new[] { "Неизвестное поле: PRIVATE", "Описание: PRIVATE", "Срок: PRIVATE",
@@ -813,7 +836,7 @@ public sealed partial class MaxOutboxServiceTests
         var api = new RecordingApiClient();
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
 
-        if (source == "different-task")
+        if (source is "different-task" or "conflicting-task-references" or "different-object-type")
         {
             Assert.Empty(api.Messages);
             Assert.Equal("task-link-invalid", (await fixture.Db.MaxOutboxMessages.SingleAsync()).LastErrorCode);
