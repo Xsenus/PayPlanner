@@ -1314,6 +1314,47 @@ public class InvoicesControllerValidationTests
     }
 
     [Fact]
+    public async Task Update_RejectsStaleNumberSourceAfterTheInvoiceMovesToAnotherYear()
+    {
+        await using var db = await CreateContextAsync();
+        var clientId = await CreateClientAsync(db, "Concurrent annual update client");
+        var december = new DateTime(2027, 12, 31);
+        var january = new DateTime(2028, 1, 1);
+        var invoiceId = await CreateInvoiceAsync(db, clientId, "1", request =>
+        {
+            request.Date = december;
+            request.DueDate = december;
+        });
+        await CreateInvoiceAsync(db, clientId, "2", request =>
+        {
+            request.Date = january;
+            request.DueDate = january;
+        });
+        var original = await db.Payments.Include(item => item.Invoice).SingleAsync(item => item.Id == invoiceId);
+        var headerId = original.Invoice!.Id;
+
+        // The tracked rows model an edit that read the original year before another transaction committed.
+        await db.Invoices.Where(item => item.Id == headerId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Date, january));
+        await db.Payments.Where(item => item.Id == invoiceId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.AccountDate, january));
+        Assert.Equal(december, original.Invoice!.Date);
+
+        var controller = CreateController(db, isAdmin: true, userId: null);
+        var request = CreateRequest("2", clientId, december);
+        Assert.IsType<ConflictObjectResult>((await controller.Update(invoiceId, request, default)).Result);
+        var numbers = await db.Invoices.AsNoTracking().Where(item => item.Date == january)
+            .OrderBy(item => item.Number).Select(item => item.Number).ToListAsync();
+        Assert.Equal(new[] { "1", "2" }, numbers);
+
+        db.ChangeTracker.Clear();
+        Assert.IsType<OkObjectResult>((await controller.Update(invoiceId, request, default)).Result);
+        var saved = await db.Invoices.AsNoTracking().SingleAsync(item => item.Id == headerId);
+        Assert.Equal(december, saved.Date);
+        Assert.Equal("2", saved.Number);
+    }
+
+    [Fact]
     public async Task Update_RejectsMutatingProtectedInstallmentPayment()
     {
         await using var db = await CreateContextAsync();

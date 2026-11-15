@@ -2138,9 +2138,6 @@ public class InvoicesController : ControllerBase
 
         await using var updateTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         await InvoiceNumberYear.LockAsync(_db, invoiceDate.Year, ct);
-        var (resolvedNumber, numberError) = await ResolveInvoiceNumberForSaveAsync(number, invoiceDate, id, request.AllowDuplicateNumberOnImport, ct);
-        if (numberError is not null) return numberError;
-        number = resolvedNumber;
 
         if (existingInvoiceEntityId.HasValue && existingInvoiceEntityId.Value > 0)
         {
@@ -2155,6 +2152,30 @@ public class InvoicesController : ControllerBase
             // Legacy invoices still share their payment row with task billing links.
             await LockInvoiceDeletionPaymentsAsync([payment], ct);
         }
+
+        // A concurrent move to another year can leave the tracked date unchanged by this edit.
+        // In that case EF would write the new number without writing the requested date.
+        var currentNumberSource = await BuildVisibleInvoicePaymentsQuery(trackChanges: false, visibility)
+            .Where(item => item.Id == id)
+            .Select(item => new
+            {
+                item.InvoiceId,
+                Number = item.Invoice != null ? item.Invoice.Number : item.Account,
+                Date = item.Invoice != null ? item.Invoice.Date : item.AccountDate ?? item.Date,
+                item.Status,
+                item.InvoiceWorkflowStatus,
+            }).SingleOrDefaultAsync(ct);
+        if (currentNumberSource is null || currentNumberSource.InvoiceId != payment.InvoiceId
+            || !string.Equals(currentNumberSource.Number, payment.Invoice?.Number ?? payment.Account, StringComparison.Ordinal)
+            || currentNumberSource.Date.Date != (payment.Invoice?.Date ?? payment.AccountDate ?? payment.Date).Date
+            || currentNumberSource.Status != payment.Status || currentNumberSource.InvoiceWorkflowStatus != payment.InvoiceWorkflowStatus)
+        {
+            return Conflict(new { message = "Счёт изменился во время редактирования. Обновите карточку и повторите сохранение." });
+        }
+
+        var (resolvedNumber, numberError) = await ResolveInvoiceNumberForSaveAsync(number, invoiceDate, id, request.AllowDuplicateNumberOnImport, ct);
+        if (numberError is not null) return numberError;
+        number = resolvedNumber;
 
         var linkedTaskBindings = await _db.TaskJournalItems
             .AsNoTracking()
