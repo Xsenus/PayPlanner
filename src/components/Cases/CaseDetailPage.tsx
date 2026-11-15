@@ -64,7 +64,7 @@ import {
 
 import { ApiHttpFailure, apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
-import { CaseCloseErrorDetails } from './CaseCloseErrorDetails';
+import { CaseCloseErrorDetails, isMissingCaseFinalReportAssignee } from './CaseCloseErrorDetails';
 import { useDocumentDeliveryOwner, type DocumentDeliveryOperation, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { captureAuthSessionIdentity } from '../../services/authService';
 import { isCaseConversationRealtimeChange, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
@@ -1317,6 +1317,18 @@ function buildCourtComplaintDraft(instance = 'first', complaint?: ClientCaseCour
   };
 }
 
+function getCaseHeaderValues(caseItem: ClientCase) {
+  return {
+    status: caseItem.status || 'Open',
+    priority: caseItem.priority || 'normal',
+    stage: caseItem.stage || '',
+    responsible: caseItem.responsibleUserId ? String(caseItem.responsibleUserId) : '',
+    hiddenFromExecutor: Boolean(caseItem.isHiddenFromExecutor),
+    inactivityReminders: caseItem.inactivityRemindersEnabled !== false,
+    inactivityRemindersDisabledReason: caseItem.inactivityRemindersDisabledReason ?? '',
+  };
+}
+
 function buildCaseEditDraft(caseItem: ClientCase, timeZoneId = activeCaseTimeZoneId): CaseEditDraft {
   return {
     originalSource: captureCaseEditSource(caseItem),
@@ -1735,6 +1747,7 @@ function CaseDetailScreen({
   const [documentReloadToken, setDocumentReloadToken] = useState(0);
   const [creatingTask, setCreatingTask] = useState(false);
   const [savingHeader, setSavingHeader] = useState(false);
+  const headerBeforeReportAssigneeRefresh = useRef<ClientCase | null>(null);
   const [reviewingPosition, setReviewingPosition] = useState(false);
   const [confirmingNextHearing, setConfirmingNextHearing] = useState(false);
   const [requestingAccess, setRequestingAccess] = useState(false);
@@ -2217,6 +2230,7 @@ function CaseDetailScreen({
       .catch((err) => {
         if (!isReadCurrent()) return;
         if (isHttpErrorStatus(err, 401) || isHttpErrorStatus(err, 403) || isHttpErrorStatus(err, 404)) {
+          headerBeforeReportAssigneeRefresh.current = null;
           retainedEditorDraft.current = null;
           setCaseEditDraftState(null);
           setEditPageOpen(false);
@@ -2903,13 +2917,20 @@ function CaseDetailScreen({
 
   useEffect(() => {
     if (!caseItem) return;
-    setStatusDraft(caseItem.status || 'Open');
-    setPriorityDraft(caseItem.priority || 'normal');
-    setStageDraft(caseItem.stage || '');
-    setResponsibleDraft(caseItem.responsibleUserId ? String(caseItem.responsibleUserId) : '');
-    setHiddenFromExecutorDraft(Boolean(caseItem.isHiddenFromExecutor));
-    setInactivityRemindersDraft(caseItem.inactivityRemindersEnabled !== false);
-    setInactivityRemindersDisabledReasonDraft(caseItem.inactivityRemindersDisabledReason ?? '');
+    const values = getCaseHeaderValues(caseItem);
+    const previous = headerBeforeReportAssigneeRefresh.current;
+    headerBeforeReportAssigneeRefresh.current = null;
+    if (previous?.id === caseItem.id) {
+      if (JSON.stringify(getCaseHeaderValues(previous)) === JSON.stringify(values)) return;
+      setNotice('Параметры дела изменились. Проверьте актуальные значения перед закрытием.');
+    }
+    setStatusDraft(values.status);
+    setPriorityDraft(values.priority);
+    setStageDraft(values.stage);
+    setResponsibleDraft(values.responsible);
+    setHiddenFromExecutorDraft(values.hiddenFromExecutor);
+    setInactivityRemindersDraft(values.inactivityReminders);
+    setInactivityRemindersDisabledReasonDraft(values.inactivityRemindersDisabledReason);
   }, [caseItem]);
 
   const stageTaskTemplates = useMemo(
@@ -2952,8 +2973,13 @@ function CaseDetailScreen({
 
   const requestCaseReload = () => {
     const operation = beginScreenOperation('case:refresh'); if (!operation) return;
-    try { caseReadConfirmed.current = false; setReloadToken(value => value + 1); }
-    finally { operation.finish(); }
+    try {
+      if (!editPageOpen && caseItem && error && isMissingCaseFinalReportAssignee(error)) {
+        headerBeforeReportAssigneeRefresh.current = caseItem;
+      }
+      caseReadConfirmed.current = false;
+      setReloadToken(value => value + 1);
+    } finally { operation.finish(); }
   };
 
   const reportCaseError = (error: unknown, fallback: string) => {
@@ -4901,7 +4927,11 @@ function CaseDetailScreen({
           </div>
         </div>
 
-        {error ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"><CaseCloseErrorDetails message={error} /></div> : null}
+        {error ? (
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            <CaseCloseErrorDetails message={error} onRefresh={requestCaseReload} refreshing={pageBusy || caseTaskBulkBusy} />
+          </div>
+        ) : null}
         {notice ? <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800">{noticeContent}</div> : null}
         {canEdit ? <ClientPortalAccessPanel caseItem={caseItem} documents={documents} /> : null}
         {stageTransitionPrompt ? (
@@ -6168,8 +6198,12 @@ function CaseEditPage({
           </div>
         </div>
 
-        {error ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"><CaseCloseErrorDetails message={error} /></div> : null}
-        {requiresRefresh && !saving ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Обновите данные дела перед следующим сохранением. Черновик останется в редакторе. <button type="button" onClick={onReload} className="ml-2 font-semibold underline">Обновить данные дела</button></div> : null}
+        {error ? (
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            <CaseCloseErrorDetails message={error} onRefresh={onReload} refreshing={saving} />
+          </div>
+        ) : null}
+        {requiresRefresh && !saving && (!error || !isMissingCaseFinalReportAssignee(error)) ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Обновите данные дела перед следующим сохранением. Черновик останется в редакторе. <button type="button" onClick={onReload} className="ml-2 font-semibold underline">Обновить данные дела</button></div> : null}
 
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(360px,0.85fr)]">
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

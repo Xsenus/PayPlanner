@@ -90,7 +90,7 @@ describe('CaseModal', () => {
   });
 
   it('retains the draft when closing the case requires a final report assignee', async () => {
-    const onSave = vi.fn().mockRejectedValue(new Error(
+    const onSave = vi.fn().mockRejectedValueOnce(new Error(
       'HTTP 400 Bad Request - Перед закрытием дела выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.'));
     const onClose = vi.fn();
     render(<CaseModal isOpen caseData={createCase()} onClose={onClose} onSave={onSave} />);
@@ -100,8 +100,12 @@ describe('CaseModal', () => {
     fireEvent.keyDown(title, { key: 'Enter', ctrlKey: true });
     expect(await screen.findByText(/Попросите администратора назначить ответственного/)).toBeTruthy();
     expect(title).toHaveProperty('value', 'Черновик закрытия дела');
+    expect(screen.getByText('После назначения ответственного повторите сохранение в открытой форме.')).toBeTruthy();
     expect(onSave).toHaveBeenCalledOnce();
     expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(title, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onSave).toHaveBeenNthCalledWith(2, expect.objectContaining({ title: 'Черновик закрытия дела' }), expect.anything());
   });
 
   it.each(['metadata', 'business'])('case draft boundary: retains input and its original snapshot on same-case %s refresh', async refresh => {

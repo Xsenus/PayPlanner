@@ -5270,6 +5270,39 @@ describe('CaseDetailPage', () => {
     expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])('refreshes the case after an assignee refusal (concurrent header change: %s)', async changed => {
+    vi.mocked(apiService.bulkUpdateCases).mockRejectedValueOnce(new ApiHttpFailure(400,
+      'HTTP 400 Bad Request - Перед закрытием дел выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.'));
+    const initial = createCase();
+    vi.mocked(apiService.getCaseV2)
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(createCase(changed ? { stage: 'Новая стадия коллеги' } : {}));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText(initial.title);
+    fireEvent.change(screen.getByLabelText('Статус дела'), { target: { value: 'Closed' } });
+    fireEvent.change(screen.getByLabelText('Стадия дела'), { target: { value: 'Моя стадия' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/u }));
+
+    const refresh = await screen.findByRole('button', { name: 'Обновить данные дела' });
+    expect(screen.getByRole('button', { name: /^Сохранить$/u })).toHaveProperty('disabled', true);
+    fireEvent.click(refresh);
+    const save = await screen.findByRole('button', { name: /^Сохранить$/u });
+    await waitFor(() => expect(save).toHaveProperty('disabled', false));
+    expect(screen.getByLabelText('Статус дела')).toHaveProperty('value', changed ? 'Open' : 'Closed');
+    expect(screen.getByLabelText('Стадия дела')).toHaveProperty('value', changed ? 'Новая стадия коллеги' : 'Моя стадия');
+    expect(apiService.getCaseV2).toHaveBeenCalledTimes(2);
+    expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
+    if (changed) {
+      expect(await screen.findByText('Параметры дела изменились. Проверьте актуальные значения перед закрытием.')).toBeTruthy();
+      return;
+    }
+
+    fireEvent.click(save);
+    await waitFor(() => expect(apiService.bulkUpdateCases).toHaveBeenNthCalledWith(
+      2, expect.objectContaining({ ids: [15], status: 'Closed', stage: 'Моя стадия' }),
+    ));
+  });
+
   it('generates a case document template from the case card', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
 

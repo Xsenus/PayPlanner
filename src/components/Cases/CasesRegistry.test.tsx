@@ -823,7 +823,10 @@ describe('CasesRegistry', () => {
 
     expect(await screen.findByText(/Попросите администратора назначить ответственного/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Открыть настройку итоговых отчётов' })).toBeNull();
-    expect(screen.getAllByLabelText('Выбрать дело 2026-001')[0]).toHaveProperty('checked', true);
+    const beforeRefresh = vi.mocked(apiService.getCasesV2).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список дел' }));
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenCalledTimes(beforeRefresh + 1));
+    expect((await screen.findAllByLabelText('Выбрать дело 2026-001'))[0]).toHaveProperty('checked', true);
     expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
   });
 

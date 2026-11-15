@@ -884,7 +884,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   };
 
   const runBulkCaseUpdate = async (payload: Parameters<typeof apiService.bulkUpdateCases>[0], kind: 'apply' | 'archive' | 'one') => {
-    const operation = canBulkEditCases ? bulkActionOwner.begin(kind) : null;
+    const operation = canBulkEditCases && !loading ? bulkActionOwner.begin(kind) : null;
     if (!operation) return;
     setError(null);
     setNotice(null);
@@ -1280,7 +1280,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
             <button
               type="button"
               onClick={() => void archiveCase(item.id)}
-              disabled={bulkSaving || item.status === 'Closed'}
+              disabled={loading || bulkSaving || item.status === 'Closed'}
               aria-label="В архив"
               title="В архив"
               className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-amber-200 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
@@ -1768,7 +1768,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
               <button
                 type="button"
                 onClick={() => void applyBulkUpdate()}
-                disabled={bulkSaving || (!bulkStatus && !bulkResponsibleUserId && !bulkStage.trim() && !bulkPriority && bulkControlState === 'keep')}
+                disabled={loading || bulkSaving || (!bulkStatus && !bulkResponsibleUserId && !bulkStage.trim() && !bulkPriority && bulkControlState === 'keep')}
                 className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
                 {bulkSaving ? 'Сохраняем...' : 'Применить'}
               </button>
@@ -1784,7 +1784,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
               <button
                 type="button"
                 onClick={() => void archiveSelectedCases()}
-                disabled={bulkSaving || selectedIds.length === 0}
+                disabled={loading || bulkSaving || selectedIds.length === 0}
                 className="h-10 rounded-lg border border-amber-200 bg-amber-50 px-4 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50">
                 В архив
               </button>
@@ -1800,7 +1800,13 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
         ) : null}
 
         {error ? (
-          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"><CaseCloseErrorDetails message={error} /></div>
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            <CaseCloseErrorDetails message={error} onRefresh={() => {
+              setError(null);
+              setLoading(true);
+              setReloadToken(value => value + 1);
+            }} refreshLabel="Обновить список дел" refreshing={loading || bulkSaving} />
+          </div>
         ) : null}
         {notice ? (
           <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800">{notice}</div>
@@ -2054,7 +2060,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
             type="button"
             role="menuitem"
             onClick={() => runContextMenuAction(() => void archiveCase(caseContextMenu.item.id))}
-            disabled={bulkSaving || caseContextMenu.item.status === 'Closed'}
+            disabled={loading || bulkSaving || caseContextMenu.item.status === 'Closed'}
             className="flex w-full items-center gap-2 px-3 py-2 text-left text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
             <Archive className="h-4 w-4" /> В архив
           </button>
