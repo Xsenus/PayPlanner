@@ -1914,7 +1914,7 @@ function CaseDetailScreen({
     setRequestedDiskFolder(previous => previous === request ? undefined : previous);
   }, []);
   const [diskCopyReceipt, setDiskCopyReceipt] = useState<{
-    scope: string; version: string; path: string; documentId: number; unavailable?: boolean;
+    scope: string; version: string; path: string; documentId: number; folderVersion?: string; unavailable?: boolean; subfolderChanged?: boolean;
   } | null>(null);
   const savedDiskCopy = diskCopyReceipt?.scope === childCaseOwner.scope && diskCopyReceipt.version === diskCopyVersion
     ? diskCopyReceipt : null;
@@ -3331,7 +3331,7 @@ function CaseDetailScreen({
         recordPendingCopy('Копия сохранена по прежней привязке. Проверьте текущую папку перед повторной отправкой.', false);
         return;
       }
-      setDiskCopyReceipt({ scope: childCaseOwner.scope, version, path, documentId });
+      setDiskCopyReceipt({ scope: childCaseOwner.scope, version, path, documentId, folderVersion });
       setDiskFolderRevision(value => value + 1);
       clearPendingDiskCopy(documentId);
       setNotice(`Документ «${fileName}» сохранён в CRM и в папке дела на Яндекс.Диске.`);
@@ -3406,7 +3406,7 @@ function CaseDetailScreen({
         recordError(differentFile ? DIFFERENT_DISK_FILE_MESSAGE : 'Не удалось подтвердить совпадение с исходным документом.', differentFile);
         return;
       }
-      setDiskCopyReceipt({ scope: childCaseOwner.scope, version: copy.version, path, documentId: copy.id });
+      setDiskCopyReceipt({ scope: childCaseOwner.scope, version: copy.version, path, documentId: copy.id, folderVersion: copy.folderVersion });
       clearPendingDiskCopy(copy.id);
       setDiskFolderRevision(value => value + 1);
       setNotice(`Копия документа «${copy.fileName}» совпадает с исходником из CRM.`);
@@ -3424,15 +3424,17 @@ function CaseDetailScreen({
   };
 
   const downloadSavedDiskCopy = async () => {
-    if (!caseItem || !savedDiskCopy) return;
+    if (!caseItem || !savedDiskCopy || savedDiskCopy.subfolderChanged) return;
     const operation = childCaseOwner.begin('document:downloadDiskCopy');
     if (!operation) return;
-    const { path, version } = savedDiskCopy;
+    const { path, version, folderVersion } = savedDiskCopy;
     const isCurrent = () => operation.isCurrent() && currentDiskCopyVersion.current === version;
     setError(null);
     try {
       const result = await awaitOwnedUiResult(
-        () => apiService.downloadCaseDiskFile(caseItem.id, path, version), isCurrent);
+        () => folderVersion
+          ? apiService.downloadCaseDiskFile(caseItem.id, path, version, undefined, folderVersion)
+          : apiService.downloadCaseDiskFile(caseItem.id, path, version), isCurrent);
       downloadBlob(result.blob, result.fileName);
       if (savedDiskCopy.unavailable) {
         setDiskCopyReceipt(previous => previous === savedDiskCopy ? { ...previous, unavailable: false } : previous);
@@ -3442,8 +3444,9 @@ function CaseDetailScreen({
       const message = extractDisplayErrorMessage(failure, 'Не удалось скачать копию с Яндекс.Диска.');
       if (failure instanceof ApiHttpFailure && failure.status === 412) {
         handleCaseDiskBindingStatus({ kind: 'unavailable', message });
-      } else if (failure instanceof ApiHttpFailure && failure.status === 404) {
-        setDiskCopyReceipt(previous => previous === savedDiskCopy ? { ...previous, unavailable: true } : previous);
+      } else if (failure instanceof ApiHttpFailure && (failure.status === 404 || (failure.status === 409 && folderVersion))) {
+        setDiskCopyReceipt(previous => previous === savedDiskCopy
+          ? { ...previous, unavailable: true, subfolderChanged: failure.status === 409 } : previous);
         setNotice(null);
         setDiskFolderRevision(value => value + 1);
       } else {
@@ -5950,12 +5953,13 @@ function CaseDetailScreen({
               {savedDiskCopy && (
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
                   {savedDiskCopy.unavailable
-                    ? <p role="alert" className="text-amber-800">Копия на Яндекс.Диске или её папка недоступны.</p>
+                    ? <p role="alert" className="text-amber-800">{savedDiskCopy.subfolderChanged
+                      ? CHANGED_DISK_SUBFOLDER_MESSAGE : 'Копия на Яндекс.Диске или её папка недоступны.'}</p>
                     : <p className="break-all">Копия в папке дела: {savedDiskCopy.path}</p>}
-                  <button type="button" disabled={childCaseOwner.busy || documentReadOwner.busy} onClick={() => void downloadSavedDiskCopy()}
-                    className="font-medium text-indigo-700 underline disabled:opacity-50">
+                  {!savedDiskCopy.subfolderChanged && <button type="button" disabled={childCaseOwner.busy || documentReadOwner.busy}
+                    onClick={() => void downloadSavedDiskCopy()} className="font-medium text-indigo-700 underline disabled:opacity-50">
                     {savedDiskCopy.unavailable ? 'Повторить скачивание копии' : 'Скачать копию с Яндекс.Диска'}
-                  </button>
+                  </button>}
                   {diskCopySource && (
                     <button type="button" disabled={childCaseOwner.busy || documentReadOwner.busy}
                       onClick={() => void downloadDocument(diskCopySource)}

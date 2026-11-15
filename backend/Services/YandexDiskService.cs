@@ -89,7 +89,8 @@ public interface IYandexDiskService
         => throw new NotSupportedException();
     Task<YandexDiskBoundFolderListing> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, int offset, CancellationToken ct)
         => throw new NotSupportedException();
-    Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, CancellationToken ct)
+    Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, CancellationToken ct,
+        string? folderVersion = null)
         => throw new NotSupportedException();
     Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
         string fileName, Stream content, string? contentType, CancellationToken ct, string? folderVersion = null)
@@ -897,12 +898,12 @@ public sealed class YandexDiskService : IYandexDiskService
     }
 
     public async Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
-        string relative, CancellationToken ct)
+        string relative, CancellationToken ct, string? folderVersion = null)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         var filePath = NormalizeRequiredRelativePath(relative, "Выберите файл для скачивания.");
         var target = await ResolveBoundReadPathAsync(settings, folder, filePath, ct);
-        var (_, validateFolder) = await CaptureBoundFolderCheckAsync(settings, folder, target[..target.LastIndexOf('/')], ct);
+        var (_, validateFolder) = await CaptureBoundFolderCheckAsync(settings, folder, target[..target.LastIndexOf('/')], ct, folderVersion);
         var download = await OpenReadAsync(settings, target, ct, validateFolder);
         try
         {

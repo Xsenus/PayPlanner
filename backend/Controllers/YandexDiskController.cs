@@ -1192,7 +1192,7 @@ public sealed class YandexDiskController : ControllerBase
 
     [HttpGet("crm/cases/{caseId:int}/folder/download")]
     public async Task<IActionResult> DownloadCaseFolderFile(int caseId, [FromQuery] string? path,
-        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct)
+        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct, [FromQuery] string? folderVersion = null)
     {
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct);
         if (clientCase is null) return NotFound();
@@ -1201,7 +1201,7 @@ public sealed class YandexDiskController : ControllerBase
         if (version != CaseFolderVersion(stored) || ReadBindingForCase(stored, clientCase) is not { } binding) return CaseFolderChanged();
         try
         {
-            var file = await _service.OpenBoundFileAsync(binding.ConnectionId, binding.Folder, relative, ct);
+            var file = await _service.OpenBoundFileAsync(binding.ConnectionId, binding.Folder, relative, ct, folderVersion);
             var handedOff = false;
             try
             {

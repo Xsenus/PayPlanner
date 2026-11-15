@@ -5794,7 +5794,7 @@ describe('CaseDetailPage', () => {
     expect(crm).toHaveBeenCalledOnce();
   });
 
-  it.each(['saved', 'retry', 'rebound', 'replaced', 'verify replaced'] as const)('copies a new case document into a confirmed subfolder: %s', async outcome => {
+  it.each(['saved', 'retry', 'rebound', 'replaced', 'verify replaced', 'download replaced'] as const)('copies a new case document into a confirmed subfolder: %s', async outcome => {
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
     const list = vi.mocked(apiService.listCaseDiskFolder);
@@ -5923,6 +5923,16 @@ describe('CaseDetailPage', () => {
         expect(copy).toHaveBeenLastCalledWith(15, 9, '"bound"', undefined, 'Суд', 'court-folder-original');
       }
       expect(await screen.findByText('Копия в папке дела: Суд/claim.pdf')).toBeTruthy();
+      if (outcome === 'download replaced') {
+        const download = vi.mocked(apiService.downloadCaseDiskFile);
+        download.mockRejectedValueOnce(changedSubfolder);
+        fireEvent.click(screen.getByRole('button', { name: 'Скачать копию с Яндекс.Диска' }));
+        expect(await screen.findByText('Подпапка дела изменилась. Выберите папку заново.')).toBeTruthy();
+        expect(download).toHaveBeenCalledExactlyOnceWith(15, 'Суд/claim.pdf', '"bound"', undefined, 'court-folder-original');
+        expect(screen.queryByRole('button', { name: 'Повторить скачивание копии' })).toBeNull();
+        expect(screen.queryByText('Копия в папке дела: Суд/claim.pdf')).toBeNull();
+        expect(copy).toHaveBeenCalledTimes(1);
+      }
     }
     expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
   });

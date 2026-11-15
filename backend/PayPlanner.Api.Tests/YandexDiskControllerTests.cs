@@ -484,6 +484,14 @@ public sealed class YandexDiskControllerTests
             Assert.Equal(1, file.FileStream.ReadByte());
         }
 
+        var subfolder = (await employee.ListCaseFolder(visible.Id, "Court", 0, bound.Version, ct)).Value!;
+        var childFile = Assert.IsType<FileStreamResult>(await employee.DownloadCaseFolderFile(
+            visible.Id, "Court/report.pdf", bound.Version, ct, subfolder.FolderVersion));
+        await using (childFile.FileStream)
+        {
+            Assert.Equal("chosen-folder", service.LastBoundFileFolderVersion);
+        }
+
         service.BeforeBoundFileReturned = async () =>
         {
             Assert.False((await administrator.UnbindCaseFolder(visible.Id, bound.Version, ct)).Value!.Linked);
@@ -1285,10 +1293,12 @@ public sealed class YandexDiskControllerTests
 
         public Func<Task>? BeforeBoundFileReturned { get; set; }
         public MemoryStream? LastBoundFileStream { get; private set; }
+        public string? LastBoundFileFolderVersion { get; private set; }
 
         public async Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
-            string relative, CancellationToken ct)
+            string relative, CancellationToken ct, string? folderVersion = null)
         {
+            LastBoundFileFolderVersion = folderVersion;
             var stream = new MemoryStream([1, 2, 3]);
             LastBoundFileStream = stream;
             if (BeforeBoundFileReturned is { } beforeReturn) await beforeReturn();

@@ -218,7 +218,7 @@ public sealed class YandexDiskServiceTests
     [InlineData("removed")]
     [InlineData("different path")]
     [InlineData("root")]
-    public async Task BoundCopyChecksTheFolderSelectedInThePicker(string change)
+    public async Task BoundCopyAndDownloadCheckTheFolderSelectedInThePicker(string change)
     {
         await using var scope = await CreateDbScopeAsync();
         var resourceId = "original-subfolder";
@@ -240,7 +240,12 @@ public sealed class YandexDiskServiceTests
             if (url.Contains("/resources/download?", StringComparison.Ordinal))
             {
                 transfers.Add("download link");
-                return new HttpResponseMessage(HttpStatusCode.NotFound);
+                return JsonResponse("""{"href":"https://download.local/case-file"}""");
+            }
+            if (url == "https://download.local/case-file")
+            {
+                transfers.Add("download");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) };
             }
             var path = "disk:/Clients/Case 42";
             var id = "case-folder";
@@ -276,6 +281,9 @@ public sealed class YandexDiskServiceTests
         {
             Assert.True((await copy()).Success);
             Assert.Equal(new[] { "upload link", "put" }, transfers);
+            await using var download = await service.OpenBoundFileAsync(connection.Id, folder, file, ct, version);
+            Assert.Equal(1, download.Content.ReadByte());
+            Assert.Equal(new[] { "upload link", "put", "download link", "download" }, transfers);
             return;
         }
 
@@ -286,6 +294,10 @@ public sealed class YandexDiskServiceTests
         var verification = await Assert.ThrowsAsync<YandexDiskOperationException>(
             () => service.VerifyBoundFileAsync(connection.Id, folder, file, content, ct, version));
         Assert.True(verification.FolderSelectionChanged);
+        var failedDownload = await Assert.ThrowsAsync<YandexDiskOperationException>(
+            () => service.OpenBoundFileAsync(connection.Id, folder, file, ct, version));
+        Assert.Equal(409, failedDownload.StatusCode);
+        Assert.True(failedDownload.FolderSelectionChanged);
         Assert.Empty(transfers);
     }
 

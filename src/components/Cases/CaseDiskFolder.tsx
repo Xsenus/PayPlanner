@@ -325,10 +325,12 @@ export function CaseDiskFolder({
 
   function downloadFile(path: string) {
     const version = binding?.version;
-    if (!version) return;
+    if (!version || (relativePath && !folderVersion)) return;
     void run(async current => {
       try {
-        const result = await apiService.downloadCaseDiskFile(caseId, path, version);
+        const result = folderVersion
+          ? await apiService.downloadCaseDiskFile(caseId, path, version, undefined, folderVersion)
+          : await apiService.downloadCaseDiskFile(caseId, path, version);
         if (current()) downloadBlob(result.blob, result.fileName);
       } catch (failure) {
         if (!(failure instanceof ApiHttpFailure) || (failure.status !== 404 && failure.status !== 409)) throw failure;
@@ -493,6 +495,11 @@ export function CaseDiskFolder({
               )}
             </div>
           )}
+          {page && !copyFolderReady && <div className="space-y-1">
+            <p role="alert" className="text-amber-800">Не удалось подтвердить подпапку. Обновите список перед скачиванием или сохранением копии.</p>
+            <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
+              onClick={() => setListingRevision(value => value + 1)}>Обновить список папки</button>
+          </div>}
           {page && page.items.length === 0 && <p className="text-slate-600">На этой странице нет файлов и папок.</p>}
           {page && <ul className="divide-y divide-slate-100">
             {page.items.map(item => {
@@ -512,7 +519,7 @@ export function CaseDiskFolder({
                   </span>}
                 </span>
                 {item.isDirectory ? <button type="button" disabled={busy} className="text-indigo-700" onClick={() => openSubfolder(path)}>Открыть</button>
-                  : <button type="button" disabled={busy} className="text-indigo-700 disabled:opacity-50"
+                  : <button type="button" disabled={busy || !copyFolderReady} className="text-indigo-700 disabled:opacity-50"
                       onClick={() => downloadFile(path)}>Скачать</button>}
               </li>;
             })}
@@ -542,9 +549,6 @@ export function CaseDiskFolder({
             {copyQuery && matchingCopyOptions.length === 0 && (
               <p role="status" className="text-slate-600">Документы по этому запросу не найдены.</p>
             )}
-            {page && !copyFolderReady && <p role="alert" className="text-amber-800">
-              Не удалось подтвердить подпапку. Обновите список перед сохранением копии.
-            </p>}
             <label className="grid min-w-0 max-w-full gap-1">Документ из карточки дела
               <select value={documentId} disabled={busy || !copyFolderReady} onChange={event => {
                 const version = binding.version;

@@ -3498,9 +3498,9 @@ export class ApiService {
     );
   }
 
-  async downloadCaseDiskFile(caseId: number, path: string, version: string, signal?: AbortSignal) {
+  async downloadCaseDiskFile(caseId: number, path: string, version: string, signal?: AbortSignal, folderVersion?: string) {
     const session = captureAuthSessionIdentity();
-    const query = buildQuery({ path });
+    const query = buildQuery({ path, folderVersion });
     const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(
       `${API_BASE_URL}/yandex-disk/crm/cases/${caseId}/folder/download${query}`,
       { signal, cache: 'no-store', headers: { 'If-Match': version } });
