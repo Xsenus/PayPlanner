@@ -1874,8 +1874,7 @@ function CaseDetailScreen({
   const caseDiskFolder = caseDiskBindingStatus.kind === 'ready' ? caseDiskBindingStatus.folder : null;
   const caseDiskFolderLinked = caseDiskFolder?.linked === true;
   const diskCopyVersion = caseDiskFolderLinked ? caseDiskFolder.version : null;
-  const currentDiskCopyVersion = useRef(diskCopyVersion);
-  currentDiskCopyVersion.current = diskCopyVersion;
+  const currentDiskCopyVersion = useRef<string | null>(null);
   const [diskCopySelection, setDiskCopySelection] = useState<{ file: File; version: string; folder: string } | null>(null);
   const selectedDiskCopy = diskCopySelection && diskCopySelection.file === documentFile
     && diskCopySelection.version === diskCopyVersion ? diskCopySelection : null;
@@ -1899,6 +1898,7 @@ function CaseDetailScreen({
   const diskCopySource = savedDiskCopy?.unavailable && !documentsLoading && !documentsLoadError
     ? documents.find(document => document.id === savedDiskCopy.documentId) : undefined;
   const handleCaseDiskBindingStatus = useCallback((status: CaseDiskBindingStatus) => {
+    currentDiskCopyVersion.current = status.kind === 'ready' && status.folder.linked ? status.folder.version ?? null : null;
     setCaseDiskBindingStatus(status);
     setDiskCopySelection(null);
     setDiskCopyFolderPicker(null);
@@ -3278,18 +3278,32 @@ function CaseDetailScreen({
   const copyDocumentToBoundFolder = async (
     id: number, documentId: number, fileName: string, { version, folder }: { version: string; folder: string }, isCurrent: () => boolean,
   ) => {
+    const recordPendingCopy = (error: string, outcomeUnknown: boolean) => {
+      setPendingDiskCopies(copies => [
+        ...copies.filter(copy => copy.id !== documentId), { id: documentId, fileName, error, version, folder, outcomeUnknown },
+      ]);
+    };
+    if (!isCurrent()) return;
+    if (currentDiskCopyVersion.current !== version) {
+      recordPendingCopy('Прежняя папка больше не подтверждена. Копирование не началось.', false);
+      return;
+    }
+
     try {
       const result = await awaitOwnedUiResult(() => folder
         ? apiService.uploadCaseDocumentToBoundDiskFolder(id, documentId, version, undefined, folder)
         : apiService.uploadCaseDocumentToBoundDiskFolder(id, documentId, version), isCurrent);
-      if (!result.success) throw new Error('не удалось подтвердить выгрузку.');
-      if (currentDiskCopyVersion.current === version) {
-        const path = result.path;
-        const prefix = folder ? `${folder}/` : '';
-        const name = typeof path === 'string' && path.startsWith(prefix) ? path.slice(prefix.length) : '';
-        setDiskCopyReceipt(name && name !== '.' && name !== '..' && !/[/\\]/.test(name)
-          ? { scope: childCaseOwner.scope, version, path: prefix + name, documentId } : null);
+      const prefix = folder ? `${folder}/` : '';
+      const path = result?.path;
+      const name = typeof path === 'string' && path.startsWith(prefix) ? path.slice(prefix.length) : '';
+      if (!result?.success || !name.trim() || name === '.' || name === '..' || /[/\\]/.test(name)) {
+        throw new Error('не удалось подтвердить выгрузку.');
       }
+      if (currentDiskCopyVersion.current !== version) {
+        recordPendingCopy('Копия сохранена по прежней привязке. Проверьте текущую папку перед повторной отправкой.', false);
+        return;
+      }
+      setDiskCopyReceipt({ scope: childCaseOwner.scope, version, path: prefix + name, documentId });
       setDiskFolderRevision(value => value + 1);
       clearPendingDiskCopy(documentId);
       setNotice(`Документ «${fileName}» сохранён в CRM и в папке дела на Яндекс.Диске.`);
@@ -3297,13 +3311,13 @@ function CaseDetailScreen({
       if (!isCurrent() || err instanceof StaleUiOperationError) return;
       const error = extractDisplayErrorMessage(err, 'не удалось подтвердить выгрузку.');
       const outcomeUnknown = !(err instanceof ApiHttpFailure) || err.status === 408 || err.status >= 500;
-      if (err instanceof ApiHttpFailure && err.status === 412) {
-        handleCaseDiskBindingStatus({ kind: 'unavailable', message: error });
+      recordPendingCopy(error, outcomeUnknown);
+      if (currentDiskCopyVersion.current === version) {
+        if (err instanceof ApiHttpFailure && err.status === 412) {
+          handleCaseDiskBindingStatus({ kind: 'unavailable', message: error });
+        }
+        setDiskFolderRevision(value => value + 1);
       }
-      setPendingDiskCopies(copies => [
-        ...copies.filter(copy => copy.id !== documentId), { id: documentId, fileName, error, version, folder, outcomeUnknown },
-      ]);
-      setDiskFolderRevision(value => value + 1);
     }
   };
 
@@ -3319,14 +3333,15 @@ function CaseDetailScreen({
     diskCopyRetryPrompt.current = controller;
     setNotice(null);
     try {
-      if (copy.outcomeUnknown || destination) {
+      const changedDestination = destination !== undefined || copy.version !== target.version;
+      if (copy.outcomeUnknown || changedDestination) {
         const approved = await confirm({
-          title: destination ? 'Отправить в выбранную папку на Яндекс.Диске?' : 'Повторить отправку на Яндекс.Диск?',
+          title: changedDestination ? 'Отправить в выбранную папку на Яндекс.Диске?' : 'Повторить отправку на Яндекс.Диск?',
           description: [
             copy.outcomeUnknown ? `Файл «${copy.fileName}» мог уже сохраниться при предыдущей попытке.` : '',
             `CRM отправит «${copy.fileName}» ${targetFolderText}, проверит содержимое при совпадении имени и сохранит существующий файл при расхождении.`,
           ].filter(Boolean).join(' '),
-          confirmLabel: destination ? 'Отправить копию' : 'Повторить отправку',
+          confirmLabel: changedDestination ? 'Отправить копию' : 'Повторить отправку',
           cancelLabel: 'Отмена',
           signal: controller.signal,
         });
