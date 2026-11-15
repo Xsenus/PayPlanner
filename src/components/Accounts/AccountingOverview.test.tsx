@@ -1568,7 +1568,7 @@ describe('AccountingOverview', () => {
     expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(307, 'Expense');
     expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({
       supplierPage: 1, includeOutstandingPayments: true, documentPage: 2,
-      ...(groupKey ? { documentSupplierGroup: groupKey } : { documentSupplierId: 12, documentSupplierName: 'Поставщик' }),
+      ...(groupKey ? { documentSupplierGroup: groupKey, locateSupplierGroup: groupKey } : { documentSupplierId: 12, documentSupplierName: 'Поставщик' }),
     }, { signal: expect.any(AbortSignal) });
     expect(within(screen.getByRole('navigation', { name: 'Страницы документов: Платежи поставщику' }))
       .getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
@@ -1674,6 +1674,49 @@ describe('AccountingOverview', () => {
     rerender(<AccountingOverview {...props} canViewAccounts view={changed.mock.lastCall?.[0]} onViewChange={changed} />);
     expect(receivables).toHaveBeenCalledExactlyOnceWith({ signal: expect.any(AbortSignal) });
     expect(screen.getByRole('button', { name: 'Счёт № Д-802' })).toBeTruthy();
+  });
+
+  it.each([true, false])('handles a debtor missing from the document page (relocated: %s)', async relocated => {
+    let moved = false;
+    const receivables = vi.mocked(apiService.getInvoiceReceivables);
+    receivables.mockImplementation(async options => {
+      const debtorPage = options?.debtorPage ?? 1;
+      const documentPage = options?.documentPage ?? 1;
+      const invoiceId = documentPage === 1 ? 801 : 806;
+      const debtor = {
+        groupKey: 'client:8', name: 'Клиент 8', outstanding: 6000, invoiceCount: 6, documentPage,
+        invoices: [{ id: invoiceId, number: `Д-${invoiceId}`, date: '2026-11-01', outstandingAmount: 1000 }],
+      };
+      return {
+        totalOutstanding: 6000, invoiceCount: 6, counterpartyCount: moved && !relocated ? 0 : 6, debtorPage,
+        locatedDebtorPage: moved && relocated ? 2 : null,
+        debtors: !moved || (relocated && debtorPage === 2) ? [debtor] : [],
+      };
+    });
+
+    render(<AccountingOverview {...props} canViewAccounts />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Счета с остатком' }));
+    expect(screen.getByRole('button', { name: 'Счёт № Д-801' })).toBeTruthy();
+    moved = true;
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Страницы документов: Счета с остатком' }))
+      .getByRole('button', { name: 'Следующая страница' }));
+    const recovery = await screen.findByRole('button', {
+      name: relocated ? 'Открыть актуальную страницу' : 'Обновить список контрагентов',
+    });
+    expect(receivables).toHaveBeenLastCalledWith(expect.objectContaining({
+      debtorGroup: 'client:8', locateDebtorGroup: 'client:8', documentPage: 2,
+    }));
+    expect(screen.queryByText('Доступных документов на этой странице нет.')).toBeNull();
+    fireEvent.click(recovery);
+
+    if (relocated) {
+      expect(await screen.findByRole('button', { name: 'Счёт № Д-806' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Счета с остатком' })).toHaveAttribute('aria-expanded', 'true');
+      expect(receivables).toHaveBeenLastCalledWith(expect.objectContaining({ debtorPage: 2, documentPage: 2 }));
+    } else {
+      expect(await screen.findByText('Открытых долгов по счетам нет.')).toBeTruthy();
+      expect(screen.queryByText('Клиент 8')).toBeNull();
+    }
   });
 
   it('reopens the same debtor after return when its invoices and ranking have changed', async () => {

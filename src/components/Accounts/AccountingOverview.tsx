@@ -312,10 +312,11 @@ const loadUpcomingPaymentsPage = async ({ page, includeOutstandingPayments, days
     throw new Error('Сервер не подтвердил выбранный период ближайших платежей.');
   return summary;
 };
-const loadSupplierPage = ({ page, includeOutstandingPayments, documents }: {
-  page: number; includeOutstandingPayments: boolean; documents?: SupplierDocumentSelection & { page: number };
+const loadSupplierPage = ({ page, includeOutstandingPayments, documents, locateSupplierGroup }: {
+  page: number; includeOutstandingPayments: boolean; documents?: SupplierDocumentSelection & { page: number }; locateSupplierGroup?: string;
 }, signal: AbortSignal) => apiService.getPayablesDashboard({
   supplierPage: page, ...(includeOutstandingPayments && { includeOutstandingPayments: true }),
+  ...(locateSupplierGroup && { locateSupplierGroup }),
   ...(documents && { documentPage: documents.page, ...(documents.supplierGroup
     ? { documentSupplierGroup: documents.supplierGroup }
     : { documentSupplierId: documents.supplierId, documentSupplierName: documents.supplierName }) }),
@@ -330,7 +331,7 @@ const loadReceivables = ({ page, documents, locateDebtorGroup }: {
 type DebtDocument = {
   id: number; title: string; date: string; outstandingAmount: number; expenseInvoiceId?: number | null; overdueOutstanding?: number;
 };
-type DebtDocumentPage = { rows: DebtDocument[]; total: number; page: number };
+type DebtDocumentPage = { rows: DebtDocument[]; total: number; page: number } | { relocatedPage: number | null };
 type SupplierDocumentSelection = { supplierId?: number; supplierName: string; supplierGroup?: string };
 type DebtDocumentRequest = { groupPage: number; page: number } &
   ({ groupKey: string } | SupplierDocumentSelection);
@@ -344,21 +345,23 @@ const mapSupplierPayments = (supplier: PayablesSupplierGroup): DebtDocument[] =>
 async function loadDebtDocuments(request: DebtDocumentRequest, signal: AbortSignal): Promise<DebtDocumentPage> {
   if ('groupKey' in request) {
     const { groupPage, groupKey, page } = request;
-    const result = await loadReceivables({ page: groupPage, documents: { groupKey, page } }, signal);
+    const result = await loadReceivables({ page: groupPage, documents: { groupKey, page }, locateDebtorGroup: groupKey }, signal);
     const group = result.debtors.find(item => item.groupKey === groupKey);
+    if (!group) return { relocatedPage: result.locatedDebtorPage ?? null };
     return {
-      rows: (group?.invoices ?? []).map(invoice => ({ ...invoice, title: `Счёт № ${invoice.number || invoice.id}` })),
-      total: group?.invoiceCount ?? 0, page: group?.documentPage ?? 1,
+      rows: (group.invoices ?? []).map(invoice => ({ ...invoice, title: `Счёт № ${invoice.number || invoice.id}` })),
+      total: group.invoiceCount, page: group.documentPage ?? 1,
     };
   }
   const { groupPage, supplierId, supplierName, supplierGroup, page } = request;
-  const result = await loadSupplierPage({ page: groupPage, includeOutstandingPayments: true,
+  const result = await loadSupplierPage({ page: groupPage, includeOutstandingPayments: true, locateSupplierGroup: supplierGroup,
     documents: { supplierId, supplierName, supplierGroup, page } }, signal);
   const group = result.suppliers.find(item => supplierGroup ? item.groupKey === supplierGroup
     : (item.supplierId ?? undefined) === supplierId && item.supplierName === supplierName);
+  if (!group) return { relocatedPage: result.locatedSupplierPage ?? null };
   return {
-    rows: group ? mapSupplierPayments(group) : [],
-    total: group?.visiblePaymentCount ?? 0, page: group?.documentPage ?? 1,
+    rows: mapSupplierPayments(group),
+    total: group.visiblePaymentCount ?? 0, page: group.documentPage ?? 1,
   };
 }
 const loadActs = ({ from, to }: Period, signal: AbortSignal) => apiService.getActsSummary({ from, to }, { signal });
@@ -1012,7 +1015,7 @@ function RecentOperations({ rows, onOpenOperation, onOpenPayment }: {
   );
 }
 
-function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expanded, onToggle, page, onPageChange,
+function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expanded, onToggle, page, onPageChange, onRefreshGroups,
   groupKey, supplierId, supplierName, supplierGroup, groupPage, snapshot }: {
   label: string;
   rows: DebtDocument[];
@@ -1023,6 +1026,7 @@ function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expan
   onToggle: () => void;
   page?: number | null;
   onPageChange?: (page: number) => void;
+  onRefreshGroups: (page?: number) => void;
   groupKey?: string;
   supplierId?: number;
   supplierName?: string;
@@ -1039,7 +1043,12 @@ function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expan
   }), [groupPage, requestedPage, snapshot, retry, groupKey, supplierId, supplierName, supplierGroup]);
   const paged = expanded && requestedPage > 1;
   const result = useOverviewData(paged, request, loadDebtDocuments);
-  const loaded = result && 'data' in result ? result.data : null;
+  const data = result && 'data' in result ? result.data : null;
+  const loaded = data && 'rows' in data ? data : null;
+  const missingGroup = data && 'relocatedPage' in data ? data : null;
+  const relocatedPage = missingGroup?.relocatedPage;
+  const canRelocate = typeof relocatedPage === 'number' && Number.isSafeInteger(relocatedPage)
+    && relocatedPage > 0 && relocatedPage !== groupPage;
   const displayedRows = paged ? loaded?.rows ?? [] : rows;
   const displayedTotal = paged ? loaded?.total ?? 0 : total;
   if (!rows.length) return null;
@@ -1055,6 +1064,13 @@ function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expan
           {result && 'error' in result && <div role="alert">
             <p>{result.error}</p>
             <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Повторить загрузку документов</button>
+          </div>}
+          {missingGroup && <div role="status" className="mt-1 text-sm text-slate-700">
+            <p>{canRelocate ? 'Контрагент переместился на другую страницу.' : 'Контрагент больше не найден на этой странице.'}</p>
+            <button type="button" className="font-medium text-indigo-700 underline"
+              onClick={() => onRefreshGroups(canRelocate ? relocatedPage : undefined)}>
+              {canRelocate ? 'Открыть актуальную страницу' : 'Обновить список контрагентов'}
+            </button>
           </div>}
           {loaded && displayedRows.length === 0 && <p>Доступных документов на этой странице нет.</p>}
           <ul className="mt-1 divide-y divide-slate-100 pl-3">
@@ -1081,7 +1097,7 @@ function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expan
             })}
           </ul>
           {displayedTotal > displayedRows.length && <p className="mt-1 text-xs text-slate-600">Показано {displayedRows.length} из {displayedTotal}.</p>}
-          {page != null && onPageChange && <OverviewPagination label={`Страницы документов: ${label}`}
+          {!missingGroup && page != null && onPageChange && <OverviewPagination label={`Страницы документов: ${label}`}
             page={requestedPage} displayedPage={loaded?.page} total={displayedTotal} onPageChange={onPageChange} />}
         </>}
       </div>
@@ -1125,7 +1141,7 @@ function useDebtGroupReturnFocus(initialGroup: string | undefined, ready: boolea
 const supplierKey = (supplier: PayablesSupplierGroup) =>
   supplier.groupKey ?? JSON.stringify([supplier.supplierId ?? null, supplier.supplierName]);
 
-function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, onLeaveForDocument, expandedGroups, onToggle, onDocumentPage,
+function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, onLeaveForDocument, expandedGroups, onToggle, onDocumentPage, onRefreshGroups,
   documentPages, groupPage, snapshot }: {
   suppliers: PayablesSupplierGroup[];
   total: number;
@@ -1135,6 +1151,7 @@ function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, onLeave
   expandedGroups: string[];
   onToggle: (groupKey: string) => void;
   onDocumentPage: (groupKey: string, page: number) => void;
+  onRefreshGroups: (page?: number) => void;
   documentPages?: Record<string, number>;
   groupPage: number;
   snapshot: { from: string; refreshCount: number };
@@ -1161,6 +1178,7 @@ function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, onLeave
                   page={supplier.documentPage == null ? undefined
                     : Math.min(documentPages?.[groupKey] ?? 1, lastDebtPage(supplier.visiblePaymentCount ?? supplier.paymentCount))}
                   onPageChange={page => onDocumentPage(groupKey, page)}
+                  onRefreshGroups={onRefreshGroups}
                   supplierId={supplier.supplierId ?? undefined} supplierName={supplier.supplierName}
                   supplierGroup={supplier.groupKey ?? undefined}
                   groupPage={groupPage} snapshot={snapshot}
@@ -2128,6 +2146,11 @@ export default function AccountingOverview({
                 onLeaveForDocument={onViewChange ? returnToSupplierGroup => setView({ returnToSupplierGroup }) : undefined}
                 documentPages={supplierDocumentPages} groupPage={summary.supplierPage ?? supplierPage}
                 snapshot={currentSnapshot} onDocumentPage={(key, page) => setDebtDocumentPage('supplierDocuments', key, page)}
+                onRefreshGroups={page => {
+                  if (page !== undefined) setView({ supplierPage: page });
+                  setPayablesRetry(value => value + 1);
+                  setSupplierPageRetry(value => value + 1);
+                }}
                 expandedGroups={expandedDebtDocuments?.Expense ?? []} onToggle={ids => toggleDebtDocuments('Expense', ids)} /></div>
               {open('accountsExpense', 'Перейти к расходным счетам')}
             </>
@@ -2175,6 +2198,11 @@ export default function AccountingOverview({
                             page={debtor.documentPage == null ? undefined
                               : Math.min(debtorDocumentPages?.[groupKey] ?? 1, lastDebtPage(debtor.invoiceCount))}
                             onPageChange={debtor.groupKey ? page => setDebtDocumentPage('debtorDocuments', groupKey, page) : undefined}
+                            onRefreshGroups={page => {
+                              if (page !== undefined) setView({ debtorPage: page });
+                              setReceivablesRetry(value => value + 1);
+                              setDebtorPageRetry(value => value + 1);
+                            }}
                             groupKey={debtor.groupKey ?? undefined} groupPage={summary.debtorPage ?? debtorPage} snapshot={currentSnapshot}
                             expanded={expandedDebtDocuments?.Income?.includes(groupKey) ?? false}
                             onToggle={() => toggleDebtDocuments('Income', groupKey)}
