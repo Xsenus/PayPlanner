@@ -354,6 +354,14 @@ public class WebPushNotificationServiceTests
     [InlineData("new", true, "daily-deadline-moved", false, false)]
     [InlineData("new", true, "daily-deadline-moved", false, true)]
     [InlineData("new", true, "previous-local-day", false, true)]
+    [InlineData("new", true, "task-access-revoked", false, false)]
+    [InlineData("new", true, "task-access-revoked", false, true)]
+    [InlineData("new", true, "user-deactivated", false, false)]
+    [InlineData("new", true, "approval-revoked", false, true)]
+    [InlineData("new", true, "personal-push-disabled", false, false)]
+    [InlineData("new", true, "personal-push-disabled", false, true)]
+    [InlineData("new", true, "role-reminders-disabled", false, true)]
+    [InlineData("new", true, "task-access-allowed", true, true)]
     public async Task TaskReminder_WebPushChecksCurrentTask(string status, bool assigned, string schedule, bool shouldSend, bool retry)
     {
         await using var db = await CreateContextAsync();
@@ -420,6 +428,41 @@ public class WebPushNotificationServiceTests
         if (schedule is "changed-deadline" or "daily-deadline-moved") task.DueAt = dueAt.AddMinutes(1);
         if (schedule == "disabled-channel") task.ChannelsJson = """["email"]""";
         if (schedule == "removed-reminder") task.RemindersJson = "[]";
+        if (schedule == "user-deactivated") user.IsActive = false;
+        if (schedule == "approval-revoked") user.IsApproved = false;
+        if (schedule is "task-access-revoked" or "task-access-allowed")
+        {
+            db.RolePermissions.Add(new RolePermission
+            {
+                RoleId = user.RoleId,
+                Section = RolePermissionCatalog.Tasks,
+                CanView = schedule == "task-access-allowed",
+            });
+        }
+        if (schedule == "personal-push-disabled")
+        {
+            db.UserSettings.Add(new UserSetting
+            {
+                UserId = user.Id,
+                Key = UserNotificationPreferenceSettings.SettingKey,
+                Value = UserNotificationPreferenceSettings.Serialize(new UserNotificationPreferenceSnapshot(
+                    [], new Dictionary<string, IReadOnlyList<string>>
+                    {
+                        [UserNotificationTypes.TaskReminder] = [NotificationChannels.WebPush],
+                    })),
+            });
+        }
+        if (schedule == "role-reminders-disabled")
+        {
+            db.SystemSettings.Add(new SystemSetting
+            {
+                Key = RoleNotificationPreferenceSettings.SettingKey,
+                Value = RoleNotificationPreferenceSettings.Serialize(new Dictionary<int, UserNotificationPreferenceSnapshot>
+                {
+                    [user.RoleId] = new([UserNotificationTypes.TaskReminder], new Dictionary<string, IReadOnlyList<string>>()),
+                }),
+            });
+        }
         await db.SaveChangesAsync();
         var now = dailyOverdue ? dueAt.AddHours(8) : schedule == "expired-window" ? dueAt : dueAt.AddMinutes(-5);
         var service = new SuccessfulWebPushNotificationService(db, notification.EventKey, new FixedTimeProvider(now));
@@ -625,7 +668,6 @@ public class WebPushNotificationServiceTests
     {
         notification.RecipientUserId = userId;
         notification.CreatedAt = DateTime.UtcNow;
-        notification.MetadataJson = "{}";
         return notification;
     }
 

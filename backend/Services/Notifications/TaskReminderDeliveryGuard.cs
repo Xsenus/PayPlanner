@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 
@@ -105,15 +107,29 @@ internal static class TaskReminderDeliveryGuard
             ?? (notification.ObjectType == "task" ? notification.ObjectId : null);
         if (taskId is not > 0) return false;
 
-        var assignedTask = context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(notification.RecipientUserId)
-            .Where(task => task.Id == taskId);
         var parts = notification.EventKey.Split(':', 6);
         if (parts.Length != 5 || parts[0] != "task" || parts[2] != "reminder"
             || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var sourceTaskId)
             || sourceTaskId != taskId)
             return false;
 
-        var task = await assignedTask.Select(item => new { item.DueAt, item.RemindersJson, item.ChannelsJson })
+        var recipientId = notification.RecipientUserId;
+        var preferences = await MaxNotificationRecipientPolicy.LoadAsync(context, [recipientId], ct);
+        if (!preferences.TryGetValue(recipientId, out var preference)
+            || !UserNotificationPreferenceSettings.IsChannelEnabled(preference, notification.Type, NotificationChannels.WebPush))
+            return false;
+
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, recipientId.ToString(CultureInfo.InvariantCulture))], "WebPush"));
+        // Task reads also allow own visibility for legacy roles without any configured permissions.
+        var access = await context.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
+        if (access is null) return false;
+
+        var task = await context.TaskJournalItems.AsNoTracking()
+            .ForCurrentAssignee(recipientId)
+            .Where(item => item.Id == taskId)
+            .ApplyTaskVisibility(access.Visibility, context)
+            .Select(item => new { item.DueAt, item.RemindersJson, item.ChannelsJson })
             .SingleOrDefaultAsync(ct);
         return task is not null && ContainsSetting(task.ChannelsJson, NotificationChannels.InApp)
             && ContainsSetting(task.RemindersJson, parts[3])
