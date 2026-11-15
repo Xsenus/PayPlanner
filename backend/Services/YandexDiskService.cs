@@ -884,8 +884,9 @@ public sealed class YandexDiskService : IYandexDiskService
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         var target = await ResolveBoundReadPathAsync(settings, folder, relative, ct);
+        var validateFolder = await CaptureBoundFolderCheckAsync(settings, folder, target, ct);
         var listing = await ListAsync(settings, target, 100, offset, ct, createMissingRoot: false);
-        await ResolveBoundReadPathAsync(settings, folder, "", ct);
+        await validateFolder(ct);
         if (listing.Current.Type != "dir" || listing.Current.FullPath != BuildFullPath(settings.RootPath, target))
             throw new YandexDiskOperationException(409, "Яндекс.Диск не подтвердил выбранную папку.");
         return listing;
@@ -895,11 +896,13 @@ public sealed class YandexDiskService : IYandexDiskService
         string relative, CancellationToken ct)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
-        var target = await ResolveBoundReadPathAsync(settings, folder, relative, ct);
-        var download = await OpenReadAsync(settings, target, ct);
+        var filePath = NormalizeRequiredRelativePath(relative, "Выберите файл для скачивания.");
+        var target = await ResolveBoundReadPathAsync(settings, folder, filePath, ct);
+        var validateFolder = await CaptureBoundFolderCheckAsync(settings, folder, target[..target.LastIndexOf('/')], ct);
+        var download = await OpenReadAsync(settings, target, ct, validateFolder);
         try
         {
-            await ResolveBoundReadPathAsync(settings, folder, "", ct);
+            await validateFolder(ct);
             return download;
         }
         catch
@@ -955,14 +958,20 @@ public sealed class YandexDiskService : IYandexDiskService
     {
         var target = await ResolveBoundPathAsync(settings, folder, fileName, ct);
         var parent = target[..target.LastIndexOf('/')];
-        var subfolder = BuildFullPath(settings.RootPath, parent) == folder.FullPath
-            ? null : await ReadFolderIdentityAsync(settings, parent, ct);
-        return (target, async token =>
+        return (target, await CaptureBoundFolderCheckAsync(settings, folder, parent, ct));
+    }
+
+    private async Task<Func<CancellationToken, Task>> CaptureBoundFolderCheckAsync(
+        YandexDiskSettingsState settings, YandexDiskFolderIdentity folder, string path, CancellationToken ct)
+    {
+        var subfolder = BuildFullPath(settings.RootPath, path) == folder.FullPath
+            ? null : await ReadFolderIdentityAsync(settings, path, ct);
+        return async token =>
         {
             await ResolveBoundReadPathAsync(settings, folder, "", token);
-            if (subfolder is not null && await ReadFolderIdentityAsync(settings, parent, token) != subfolder)
+            if (subfolder is not null && await ReadFolderIdentityAsync(settings, path, token) != subfolder)
                 throw new YandexDiskOperationException(409, "Подпапка дела изменилась. Выберите папку заново.");
-        });
+        };
     }
 
     private async Task<BoundDiskFileVerification> CompareBoundFileAsync(YandexDiskSettingsState settings, string target, Stream content,
@@ -1084,7 +1093,8 @@ public sealed class YandexDiskService : IYandexDiskService
     private async Task<YandexDiskStreamDownload> OpenReadAsync(
         YandexDiskSettingsState settings,
         string? path,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task>? validateFolder = null)
     {
         var relativePath = NormalizeRequiredRelativePath(path, "Выберите файл для скачивания.");
         var fullPath = BuildFullPath(settings.RootPath, relativePath);
@@ -1094,6 +1104,7 @@ public sealed class YandexDiskService : IYandexDiskService
             settings.OAuthToken!,
             null,
             cancellationToken);
+        if (validateFolder is not null) await validateFolder(cancellationToken);
         var response = await _httpClient.GetAsync(link.Href, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         try
         {

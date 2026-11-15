@@ -297,16 +297,18 @@ it('returns to the actual previous page when a listing fails or the provider cha
   expect(screen.queryByRole('button', { name: /^Назад$/ })).toBeNull();
 });
 
-it('returns from an unavailable subfolder to the verified root without reusing the failed path', async () => {
+it.each([404, 409])('returns from an unavailable or replaced subfolder to the verified root (%s)', async status => {
   vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
   list.mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
-    .mockRejectedValueOnce(new ApiHttpFailure(404, 'Папка или файл недоступны.'))
+    .mockRejectedValueOnce(new ApiHttpFailure(status, 'Папка или файл недоступны.'))
     .mockResolvedValueOnce({ items: [{ name: 'Новая папка', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 });
   render(<StaffDiskFolder />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.');
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', status === 409
+    ? 'Открытая подпапка изменилась. Выберите её заново из папки дела.'
+    : 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.');
   expect(screen.queryByRole('button', { name: 'Скачать' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Вернуться в папку дела' }));
   await screen.findByText('Новая папка');
@@ -327,21 +329,22 @@ it('offers to recheck the binding when the root folder is unavailable', async ()
   expect(list).toHaveBeenCalledOnce();
 });
 
-it('refreshes the same subfolder when a file is no longer available to download', async () => {
+it.each([404, 409])('refreshes the same subfolder after a rejected download (%s)', async status => {
   const binding = vi.mocked(apiService.getCaseDiskFolder);
   binding.mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
   list.mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
     .mockResolvedValueOnce({ items: [{ name: 'Перемещённый.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100 })
     .mockResolvedValueOnce({ items: [{ name: 'Оставшийся.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100 });
-  vi.mocked(apiService.downloadCaseDiskFile).mockRejectedValueOnce(new ApiHttpFailure(404, 'Папка или файл недоступны.'));
+  vi.mocked(apiService.downloadCaseDiskFile).mockRejectedValueOnce(new ApiHttpFailure(status, 'Папка или файл недоступны.'));
   render(<StaffDiskFolder />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Скачать' }));
   expect(await screen.findByText('Оставшийся.pdf')).toBeTruthy();
   expect(screen.queryByText('Перемещённый.pdf')).toBeNull();
-  expect(screen.getByRole('alert').textContent).toContain('Файл недоступен для скачивания.');
+  expect(screen.getByRole('alert').textContent).toContain(status === 409
+    ? 'Папка изменилась во время скачивания.' : 'Файл недоступен для скачивания.');
   expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
   expect(binding).toHaveBeenCalledOnce();
   expect(downloadBlob).not.toHaveBeenCalled();

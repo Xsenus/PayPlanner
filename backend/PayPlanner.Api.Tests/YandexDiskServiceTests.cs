@@ -84,17 +84,27 @@ public sealed class YandexDiskServiceTests
     [InlineData(true, "unchanged")]
     [InlineData(true, "replaced")]
     [InlineData(true, "removed")]
+    [InlineData(false, "subfolder replaced")]
+    [InlineData(false, "subfolder removed")]
+    [InlineData(true, "subfolder replaced")]
+    [InlineData(true, "subfolder removed")]
+    [InlineData(true, "subfolder replaced before download")]
     public async Task BoundFolderRechecksIdentityBeforeReturningListOrFile(bool download, string change)
     {
         await using var scope = await CreateDbScopeAsync();
         using var content = new MemoryStream([1, 2, 3]);
+        var linkIssued = false;
         var targetRead = false;
-        var checks = 0;
+        var rootChecks = 0;
+        var subfolderChecks = 0;
         using var client = new HttpClient(new FakeYandexDiskHandler(request =>
         {
             var url = request.RequestUri!.AbsoluteUri;
             if (url.Contains("/resources/download?", StringComparison.Ordinal))
+            {
+                linkIssued = true;
                 return JsonResponse("""{"href":"https://download.local/from-case"}""");
+            }
             if (url == "https://download.local/from-case")
             {
                 targetRead = true;
@@ -111,7 +121,16 @@ public sealed class YandexDiskServiceTests
                     """);
             }
 
-            checks++;
+            if (url.Contains("Case%2042%2FDecisions&fields=", StringComparison.Ordinal))
+            {
+                subfolderChecks++;
+                if (targetRead && change == "subfolder removed") return new HttpResponseMessage(HttpStatusCode.NotFound);
+                var replaced = targetRead && change == "subfolder replaced" || linkIssued && change == "subfolder replaced before download";
+                return JsonResponse(JsonSerializer.Serialize(new
+                { type = "dir", path = "disk:/Clients/Case 42/Decisions", resource_id = replaced ? "new-child" : "child" }));
+            }
+
+            rootChecks++;
             if (targetRead && change == "removed") return new HttpResponseMessage(HttpStatusCode.NotFound);
             var resourceId = targetRead && change == "replaced" ? "other-folder" : "original-folder";
             return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path = "disk:/Clients/Case 42", resource_id = resourceId }));
@@ -121,6 +140,9 @@ public sealed class YandexDiskServiceTests
         { Name = "Clients", OAuthToken = "owned-test-token", RootPath = "/Clients", IsEnabled = true });
         var ct = CancellationToken.None;
         var folder = await service.GetExistingFolderIdentityAsync(connection.Id, "Case 42", ct);
+        var changedBeforeDownload = change == "subfolder replaced before download";
+        var failureStatus = change == "subfolder removed" ? 404
+            : change.StartsWith("subfolder", StringComparison.Ordinal) ? 409 : 412;
         if (download)
         {
             var open = () => service.OpenBoundFileAsync(connection.Id, folder, "Decisions/file.pdf", ct);
@@ -131,8 +153,8 @@ public sealed class YandexDiskServiceTests
             }
             else
             {
-                Assert.Equal(412, (await Assert.ThrowsAsync<YandexDiskOperationException>(open)).StatusCode);
-                Assert.False(content.CanRead);
+                Assert.Equal(failureStatus, (await Assert.ThrowsAsync<YandexDiskOperationException>(open)).StatusCode);
+                Assert.Equal(changedBeforeDownload, content.CanRead);
             }
         }
         else
@@ -141,11 +163,13 @@ public sealed class YandexDiskServiceTests
             if (change == "unchanged")
                 Assert.Equal("file.pdf", Assert.Single((await list()).Items).Name);
             else
-                Assert.Equal(412, (await Assert.ThrowsAsync<YandexDiskOperationException>(list)).StatusCode);
+                Assert.Equal(failureStatus, (await Assert.ThrowsAsync<YandexDiskOperationException>(list)).StatusCode);
         }
 
-        Assert.True(targetRead);
-        Assert.Equal(3, checks);
+        Assert.Equal(!changedBeforeDownload, targetRead);
+        Assert.Equal(download && !changedBeforeDownload ? 4 : 3, rootChecks);
+        var rejectedAtRoot = change is "removed" or "replaced";
+        Assert.Equal(download ? rejectedAtRoot || changedBeforeDownload ? 2 : 3 : rejectedAtRoot ? 1 : 2, subfolderChecks);
     }
 
     [Theory]

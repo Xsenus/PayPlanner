@@ -201,13 +201,17 @@ export function CaseDiskFolder({
       if (failure instanceof ApiHttpFailure && failure.status === 412) {
         markBindingUnavailable(message);
       } else {
+        const changedSubfolder = failure instanceof ApiHttpFailure && failure.status === 409 && Boolean(relativePath);
         const notFound = failure instanceof ApiHttpFailure && failure.status === 404;
-        if (notFound) {
+        if (notFound || changedSubfolder) {
           setCopySelection(null);
           setCopyReceipt(null);
           setMessage('');
         }
-        setListingResult({ request: listingRequest, listing: { kind: 'unavailable', message, notFound } });
+        const displayMessage = changedSubfolder ? 'Открытая подпапка изменилась. Выберите её заново из папки дела.'
+          : notFound && relativePath ? 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.' : message;
+        setListingResult({ request: listingRequest,
+          listing: { kind: 'unavailable', message: displayMessage, notFound: notFound || changedSubfolder } });
       }
     });
     return () => controller.abort();
@@ -310,13 +314,16 @@ export function CaseDiskFolder({
         const result = await apiService.downloadCaseDiskFile(caseId, path, version);
         if (current()) downloadBlob(result.blob, result.fileName);
       } catch (failure) {
-        if (!(failure instanceof ApiHttpFailure) || failure.status !== 404) throw failure;
+        if (!(failure instanceof ApiHttpFailure) || (failure.status !== 404 && failure.status !== 409)) throw failure;
         if (!current()) return;
-        if (path === savedCopyPath) {
+        if (failure.status === 409) setCopySelection(null);
+        if (failure.status === 409 || path === savedCopyPath) {
           setCopyReceipt(null);
           setMessage('');
         }
-        setError('Файл недоступен для скачивания. Проверьте обновлённый список папки.');
+        setError(failure.status === 409
+          ? 'Папка изменилась во время скачивания. Выберите файл в обновлённом списке.'
+          : 'Файл недоступен для скачивания. Проверьте обновлённый список папки.');
         setListingRevision(value => value + 1);
       }
     }, false);
@@ -460,9 +467,7 @@ export function CaseDiskFolder({
           {!listing && <p role="status">Загружаем файлы…</p>}
           {listing?.kind === 'unavailable' && (
             <div className="space-y-1">
-              <p role="alert" className="text-red-700">{listing.notFound && relativePath
-                ? 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.'
-                : listing.message}</p>
+              <p role="alert" className="text-red-700">{listing.message}</p>
               {listing.notFound && (
                 <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
                   onClick={relativePath ? () => returnToParent('') : refreshBinding}>
