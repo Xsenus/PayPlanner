@@ -1105,8 +1105,19 @@ export function RolePermissionsModal({
     try {
       const version = await readWriteVersion(owner);
       if (!version || !operationOwner.isCurrent(owner)) return;
-      await setRolePermissions(role.id, permissions, version);
+      const confirmed = await setRolePermissions(role.id, permissions, version);
       if (!operationOwner.isCurrent(owner)) return;
+      setPermissionsConfirmed(confirmed);
+      if (!confirmed) {
+        setErrorMessage('Сервер принял изменения. Проверьте сохранённые права роли, прежде чем повторять запись.');
+        return;
+      }
+      const saved = getRolePermissions(role.id);
+      if (permissionsKey(saved) !== permissionsKey(permissions)) {
+        setPermissionDraft(previous => receiveRolePermissions(previous, saved));
+        setErrorMessage('После сохранения сервер вернул другой набор прав. Сверьте его с отметками в форме.');
+        return;
+      }
       onSaved?.();
       onClose();
     } catch (error) {

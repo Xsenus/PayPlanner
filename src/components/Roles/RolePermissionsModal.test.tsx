@@ -18,7 +18,7 @@ vi.mock('../../services/permissionsService', () => ({
   refreshRolePermissions: vi.fn().mockResolvedValue(undefined),
   refreshRolePermissionsAfterSignal: vi.fn().mockResolvedValue(undefined),
   resetRolePermissions: vi.fn(),
-  setRolePermissions: vi.fn().mockResolvedValue(undefined),
+  setRolePermissions: vi.fn(),
   subscribeOnPermissionsChange: (listener: (roleId?: number) => void) => {
     const handle = (event: Event) => listener((event as CustomEvent<number>).detail);
     window.addEventListener('test:role-permissions', handle);
@@ -47,6 +47,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getRolePermissions).mockImplementation(() => structuredClone(defaultRestrictedRolePermissions));
   vi.mocked(hasConfirmedRolePermissions).mockReturnValue(true);
+  vi.mocked(setRolePermissions).mockImplementation(async (_roleId, permissions) => {
+    vi.mocked(getRolePermissions).mockReturnValue(permissions);
+    return true;
+  });
 });
 
 it('keeps role edits during refresh and requires review before replacing a different saved version', async () => {
@@ -166,6 +170,33 @@ it('refreshes the current rights and keeps edits when the server rejects the ver
   expect(refreshRolePermissions).toHaveBeenCalledTimes(2);
   expect(setRolePermissions).toHaveBeenCalledOnce();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+it.each(['unconfirmed', 'different-rights'] as const)('keeps the proposed role rights visible after a save that needs review (%s)', async mode => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const role = { id: 82, name: 'Секретарь' } as Role;
+  render(<RolePermissionsModal role={role} canEdit onClose={onClose} onSaved={onSaved} />);
+  await user.click(screen.getByRole('button', { name: /Финансовый контур/ }));
+  const account = within(screen.getByRole('heading', { name: 'Счета' }).closest('section')!);
+  const view = account.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ });
+  await user.click(view);
+  vi.mocked(setRolePermissions).mockImplementationOnce(async () => {
+    if (mode === 'unconfirmed') return false;
+    const actual = structuredClone(defaultRestrictedRolePermissions);
+    actual.acts.canView = true;
+    vi.mocked(getRolePermissions).mockReturnValue(actual);
+    return true;
+  });
+  await user.click(screen.getByRole('button', { name: 'Сохранить права' }));
+  expect(await screen.findByText(mode === 'unconfirmed'
+    ? /Сервер принял изменения/ : /сервер вернул другой набор прав/)).toBeTruthy();
+  expect(view).toHaveProperty('checked', true);
+  expect(screen.getByRole('button', { name: 'Сохранить права' })).toHaveProperty('disabled', true);
+  expect(setRolePermissions).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(onSaved).not.toHaveBeenCalled();
 });
 
 it('does not save if the dialog closes while its last read is pending', async () => {

@@ -18,16 +18,51 @@ describe('permissionsService', () => {
     const { defaultRolePermissions } = await import('../types/permissions');
     const { refreshRolePermissions, setRolePermissions, getRolePermissions } = await import('./permissionsService');
     let resolveOld!: (value: typeof defaultRolePermissions) => void;
-    vi.mocked(apiService.getRolePermissions).mockReturnValue(new Promise((resolve) => { resolveOld = resolve; }));
+    vi.mocked(apiService.getRolePermissions).mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }));
     vi.mocked(apiService.updateRolePermissions).mockResolvedValue(undefined as never);
     const oldRefresh = refreshRolePermissions(83);
     const restricted = structuredClone(defaultRolePermissions);
     restricted.accounts.canView = false;
-    await setRolePermissions(83, restricted);
+    vi.mocked(apiService.getRolePermissions).mockResolvedValueOnce(restricted);
+    expect(await setRolePermissions(83, restricted)).toBe(true);
     resolveOld(defaultRolePermissions);
     await oldRefresh;
     expect(getRolePermissions(83).accounts.canView).toBe(false);
   });
+  it.each(['server-adjusted', 'read-failed', 'newer-realtime'] as const)('uses only confirmed rights after a role save (%s)', async mode => {
+    vi.resetModules();
+    const { apiService } = await import('./api');
+    const { defaultRolePermissions } = await import('../types/permissions');
+    const { setRolePermissions, getRolePermissions, hasConfirmedRolePermissions, refreshRolePermissionsAfterSignal } = await import('./permissionsService');
+    const draft = structuredClone(defaultRolePermissions);
+    draft.companyProfile.canView = true;
+    const saved = structuredClone(draft);
+    saved.companyProfile.canView = false;
+    vi.mocked(apiService.updateRolePermissions).mockResolvedValueOnce(undefined);
+    let confirmRights!: (value: typeof draft) => void;
+    let rejectRead!: (error: Error) => void;
+    vi.mocked(apiService.getRolePermissions).mockReturnValueOnce(new Promise((resolve, reject) => {
+      confirmRights = resolve;
+      rejectRead = reject;
+    }));
+    const saving = setRolePermissions(83, draft);
+    await vi.waitFor(() => expect(apiService.getRolePermissions).toHaveBeenCalledExactlyOnceWith(83));
+    expect(hasConfirmedRolePermissions(83)).toBe(false);
+    expect(getRolePermissions(83).companyProfile.canView).toBe(false);
+    if (mode === 'newer-realtime') {
+      vi.mocked(apiService.getRolePermissions).mockResolvedValueOnce(saved);
+      await refreshRolePermissionsAfterSignal(83, new CustomEvent('permissions', {
+        detail: { source: 'realtime', reason: 'role-permissions-changed' },
+      }));
+      confirmRights(draft);
+    } else if (mode === 'read-failed') rejectRead(new Error('Нет связи'));
+    else confirmRights(saved);
+    expect(await saving).toBe(mode !== 'read-failed');
+    expect(hasConfirmedRolePermissions(83)).toBe(mode !== 'read-failed');
+    expect(getRolePermissions(83).companyProfile.canView).toBe(false);
+    expect(apiService.updateRolePermissions).toHaveBeenCalledOnce();
+  });
+
   it('allows a fresh request after reset while ignoring the older response', async () => {
     vi.resetModules();
     const { apiService } = await import('./api');

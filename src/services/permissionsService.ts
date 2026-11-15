@@ -201,12 +201,15 @@ export function refreshRolePermissionsAfterSignal(roleId: number, signal: Event)
 export async function setRolePermissions(roleId: number, permissions: RolePermissions, version?: string) {
   const normalized = normalizePermissions(permissions);
   await apiService.updateRolePermissions(roleId, normalized, version);
+  cache.delete(roleId);
+  confirmedRoles.delete(roleId);
   snapshotVersions.delete(roleId);
   generations.set(roleId, (generations.get(roleId) ?? 0) + 1);
   loading.delete(roleId);
-  cache.set(roleId, normalized);
-  confirmedRoles.add(roleId);
+  const refresh = fetchRolePermissions(roleId);
   notify(roleId);
+  await refresh;
+  return hasConfirmedRolePermissions(roleId);
 }
 
 export async function resetRolePermissions(roleId: number, version?: string) {
