@@ -3094,6 +3094,59 @@ describe('ContractDetailPage integration', () => {
     expect(terminate.mock.calls[1].slice(4)).toEqual(['Оплаты и возврат сверены. Итоговая сумма 900 ₽.', undefined]);
   });
 
+  it.each([false, true])('compares debt against the edited agreement after an unchanged refresh (retry: %s)', async retry => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1500, paid: 1000,
+      outstanding: 500, ownershipConfirmed: true };
+    const initial = {
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 500, invoiceCount: 1,
+      hasStandalonePayments: false, invoices: [invoice], settlementVersion: 'initial',
+    };
+    const checks = vi.mocked(apiService.getContractTerminationCheck);
+    checks.mockResolvedValueOnce(initial).mockResolvedValueOnce({ ...initial });
+    if (retry) checks.mockRejectedValueOnce(new Error('Сверка временно недоступна.'));
+    checks.mockResolvedValueOnce({
+      ...initial, unpaidInvoiceAmount: 50, settlementVersion: 'changed',
+      invoices: [{ ...invoice, paid: 1250, outstanding: 50, cancelledOutstanding: 200 }],
+    });
+    const terminate = vi.mocked(apiService.terminateContract);
+    terminate.mockResolvedValueOnce({ ...contractFixture, status: 'Terminated' } as Contract);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    const amountLabel = 'Согласованная итоговая сумма по договору';
+    fireEvent.change(await dialog.findByLabelText(amountLabel), { target: { value: '1000' } });
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'Уточнённые условия' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета и платежи' }));
+
+    const refresh = await dialog.findByRole('button', { name: 'Обновить счета и платежи' });
+    expect(checks).toHaveBeenCalledTimes(2);
+    expect(dialog.queryByRole('button', { name: 'Подтвердить новый расчёт' })).toBeNull();
+    fireEvent.change(dialog.getByLabelText(amountLabel), { target: { value: '1350' } });
+    fireEvent.click(refresh);
+    if (retry) {
+      const repeat = await dialog.findByRole('button', { name: 'Проверить счета ещё раз' });
+      expect(dialog.getByLabelText(amountLabel)).toHaveProperty('value', '1350');
+      fireEvent.click(repeat);
+    }
+
+    const changes = within(await dialog.findByRole('table', { name: 'Изменения по соглашению' }));
+    const amounts = (label: string) => within(changes.getByRole('row', { name: new RegExp(`^${label}`) }))
+      .getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''));
+    expect(amounts('Долг к отмене')).toEqual(['150₽', '0₽']);
+    expect(amounts('Остаток по счетам после закрытия')).toEqual(['350₽', '50₽']);
+    expect(amounts('Доплата сверх текущего долга')).toEqual(['0₽', '50₽']);
+    expect(dialog.getByLabelText(amountLabel)).toHaveProperty('value', '1350');
+    const submit = dialog.getByRole('button', { name: 'Оформить расторжение' });
+    expect(submit).toHaveProperty('disabled', true);
+    expect(terminate).not.toHaveBeenCalled();
+    expect(vi.mocked(apiService.cancelInvoice)).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить новый расчёт' }));
+    fireEvent.click(submit);
+    await waitFor(() => expect(terminate).toHaveBeenCalledTimes(1));
+    expect(terminate.mock.calls[0][5]).toEqual({ agreedAmount: 1350, settlementVersion: 'changed' });
+  });
+
   it.each([950, 900.01])('shows the valid split after the updated payment falls to %s', async paid => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, outstanding: 0, ownershipConfirmed: true };

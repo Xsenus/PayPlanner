@@ -34,6 +34,14 @@ const invoiceHref = (invoice: { id: number; direction: string }) =>
 type TerminationInvoice = NonNullable<ContractTerminationCheck['invoices']>[number];
 type SettlementInvoice = Pick<TerminationInvoice, 'number' | 'paid' | 'outstanding' | 'cancelledOutstanding'>;
 type Installment = NonNullable<TerminationInvoice['installments']>[number];
+type SettlementOutcome = {
+  additionalPayment: number;
+  refund: number;
+  offset: number;
+  debtToCancel: number;
+  debtKeptOnInvoices: number;
+  additionalDebt: number;
+};
 type ReviewedCancellation = Pick<TerminationInvoice, 'paid' | 'outstanding' | 'cancelledOutstanding' | 'installments'> & { version: string };
 
 function compareInstallments(previous: Installment[] | undefined, current: Installment[] | undefined) {
@@ -95,7 +103,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [offsetAmount, setOffsetAmount] = useState('');
   const [settlementBeforeRefresh, setSettlementBeforeRefresh] = useState<{
     version: string; paidCents: number; outstandingCents: number; cancelledCents: number;
-    outcome: { additionalPayment: number; refund: number; offset: number } | null;
+    outcome: SettlementOutcome | null;
     invoices: Map<number, SettlementInvoice>;
   } | null>(null);
   const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
@@ -258,15 +266,18 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const offsetCents = overpaymentMode === 'offset' ? overpaymentCents : overpaymentMode === 'split' ? splitOffsetCents : 0;
   const invalidOffset = overpaymentCents > 0 && overpaymentMode === 'split'
     && (!Number.isSafeInteger(offsetCents) || offsetCents <= 0 || offsetCents >= overpaymentCents);
-  const settlementOutcome = difference === null || invalidOffset ? null : {
-    additionalPayment: Math.max(0, difference),
-    refund: overpaymentCents > 0 ? overpaymentCents - offsetCents : 0,
-    offset: overpaymentCents > 0 ? offsetCents : 0,
-  };
   const remainingDebt = Math.max(0, difference ?? 0);
   const debtToCancel = Math.max(0, outstandingCents - remainingDebt);
   const debtKeptOnInvoices = Math.min(outstandingCents, remainingDebt);
   const additionalDebt = Math.max(0, remainingDebt - outstandingCents);
+  const settlementOutcome: SettlementOutcome | null = difference === null || invalidOffset ? null : {
+    additionalPayment: remainingDebt,
+    refund: overpaymentCents > 0 ? overpaymentCents - offsetCents : 0,
+    offset: overpaymentCents > 0 ? offsetCents : 0,
+    debtToCancel,
+    debtKeptOnInvoices,
+    additionalDebt,
+  };
   const hasPendingDebtClosure = difference !== null && debtToCancel > 0;
   const agreementLimit = difference === null ? null : debtToCancel;
   const availableClosureCents = canCancelInstallments && hasPendingDebtClosure
@@ -295,6 +306,9 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
       ['Доплата', previousOutcome.additionalPayment, settlementOutcome.additionalPayment],
       ['Возврат', previousOutcome.refund, settlementOutcome.refund],
       ['Зачёт', previousOutcome.offset, settlementOutcome.offset],
+      ['Долг к отмене', previousOutcome.debtToCancel, settlementOutcome.debtToCancel],
+      ['Остаток по счетам после закрытия', previousOutcome.debtKeptOnInvoices, settlementOutcome.debtKeptOnInvoices],
+      ['Доплата сверх текущего долга', previousOutcome.additionalDebt, settlementOutcome.additionalDebt],
     ] as const).filter(([, previous, current]) => previous !== current)
     : [];
   const changedInvoices: { id: number; previous?: SettlementInvoice; current?: SettlementInvoice }[] = [];
@@ -315,10 +329,14 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   function rememberSettlement() {
     const version = check?.settlementVersion;
     if (!version || !agreedAmount.trim() || ![paidCents, outstandingCents, cancelledCents].every(Number.isSafeInteger)) return;
-    setSettlementBeforeRefresh(previous => previous ?? {
-      version, paidCents, outstandingCents, cancelledCents, outcome: settlementOutcome,
-      invoices: new Map(invoices.map(({ id, number, paid, outstanding, cancelledOutstanding }) =>
-        [id, { number, paid, outstanding, cancelledOutstanding }])),
+    setSettlementBeforeRefresh(previous => {
+      if (previous && previous.version !== version) return previous;
+
+      return {
+        version, paidCents, outstandingCents, cancelledCents, outcome: settlementOutcome,
+        invoices: new Map(invoices.map(({ id, number, paid, outstanding, cancelledOutstanding }) =>
+          [id, { number, paid, outstanding, cancelledOutstanding }])),
+      };
     });
   }
   const requiresFinancialTerms = Boolean(previousAgreedAmount || check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
