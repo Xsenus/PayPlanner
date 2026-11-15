@@ -245,7 +245,7 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
                 .Select(invoice => invoice.Number).ToArrayAsync(ct);
 
         var normalized = candidates.Select(number => number.Trim().ToLowerInvariant()).ToArray();
-        return InvoiceNumberYear.InYear(invoices, date.Year)
+        return InvoiceNumberYear.ReservedInvoices(db, date.Year, includeActiveOrphans: true)
             .Where(invoice => candidates.Contains(invoice.Number.Trim()) || normalized.Contains(invoice.Number.Trim().ToLower()))
             .Select(invoice => invoice.Number).ToArrayAsync(ct);
     }

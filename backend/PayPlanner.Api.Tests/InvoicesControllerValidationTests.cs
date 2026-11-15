@@ -173,6 +173,52 @@ public class InvoicesControllerValidationTests
     }
 
     [Theory]
+    [InlineData(2026, "1")]
+    [InlineData(2027, "2")]
+    public async Task InvoiceNumberStaysReservedAfterArchivingInTheAnnualSeries(int year, string expectedNext)
+    {
+        await using var db = await CreateContextAsync();
+        var clientId = await CreateClientAsync(db, "Клиент");
+        var actorId = await CreateUserAsync(db, "Бухгалтер", roleName: "admin");
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var date = new DateTime(year, 1, 1);
+        var created = Assert.IsType<CreatedResult>((await controller.Create(CreateRequest("1", clientId, date), default)).Result);
+        var invoiceId = Assert.IsType<InvoiceDto>(created.Value).Id;
+
+        db.ChangeTracker.Clear();
+        Assert.IsType<NoContentResult>(await controller.Delete(invoiceId, default));
+        db.ChangeTracker.Clear();
+        Assert.Empty(await db.Invoices.ToListAsync());
+        var archived = await db.Invoices.IgnoreQueryFilters().SingleAsync();
+        Assert.True(await db.Payments.IgnoreQueryFilters().AnyAsync(payment => payment.Id == invoiceId
+            && payment.InvoiceId == archived.Id));
+        await CreateOrphanInvoiceAsync(db, "99", date);
+        var orphan = await db.Invoices.SingleAsync();
+        db.Invoices.Remove(orphan);
+        await db.SaveChangesAsync();
+
+        var preview = Assert.IsType<OkObjectResult>((await controller.GetNextNumber(date.AddMonths(1), default)).Result);
+        Assert.Equal(expectedNext, GetAnonymousProperty<string>(preview.Value, "nextNumber"));
+        if (year >= 2027)
+        {
+            var duplicateRequest = CreateRequest("1", clientId, date.AddMonths(1));
+            var duplicate = await controller.Create(duplicateRequest, default);
+            Assert.IsType<BadRequestObjectResult>(duplicate.Result);
+
+            duplicateRequest.AllowDuplicateNumberOnImport = true;
+            var imported = Assert.IsType<CreatedResult>((await controller.Create(duplicateRequest, default)).Result);
+            Assert.Equal("1-IMP1", Assert.IsType<InvoiceDto>(imported.Value).Number);
+        }
+
+        var automatic = CreateRequest("", clientId, date.AddMonths(1));
+        automatic.AssignNumberOnSave = true;
+        var result = Assert.IsType<CreatedResult>((await controller.Create(automatic, default)).Result);
+        Assert.Equal(expectedNext, Assert.IsType<InvoiceDto>(result.Value).Number);
+        var nextYear = Assert.IsType<OkObjectResult>((await controller.GetNextNumber(date.AddYears(1), default)).Result);
+        Assert.Equal("1", GetAnonymousProperty<string>(nextYear.Value, "nextNumber"));
+    }
+
+    [Theory]
     [InlineData("max-plus-one")]
     [InlineData("first-free")]
     public async Task Create_ContinuesTheAnnualInvoiceSeriesPastInt32(string allocationStrategy)
@@ -1230,8 +1276,10 @@ public class InvoicesControllerValidationTests
         Assert.Equal("Номер счета 'INV-UPD-DUP' уже занят в 2026 году.", message);
     }
 
-    [Fact]
-    public async Task Update_RejectsOccupiedNumberWhenInvoiceMovesToAnotherYear()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Update_RejectsOccupiedNumberWhenInvoiceMovesToAnotherYear(bool archiveOtherInvoice)
     {
         await using var db = await CreateContextAsync();
         var clientId = await CreateClientAsync(db, "Annual Update Client");
@@ -1242,8 +1290,14 @@ public class InvoicesControllerValidationTests
             request.Date = december;
             request.DueDate = december;
         });
-        await CreateActiveInvoiceAsync(db, "1", january, clientId);
         var controller = CreateController(db, isAdmin: true, userId: null);
+        var occupied = Assert.IsType<CreatedResult>((await controller.Create(CreateRequest("1", clientId, january), default)).Result);
+        if (archiveOtherInvoice)
+        {
+            var occupiedId = Assert.IsType<InvoiceDto>(occupied.Value).Id;
+            db.ChangeTracker.Clear();
+            Assert.IsType<NoContentResult>(await controller.Delete(occupiedId, default));
+        }
         var request = CreateRequest("1", clientId, january);
 
         var rejected = Assert.IsType<BadRequestObjectResult>((await controller.Update(invoiceId, request, default)).Result);

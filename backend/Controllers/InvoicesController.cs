@@ -7003,7 +7003,7 @@ public class InvoicesController : ControllerBase
 
     private async Task<BigInteger> GetNextInvoiceNumberAsync(DateTime targetDate, int startNumber, string allocationStrategy, CancellationToken ct)
     {
-        var numbers = await InvoiceNumberYear.InYear(BuildActiveInvoiceEntitiesQuery(), targetDate.Year)
+        var numbers = await InvoiceNumberYear.ReservedInvoices(_db, targetDate.Year)
             .Select(x => x.Number).ToListAsync(ct);
         if (InvoiceNumberYear.IncludesWorkOrders(targetDate.Year))
             numbers.AddRange(await InvoiceNumberYear.PendingWorkOrderNumbers(_db, targetDate.Year)
@@ -7073,7 +7073,7 @@ public class InvoicesController : ControllerBase
 
     private async Task<HashSet<string>> LoadReservedInvoiceNumberLookupAsync(DateTime accountDate, int? excludeId, CancellationToken ct)
     {
-        var numbers = await InvoiceNumberYear.InYear(BuildActiveInvoiceEntitiesQuery(), accountDate.Year)
+        var numbers = await InvoiceNumberYear.ReservedInvoices(_db, accountDate.Year)
             .Where(x => excludeId == null || !x.Payments.Any(p => p.Id == excludeId.Value))
             .Select(x => x.Number)
             .ToListAsync(ct);
@@ -7097,7 +7097,7 @@ public class InvoicesController : ControllerBase
         var trimmed = number.Trim();
         var normalized = trimmed.ToLowerInvariant();
 
-        var duplicateExists = await InvoiceNumberYear.InYear(BuildActiveInvoiceEntitiesQuery(), accountDate.Year)
+        var duplicateExists = await InvoiceNumberYear.ReservedInvoices(_db, accountDate.Year)
             .Where(x => excludeId == null || !x.Payments.Any(p => p.Id == excludeId.Value))
             .AnyAsync(x => x.Number.Trim() == trimmed || x.Number.Trim().ToLower() == normalized, ct);
         if (!duplicateExists && InvoiceNumberYear.IncludesWorkOrders(accountDate.Year))
@@ -7110,13 +7110,6 @@ public class InvoicesController : ControllerBase
         }
 
         return BadRequest($"Номер счета '{number}' уже занят в {accountDate.Year} году.");
-    }
-
-    private IQueryable<Invoice> BuildActiveInvoiceEntitiesQuery()
-    {
-        return _db.Invoices
-            .AsNoTracking()
-            .Where(invoice => invoice.Payments.Any());
     }
 
     private async Task<InvoiceRulesSettingsDto> GetInvoiceRulesSettingsAsync(CancellationToken ct)

@@ -16,7 +16,18 @@ internal static class InvoiceNumberYear
             ? db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831036, {year})", ct)
             : Task.CompletedTask;
 
-    public static IQueryable<Invoice> InYear(IQueryable<Invoice> invoices, int year)
+    public static IQueryable<Invoice> ReservedInvoices(PaymentContext db, int year, bool includeActiveOrphans = false)
+    {
+        var invoices = db.Invoices.AsNoTracking();
+        if (year < 2027) return InYear(invoices.Where(invoice => invoice.Payments.Any()), year);
+
+        // A soft-deleted invoice keeps its number if it had payment records.
+        // Cleanup of an orphan without payment history must not reserve its number.
+        return InYear(invoices.IgnoreQueryFilters().Where(invoice =>
+            invoice.Payments.Any() || (includeActiveOrphans && !EF.Property<bool>(invoice, "IsDeleted"))), year);
+    }
+
+    private static IQueryable<Invoice> InYear(IQueryable<Invoice> invoices, int year)
     {
         var start = new DateTime(year, 1, 1);
         if (year == DateTime.MaxValue.Year) return invoices.Where(invoice => invoice.Date >= start);

@@ -221,6 +221,11 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
         var created = Assert.IsType<CreatedResult>((await invoices.Create(request, default)).Result);
         Assert.Equal("1", Assert.IsType<InvoiceDto>(created.Value).Number);
 
+        request.AssignNumberOnSave = false;
+        request.Number = "ARCHIVED";
+        var archived = Assert.IsType<CreatedResult>((await invoices.Create(request, default)).Result);
+        Assert.IsType<NoContentResult>(await invoices.Delete(Assert.IsType<InvoiceDto>(archived.Value).Id, default));
+
         await using var tx = await f.Db.Database.BeginTransactionAsync();
         var claims = new GeneratedFinancialClaims(f.Db);
         Assert.Equal("CLAIM-2", await claims.NextNumberAsync(GeneratedFinancialDocumentKind.Invoice, f.Case.Id, orderId,
@@ -229,6 +234,10 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
             january.AddMonths(1), "CLAIM", default));
         Assert.Equal("CLAIM", await claims.NextNumberAsync(GeneratedFinancialDocumentKind.Invoice, f.Case.Id, orderId,
             january.AddYears(1), "CLAIM", default));
+        Assert.Equal("archived-2", await claims.NextNumberAsync(GeneratedFinancialDocumentKind.Invoice, f.Case.Id, orderId,
+            january.AddMonths(2), "archived", default));
+        Assert.Equal("archived", await claims.NextNumberAsync(GeneratedFinancialDocumentKind.Invoice, f.Case.Id, orderId,
+            january.AddYears(1), "archived", default));
     }
 
     [Theory]
