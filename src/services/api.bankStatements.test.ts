@@ -39,6 +39,19 @@ describe('bank statement request identity', () => {
     expect(options?.body).toBeUndefined();
   });
 
+  it('reads statement details without cache for plain and filtered pages', async () => {
+    const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: 91, rows: [] }));
+    vi.stubGlobal('fetch', request);
+    const controller = new AbortController();
+    await apiService.getBankStatementImport(91);
+    await apiService.getBankStatementImport(91, 2, ' договор ', controller.signal, true);
+    expect(request.mock.calls.map(([url]) => new URL(String(url), 'http://localhost').search)).toEqual([
+      '', '?'+new URLSearchParams({ page: '2', search: 'договор', pendingReconciliationOnly: 'true' }).toString(),
+    ]);
+    expect(request.mock.calls[0][1]?.cache).toBe('no-store');
+    expect(request.mock.calls[1][1]).toMatchObject({ cache: 'no-store', signal: controller.signal });
+  });
+
   it.each([
     ['connection', '/bank-connections/12/sync-statements'],
     ['account', '/bank-connections/accounts/12/sync-statement'],

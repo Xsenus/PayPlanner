@@ -100,6 +100,41 @@ type BankStatementImportScope = {
 type BankImportView = Pick<BankStatementImportBatchDetail,
   'rowsPage' | 'rowsSearch' | 'rowsPendingReconciliationOnly' | 'rowsNeedingAttentionOnly'>;
 
+function checkBankImportPage(detail: BankStatementImportBatchDetail, batchId: number, page: number,
+  term: string, pendingOnly: boolean, needingAttentionOnly: boolean) {
+  if (detail?.id !== batchId || !Array.isArray(detail.rows)) {
+    throw new Error('Сервер не подтвердил выбранную выписку. Повторите загрузку.');
+  }
+
+  const { rows, rowsTotal, rowsPageSize, rowsMatched } = detail;
+  if ((detail.rowsPage ?? 1) !== page || (page > 1 && rowsPageSize == null)
+    || (rowsPageSize != null && (!Number.isSafeInteger(rowsPageSize) || rowsPageSize < 1 || rowsPageSize > 100 || rows.length > rowsPageSize))
+    || (rowsTotal != null && (!Number.isSafeInteger(rowsTotal) || rowsTotal < rows.length))) {
+    throw new Error('Сервер не подтвердил страницу выписки. Повторите загрузку.');
+  }
+  const rowIds = new Set<number>();
+  for (const row of rows) {
+    if (!row || !Number.isSafeInteger(row.id) || row.id < 1 || rowIds.has(row.id)) {
+      throw new Error('Страница выписки содержит неполные или повторяющиеся строки. Повторите загрузку.');
+    }
+    rowIds.add(row.id);
+  }
+
+  const filtered = Boolean(term || pendingOnly || needingAttentionOnly);
+  const hasMatchCount = rowsMatched != null && Number.isSafeInteger(rowsMatched)
+    && rowsMatched >= rows.length && (rowsTotal == null || rowsMatched <= rowsTotal);
+  if ((detail.rowsPendingReconciliationOnly ?? false) !== pendingOnly || (pendingOnly && !hasMatchCount)) {
+    return 'Сервер не подтвердил отбор операций для сверки.';
+  }
+  if ((detail.rowsNeedingAttentionOnly ?? false) !== needingAttentionOnly || (needingAttentionOnly && !hasMatchCount)) {
+    return 'Сервер не подтвердил отбор проблемных строк выписки.';
+  }
+  if ((detail.rowsSearch ?? '') !== term || (term && !hasMatchCount) || (!filtered && rowsMatched != null)) {
+    return 'Сервер не подтвердил поиск по выписке.';
+  }
+  return null;
+}
+
 type BankImportRowAction = 'edit' | 'transfer' | 'invoice' | 'result' | 'history';
 type BankImportRow = BankStatementImportBatchDetail['rows'][number];
 
@@ -5110,15 +5145,7 @@ export function MoneyOperations({
         : term ? await apiService.getBankStatementImport(batchId, page, term, abort.signal)
         : page === 1 ? await apiService.getBankStatementImport(batchId) : await apiService.getBankStatementImport(batchId, page);
       if (abort.signal.aborted || request !== bankImportDetailRequestRef.current || !isCurrentBankImportScope(scope)) return;
-      const hasMatchCount = Number.isInteger(detail.rowsMatched) && detail.rowsMatched! >= 0;
-      let unconfirmedSelection: string | null = null;
-      if (pendingOnly && (detail.rowsPendingReconciliationOnly !== true || !hasMatchCount)) {
-        unconfirmedSelection = 'Сервер не подтвердил отбор операций для сверки.';
-      } else if (needingAttentionOnly && (detail.rowsNeedingAttentionOnly !== true || !hasMatchCount)) {
-        unconfirmedSelection = 'Сервер не подтвердил отбор проблемных строк выписки.';
-      } else if (term && (detail.rowsSearch !== term || !hasMatchCount)) {
-        unconfirmedSelection = 'Сервер не подтвердил поиск по выписке.';
-      }
+      const unconfirmedSelection = checkBankImportPage(detail, batchId, page, term, pendingOnly, needingAttentionOnly);
       if (unconfirmedSelection) {
         if (!restoringView) throw new Error(`${unconfirmedSelection} Обновите приложение и повторите действие.`);
         bankImportViewsRef.current.delete(batchId);

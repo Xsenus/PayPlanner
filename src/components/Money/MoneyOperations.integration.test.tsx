@@ -6542,15 +6542,27 @@ describe('MoneyOperations integration', () => {
     expect(reprocessBankStatementImportMock).not.toHaveBeenCalled();
   }, 15000);
 
-  it('keeps the current import page on a failed page request and allows retry', async () => {
+  it.each([
+    ['error', 'Страница недоступна'],
+    ['another-batch', 'Сервер не подтвердил выбранную выписку. Повторите загрузку.'],
+    ['another-page', 'Сервер не подтвердил страницу выписки. Повторите загрузку.'],
+    ['duplicate-row', 'Страница выписки содержит неполные или повторяющиеся строки. Повторите загрузку.'],
+    ['unexpected-filter', 'Сервер не подтвердил отбор операций для сверки. Обновите приложение и повторите действие.'],
+  ])('keeps the current import page when the new page cannot be confirmed (%s)', async (failure, message) => {
     const user = userEvent.setup();
     const original = getBankStatementImportMock.getMockImplementation()!;
-    let failed = false;
+    let nextPageAttempts = 0;
     getBankStatementImportMock.mockImplementation(async (id: number, page?: number) => {
-      if (page === 2 && !failed) { failed = true; throw new Error('Страница недоступна'); }
       const detail = await original(id);
-      return { ...detail, rowsPage: page ?? 1, rowsPageSize: 50, rowsTotal: 51,
+      const confirmed = { ...detail, rowsPage: page ?? 1, rowsPageSize: 50, rowsTotal: 51,
         rows: [{ ...detail.rows[0], counterpartyName: page === 2 ? 'Вторая страница' : 'Первая страница' }] };
+      if (page !== 2 || nextPageAttempts++ > 0) return confirmed;
+      const row = { ...confirmed.rows[0], counterpartyName: 'Неподтверждённая строка' };
+      if (failure === 'another-batch') return { ...confirmed, id: 2, rows: [row] };
+      if (failure === 'another-page') return { ...confirmed, rowsPage: 1, rows: [row] };
+      if (failure === 'duplicate-row') return { ...confirmed, rows: [row, row] };
+      if (failure === 'unexpected-filter') return { ...confirmed, rowsPendingReconciliationOnly: true, rowsMatched: 51, rows: [row] };
+      throw new Error(message);
     });
     importBankStatementMock.mockResolvedValueOnce({ batchId: 1, rowsRead: 51, created: 51, skipped: 0, errors: [], operations: [] });
     const { container } = render(<MoneyOperations source="Bank" />);
@@ -6559,8 +6571,9 @@ describe('MoneyOperations integration', () => {
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(['synthetic'], 'statement.csv')] } });
     const dialog = await screen.findByRole('dialog', { name: 'statement.csv' });
     await user.click(within(dialog).getByRole('button', { name: 'Далее' }));
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Страница недоступна', 'Выписка банка'));
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(message, 'Выписка банка'));
     expect(within(dialog).getByText('Первая страница')).toBeTruthy();
+    expect(within(dialog).queryByText('Неподтверждённая строка')).toBeNull();
     await user.click(within(dialog).getByRole('button', { name: 'Далее' }));
     expect(await within(dialog).findByText('Вторая страница')).toBeTruthy();
   }, 15000);

@@ -10252,7 +10252,7 @@ export class ApiService {
     if (needingAttentionOnly) parameters.set('needingAttentionOnly', 'true');
     const query = parameters.size ? `?${parameters}` : '';
     return this.request<BankStatementImportBatchDetail>(`/money-operations/bank-statement/imports/${id}${query}`,
-      pendingReconciliationOnly || needingAttentionOnly ? { signal, cache: 'no-store' } : signal ? { signal } : undefined);
+      { signal, cache: 'no-store' });
   }
 
   async rollbackBankStatementImport(id: number) {
