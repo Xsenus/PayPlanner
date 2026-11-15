@@ -92,7 +92,7 @@ const sources = {
 } as const;
 
 const money = (value: number | null, currency: string | null | undefined) => {
-  if (value == null || !currency || !/^[A-Z]{3}$/.test(currency)) return '—';
+  if (value == null || !Number.isFinite(value) || !currency || !/^[A-Z]{3}$/.test(currency)) return '—';
   return formatCurrencySmart(value, { currency }).full;
 };
 
@@ -422,7 +422,7 @@ function Panel<T>({ title, headingRef, result, controls, children, footer, retry
 
 function Metrics({ rows, wide = false }: { rows: Array<[string, ReactNode]>; wide?: boolean }) {
   return (
-    <dl className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${wide ? 'xl:grid-cols-4' : ''}`}>
+    <dl className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${wide ? 'xl:grid-cols-3' : ''}`}>
       {rows.map(([label, value]) => (
         <div key={label} className="rounded-lg bg-slate-50 px-3 py-2">
           <dt className="text-sm text-slate-600">{label}</dt>
@@ -801,15 +801,16 @@ function TaxRegisterExport({ companyId, year, enabled }: { companyId: number; ye
   );
 }
 
-function BalancesBySource({ rows, endDate, onNavigate, onOpenAccount }: {
+function BalancesBySource({ rows, startDate, endDate, onNavigate, onOpenAccount }: {
   rows: MoneyOperationAccountSummary[];
+  startDate: string;
   endDate: string;
   onNavigate: (tab: AccountingMoneyTab) => void;
   onOpenAccount?: (tab: AccountingMoneyTab, accountId: number) => void;
 }) {
   const grouped = new Map<MoneyOperationSource, {
     amounts: Map<string, number>;
-    accounts: Array<{ id: number; companyId: number; name: string; currency: string; balance: number }>;
+    accounts: Array<{ id: number; companyId: number; name: string; currency: string; openingBalance: number | null; balance: number }>;
   }>();
   const totals = new Map<string, number>();
   let excluded = false;
@@ -823,14 +824,20 @@ function BalancesBySource({ rows, endDate, onNavigate, onOpenAccount }: {
     }
     const group = grouped.get(row.source) ?? { amounts: new Map<string, number>(), accounts: [] };
     group.amounts.set(row.currency, (group.amounts.get(row.currency) ?? 0) + row.endBalance);
-    group.accounts.push({ id: row.moneyAccountId, companyId: row.companyId, name: row.accountName, currency: row.currency, balance: row.endBalance });
+    group.accounts.push({
+      id: row.moneyAccountId, companyId: row.companyId, name: row.accountName, currency: row.currency,
+      openingBalance: row.startBalance, balance: row.endBalance,
+    });
     grouped.set(row.source, group);
     totals.set(row.currency, (totals.get(row.currency) ?? 0) + row.endBalance);
   }
 
   return (
     <>
-      <p className="mb-2 text-sm text-slate-600">Остатки по привязанным денежным счетам на конец дня <time dateTime={endDate}>{toRuDate(endDate)}</time>.</p>
+      <p className="mb-2 text-sm text-slate-600">
+        Остатки по привязанным денежным счетам на конец дня <time dateTime={endDate}>{toRuDate(endDate)}</time>.
+        Начало периода: <time dateTime={startDate}>{toRuDate(startDate)}</time>.
+      </p>
       {excluded && <p className="mb-2 text-sm text-amber-800">Строки без подтверждённой валюты, источника, остатка или привязки к счёту и компании исключены.</p>}
       {grouped.size === 0 ? <p className="text-sm text-slate-600">Нет остатков с подтверждённой валютой.</p> : (
         <ul className="divide-y divide-slate-100 text-sm">
@@ -862,7 +869,10 @@ function BalancesBySource({ rows, endDate, onNavigate, onOpenAccount }: {
                           ? <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
                               onClick={() => onOpenAccount(sources[source].tab, account.id)}>{label}</button>
                           : <span className="break-words">{label}</span>}
-                        <span className="tabular-nums">{money(account.balance, account.currency)}</span>
+                        <dl className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums">
+                          <div><dt className="text-slate-600">На начало</dt><dd>{money(account.openingBalance, account.currency)}</dd></div>
+                          <div><dt className="text-slate-600">На конец</dt><dd>{money(account.balance, account.currency)}</dd></div>
+                        </dl>
                       </li>;
                     })}
                   </ul>
@@ -1817,6 +1827,10 @@ export default function AccountingOverview({
                 : balanceCurrency;
               const income = externalTurnover ? periodTurnover.income ?? null : summary.periodTurnover ? null : summary.income;
               const expense = externalTurnover ? periodTurnover.expense ?? null : summary.periodTurnover ? null : summary.expense;
+              const balanceRows: [string, ReactNode][] = [
+                ['Остаток на начало периода', money(summary.startBalance, balanceCurrency)],
+                ['Остаток на конец периода', money(summary.endBalance, balanceCurrency)],
+              ];
               const currencyRows = summary.periodTurnover?.byCurrency;
               const showCurrencyRows = !periodCurrency && !!currencyRows?.length;
               const turnover = (value: number | null, direction: 'Income' | 'Expense', code = periodCurrency ?? undefined) => {
@@ -1847,7 +1861,6 @@ export default function AccountingOverview({
                     ['Расходы', turnover(expense, 'Expense')],
                     [externalTurnover || incomparable ? 'Чистый денежный поток' : 'Разница поступлений и расходов',
                       money(income == null || expense == null ? null : income - expense, currency)],
-                    ['Остаток на конец периода', money(summary.endBalance, balanceCurrency)],
                   ]} />}
                   {showCurrencyRows && (
                     <div className="mt-3 overflow-x-auto">
@@ -1870,11 +1883,9 @@ export default function AccountingOverview({
                           </tr>
                         ))}</tbody>
                       </table>
-                      {balanceCurrency && <Metrics rows={[
-                        ['Остаток на конец периода', money(summary.endBalance, balanceCurrency)],
-                      ]} />}
                     </div>
                   )}
+                  <div className="mt-3"><Metrics rows={balanceRows} /></div>
                   {currentView.compareTurnover && comparisonPeriod &&
                     <TurnoverComparison current={summary} previous={comparison} period={comparisonPeriod} />}
                 </>
@@ -2049,7 +2060,7 @@ export default function AccountingOverview({
             )}</Panel>
             <Panel title="Остатки по источникам" result={accountBalances}
               retry={{ label: 'Повторить загрузку остатков', onClick: () => setAccountBalancesRetry(value => value + 1) }}>
-              {rows => <BalancesBySource rows={rows} endDate={to} onNavigate={openMoney}
+              {rows => <BalancesBySource rows={rows} startDate={from} endDate={to} onNavigate={openMoney}
                 onOpenAccount={onOpenMoneyJournal && ((tab, moneyAccountId) => onOpenMoneyJournal(tab, { from, to, moneyAccountId }))} />}
             </Panel>
           </>

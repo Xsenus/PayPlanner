@@ -224,8 +224,8 @@ describe('AccountingOverview', () => {
     } as const;
     vi.mocked(apiService.getMoneyOperationAccountSummaries).mockResolvedValue([
       account,
-      { ...account, moneyAccountId: 11, endBalance: 100 },
-      { ...account, moneyAccountId: 12, currency: 'USD', endBalance: 45 },
+      { ...account, moneyAccountId: 11, startBalance: -50, endBalance: 100 },
+      { ...account, moneyAccountId: 12, currency: 'USD', startBalance: null, endBalance: 45 },
       { ...account, source: 'Cash', moneyAccountId: 13, endBalance: -40.75 },
       { ...account, source: 'Card', moneyAccountId: 14, currency: 'USD', endBalance: -5 },
       { ...account, source: 'EMoney', moneyAccountId: 15, endBalance: 0 },
@@ -243,6 +243,7 @@ describe('AccountingOverview', () => {
     ]);
     const balances = within(screen.getByRole('heading', { name: 'Остатки по источникам' }).closest('section')!);
     expect(balances.getByText('13.11.2026', { selector: 'time' }).getAttribute('datetime')).toBe('2026-11-13');
+    expect(balances.getByText('01.11.2026', { selector: 'time' }).getAttribute('datetime')).toBe('2026-11-01');
     expect(balances.getByRole('button', { name: 'Электронные деньги' })).toBeTruthy();
     const total = within(balances.getByRole('list', { name: 'Итого по валютам' }));
     expect(total.getAllByRole('listitem').map(item => item.textContent)).toEqual([
@@ -258,7 +259,14 @@ describe('AccountingOverview', () => {
     const accounts = balances.getByText('Счета · Банк (3)').closest('details')!;
     expect(accounts.open).toBe(false);
     fireEvent.click(within(accounts).getByText('Счета · Банк (3)'));
-    fireEvent.click(within(accounts).getByRole('button', { name: 'Расчётный счёт · №11' }));
+    const accountLink = within(accounts).getByRole('button', { name: 'Расчётный счёт · №11' });
+    const ownBalances = within(accountLink.closest('li')!);
+    expect(ownBalances.getByText('На начало').nextElementSibling?.textContent).toBe(formatCurrencySmart(-50).full);
+    expect(ownBalances.getByText('На конец').nextElementSibling?.textContent).toBe(formatCurrencySmart(100).full);
+    const usdAccount = within(within(accounts).getByRole('button', { name: 'Расчётный счёт · №12' }).closest('li')!);
+    expect(usdAccount.getByText('На начало').nextElementSibling?.textContent).toBe('—');
+    expect(usdAccount.getByText('На конец').nextElementSibling?.textContent).toBe(formatCurrencySmart(45, { currency: 'USD' }).full);
+    fireEvent.click(accountLink);
     expect(onOpenMoneyJournal).toHaveBeenLastCalledWith('moneyBank', {
       from: '2026-11-01', to: '2026-11-13', moneyAccountId: 11,
     });
@@ -284,7 +292,8 @@ describe('AccountingOverview', () => {
     render(<AccountingOverview {...props} canViewMoney />);
 
     expect(await screen.findByText(/Общие суммы недоступны/)).toBeTruthy();
-    expect(screen.getAllByText('—')).toHaveLength(4);
+    const balances = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    expect(balances.getAllByRole('definition').map(value => value.textContent)).toEqual(Array(5).fill('—'));
     expect(screen.queryByRole('button', { name: 'Открыть поступления за период' })).toBeNull();
     expect((await screen.findByRole('alert')).textContent).toContain('График недоступен');
     expect(screen.getByRole('button', { name: 'Открыть журнал операций' })).toBeTruthy();
@@ -305,7 +314,8 @@ describe('AccountingOverview', () => {
     const panel = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
     expect(await panel.findByText(/могут учитываться внутренние переводы/)).toBeTruthy();
     for (const [label, amount] of [
-      ['Поступления', 200], ['Расходы', 125], ['Разница поступлений и расходов', 75], ['Остаток на конец периода', 85],
+      ['Поступления', 200], ['Расходы', 125], ['Разница поступлений и расходов', 75],
+      ['Остаток на начало периода', 10], ['Остаток на конец периода', 85],
     ] as const) {
       expect(panel.getByText(label).nextElementSibling?.textContent).toBe(formatCurrencySmart(amount).full);
     }
@@ -384,6 +394,7 @@ describe('AccountingOverview', () => {
     const panel = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
     const turnover = await panel.findByRole('button', { name: 'Открыть поступления за период' });
     expect(turnover.textContent).toBe(formatCurrencySmart(300, { currency: 'EUR' }).full);
+    expect(panel.getByText('Остаток на начало периода').nextElementSibling?.textContent).toBe('—');
     expect(panel.getByText('Остаток на конец периода').nextElementSibling?.textContent).toBe('—');
     expect(panel.getByText(/Общий остаток недоступен/)).toBeTruthy();
     fireEvent.click(turnover);
