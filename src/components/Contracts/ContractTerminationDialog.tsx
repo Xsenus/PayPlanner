@@ -190,12 +190,12 @@ export function ContractTerminationDialog({
         if (invoice && confirmsDebtClosure(invoice, closure.evidence)) {
           setNotice(debtClosureNotice(invoice.number || `№ ${invoice.id}`, closure));
           setUnconfirmedCancellation(null);
+          closureToVerify.current = null;
           clearDebtClosureRecovery(recoveryKey, closure.attemptId);
           onDebtClosureRecovery(null);
         } else {
           setUnconfirmedCancellation(closure.evidence);
         }
-        closureToVerify.current = null;
       }
       if (value.financialReviewVersion) setReviewedFinancialCheck(previous => previous ?? value);
       setCheck(value);
@@ -333,7 +333,6 @@ export function ContractTerminationDialog({
   const hasPaymentsToReview = standalonePayments.some(payment => payment.requiresInvoiceLinkReview);
   const reviewCurrentCheck = () => {
     if (submitting.current || !owner.isCurrent()) return;
-    if (unconfirmedCancellation) closureToVerify.current = debtClosureRecovery;
     rememberSettlement();
     refreshCheck();
   };
@@ -888,6 +887,11 @@ export function ContractTerminationDialog({
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
                 <p role="alert">Не удалось подтвердить закрытие остатка{invoiceToReview && ` по счёту ${invoiceToReview.number}`}.
                   {closedStatus ? ' Откройте счёт для сверки.' : ' Сверьте счёт перед новой операцией.'}</p>
+                {check && (
+                  <button type="button" className="font-semibold underline" onClick={reviewCurrentCheck}>
+                    Повторить проверку закрытия
+                  </button>
+                )}
                 {invoiceToReview ? (
                   <>
                     <p>Запрошено к закрытию {money(unconfirmedCancellation.requested)}. Остаток до запроса {money(unconfirmedCancellation.outstandingBefore)}.</p>
@@ -899,9 +903,11 @@ export function ContractTerminationDialog({
                         Открыть счёт для сверки
                       </a>
                       <button type="button" className="font-semibold underline" onClick={() => {
-                        if (!owner.isCurrent() || !debtClosureRecovery) return;
+                        const pending = closureToVerify.current;
+                        if (!owner.isCurrent() || !pending) return;
+                        closureToVerify.current = null;
                         setUnconfirmedCancellation(null);
-                        clearDebtClosureRecovery(recoveryKey, debtClosureRecovery.attemptId);
+                        clearDebtClosureRecovery(recoveryKey, pending.attemptId);
                         onDebtClosureRecovery(null);
                       }}>
                         Остаток проверен

@@ -3105,7 +3105,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
-  it.each(['lost response', 'reopen after lost response', 'unconfirmed lost response', 'mismatched check'] as const)(
+  it.each(['lost response', 'reopen after lost response', 'unconfirmed lost response', 'mismatched check', 'delayed verification'] as const)(
     'verifies debt closure from the current invoice after %s', async scenario => {
     const closesDebt = scenario === 'lost response' || scenario === 'reopen after lost response';
     rolePermissionsResult.contracts.canEdit = true;
@@ -3116,10 +3116,17 @@ describe('ContractDetailPage integration', () => {
       invoiceCount: 1, hasStandalonePayments: false, settlementVersion: 'initial', invoices: [invoice] };
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check)
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-      .mockResolvedValueOnce({ ...check, unpaidInvoiceAmount: 340, settlementVersion: 'rechecked',
+      .mockResolvedValueOnce(scenario === 'delayed verification' ? check : { ...check, unpaidInvoiceAmount: 340, settlementVersion: 'rechecked',
         invoices: [{ ...invoice, outstanding: 340, closableDirectOutstanding: 340,
           cancelledOutstanding: closesDebt ? 60 : 0,
           paid: closesDebt ? 600 : 660, installmentCancellationVersion: 'fresh' }] });
+    if (scenario === 'delayed verification') {
+      vi.mocked(apiService.getContractTerminationCheck).mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce({
+        ...check, unpaidInvoiceAmount: 340, settlementVersion: 'rechecked',
+        invoices: [{ ...invoice, outstanding: 340, closableDirectOutstanding: 340,
+          cancelledOutstanding: 60, installmentCancellationVersion: 'fresh' }],
+      });
+    }
     const cancel = vi.mocked(apiService.cancelInvoice);
     cancel.mockReset();
     if (scenario !== 'mismatched check') cancel.mockRejectedValueOnce(new TypeError('Failed to fetch'));
@@ -3150,7 +3157,15 @@ describe('ContractDetailPage integration', () => {
       return;
     }
     fireEvent.click(retry);
-    if (closesDebt) {
+    if (scenario === 'delayed verification') {
+      expect(await dialog.findByText(/Не удалось подтвердить закрытие остатка по счёту Д-41/)).toBeTruthy();
+      expect(dialog.getByRole('button', { name: 'Закрыть остаток счёта' })).toHaveProperty('disabled', true);
+      fireEvent.click(dialog.getByRole('button', { name: 'Повторить проверку закрытия' }));
+      const retryAfterFailure = await dialog.findByRole('button', { name: 'Проверить счета ещё раз' });
+      expect(dialog.queryByRole('button', { name: 'Остаток проверен' })).toBeNull();
+      fireEvent.click(retryAfterFailure);
+    }
+    if (closesDebt || scenario === 'delayed verification') {
       expect(await dialog.findByText('По счёту Д-41 закрыто 60 ₽ задолженности.')).toBeTruthy();
       expect(dialog.queryByRole('button', { name: 'Остаток проверен' })).toBeNull();
       expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
