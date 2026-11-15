@@ -1534,6 +1534,46 @@ describe('TaskJournal', () => {
     }));
   });
 
+  it.each([
+    { scenario: 'blocked extension', policy: 'block', delta: 15, start: '2026-06-04T11:00', busy: '2026-06-04T12:00', duration: null },
+    { scenario: 'allowed extension with warning', policy: 'warn', delta: 15, start: '2026-06-04T11:00', busy: '2026-06-04T12:00', duration: 75 },
+    { scenario: 'shortening during an existing overlap', policy: 'block', delta: -15, start: '2026-06-04T11:00', busy: '2026-06-04T11:30', duration: 45 },
+    { scenario: 'extension after an existing overlap ends', policy: 'block', delta: 15, start: '2026-06-04T11:00', busy: '2026-06-04T11:30', duration: 75 },
+    { scenario: 'blocked extension over midnight', policy: 'block', delta: 15, start: '2026-06-04T23:00', busy: '2026-06-05T00:00', duration: null },
+  ])('applies the calendar conflict policy to $scenario', async ({ policy, delta, start, busy, duration }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-06-04T08:00:00.000Z'));
+    const zone = 'Asia/Kamchatka';
+    apiMock.getUserSetting.mockImplementation(async (key: string) => (
+      key === 'profile.timeZoneId' ? { key, value: zone } : null
+    ));
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      viewMode: 'calendar', periodMode: 'day', calendarConflictPolicy: policy,
+    }));
+    const dueAt = fromTimeZoneDateTimeInput(start, zone);
+    await renderJournal([
+      createTask({ dueAt, plannedDurationMinutes: 60, assigneeUserId: 7 }),
+      createTask({ id: 102, title: 'Занятый слот', dueAt: fromTimeZoneDateTimeInput(busy, zone),
+        plannedDurationMinutes: 30, assigneeUserId: 7 }),
+    ], { initialView: 'calendar', periodMode: 'day' });
+    const task = screen.getAllByRole('article').find(article => within(article).queryByRole('button', { name: /Тестовая задача/ }));
+    expect(task).toBeDefined();
+    fireEvent.click(within(task!).getByRole('button', { name: delta === 15 ? '+15 мин' : '−15 мин' }));
+
+    if (duration === null) {
+      expect(toastMock.error).toHaveBeenCalledWith(
+        'Длительность не изменена. Дополнительное время пересекается с задачей «Занятый слот».', 'Календарь задач',
+      );
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
+      expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({ dueAt, plannedDurationMinutes: duration }));
+      expect(toastMock.success).toHaveBeenCalledWith(policy === 'warn'
+        ? 'Длительность обновлена. Дополнительное время пересекается с задачей «Занятый слот».'
+        : 'Длительность задачи обновлена.', 'Календарь задач');
+    }
+  });
+
   it('counts daily workload by employee and shows only overlaps within the selected department', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-06-04T04:00:00.000Z'));

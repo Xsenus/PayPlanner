@@ -2347,8 +2347,13 @@ function buildTaskConflictTaskIds(tasks: TaskJournalItem[], allowedIds: Readonly
   return conflictIds;
 }
 
-function findTaskScheduleConflict(task: TaskJournalItem, nextDueAt: Date, tasks: TaskJournalItem[]) {
-  if (!isTaskJournalActive(task.status) || Number.isNaN(nextDueAt.getTime())) {
+function findTaskScheduleConflict(
+  task: TaskJournalItem,
+  nextStart: number,
+  tasks: TaskJournalItem[],
+  durationMinutes = normalizeTaskDuration(task.plannedDurationMinutes),
+) {
+  if (!isTaskJournalActive(task.status) || !Number.isFinite(nextStart)) {
     return null;
   }
 
@@ -2357,27 +2362,17 @@ function findTaskScheduleConflict(task: TaskJournalItem, nextDueAt: Date, tasks:
     return null;
   }
 
-  const nextStart = nextDueAt.getTime();
-  const nextEnd = nextStart + normalizeTaskDuration(task.plannedDurationMinutes) * 60 * 1000;
+  const nextEnd = nextStart + durationMinutes * 60 * 1000;
 
   return tasks.find((candidate) => {
     if (candidate.id === task.id || !isTaskJournalActive(candidate.status)) {
       return false;
     }
 
-    const candidateDueAt = new Date(candidate.dueAt);
-    if (!isSameTaskDay(candidate.dueAt, nextDueAt)) {
-      return false;
-    }
-
-    const hasSharedAssignee = getTaskAssigneeConflictKeys(candidate).some((key) => taskKeys.has(key));
-    if (!hasSharedAssignee) {
-      return false;
-    }
-
-    const candidateStart = candidateDueAt.getTime();
+    const candidateStart = new Date(candidate.dueAt).getTime();
     const candidateEnd = candidateStart + normalizeTaskDuration(candidate.plannedDurationMinutes) * 60 * 1000;
-    return intervalsOverlap(nextStart, nextEnd, candidateStart, candidateEnd);
+    return intervalsOverlap(nextStart, nextEnd, candidateStart, candidateEnd)
+      && getTaskAssigneeConflictKeys(candidate).some((key) => taskKeys.has(key));
   }) ?? null;
 }
 
@@ -6613,7 +6608,7 @@ export function TaskJournal({
     }
 
     const nextDueAt = moveDueAtToDate(task.dueAt, targetDate);
-    const scheduleConflict = findTaskScheduleConflict(task, new Date(nextDueAt), tasks);
+    const scheduleConflict = findTaskScheduleConflict(task, new Date(nextDueAt).getTime(), tasks);
     if (calendarConflictPolicy === 'block' && scheduleConflict) {
       toast.error(`Перенос заблокирован: задача пересекается с "${scheduleConflict.title}".`, 'Календарь задач');
       return;
@@ -6656,7 +6651,7 @@ export function TaskJournal({
       return;
     }
 
-    const scheduleConflict = findTaskScheduleConflict(task, targetDueAt, tasks);
+    const scheduleConflict = findTaskScheduleConflict(task, targetDueAt.getTime(), tasks);
     if (calendarConflictPolicy === 'block' && scheduleConflict) {
       toast.error(`Перенос заблокирован: задача пересекается с "${scheduleConflict.title}".`, 'Календарь нагрузки');
       return;
@@ -6688,15 +6683,30 @@ export function TaskJournal({
       return;
     }
 
-    const nextDuration = normalizeTaskDuration((task.plannedDurationMinutes ?? 60) + deltaMinutes);
-    if (nextDuration === normalizeTaskDuration(task.plannedDurationMinutes)) {
+    const currentDuration = normalizeTaskDuration(task.plannedDurationMinutes);
+    const nextDuration = normalizeTaskDuration(currentDuration + deltaMinutes);
+    if (nextDuration === currentDuration) {
+      return;
+    }
+
+    const extensionStart = new Date(task.dueAt).getTime() + currentDuration * 60 * 1000;
+    const scheduleConflict = nextDuration > currentDuration
+      ? findTaskScheduleConflict(task, extensionStart, tasks, nextDuration - currentDuration)
+      : null;
+    if (calendarConflictPolicy === 'block' && scheduleConflict) {
+      toast.error(`Длительность не изменена. Дополнительное время пересекается с задачей «${scheduleConflict.title}».`, 'Календарь задач');
       return;
     }
 
     setCalendarResizingTaskId(task.id);
     try {
       await apiService.updateTaskJournalItem(task.id, taskToUpdatePayload(task, { plannedDurationMinutes: nextDuration }));
-      toast.success('Длительность задачи обновлена.', 'Календарь задач');
+      toast.success(
+        scheduleConflict
+          ? `Длительность обновлена. Дополнительное время пересекается с задачей «${scheduleConflict.title}».`
+          : 'Длительность задачи обновлена.',
+        'Календарь задач',
+      );
       await refreshTasks();
       emitTaskChange();
     } catch (error) {
