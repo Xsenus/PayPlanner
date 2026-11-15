@@ -2696,7 +2696,7 @@ describe('TaskJournal', () => {
     } else {
       await dialog.findByText('Выбрано задач: 227');
       expect(dialog.getByText('Добавлено задач со всех страниц: 226.')).toBeTruthy();
-      expect(dialog.getByRole('button', { name: 'Отметить как внутренние' })).toBeEnabled();
+      expect(dialog.getByRole('button', { name: 'Отметить как внутренние' })).toHaveProperty('disabled', false);
     }
     expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();

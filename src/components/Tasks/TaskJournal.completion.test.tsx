@@ -249,7 +249,7 @@ describe('TaskJournal', () => {
     if (decision === 'keep') {
       fireEvent.click(within(card).getByRole('button', { name: 'Оставить сохранённый результат' }));
       expect(input.value).toBe(latest.result);
-      expect(within(card).getByRole('button', { name: 'Сохранить результат' })).toBeDisabled();
+      expect(within(card).getByRole('button', { name: 'Сохранить результат' })).toHaveProperty('disabled', true);
       expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(1);
       return;
     }
@@ -270,7 +270,7 @@ describe('TaskJournal', () => {
     await within(card).findByRole('button', { name: 'Сохранить результат' });
     expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(task.id, 'done', 'Несохранённое уточнение', undefined,
       { expectedUpdatedAt: newer.updatedAt });
-    expect(within(card).getByRole('button', { name: 'Сохранить результат' })).toBeDisabled();
+    expect(within(card).getByRole('button', { name: 'Сохранить результат' })).toHaveProperty('disabled', true);
   });
 
   it.each([
