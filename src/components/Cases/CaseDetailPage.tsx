@@ -1548,15 +1548,17 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     scope: accessScope,
     draft: { current: null as CaseEditDraft | null },
     conversation: {} as RetainedCaseConversation,
+    diskCopies: { current: [] as PendingCaseDiskCopy[] },
   });
   if (retained.current.scope !== accessScope)
-    retained.current = { scope: accessScope, draft: { current: null }, conversation: {} };
+    retained.current = { scope: accessScope, draft: { current: null }, conversation: {}, diskCopies: { current: [] } };
   const owner = useDocumentDeliveryOwner(JSON.stringify([accessScope, props.caseRefreshKey]));
   const guard = <Args extends unknown[],>(callback: ((...args: Args) => void) | undefined) => callback
     ? (...args: Args) => { if (owner.capture()) callback(...args); } : undefined;
   if (!captureAuthSessionIdentity().authenticated) return <p className="p-3 text-sm text-slate-600">Войдите в систему, чтобы открыть дело.</p>;
   return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retained.current.draft}
-    retainedConversation={retained.current.conversation} markedViewedCaseIdRef={markedViewedCaseIdRef}
+    retainedConversation={retained.current.conversation} retainedDiskCopies={retained.current.diskCopies}
+    markedViewedCaseIdRef={markedViewedCaseIdRef}
     onBack={() => { if (owner.capture()) props.onBack(); }}
     onOpenClient={guard(props.onOpenClient)} onOpenLegalEntity={guard(props.onOpenLegalEntity)}
     onOpenFinance={guard(props.onOpenFinance)} onCreateInvoice={guard(props.onCreateInvoice)}
@@ -1574,10 +1576,20 @@ type RetainedCaseConversation = {
   sendId?: string;
 };
 
+type PendingCaseDiskCopy = {
+  id: number;
+  fileName: string;
+  error: string;
+  version: string;
+  folder: string;
+  outcomeUnknown: boolean;
+};
+
 function CaseDetailScreen({
   screenOwner,
   retainedEditorDraft,
   retainedConversation,
+  retainedDiskCopies,
   markedViewedCaseIdRef,
   caseId,
   navigation,
@@ -1608,6 +1620,7 @@ function CaseDetailScreen({
   screenOwner: CaseOperationParent;
   retainedEditorDraft: { current: CaseEditDraft | null };
   retainedConversation: RetainedCaseConversation;
+  retainedDiskCopies: { current: PendingCaseDiskCopy[] };
   markedViewedCaseIdRef: { current: number | null };
 }) {
   const { confirm, prompt } = useDialog();
@@ -1884,9 +1897,14 @@ function CaseDetailScreen({
   const choosingDiskCopyFolder = Boolean(selectedDiskCopy && diskCopyFolderPicker === selectedDiskCopy);
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
   const [diskBindingRevision, setDiskBindingRevision] = useState(0);
-  const [pendingDiskCopies, setPendingDiskCopies] = useState<{
-    id: number; fileName: string; error: string; version: string; folder: string; outcomeUnknown: boolean;
-  }[]>([]);
+  const [pendingDiskCopies, setVisiblePendingDiskCopies] = useState(() => retainedDiskCopies.current);
+  const setPendingDiskCopies = useCallback((
+    update: (copies: PendingCaseDiskCopy[]) => PendingCaseDiskCopy[], showOnScreen = true,
+  ) => {
+    const next = update(retainedDiskCopies.current);
+    retainedDiskCopies.current = next;
+    if (showOnScreen) setVisiblePendingDiskCopies(next);
+  }, [retainedDiskCopies]);
   const [diskCopyRetryPicker, setDiskCopyRetryPicker] = useState<{ id: number; version: string } | null>(null);
   const [requestedDiskFolder, setRequestedDiskFolder] = useState<CaseDiskFolderRequest>();
   const acknowledgeDiskFolderOpen = useCallback((request: CaseDiskFolderRequest) => {
@@ -3280,10 +3298,10 @@ function CaseDetailScreen({
   const copyDocumentToBoundFolder = async (
     id: number, documentId: number, fileName: string, { version, folder }: { version: string; folder: string }, isCurrent: () => boolean,
   ) => {
-    const recordPendingCopy = (error: string, outcomeUnknown: boolean) => {
+    const recordPendingCopy = (error: string, outcomeUnknown: boolean, showOnScreen = true) => {
       setPendingDiskCopies(copies => [
         ...copies.filter(copy => copy.id !== documentId), { id: documentId, fileName, error, version, folder, outcomeUnknown },
-      ]);
+      ], showOnScreen);
     };
     if (!isCurrent()) return;
     if (currentDiskCopyVersion.current !== version) {
@@ -3291,6 +3309,8 @@ function CaseDetailScreen({
       return;
     }
 
+    // A reconnect can replace this form before the provider returns a receipt.
+    recordPendingCopy('Результат отправки ещё не подтверждён.', true, false);
     try {
       const result = await awaitOwnedUiResult(() => folder
         ? apiService.uploadCaseDocumentToBoundDiskFolder(id, documentId, version, undefined, folder)

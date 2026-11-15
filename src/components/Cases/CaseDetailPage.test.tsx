@@ -5695,6 +5695,41 @@ describe('CaseDetailPage', () => {
     expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['same access', 'revoked access'] as const)('retains an unconfirmed Disk copy across a connection refresh only for the same access (%s)', async access => {
+    vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({
+      linked: true, connectionId: null, path: null, version: '"bound"',
+    });
+    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+    let completeCopy!: (receipt: { success: boolean; path: string }) => void;
+    copy.mockReset().mockImplementationOnce(() => new Promise(resolve => { completeCopy = resolve; }));
+    const verify = vi.mocked(apiService.verifyCaseDocumentOnBoundDisk);
+    verify.mockReset().mockResolvedValue({ success: true, path: 'claim.pdf' });
+    const props = { caseId: 15, onBack: vi.fn(), navigation: { tab: 'documents' as const } };
+    const view = render(<CaseDetailPage {...props} caseRefreshKey={0} />);
+    fireEvent.change(await screen.findByLabelText('Файл документа'), {
+      target: { files: [new File(['record'], 'claim.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Сохранить копию в папку дела на Яндекс.Диске' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Загрузить$/u }));
+    await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9, '"bound"'));
+
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} canEdit={access === 'same access'} />);
+    await act(async () => completeCopy({ success: true, path: 'claim.pdf' }));
+    expect(screen.queryByRole('button', { name: 'Скачать копию с Яндекс.Диска' })).toBeNull();
+    if (access === 'same access') {
+      fireEvent.click(await screen.findByRole('button', { name: 'Проверить копию на Яндекс.Диске: claim.pdf' }));
+      expect(await screen.findByText('Копия в папке дела: claim.pdf')).toBeTruthy();
+      expect(verify).toHaveBeenCalledExactlyOnceWith(15, 9, '"bound"', '');
+    } else {
+      view.rerender(<CaseDetailPage {...props} caseRefreshKey={2} canEdit />);
+      await screen.findByLabelText('Файл документа');
+      expect(screen.queryByRole('region', { name: 'Копии на Яндекс.Диске' })).toBeNull();
+      expect(verify).not.toHaveBeenCalled();
+    }
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['before-copy', 'late-success', 'late-412'] as const)('leaves the new disk binding intact after %s', async scenario => {
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockResolvedValue({ linked: true, connectionId: null, path: 'Прежняя папка', version: '"original"' });
