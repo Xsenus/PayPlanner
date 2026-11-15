@@ -3546,6 +3546,66 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByRole('button', { name: 'Создать договор' })).toBeNull();
   });
 
+  it('opens the linked work order invoice without payment access and removes it when invoice access is revoked', async () => {
+    const order: ClientCaseWorkOrder = {
+      ...publicationWorkOrder(), status: 'invoice_created', statusLabel: 'Счёт создан',
+      invoice: { paymentId: 471, number: 'WO-15-31-2' },
+    };
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(order);
+    const openInvoice = vi.fn();
+    const props = { caseId: 15, onBack: vi.fn(), canViewFinance: false, navigation: { tab: 'workOrder' } as const };
+    const view = render(<CaseDetailPage {...props} onOpenWorkOrderInvoice={openInvoice} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть счёт №WO-15-31-2' }));
+    expect(openInvoice).toHaveBeenCalledExactlyOnceWith(471);
+    expect(screen.queryByRole('button', { name: 'Финансы' })).toBeNull();
+    expect(apiService.getCaseFinance).not.toHaveBeenCalled();
+
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({ ...order, invoice: null });
+    view.rerender(<CaseDetailPage {...props} />);
+    await waitFor(() => expect(apiService.getCaseWorkOrder).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('button', { name: /Открыть счёт/ })).toBeNull();
+  });
+
+  it.each([
+    ['invoice', 'Создать счет'], ['act', 'Создать акт'], ['contract', 'Создать договор'],
+  ] as const)('uses the independent %s create permission in a work order', async (document, action) => {
+    const order: ClientCaseWorkOrder = {
+      ...publicationWorkOrder(),
+      items: [{ id: 41, clientCaseWorkOrderId: 31, serviceName: 'Услуга', description: null,
+        executorUserId: null, executorName: null, dueDate: null, quantity: 1, unitPrice: 35, totalAmount: 35, sortOrder: 1 }],
+    };
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(order);
+    const createInvoice = vi.fn();
+    const requests = {
+      invoice: vi.mocked(apiService.createCaseWorkOrderInvoice),
+      act: vi.mocked(apiService.createCaseWorkOrderAct),
+      contract: vi.mocked(apiService.createCaseWorkOrderContract),
+    };
+    requests[document].mockRejectedValueOnce(new Error('Проверка разрешённого действия'));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canViewFinance={false} onCreateInvoice={createInvoice}
+      navigation={{ tab: 'workOrder' }}
+      documentCreation={{ invoice: document === 'invoice', act: document === 'act', contract: document === 'contract' }} />);
+
+    const createDocument = await screen.findByRole<HTMLButtonElement>('button', { name: action });
+    expect(createDocument.disabled).toBe(false);
+    for (const other of ['Создать счет', 'Создать акт', 'Создать договор'].filter(name => name !== action)) {
+      expect(screen.queryByRole('button', { name: other })).toBeNull();
+    }
+    const sidebarInvoice = screen.queryByRole('button', { name: 'Счет' });
+    if (document === 'invoice') {
+      fireEvent.click(sidebarInvoice!);
+      expect(createInvoice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 15 }));
+    } else {
+      expect(sidebarInvoice).toBeNull();
+    }
+    expect(screen.queryByRole('button', { name: 'Платеж' })).toBeNull();
+    fireEvent.click(createDocument);
+    expect(await screen.findByText('Проверка разрешённого действия')).toBeTruthy();
+    expect(requests[document]).toHaveBeenCalledExactlyOnceWith(15);
+    expect(apiService.getCaseFinance).not.toHaveBeenCalled();
+  });
+
   it('opens the work order print form from the work order tab', async () => {
     vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
       id: 31,
@@ -4553,7 +4613,9 @@ describe('CaseDetailPage', () => {
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
     fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Только сообщения задачи «Подготовить заявление»' }));
+    await screen.findByText('Первое сообщение');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Номер задачи' }), { target: { value: '17' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
     await screen.findByText('Сообщение выбранной задачи');
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: ' Акт_100% ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Найти' }));

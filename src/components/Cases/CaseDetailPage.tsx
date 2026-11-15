@@ -132,6 +132,7 @@ interface CaseDetailPageProps {
   canEdit?: boolean;
   canDelete?: boolean;
   canViewFinance?: boolean;
+  documentCreation?: { invoice: boolean; act: boolean; contract: boolean };
   canViewTasks?: boolean;
   taskAccessKey?: string;
   caseAccessKey?: string;
@@ -1541,6 +1542,7 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
   const accessScope = JSON.stringify([props.caseId, props.caseAccessKey, props.taskAccessKey,
     user?.id, user?.role?.id, user?.departmentId, user?.department,
     props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canViewTasks ?? true,
+    props.documentCreation?.invoice, props.documentCreation?.act, props.documentCreation?.contract, Boolean(props.onOpenWorkOrderInvoice),
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
     props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false,
     props.canConfigureCaseDiskFolder ?? false, session, explicitAccessRevision]);
@@ -1625,6 +1627,7 @@ function CaseDetailScreen({
   canEdit = true,
   canDelete = true,
   canViewFinance = true,
+  documentCreation = { invoice: canViewFinance, act: canViewFinance, contract: canViewFinance },
   canViewTasks = true,
   taskAccessKey = 'default',
   canCreateTasks = true,
@@ -1767,7 +1770,7 @@ function CaseDetailScreen({
   const noticeContent = typeof notice === 'string' || !notice ? notice : (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span>{notice.text}</span>
-      {canViewFinance && onOpenWorkOrderInvoice && !workOrder?.invoice && (
+      {onOpenWorkOrderInvoice && !workOrder?.invoice && (
         <button type="button" className="font-semibold underline" onClick={() => onOpenWorkOrderInvoice(notice.paymentId)}>
           Открыть счёт
         </button>
@@ -4579,7 +4582,7 @@ function CaseDetailScreen({
   };
 
   const createInvoiceFromWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
+    if (!canEdit || !documentCreation.invoice || !caseItem || !workOrder?.id) return;
     const operation = beginScreenOperation('work-order:invoice');
     if (!operation) return;
 
@@ -4605,7 +4608,7 @@ function CaseDetailScreen({
   };
 
   const createActFromWorkOrder = async () => {
-    if (!canViewFinance || !caseItem || !workOrder?.id) return;
+    if (!canEdit || !documentCreation.act || !caseItem || !workOrder?.id) return;
     const operation = beginCaseOperation('work-order:act');
     if (!operation) return;
     const promptController = new AbortController();
@@ -4663,21 +4666,28 @@ function CaseDetailScreen({
   };
 
   const createContractFromWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
+    if (!canEdit || !documentCreation.contract || !caseItem || !workOrder?.id) return;
+    const operation = beginScreenOperation('work-order:contract');
+    if (!operation) return;
 
     setCreatingWorkOrderContract(true);
     setError(null);
     setNotice(null);
     try {
       const result = await apiService.createCaseWorkOrderContract(caseItem.id);
+      if (!operation.isCurrent()) return;
       applyLoadedWorkOrder(result.workOrder);
       setNotice(`Договор №${result.number} создан на сумму ${formatMoney(result.amount ?? 0)}.`);
       setReloadToken((value) => value + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось создать договор на основе заказ-наряда.');
+      if (operation.isCurrent())
+        setError(err instanceof Error ? err.message : 'Не удалось создать договор на основе заказ-наряда.');
     } finally {
-      setCreatingWorkOrderContract(false);
-      setUploadRevision((value) => value + 1);
+      if (operation.isCurrent()) {
+        setCreatingWorkOrderContract(false);
+        setUploadRevision((value) => value + 1);
+      }
+      operation.finish();
     }
   };
 
@@ -5219,7 +5229,7 @@ function CaseDetailScreen({
               onOpenClient={onOpenClient}
               onOpenLegalEntity={onOpenLegalEntity}
               onOpenFinance={canViewFinance ? onOpenFinance : undefined}
-              onCreateInvoice={canViewFinance ? onCreateInvoice : undefined}
+              onCreateInvoice={documentCreation.invoice ? onCreateInvoice : undefined}
               onCreatePayment={canViewFinance ? onCreatePayment : undefined}
             />
             <div className="xl:order-3">
@@ -5667,7 +5677,7 @@ function CaseDetailScreen({
               detail={financeDetail}
               loading={financeLoading}
               onOpenFinance={onOpenFinance}
-              onCreateInvoice={onCreateInvoice}
+              onCreateInvoice={documentCreation.invoice ? onCreateInvoice : undefined}
               onCreatePayment={onCreatePayment}
             />
           ) : null}
@@ -5713,10 +5723,10 @@ function CaseDetailScreen({
               onRevokeExternalApproval={() => void revokeExternalWorkOrderApproval()}
               onSaveHeader={() => void saveWorkOrderHeader()}
               onDeleteHeader={() => void deleteWorkOrder()}
-              onCreateInvoice={canViewFinance ? () => void createInvoiceFromWorkOrder() : undefined}
-              onOpenInvoice={canViewFinance ? onOpenWorkOrderInvoice : undefined}
-              onCreateAct={canViewFinance ? () => void createActFromWorkOrder() : undefined}
-              onCreateContract={canViewFinance ? () => void createContractFromWorkOrder() : undefined}
+              onCreateInvoice={canEdit && documentCreation.invoice ? () => void createInvoiceFromWorkOrder() : undefined}
+              onOpenInvoice={onOpenWorkOrderInvoice}
+              onCreateAct={canEdit && documentCreation.act ? () => void createActFromWorkOrder() : undefined}
+              onCreateContract={canEdit && documentCreation.contract ? () => void createContractFromWorkOrder() : undefined}
               onPrint={() => void printWorkOrder()}
               onGenerateDocument={() => void generateWorkOrderDocument()}
               onSubmitApproval={() => void runWorkOrderApprovalAction('submit')}

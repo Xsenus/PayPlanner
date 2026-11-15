@@ -1665,7 +1665,8 @@ function AppContent() {
             caseId={selectedCaseId}
             navigation={caseNavigation?.caseId === selectedCaseId ? caseNavigation.view : undefined}
             onNavigationApplied={consumeCaseNavigation}
-            caseAccessKey={JSON.stringify([permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit, permissions.yandexDisk, permissions.payments, permissions.accounts])}
+            caseAccessKey={JSON.stringify([permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit,
+              permissions.yandexDisk, permissions.payments, permissions.accounts, permissions.acts, permissions.contracts])}
             caseRefreshKey={taskAccessRevision}
             onOpenTask={permissions.tasks.canView ? (taskId, position) => openTaskDetail(taskId, {
               returnTo: 'caseDetail', caseConversation: position,
@@ -1676,6 +1677,11 @@ function AppContent() {
             canEdit={permissions.cases.canEdit}
             canDelete={permissions.cases.canDelete}
             canViewFinance={permissions.payments.canView}
+            documentCreation={{
+              invoice: permissions.accounts.canView && permissions.accounts.canCreate,
+              act: permissions.acts.canView && permissions.acts.canCreate,
+              contract: permissions.contracts.canView && permissions.contracts.canCreate,
+            }}
             canViewTasks={permissions.tasks.canView}
             taskAccessKey={JSON.stringify([user?.id, user?.role?.id, user?.departmentId, user?.department, permissions.tasks.canView, permissions.tasks.viewScope, permissions.requests.canView, permissions.requests.viewScope])}
             canCreateTasks={permissions.tasks.canView && permissions.tasks.canCreate}

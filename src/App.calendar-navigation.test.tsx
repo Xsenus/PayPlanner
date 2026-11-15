@@ -32,6 +32,7 @@ const permissionsState = vi.hoisted(() => ({
   tasksCanView: true,
   accountsCanCreate: true,
   accountsCanView: true,
+  actsCanCreate: true,
   legalEntitiesCanView: true,
   loaded: true,
 }));
@@ -96,7 +97,7 @@ vi.mock('./hooks/useRolePermissions', () => {
         cases: { ...currentSection, canView: permissionsState.loaded && permissionsState.casesCanView, canExport: permissionsState.loaded && permissionsState.casesCanExport },
         requests: currentSection,
         accounts: { ...currentSection, canView: permissionsState.loaded && permissionsState.accountsCanView, canCreate: permissionsState.loaded && permissionsState.accountsCanCreate },
-        acts: currentSection,
+        acts: { ...currentSection, canCreate: permissionsState.loaded && permissionsState.actsCanCreate },
         payments: { ...currentSection, canView: permissionsState.loaded && permissionsState.paymentsCanView },
         contracts: currentSection,
         dictionaries: currentSection,
@@ -204,6 +205,8 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     onNavigationApplied,
     caseAccessKey,
     caseRefreshKey,
+    canViewFinance,
+    documentCreation,
     canSendToYandexDisk,
     onOpenFinance,
     onOpenWorkOrderInvoice,
@@ -216,6 +219,8 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     onNavigationApplied?: (navigation: CaseDetailNavigation) => void;
     caseAccessKey?: string;
     caseRefreshKey?: number;
+    canViewFinance?: boolean;
+    documentCreation?: { invoice: boolean; act: boolean; contract: boolean };
     canSendToYandexDisk?: boolean;
     onOpenFinance?: (caseItem: { id: number; clientId: number | null; legalEntityId: number | null }) => void;
     onOpenWorkOrderInvoice?: (paymentId: number) => void;
@@ -229,6 +234,7 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
       <span>case {caseId}</span>
       <span data-testid="case-access-key">{caseAccessKey}</span>
       <span data-testid="case-refresh-key">{caseRefreshKey}</span>
+      <span data-testid="case-document-access">{JSON.stringify({ canViewFinance, documentCreation })}</span>
       <span data-testid="case-disk-admission">{canSendToYandexDisk ? 'allowed' : 'denied'}</span>
       <span data-testid="case-navigation">{navigation ? JSON.stringify({ activeTab: navigation.tab,
         ...(navigation.documentId ? { documentId: navigation.documentId } : {}),
@@ -521,6 +527,7 @@ describe('App calendar client navigation', () => {
     permissionsState.tasksCanView = true;
     permissionsState.accountsCanCreate = true;
     permissionsState.accountsCanView = true;
+    permissionsState.actsCanCreate = true;
     permissionsState.legalEntitiesCanView = true;
     permissionsState.loaded = true;
     authState.loading = false;
@@ -756,14 +763,26 @@ describe('App calendar client navigation', () => {
   });
 
   it('returns from a created work order invoice to the work order tab', async () => {
+    permissionsState.paymentsCanView = false;
+    permissionsState.actsCanCreate = false;
     window.history.replaceState({}, '', '/cases/15?ppCaseTab=workOrder');
-    render(<App />);
+    const view = render(<App />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'open work order invoice' }));
     expect((await screen.findByTestId('accounts-view')).textContent).toContain('invoice 471');
     fireEvent.click(screen.getByRole('button', { name: 'back from invoice 471' }));
     expect((await screen.findByTestId('case-detail')).textContent).toContain('case 15');
     expect(screen.getByTestId('case-navigation').textContent).toBe(JSON.stringify({ activeTab: 'workOrder' }));
+    expect(JSON.parse(screen.getByTestId('case-document-access').textContent!)).toEqual({
+      canViewFinance: false, documentCreation: { invoice: true, act: false, contract: true },
+    });
+    permissionsState.accountsCanView = false;
+    permissionsState.actsCanCreate = true;
+    view.rerender(<App />);
+    expect(screen.queryByRole('button', { name: 'open work order invoice' })).toBeNull();
+    expect(JSON.parse(screen.getByTestId('case-document-access').textContent!)).toEqual({
+      canViewFinance: false, documentCreation: { invoice: false, act: true, contract: true },
+    });
   });
 
   it('uses the existing case task navigation with a clean route instead of carrying request parameters', async () => {
