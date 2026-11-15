@@ -70,10 +70,8 @@ const dialogMock = vi.hoisted(() => ({
   prompt: vi.fn(),
 }));
 
-vi.mock('../../services/api', () => ({
-  ApiHttpFailure: class extends Error {
-    constructor(public readonly status: number, message: string) { super(message); }
-  },
+vi.mock('../../services/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../services/api')>(),
   getAuthToken: () => 'owned-form-session',
   apiService: {
     getCaseV2: vi.fn(),
@@ -3672,6 +3670,34 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByText(/Счёт №WO-15-31-2 создан/)).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть счёт №WO-15-31-2' }));
     expect(openInvoice.mock.calls).toEqual([[471], [471]]);
+  });
+
+  it('keeps the manual act number and confirmed date when a work order retry is needed', async () => {
+    const workOrder: ClientCaseWorkOrder = {
+      ...publicationWorkOrder(),
+      items: [{ id: 41, clientCaseWorkOrderId: 31, serviceName: 'Услуга', quantity: 1, unitPrice: 35, totalAmount: 35, sortOrder: 1 }],
+    };
+    const date = '2027-12-31';
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(workOrder);
+    vi.mocked(apiService.createCaseWorkOrderAct)
+      .mockRejectedValueOnce(new ApiHttpFailure(409, 'В годовой серии нет номера.', { code: 'annual-act-number-exhausted', date }))
+      .mockRejectedValueOnce(new Error('Связь прервалась.'))
+      .mockResolvedValueOnce({ actId: 42, number: 'Ручной-42', date, amount: 35, lineItemCount: 1, documentId: 99, workOrder });
+    dialogMock.prompt.mockResolvedValueOnce('  Ручной-42  ');
+
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Создать акт' }));
+    expect(await screen.findByText('Связь прервалась.')).toBeTruthy();
+    expect(dialogMock.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: 'Введите номер акта', description: expect.stringContaining('2027'), signal: expect.any(AbortSignal),
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Создать акт' }));
+    expect(await screen.findByText(/Акт №Ручной-42 создан/)).toBeTruthy();
+    expect(vi.mocked(apiService.createCaseWorkOrderAct).mock.calls).toEqual([
+      [15], [15, { number: 'Ручной-42', date }], [15, { number: 'Ручной-42', date }],
+    ]);
+    expect(dialogMock.prompt).toHaveBeenCalledOnce();
   });
 
   it('submits and approves a work order from the work order tab', async () => {

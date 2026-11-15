@@ -13604,8 +13604,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Null(historical.Invoice);
     }
 
-    [Fact]
-    public async Task WorkOrder_CreateActCreatesDraftActForUnactedItemsOnly()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkOrder_CreateActCreatesDraftActForUnactedItemsOnly(bool exhaustedAnnualSeries)
     {
         await using var db = await CreateContextAsync();
         var owner = await CreateUserAsync(db, "work-order-act-owner@example.com", "Владелец акта");
@@ -13690,17 +13692,32 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         await db.SaveChangesAsync();
         var targetItem = workOrder.Items.Single(item => item.ServiceName == "Новая услуга для акта");
         var controller = CreateController(db, owner);
+        var actDate = exhaustedAnnualSeries ? new DateTime(2027, 12, 31) : new DateTime(2026, 06, 03);
+        if (exhaustedAnnualSeries)
+        {
+            db.Acts.Add(new Act { Number = new string('9', Act.NumberMaxLength), Date = actDate.AddDays(-1), Amount = 1m });
+            await db.SaveChangesAsync();
+            var exhausted = await controller.CreateActFromWorkOrder(clientCase.Id, new CasesV2Controller.CreateClientCaseWorkOrderActRequest
+            {
+                Date = actDate
+            }, CancellationToken.None);
+            var error = JsonSerializer.SerializeToElement(Assert.IsType<ConflictObjectResult>(exhausted.Result).Value);
+            Assert.Equal("annual-act-number-exhausted", error.GetProperty("code").GetString());
+            Assert.Equal("2027-12-31", error.GetProperty("date").GetString());
+            Assert.Equal(2, await db.Acts.CountAsync());
+            Assert.Empty(await db.ClientCaseDocuments.ToArrayAsync());
+        }
 
         var result = await controller.CreateActFromWorkOrder(clientCase.Id, new CasesV2Controller.CreateClientCaseWorkOrderActRequest
         {
             Number = "WO-ACT-77",
-            Date = new DateTime(2026, 06, 03),
+            Date = actDate,
         }, CancellationToken.None);
 
         var created = Assert.IsType<CreatedResult>(result.Result);
         var dto = Assert.IsType<CasesV2Controller.ClientCaseWorkOrderActDto>(created.Value);
         Assert.Equal("WO-ACT-77", dto.Number);
-        Assert.Equal(new DateTime(2026, 06, 03), dto.Date);
+        Assert.Equal(actDate, dto.Date);
         Assert.Equal(14000, dto.Amount);
         Assert.Equal(1, dto.LineItemCount);
         Assert.Equal("invoice_created", dto.WorkOrder.Status);

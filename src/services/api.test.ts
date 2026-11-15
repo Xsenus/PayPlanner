@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 
 import type { MoneyOperation } from '../types';
-import { AUTH_SESSION_EXPIRED_EVENT, apiService, extractResponseErrorMessage, StickyNoteConflictError, STICKY_NOTE_REALTIME_EVENT_TYPES } from './api';
+import { AUTH_SESSION_EXPIRED_EVENT, apiService, extractResponseErrorMessage, StickyNoteConflictError, STICKY_NOTE_REALTIME_EVENT_TYPES, workOrderActManualNumberDate } from './api';
 import { resolveApiBaseUrl } from './apiBaseUrl';
 
 describe('bank import row search requests', () => {
@@ -191,6 +191,27 @@ describe('financial work order retry identity', () => {
     expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(key(request.mock.calls[1][1])).toBe(first);
   });
+  it('exposes a verified exhaustion date and releases only the rejected automatic act attempt', async () => {
+    login();
+    const date = '2027-12-31';
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'annual-act-number-exhausted', message: 'Введите номер.', date }),
+        { status: 409, headers: { 'content-type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'unrelated-conflict', date }),
+        { status: 409, headers: { 'content-type': 'application/json' } }))
+      .mockImplementation(async (_url, options) => new Response(JSON.stringify({ ...ready('act'), date }), { status: 201,
+        headers: { 'content-type': 'application/json', 'X-Upload-Key': key(options)! } }));
+    vi.stubGlobal('fetch', request);
+
+    const exhausted = await invoke('act').catch((error: unknown) => error);
+    expect(workOrderActManualNumberDate(exhausted)).toBe(date);
+    const conflict = await invoke('act').catch((error: unknown) => error);
+    expect(workOrderActManualNumberDate(conflict)).toBeNull();
+    expect(key(request.mock.calls[1][1])).not.toBe(key(request.mock.calls[0][1]));
+    await invoke('act');
+    expect(key(request.mock.calls[2][1])).toBe(key(request.mock.calls[1][1]));
+  });
+
   it('bounds a long financial description and ignores object property order for retry identity', async () => {
     login();
     const request = vi.fn<typeof fetch>().mockResolvedValue(new Response('pending', { status: 503 }));

@@ -63,7 +63,7 @@ import {
   X,
 } from 'lucide-react';
 
-import { ApiHttpFailure, apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
+import { ApiHttpFailure, apiService, workOrderActManualNumberDate, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { CaseCloseErrorDetails, isMissingCaseFinalReportAssignee } from './CaseCloseErrorDetails';
 import { useDocumentDeliveryOwner, type DocumentDeliveryOperation, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
@@ -1786,6 +1786,7 @@ function CaseDetailScreen({
   const [deletingWorkOrderItemId, setDeletingWorkOrderItemId] = useState<number | null>(null);
   const [creatingWorkOrderInvoice, setCreatingWorkOrderInvoice] = useState(false);
   const [creatingWorkOrderAct, setCreatingWorkOrderAct] = useState(false);
+  const workOrderActRetry = useRef<{ orderId: number; payload: { number: string; date: string } } | null>(null);
   const [creatingWorkOrderContract, setCreatingWorkOrderContract] = useState(false);
   const [printingWorkOrder, setPrintingWorkOrder] = useState(false);
   const [generatingWorkOrderDocument, setGeneratingWorkOrderDocument] = useState(false);
@@ -4543,21 +4544,60 @@ function CaseDetailScreen({
   };
 
   const createActFromWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
+    if (!canViewFinance || !caseItem || !workOrder?.id) return;
+    const operation = beginCaseOperation('work-order:act');
+    if (!operation) return;
+    const promptController = new AbortController();
+    headerPrompt.current = promptController;
+    const previousAttempt = workOrderActRetry.current;
+    const retry = previousAttempt?.orderId === workOrder.id ? previousAttempt.payload : undefined;
 
     setCreatingWorkOrderAct(true);
     setError(null);
     setNotice(null);
     try {
-      const result = await apiService.createCaseWorkOrderAct(caseItem.id);
+      let result: Awaited<ReturnType<typeof apiService.createCaseWorkOrderAct>>;
+      try {
+        result = await awaitOwnedUiResult(
+          () => retry ? apiService.createCaseWorkOrderAct(caseItem.id, retry) : apiService.createCaseWorkOrderAct(caseItem.id),
+          operation.isCurrent,
+        );
+      } catch (error) {
+        const date = workOrderActManualNumberDate(error);
+        if (!date || retry || !operation.isCurrent()) throw error;
+        const value = await awaitOwnedUiResult(() => prompt({
+          title: 'Введите номер акта',
+          description: `В серии за ${date.slice(0, 4)} год нет следующего автоматического номера.`,
+          label: 'Номер акта',
+          confirmLabel: 'Создать акт',
+          cancelLabel: 'Отмена',
+          signal: promptController.signal,
+        }), operation.isCurrent);
+        if (value === null) return;
+        const number = value.trim();
+        if (!number || number.length > 100) {
+          setError('Введите номер акта длиной от 1 до 100 символов.');
+          return;
+        }
+        const payload = { number, date };
+        workOrderActRetry.current = { orderId: workOrder.id, payload };
+        result = await awaitOwnedUiResult(() => apiService.createCaseWorkOrderAct(caseItem.id, payload), operation.isCurrent);
+      }
+      workOrderActRetry.current = null;
       applyLoadedWorkOrder(result.workOrder);
       setNotice(`Акт №${result.number} создан на сумму ${formatMoney(result.amount)}.`);
       setReloadToken((value) => value + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось создать акт на основе заказ-наряда.');
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось создать акт на основе заказ-наряда.'));
+      }
     } finally {
-      setCreatingWorkOrderAct(false);
-      setUploadRevision((value) => value + 1);
+      if (headerPrompt.current === promptController) headerPrompt.current = null;
+      if (operation.isCurrent()) {
+        setCreatingWorkOrderAct(false);
+        setUploadRevision((value) => value + 1);
+      }
+      operation.finish();
     }
   };
 

@@ -58,7 +58,7 @@ public partial class CasesV2Controller
         }
         catch (AnnualActNumberExhaustedException error)
         {
-            return Conflict(new { message = error.Message });
+            return Conflict(error.ToWorkOrderResponse());
         }
         if (capture.Status != "recorded" || capture.Receipt is null) return FinancialFailureResult(capture.Status, key);
         var receipt = capture.Receipt;

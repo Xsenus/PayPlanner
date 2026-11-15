@@ -87,7 +87,16 @@ export interface StorageCasePublicationPageDto {
   nextCursor: string | null;
 }
 export class ApiHttpFailure extends Error {
-  constructor(public readonly status: number, message: string) { super(message); }
+  constructor(public readonly status: number, message: string, public readonly details?: unknown) { super(message); }
+}
+
+export function workOrderActManualNumberDate(error: unknown): string | null {
+  if (!(error instanceof ApiHttpFailure) || error.status !== 409 || !error.details || typeof error.details !== 'object') return null;
+  const { code, date } = error.details as { code?: unknown; date?: unknown };
+  if (code !== 'annual-act-number-exhausted' || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+    || Number(date.slice(0, 4)) < 2027) return null;
+  const parsed = new Date(date);
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === date ? date : null;
 }
 const AUTH_SESSION_EXPIRED_MESSAGE = 'Сессия истекла. Войдите снова.';
 const AUTH_TOKEN_STORAGE_KEYS = ['pp_token', 'auth_token', 'pp.jwt'];
@@ -3104,10 +3113,12 @@ export class ApiService {
         throw new ApiHttpFailure(401, `HTTP 401 Unauthorized at ${url} - ${AUTH_SESSION_EXPIRED_MESSAGE}`);
       }
 
+      const details: unknown = response.status === 409 && caseGenerationKey && endpoint.endsWith('/work-order/create-act')
+        ? await response.clone().json().catch(() => undefined) : undefined;
       const text = await extractResponseErrorMessage(response);
       assertAuthSessionIdentity(session);
       throw new ApiHttpFailure(response.status,
-        `HTTP ${response.status} ${response.statusText} at ${url} ${text ? `- ${text}` : ''}`,
+        `HTTP ${response.status} ${response.statusText} at ${url} ${text ? `- ${text}` : ''}`, details,
       );
     }
 
@@ -7832,6 +7843,9 @@ export class ApiService {
     const saved = await this.request<T>(`/v2/cases/${caseId}/work-order/create-${kind}`, {
       method: 'POST', body, headers: { 'X-Upload-Key': attempt.key }, expectedStatus: 201,
       caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined,
+    }).catch((error: unknown) => {
+      if (kind === 'act' && workOrderActManualNumberDate(error)) confirmCaseDocumentUpload(attempt);
+      throw error;
     });
     const entityId = saved && typeof saved === 'object' ? (kind === 'invoice' && 'paymentId' in saved ? saved.paymentId
       : kind === 'act' && 'actId' in saved ? saved.actId : kind === 'contract' && 'contractId' in saved ? saved.contractId : null) : null;

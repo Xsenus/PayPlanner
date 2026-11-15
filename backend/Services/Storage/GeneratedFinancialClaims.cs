@@ -36,7 +36,7 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
         if (kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(date.Year))
             await InvoiceNumberYear.LockAsync(db, date.Year, ct);
         if (kind == GeneratedFinancialDocumentKind.Act && UsesAnnualActNumbers(date) && string.IsNullOrWhiteSpace(requestedNumber))
-            return await NextAnnualActNumberAsync(date, ct) ?? throw new AnnualActNumberExhaustedException();
+            return await NextAnnualActNumberAsync(date, ct) ?? throw new AnnualActNumberExhaustedException(date);
 
         var prefix = kind switch
         {
@@ -271,4 +271,13 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
     }
 }
 
-internal sealed class AnnualActNumberExhaustedException() : InvalidOperationException(GeneratedFinancialClaims.AnnualActNumberExhaustedMessage);
+internal sealed class AnnualActNumberExhaustedException(DateTime date)
+    : InvalidOperationException(GeneratedFinancialClaims.AnnualActNumberExhaustedMessage)
+{
+    internal object ToWorkOrderResponse() => new
+    {
+        code = "annual-act-number-exhausted",
+        message = Message,
+        date = DateOnly.FromDateTime(date)
+    };
+}

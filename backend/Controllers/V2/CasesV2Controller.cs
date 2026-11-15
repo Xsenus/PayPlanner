@@ -8150,7 +8150,7 @@ public partial class CasesV2Controller : ControllerBase
         }
         catch (AnnualActNumberExhaustedException error)
         {
-            return Conflict(new { message = error.Message });
+            return Conflict(error.ToWorkOrderResponse());
         }
         var amount = decimal.Round(actItems.Sum(item => item.Quantity * item.UnitPrice), 2, MidpointRounding.AwayFromZero);
         var now = DateTime.UtcNow;
