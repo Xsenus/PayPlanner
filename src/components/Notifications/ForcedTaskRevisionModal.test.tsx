@@ -654,6 +654,7 @@ describe('ForcedTaskRevisionModal', () => {
       id: 42, type: 'taskCompleted', title: 'Задача выполнена: Проверить договор',
       bodyPreview: 'Договор проверен.', taskId: 202, forcedModalEnabled: true,
     });
+    apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 202, status: 'done' }));
     mockNotificationPages([], [], [], [], [], [completion, { ...completion, id: 43, forcedModalEnabled: false }]);
     render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
 
@@ -664,6 +665,11 @@ describe('ForcedTaskRevisionModal', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
     expect(onOpenTask.mock.calls).toEqual(action === 'К задаче' ? [[202]] : []);
+    if (action === 'К задаче') {
+      expect(apiMock.getTaskJournalItem).toHaveBeenCalledExactlyOnceWith(202, { cache: 'no-store', signal: expect.any(AbortSignal) });
+    } else {
+      expect(apiMock.getTaskJournalItem).not.toHaveBeenCalled();
+    }
   });
 
   it('keeps keyboard focus in the completion window and returns it after reading', async () => {
@@ -738,6 +744,7 @@ describe('ForcedTaskRevisionModal', () => {
     const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
     mockNotificationPages([], [], [], [], [], [completion]);
     apiMock.markUserNotificationRead.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    apiMock.getTaskJournalItem.mockResolvedValue(createApprovalTask({ id: 202, status: 'done' }));
     try {
       render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
       const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
@@ -752,19 +759,60 @@ describe('ForcedTaskRevisionModal', () => {
     }
   });
 
+  it.each(['denied', 'wrong task', 'network failure'] as const)('keeps the completion unread when its task cannot open (%s)', async failure => {
+    const onOpenTask = vi.fn();
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
+    mockNotificationPages([], [], [], [], [], [completion]);
+    if (failure === 'wrong task') apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 404 }));
+    else apiMock.getTaskJournalItem.mockRejectedValueOnce(new Error(failure === 'denied' ? 'HTTP 403' : 'Network error'));
+
+    render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
+    expect((await dialog.findByRole('alert')).textContent).toContain('Не удалось открыть задачу.');
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(onOpenTask).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Понятно' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    expect(onOpenTask).not.toHaveBeenCalled();
+  });
+
+  it('discards a task read when the completion notice leaves the queue', async () => {
+    const onOpenTask = vi.fn();
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
+    mockNotificationPages([], [], [], [], [], [completion]);
+    let finish!: () => void;
+    apiMock.getTaskJournalItem.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(createApprovalTask({ id: 202 }));
+    }));
+    render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
+    const signal = apiMock.getTaskJournalItem.mock.lastCall?.[1]?.signal;
+    mockNotificationPages([], [], [], [], [], []);
+    fireEvent(window, new CustomEvent(TASK_JOURNAL_REALTIME_EVENT));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(signal?.aborted).toBe(true);
+    await act(async () => finish());
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(onOpenTask).not.toHaveBeenCalled();
+  });
+
   it('does not open the old task if access to the task route is revoked during acknowledgement', async () => {
     const openTask = vi.fn();
     const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
     mockNotificationPages([], [], [], [], [], [completion]);
     let finish!: () => void;
     apiMock.markUserNotificationRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 202, status: 'done' }));
     const view = render(<ForcedTaskRevisionModal onOpenTask={openTask} />);
     const window = await screen.findByRole('dialog', { name: 'Задача выполнена' });
     expect(window.classList.contains('items-center')).toBe(true);
     const dialog = within(window);
     fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
     fireEvent.click(dialog.getByRole('button', { name: 'Понятно' }));
-    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42));
     view.rerender(<ForcedTaskRevisionModal />);
 
     await act(async () => finish());
@@ -778,9 +826,11 @@ describe('ForcedTaskRevisionModal', () => {
     mockNotificationPages([], [], [], [], [], [completion]);
     let finish!: () => void;
     apiMock.markUserNotificationRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 202, status: 'done' }));
     const view = render(<ForcedTaskRevisionModal onOpenTask={openTask} />);
     const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
     fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
+    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42));
     mockNotificationPages([], [], [], [], [], []);
     authState.user = { id: 8 };
     view.rerender(<ForcedTaskRevisionModal onOpenTask={openTask} />);

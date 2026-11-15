@@ -516,6 +516,10 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
 
   const currentItem = items[0] ?? null;
   const current = currentItem?.notification ?? null;
+  const currentNotificationId = useRef(current?.id);
+  currentNotificationId.current = current?.id;
+  const completionLinkCheck = useRef<AbortController | null>(null);
+  useEffect(() => () => completionLinkCheck.current?.abort(), [current?.id]);
   useEffect(() => { setSnoozeError(null); }, [current?.id]);
   const decisionKind = currentItem?.decisionKind ?? null;
   const completionDialog = useRef<HTMLDivElement>(null);
@@ -833,6 +837,26 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     setAcknowledgeError(null);
     setAcknowledgingId(current.id);
     try {
+      if (openTask && decisionKind === 'completion' && current.taskId) {
+        const controller = new AbortController();
+        completionLinkCheck.current = controller;
+        const stillCurrent = () => loadStateRef.current.mounted && !controller.signal.aborted
+          && currentNotificationId.current === current.id && Boolean(openTaskRef.current);
+        try {
+          const task = await apiService.getTaskJournalItem(current.taskId, { cache: 'no-store', signal: controller.signal });
+          if (!stillCurrent()) return;
+          if (task?.id !== current.taskId) throw new Error('Получена другая задача.');
+        } catch {
+          if (stillCurrent()) {
+            setAcknowledgeError({ id: current.id,
+              message: 'Не удалось открыть задачу. Попробуйте ещё раз или нажмите «Понятно», чтобы прочитать уведомление.' });
+          }
+          return;
+        } finally {
+          completionLinkCheck.current = null;
+        }
+      }
+
       await finishCurrentNotification('forced-task-action-read');
     } catch (error) {
       if (!loadStateRef.current.mounted) return;
