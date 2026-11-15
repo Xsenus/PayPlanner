@@ -875,8 +875,9 @@ public sealed class YandexDiskService : IYandexDiskService
         string relative, int offset, CancellationToken ct)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
-        var target = await ResolveBoundPathAsync(settings, folder, relative, ct);
-        var listing = await ListAsync(settings, target, 100, offset, ct);
+        var target = await ResolveBoundReadPathAsync(settings, folder, relative, ct);
+        var listing = await ListAsync(settings, target, 100, offset, ct, createMissingRoot: false);
+        await ResolveBoundReadPathAsync(settings, folder, "", ct);
         if (listing.Current.Type != "dir" || listing.Current.FullPath != BuildFullPath(settings.RootPath, target))
             throw new YandexDiskOperationException(409, "Яндекс.Диск не подтвердил выбранную папку.");
         return listing;
@@ -886,8 +887,18 @@ public sealed class YandexDiskService : IYandexDiskService
         string relative, CancellationToken ct)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
-        var target = await ResolveBoundPathAsync(settings, folder, relative, ct);
-        return await OpenReadAsync(settings, target, ct);
+        var target = await ResolveBoundReadPathAsync(settings, folder, relative, ct);
+        var download = await OpenReadAsync(settings, target, ct);
+        try
+        {
+            await ResolveBoundReadPathAsync(settings, folder, "", ct);
+            return download;
+        }
+        catch
+        {
+            await download.DisposeAsync();
+            throw;
+        }
     }
 
     public async Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
@@ -944,6 +955,17 @@ public sealed class YandexDiskService : IYandexDiskService
         {
             ct.ThrowIfCancellationRequested();
             return false;
+        }
+    }
+
+    private async Task<string> ResolveBoundReadPathAsync(YandexDiskSettingsState settings, YandexDiskFolderIdentity folder,
+        string relative, CancellationToken ct)
+    {
+        try { return await ResolveBoundPathAsync(settings, folder, relative, ct); }
+        catch (YandexDiskOperationException error) when (error.StatusCode is 400 or 404 or 409)
+        {
+            throw new YandexDiskOperationException(StatusCodes.Status412PreconditionFailed,
+                "Папка дела изменилась. Проверьте привязку.");
         }
     }
 

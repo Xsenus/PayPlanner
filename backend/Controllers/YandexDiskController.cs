@@ -1392,6 +1392,7 @@ public sealed class YandexDiskController : ControllerBase
             {
                 404 => new NotFoundObjectResult("Папка или файл недоступны. Проверьте привязку дела."),
                 409 => new ConflictObjectResult("Папка изменилась или файл с таким именем уже существует."),
+                412 => new ObjectResult("Не удалось подтвердить прежнюю папку на Яндекс.Диске. Если папку перенесли или заменили, администратору нужно привязать её заново.") { StatusCode = 412 },
                 >= 500 => new ObjectResult("Яндекс.Диск временно недоступен.") { StatusCode = 502 },
                 _ => new BadRequestObjectResult("Яндекс.Диск не подтвердил доступ к папке или файлу."),
             };

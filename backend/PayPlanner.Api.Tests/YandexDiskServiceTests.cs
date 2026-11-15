@@ -78,6 +78,77 @@ public sealed class YandexDiskServiceTests
     }
 
     [Theory]
+    [InlineData(false, "unchanged")]
+    [InlineData(false, "replaced")]
+    [InlineData(false, "removed")]
+    [InlineData(true, "unchanged")]
+    [InlineData(true, "replaced")]
+    [InlineData(true, "removed")]
+    public async Task BoundFolderRechecksIdentityBeforeReturningListOrFile(bool download, string change)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        using var content = new MemoryStream([1, 2, 3]);
+        var targetRead = false;
+        var checks = 0;
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            if (url.Contains("/resources/download?", StringComparison.Ordinal))
+                return JsonResponse("""{"href":"https://download.local/from-case"}""");
+            if (url == "https://download.local/from-case")
+            {
+                targetRead = true;
+                var body = new StreamContent(content);
+                body.Headers.ContentLength = content.Length;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = body };
+            }
+            if (url.Contains("&offset=", StringComparison.Ordinal))
+            {
+                targetRead = true;
+                return JsonResponse("""
+                    {"type":"dir","path":"disk:/Clients/Case 42/Decisions","_embedded":{"items":[
+                      {"type":"file","name":"file.pdf","path":"disk:/Clients/Case 42/Decisions/file.pdf"}],"total":1}}
+                    """);
+            }
+
+            checks++;
+            if (targetRead && change == "removed") return new HttpResponseMessage(HttpStatusCode.NotFound);
+            var resourceId = targetRead && change == "replaced" ? "other-folder" : "original-folder";
+            return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path = "disk:/Clients/Case 42", resource_id = resourceId }));
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var connection = await service.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
+        { Name = "Clients", OAuthToken = "owned-test-token", RootPath = "/Clients", IsEnabled = true });
+        var ct = CancellationToken.None;
+        var folder = await service.GetExistingFolderIdentityAsync(connection.Id, "Case 42", ct);
+        if (download)
+        {
+            var open = () => service.OpenBoundFileAsync(connection.Id, folder, "Decisions/file.pdf", ct);
+            if (change == "unchanged")
+            {
+                await using var file = await open();
+                Assert.Equal(1, file.Content.ReadByte());
+            }
+            else
+            {
+                Assert.Equal(412, (await Assert.ThrowsAsync<YandexDiskOperationException>(open)).StatusCode);
+                Assert.False(content.CanRead);
+            }
+        }
+        else
+        {
+            var list = () => service.ListBoundFolderAsync(connection.Id, folder, "Decisions", 0, ct);
+            if (change == "unchanged")
+                Assert.Equal("file.pdf", Assert.Single((await list()).Items).Name);
+            else
+                Assert.Equal(412, (await Assert.ThrowsAsync<YandexDiskOperationException>(list)).StatusCode);
+        }
+
+        Assert.True(targetRead);
+        Assert.Equal(3, checks);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task BoundSubfolderMustExistBeforeUploading(bool subfolderExists)
