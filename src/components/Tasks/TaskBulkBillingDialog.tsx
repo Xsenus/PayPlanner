@@ -5,13 +5,13 @@ import type { TaskBillingBulkItemResult, TaskBillingBulkReason, TaskJournalItem 
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_PREVIEW_GROUPS, BILLING_REASONS, billingPreview, billingSummary, getBillingPreviewReason, groupBillingPreview, type BillingPreviewGroup, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, candidateIds, refreshedTaskIds, excludedRetryIds, onRetrySelection, onNarrowRetry, readErrors, canReplace, deferredContracts, onContinueWithoutContracts, onTarget, onIncludeCompleted, onIncludeCompletedAndContractTasks, onReconcileContract, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, candidateIds, refreshedTaskIds, retryableIds, excludedRetryIds, onRetrySelection, onNarrowRetry, readErrors, canReplace, deferredContracts, onContinueWithoutContracts, onTarget, onIncludeCompleted, onIncludeCompletedAndContractTasks, onReconcileContract, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   internalOnly?: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
   busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; candidateIds: ReadonlySet<number>; refreshedTaskIds: ReadonlySet<number> | null; readErrors: Record<number, string>; canReplace: boolean;
-  excludedRetryIds: ReadonlySet<number>; onRetrySelection: (ids: number[], selected: boolean) => void;
+  retryableIds: ReadonlySet<number>; excludedRetryIds: ReadonlySet<number>; onRetrySelection: (ids: number[], selected: boolean) => void;
   onNarrowRetry: (ids: number[]) => void;
   deferredContracts: number;
   onContinueWithoutContracts?: () => void;
@@ -47,6 +47,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const isRefreshed = (id: number) =>
     scopeCurrent && !refreshRequired && !readErrors[id] && refreshedTaskIds?.has(id) === true;
   const tasksWithInvoices = unresolved.filter(task => isRefreshed(task.id) && task.billingInvoiceId != null);
+  const hasBlockedAfterRead = unresolved.some(task => isRefreshed(task.id) && !retryableIds.has(task.id));
   const invoiceView = retryView === 'invoices' && tasksWithInvoices.length > 0;
   const defaultResultView = !candidateView && !readErrorView && !invoiceView;
   const reasonCounts = new Map<TaskBillingBulkReason, number>();
@@ -112,7 +113,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const visibleEligibleTasks = visibleTasks.filter(task => eligibleIds.has(task.id));
   const hiddenCandidateCount = readyCount - visibleTasks.filter(task => candidateIds.has(task.id)).length;
   const visibleRefreshedIds = activeContract && activeContract !== 'unconfirmed'
-    ? visibleTasks.filter(task => isRefreshed(task.id) && task.billingInvoiceId == null).map(task => task.id)
+    ? visibleTasks.filter(task => isRefreshed(task.id) && retryableIds.has(task.id)).map(task => task.id)
     : [];
   const visibleRetryIds = visibleRefreshedIds.filter(id => !excludedRetryIds.has(id));
   const visibleExcludedIds = visibleRefreshedIds.filter(id => excludedRetryIds.has(id));
@@ -319,7 +320,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               {attempted && !item && <div>Результат операции пока не подтверждён.</div>}
               {preview && <div>{refreshed && 'После обновления. '}{preview}</div>}
               {refreshed && task.billingInvoiceId != null && <div className="text-xs text-amber-800">Оставлена для сверки со счётом.</div>}
-              {refreshed && task.billingInvoiceId == null && <label className="mt-1 flex items-center gap-2">
+              {refreshed && retryableIds.has(task.id) && <label className="mt-1 flex items-center gap-2">
                 <input type="checkbox" checked={!excludedRetryIds.has(task.id)} disabled={busy}
                   aria-label={`Включить в повтор задачу №${task.id}: ${task.title}`}
                   onChange={event => onRetrySelection([task.id], event.target.checked)} />
@@ -362,7 +363,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {snapshot && !policyLoading && !policyReady ? <button type="button" disabled={busy || !scopeCurrent} onClick={onPolicyRetry} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Повторить проверку настройки</button> : null}
         {onContinueWithoutContracts && <button type="button" disabled={busy || !scopeCurrent || !remaining}
           onClick={onContinueWithoutContracts} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Продолжить без договорных задач</button>}
-        {refreshRequired || Object.keys(readErrors).length > 0 || tasksWithInvoices.length > 0 ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Обновить оставшиеся задачи</button> : null}
+        {refreshRequired || Object.keys(readErrors).length > 0 || hasBlockedAfterRead ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Обновить оставшиеся задачи</button> : null}
         {(!attempted || remaining > 0) && (
           <button type="button" disabled={busy || !scopeCurrent || refreshRequired || !readyCount || !policyReady || (allowContracts && contractMode !== 'allowFutureClassification')}
             onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">

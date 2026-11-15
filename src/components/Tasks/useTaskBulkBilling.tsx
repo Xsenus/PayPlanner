@@ -116,7 +116,11 @@ export function useTaskBulkBilling(params: Params) {
   const retryAccessChanged = freshRetry !== null && freshRetry.revision !== authorityRef.current.revision;
   const refreshRequired = needsRefresh || retryAccessChanged;
   const retryIds = freshRetry && !retryAccessChanged ? new Set(freshRetry.ids) : null;
-  const retryable = retryIds === null ? remaining : remaining.filter(task => retryIds.has(task.id) && task.billingInvoiceId == null);
+  const policyReady = policy?.status === 'ready' && policy.operationId === snapshot?.operationId
+    && policy.authorityRevision === authorityRef.current.revision;
+  const retryContractMode = policyReady && allowContracts ? policy.mode : 'retainContractTasks';
+  const retryable = retryIds === null ? remaining : remaining.filter(task => retryIds.has(task.id)
+    && getBillingPreviewReason(task, params.internalOnly ? 'internal' : target, includeCompleted, retryContractMode) === null);
   const retryableIds = new Set(retryable.map(task => task.id));
   const candidates = retryable.filter(task => !excludedRetryIds.has(task.id));
   // A row may legitimately disappear from the filtered page during realtime. Its membership is not an authority check.
@@ -242,12 +246,10 @@ export function useTaskBulkBilling(params: Params) {
         const outcome = merged.get(task.id)?.outcome;
         return outcome !== 'updated' && outcome !== 'unchanged';
       });
-      const onlyDeferredContracts = onlyNonContractRetry && unresolved.length > 0
-        && unresolved.every(task => hasBillingContract(task) && !readErrors[task.id]);
-      const confirmedInvoiceIds = unresolved.filter(task => retryIds?.has(task.id) && task.billingInvoiceId != null).map(task => task.id);
-      const needsRetryRefresh = unresolved.length > 0 && !onlyDeferredContracts && confirmedInvoiceIds.length !== unresolved.length;
+      const blockedAfterReadIds = unresolved.filter(task => retryIds?.has(task.id) && !retryableIds.has(task.id)).map(task => task.id);
+      const needsRetryRefresh = blockedAfterReadIds.length !== unresolved.length;
       setOutcomes(confirmed);
-      setFreshRetry(!needsRetryRefresh && unresolved.length > 0 ? { ids: confirmedInvoiceIds, revision } : null);
+      setFreshRetry(!needsRetryRefresh && unresolved.length > 0 ? { ids: blockedAfterReadIds, revision } : null);
       setRefreshRequired(needsRetryRefresh);
       // Refresh only the originating visible scope. The frozen result remains available after navigation.
       if (currentOrigin() && revision === authorityRef.current.revision) {
@@ -341,11 +343,10 @@ export function useTaskBulkBilling(params: Params) {
           }
         }
       }
-      const retryTaskIds = [...fetched.values()].filter(task => !alreadyMatched.has(task.id)
-        && (!skipContractTasks || task.billingInvoiceId != null || !hasBillingContract(task))).map(task => task.id);
-      setFreshRetry({ ids: retryTaskIds, revision });
+      const freshIds = [...fetched.keys()].filter(id => !alreadyMatched.has(id));
+      setFreshRetry({ ids: freshIds, revision });
       setReadErrors(failures);
-      setRefreshRequired(retryTaskIds.length === 0 && Object.keys(failures).length > 0);
+      setRefreshRequired(freshIds.length === 0 && Object.keys(failures).length > 0);
       if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки, для которых ещё нужна смена учёта. Остальные сохранены в списке.`);
       if (alreadyMatched.size > 0) {
         const confirmed = new Map(outcomes.map(item => [item.id, item]));
@@ -360,8 +361,6 @@ export function useTaskBulkBilling(params: Params) {
     } finally { pendingRefresh.current = null; saving.current = false; if (mounted.current) setBusy(false); }
   };
 
-  const policyReady = policy?.status === 'ready' && policy.operationId === snapshot?.operationId
-    && policy.authorityRevision === authorityRef.current.revision;
   const visibleIdentity = !snapshot || (snapshot.identityKey === params.identityKey && params.canEdit);
   return {
     begin, replace, busy, hasDraft: Boolean(snapshot),
@@ -373,7 +372,7 @@ export function useTaskBulkBilling(params: Params) {
       onPolicyRetry={() => { if (!saving.current && snapshot && currentScope()) void loadPolicy(snapshot); }}
       busy={busy} attempted={attempted} error={visibleIdentity ? error : snapshot.identityKey !== params.identityKey
         ? 'Сотрудник изменился. Исходный набор недоступен в этой сессии.' : 'Право редактирования отозвано. Исходный набор сохранён, отправка заблокирована.'}
-      scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} candidateIds={new Set(candidates.map(task => task.id))} refreshedTaskIds={retryIds} readErrors={retryAccessChanged ? {} : readErrors}
+      scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} candidateIds={new Set(candidates.map(task => task.id))} refreshedTaskIds={retryIds} retryableIds={retryableIds} readErrors={retryAccessChanged ? {} : readErrors}
       deferredContracts={onlyNonContractRetry && retryIds ? remaining.filter(task =>
         hasBillingContract(task) && !readErrors[task.id]).length : 0}
       onContinueWithoutContracts={attempted && allowContracts && policyReady && policy?.mode === 'retainContractTasks' ? () => {

@@ -314,8 +314,9 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Только задачи, требующие проверки (0)' }));
     expect(list.getAllByRole('listitem')).toHaveLength(2);
   });
-  it('filters confirmed results by server reason and keeps all unresolved tasks in the retry', async () => {
+  it('filters confirmed results by server reason and retries tasks whose fresh details allow it', async () => {
     const tasks = [...rows, { ...rows[0], id: 3, title: 'Выбранная 3' }];
+    mocks.get.mockImplementation(async (id: number) => ({ ...tasks.find(task => task.id === id), updatedAt: '2026-10-25T12:00:00Z' }));
     const skipped = result([2], 'skipped');
     mocks.bulk.mockResolvedValueOnce({
       ...result([1]), requested: 3, skipped: 1, conflicted: 1,
@@ -458,10 +459,11 @@ describe('shared safe bulk billing dialog', () => {
 
   it('narrows retry by the newly read contract without losing other rows from the result', async () => {
     const tasks = [
-      { ...rows[0], billingContractId: 12 },
-      { ...rows[1], billingContractId: 12 },
-      { ...rows[0], id: 3, title: 'Выбранная 3', billingContractId: 14 },
+      { ...rows[0], billingContractId: 12, billingMode: 'Actual' as const },
+      { ...rows[1], billingContractId: 12, billingMode: 'Actual' as const },
+      { ...rows[0], id: 3, title: 'Выбранная 3', billingContractId: 14, billingMode: 'Actual' as const },
     ];
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
     const updatedAt = '2026-10-25T12:00:00Z';
     mocks.get.mockImplementation(async (id: number) => ({
       ...tasks.find(task => task.id === id), id, updatedAt, billingContractId: id === 2 ? 13 : 12,
@@ -472,6 +474,7 @@ describe('shared safe bulk billing dialog', () => {
     });
     render(<Harness tasks={tasks} />);
     await open();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
     submit();
     await screen.findByRole('status');
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
@@ -527,7 +530,7 @@ describe('shared safe bulk billing dialog', () => {
     expect(screen.queryByText('#2 · Выбранная 2')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
-    await screen.findByText('Готово к повтору после свежего чтения: 2.');
+    await screen.findByText('Готово к повтору после свежего чтения: 0.');
     expect(screen.getByLabelText('Фильтр по договору')).toHaveProperty('value', '12');
     expect(screen.queryByText('#2 · Выбранная 2')).toBeNull();
     if (newContractId === 12) {
@@ -541,6 +544,36 @@ describe('shared safe bulk billing dialog', () => {
     expect(screen.getByText('#1 · Выбранная 1')).toBeTruthy();
     expect(screen.getByText('#2 · Выбранная 2')).toBeTruthy();
     expect(mocks.bulk).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { fields: { status: 'cancelled' }, reason: 'Отменённая задача не изменяется.' },
+    { fields: { contractorPaymentId: 32 }, reason: 'Выплата исполнителю или её расчёт требуют отдельной проверки. Учёт защищён.' },
+    { fields: { status: 'done' }, reason: 'Завершённая задача не включена в выбранный режим.' },
+  ])('keeps a refreshed blocked task out of retry and allows another read', async ({ fields, reason }) => {
+    const updatedAt = '2026-10-25T12:00:00Z';
+    mocks.bulk.mockResolvedValueOnce(result([1, 2], 'conflict'));
+    mocks.get.mockImplementation(async (id: number) => ({ ...rows[id - 1], ...(id === 1 ? fields : {}), updatedAt }));
+    render(<Harness />);
+    await open();
+    submit();
+    await screen.findByText(/Конфликтов: 2/);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText('Готово к повтору после свежего чтения: 1.');
+    expect(screen.getByText(`После обновления. ${reason}`)).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: /Включить в повтор задачу №1/ })).toBeNull();
+    submit();
+    await screen.findByText('Готово к повтору после свежего чтения: 0.');
+    expect(mocks.bulk.mock.lastCall?.[0]).toMatchObject({ ids: [2], expectedUpdatedAtById: { '2': updatedAt } });
+    expect(screen.getByText(`После обновления. ${reason}`)).toBeTruthy();
+
+    mocks.get.mockResolvedValue({ ...rows[0], updatedAt: '2026-10-26T12:00:00Z' });
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByRole('checkbox', { name: /Включить в повтор задачу №1/ });
+    submit();
+    await waitFor(() => expect(mocks.bulk.mock.lastCall?.[0]).toMatchObject({
+      ids: [1], expectedUpdatedAtById: { '1': '2026-10-26T12:00:00Z' },
+    }));
   });
 
   it('lets the operator leave a refreshed task for manual review without losing it from the result', async () => {
