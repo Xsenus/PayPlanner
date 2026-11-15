@@ -2144,6 +2144,19 @@ describe('apiService auth handling', () => {
     expect(String(url)).toContain('pageSize=10');
   });
 
+  it('confirms a queued popup by notification ID without a cached response', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ items: [] }),
+      { headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    await apiService.getUserNotifications({ notificationId: 905, type: 'taskCompleted', status: 'unread', pageSize: 1 }, controller.signal);
+    const [url, options] = fetchMock.mock.calls[0];
+    const params = new URL(String(url), 'http://fixture.local').searchParams;
+    expect(params.get('notificationId')).toBe('905');
+    expect(params.get('status')).toBe('unread');
+    expect(options).toEqual(expect.objectContaining({ cache: 'no-store', signal: controller.signal }));
+  });
+
   it('marks all filtered inbox notifications as read', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
       updatedCount: 3,

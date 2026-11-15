@@ -1076,16 +1076,16 @@
 | GET | api/notifications/inbox/types | NotificationInboxController | GetTypes | backend/Controllers/NotificationInboxController.cs:37 | [Authorize] | да | нет |
 | GET | api/notifications/inbox/unread-count | NotificationInboxController | GetUnreadCount | backend/Controllers/NotificationInboxController.cs:41 | [Authorize] | да | docs/release-open-verification-errors-2026-10-07.md |
 | GET | api/notifications/inbox | NotificationInboxController | GetNotifications | backend/Controllers/NotificationInboxController.cs:68 | [Authorize] | да | docs/development-2026-10-15-max-profile.md, docs/development-2026-10-16-audit-write-budget.md, docs/development-release-preparation-2026-10-06.md, docs/full-project-audit-2026-06-10.md, docs/payplanner-release-roadmap-2026-10-14.md, docs/release-verification-history-2026-10-06.md |
-| POST | api/notifications/inbox/read-all | NotificationInboxController | MarkAllRead | backend/Controllers/NotificationInboxController.cs:145 | [Authorize] | да | нет |
-| POST | api/notifications/inbox/bulk/archive | NotificationInboxController | ArchiveSelected | backend/Controllers/NotificationInboxController.cs:196 | [Authorize] | да | нет |
-| POST | api/notifications/inbox/bulk/unarchive | NotificationInboxController | UnarchiveSelected | backend/Controllers/NotificationInboxController.cs:224 | [Authorize] | да | нет |
-| POST | api/notifications/inbox/bulk/delete | NotificationInboxController | DeleteSelected | backend/Controllers/NotificationInboxController.cs:254 | [Authorize] | да | нет |
-| PATCH | api/notifications/inbox/{id:int}/read | NotificationInboxController | MarkRead | backend/Controllers/NotificationInboxController.cs:277 | [Authorize] | да | нет |
-| PATCH | api/notifications/inbox/{id:int}/unread | NotificationInboxController | MarkUnread | backend/Controllers/NotificationInboxController.cs:291 | [Authorize] | да | нет |
-| PATCH | api/notifications/inbox/{id:int}/archive | NotificationInboxController | Archive | backend/Controllers/NotificationInboxController.cs:307 | [Authorize] | да | нет |
-| PATCH | api/notifications/inbox/{id:int}/unarchive | NotificationInboxController | Unarchive | backend/Controllers/NotificationInboxController.cs:327 | [Authorize] | да | нет |
-| PATCH | api/notifications/inbox/{id:int}/snooze | NotificationInboxController | Snooze | backend/Controllers/NotificationInboxController.cs:342 | [Authorize] | да | нет |
-| DELETE | api/notifications/inbox/{id:int} | NotificationInboxController | Delete | backend/Controllers/NotificationInboxController.cs:362 | [Authorize] | да | нет |
+| POST | api/notifications/inbox/read-all | NotificationInboxController | MarkAllRead | backend/Controllers/NotificationInboxController.cs:150 | [Authorize] | да | нет |
+| POST | api/notifications/inbox/bulk/archive | NotificationInboxController | ArchiveSelected | backend/Controllers/NotificationInboxController.cs:201 | [Authorize] | да | нет |
+| POST | api/notifications/inbox/bulk/unarchive | NotificationInboxController | UnarchiveSelected | backend/Controllers/NotificationInboxController.cs:229 | [Authorize] | да | нет |
+| POST | api/notifications/inbox/bulk/delete | NotificationInboxController | DeleteSelected | backend/Controllers/NotificationInboxController.cs:259 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/read | NotificationInboxController | MarkRead | backend/Controllers/NotificationInboxController.cs:282 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/unread | NotificationInboxController | MarkUnread | backend/Controllers/NotificationInboxController.cs:296 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/archive | NotificationInboxController | Archive | backend/Controllers/NotificationInboxController.cs:312 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/unarchive | NotificationInboxController | Unarchive | backend/Controllers/NotificationInboxController.cs:332 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/snooze | NotificationInboxController | Snooze | backend/Controllers/NotificationInboxController.cs:347 | [Authorize] | да | нет |
+| DELETE | api/notifications/inbox/{id:int} | NotificationInboxController | Delete | backend/Controllers/NotificationInboxController.cs:367 | [Authorize] | да | нет |
 | GET | api/notifications/settings | NotificationsController | GetSettings | backend/Controllers/NotificationsController.cs:42 | [Authorize] | нет | docs/full-project-audit-2026-06-10.md |
 | GET | api/notifications/channels | NotificationsController | GetChannels | backend/Controllers/NotificationsController.cs:49 | [Authorize] | нет | нет |
 | PUT | api/notifications/settings/email | NotificationsController | UpdateEmailSettings | backend/Controllers/NotificationsController.cs:56 | [Authorize] | нет | нет |

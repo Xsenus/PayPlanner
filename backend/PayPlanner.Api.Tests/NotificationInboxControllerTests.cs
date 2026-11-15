@@ -204,6 +204,22 @@ public class NotificationInboxControllerTests
         Assert.Equal(item.Id, replay.Id);
         Assert.Equal(item.ForcedModalEnabled, replay.ForcedModalEnabled);
         Assert.Equal(item.ToastEnabled, replay.ToastEnabled);
+
+        var targeted = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null,
+            pageSize: 1, notificationId: notification.Id);
+        var targetedPage = Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(targeted.Result).Value);
+        Assert.Equal(notification.Id, Assert.Single(targetedPage.Items).Id);
+        Assert.Equal(disableModal, targetedPage.Items[0].ToastEnabled);
+
+        var unknown = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null,
+            pageSize: 1, notificationId: notification.Id + 1);
+        var unknownPage = Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(unknown.Result).Value);
+        Assert.Empty(unknownPage.Items);
+
+        await controller.MarkRead(notification.Id, CancellationToken.None);
+        var read = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null,
+            pageSize: 1, notificationId: notification.Id);
+        Assert.Empty(Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(read.Result).Value).Items);
     }
 
     [Theory]

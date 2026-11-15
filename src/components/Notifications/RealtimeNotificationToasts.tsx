@@ -32,6 +32,7 @@ const FALLBACK_MAX_PAGES = 7;
 const MISSED_REPLAY_PAGE_SIZE = 50;
 const MISSED_REPLAY_MAX_ITEMS = 25;
 const MISSED_REPLAY_SPACING_MS = 2500;
+const COMPLETION_POPUP_CHECK_TIMEOUT_MS = 5000;
 const MISSED_REPLAY_LOOKBACK_MS = 48 * 60 * 60 * 1000;
 const TOAST_SNOOZE_MS = 30 * 60 * 1000;
 const TOAST_SNOOZE_STORAGE_KEY = 'payplanner.realtimeToastSnoozes.v1';
@@ -536,6 +537,7 @@ export function RealtimeNotificationToasts({
     let fallbackPollInFlight = false;
     let lastFallbackPollStartedAtMs: number | null = null;
     let missedReplayInFlight = false;
+    let queuedCompletionCheck: AbortController | null = null;
     const mountedAtMs = Date.now();
     const initialMissedSinceMs = readLastSeenMs(userId, mountedAtMs) ?? mountedAtMs;
     let confirmedSeenThroughMs = initialMissedSinceMs;
@@ -694,22 +696,50 @@ export function RealtimeNotificationToasts({
       }
     };
 
-    const flushQueuedToastNotifications = () => {
-      if (disposed || queuedToastTimerRef.current !== null || document.visibilityState === 'hidden') {
-        return;
-      }
-
-      const next = queuedToastNotificationsRef.current.shift();
-      if (!next) {
-        return;
-      }
-
-      renderToastNotification(next);
+    const advanceQueuedToast = (notification: RealtimeUserNotification | null) => {
+      queuedToastNotificationsRef.current.shift();
+      if (notification) renderToastNotification(notification);
       persistReplayFrontier();
       queuedToastTimerRef.current = window.setTimeout(() => {
         queuedToastTimerRef.current = null;
         flushQueuedToastNotifications();
       }, MISSED_REPLAY_SPACING_MS);
+    };
+
+    const flushQueuedToastNotifications = () => {
+      if (disposed || queuedCompletionCheck || queuedToastTimerRef.current !== null || document.visibilityState === 'hidden') {
+        return;
+      }
+
+      const next = queuedToastNotificationsRef.current[0];
+      if (!next) return;
+      if (next.type !== 'taskCompleted') {
+        advanceQueuedToast(next);
+        return;
+      }
+
+      // A hidden tab can hold a completion past a task or preference change.
+      const controller = new AbortController();
+      queuedCompletionCheck = controller;
+      const timeout = window.setTimeout(() => controller.abort(), COMPLETION_POPUP_CHECK_TIMEOUT_MS);
+      void (async () => {
+        let confirmed: UserNotificationDto | undefined;
+        try {
+          const page = await apiService.getUserNotifications({
+            notificationId: next.id, status: 'unread', type: 'taskCompleted', page: 1, pageSize: 1,
+          }, controller.signal);
+          confirmed = page.items.find(item => item.id === next.id && item.type === 'taskCompleted'
+            && !item.isRead && !item.isArchived && item.toastEnabled === true);
+        } catch {
+          // An unconfirmed completion remains available in the inbox.
+        } finally {
+          window.clearTimeout(timeout);
+          queuedCompletionCheck = null;
+          if (!disposed && document.visibilityState !== 'hidden') {
+            advanceQueuedToast(confirmed && !controller.signal.aborted ? toRealtimeNotification(confirmed, userId) : null);
+          }
+        }
+      })();
     };
 
     const enqueueToastNotification = (notification: RealtimeUserNotification) => {
@@ -1093,6 +1123,7 @@ export function RealtimeNotificationToasts({
 
     return () => {
       disposed = true;
+      queuedCompletionCheck?.abort();
       persistReplayFrontier();
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);

@@ -1231,6 +1231,49 @@ describe('RealtimeNotificationToasts', () => {
     visibility.mockRestore();
   });
 
+  it.each(['allowed', 'superseded', 'read', 'unavailable'] as const)(
+    'checks queued completion against the current inbox before displaying it (%s)',
+    async outcome => {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      const { unmount } = render(<RealtimeNotificationToasts userId={5} />);
+      const createdAt = new Date().toISOString();
+      try {
+        await flushRealtimeStart();
+        apiMock.getUserNotifications.mockImplementation(async (params: { notificationId?: number }) => {
+          if (params.notificationId !== 905 || outcome === 'read') return { items: [] };
+          if (outcome === 'unavailable') throw new Error('Нет связи');
+          return { items: [{ id: 905, type: 'taskCompleted', eventKey: 'task:223:completed', title: 'Актуальное завершение',
+            bodyPreview: 'Проверено.', tone: 'blue', toastEnabled: outcome === 'allowed', objectType: 'task',
+            objectId: 223, taskId: 223, isRead: false, isArchived: false, createdAt }] };
+        });
+        visibility.mockReturnValue('hidden');
+        act(() => document.dispatchEvent(new Event('visibilitychange')));
+        act(() => {
+          connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
+            id: 905, recipientUserId: 5, type: 'taskCompleted', eventKey: 'task:223:completed',
+            title: 'Первое сообщение', bodyPreview: 'Предыдущий текст.', tone: 'blue', toastEnabled: true,
+            objectType: 'task', objectId: 223, taskJournalItemId: 223, createdAt,
+          });
+        });
+        expect(toastMock.showToast).not.toHaveBeenCalled();
+        visibility.mockReturnValue('visible');
+        await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+
+        expect(apiMock.getUserNotifications).toHaveBeenCalledWith(
+          { notificationId: 905, status: 'unread', type: 'taskCompleted', page: 1, pageSize: 1 }, expect.any(AbortSignal),
+        );
+        if (outcome === 'allowed') {
+          expect(toastMock.showToast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'Актуальное завершение' }));
+        } else {
+          expect(toastMock.showToast).not.toHaveBeenCalled();
+        }
+      } finally {
+        unmount();
+        visibility.mockRestore();
+      }
+    },
+  );
+
   it('does not increment unread notifications twice when the same event is delivered again', async () => {
     const listener = vi.fn();
     window.addEventListener(USER_NOTIFICATIONS_EVENT, listener);

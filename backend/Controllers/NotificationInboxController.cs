@@ -79,7 +79,8 @@ public class NotificationInboxController : ControllerBase
         [FromQuery] bool? requiresAction = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] int? notificationId = null)
     {
         var userId = User.GetUserId();
         if (!userId.HasValue)
@@ -93,6 +94,10 @@ public class NotificationInboxController : ControllerBase
         var query = _context.UserNotifications
             .AsNoTracking()
             .Where(item => item.RecipientUserId == userId.Value && item.DeletedAt == null);
+        if (notificationId.HasValue)
+        {
+            query = query.Where(item => item.Id == notificationId.Value);
+        }
         var visibility = await ResolveNotificationTargetVisibilityAsync(ct);
         var preferences = await LoadNotificationPreferencesAsync(userId.Value, ct);
         var quietHours = await LoadNotificationDoNotDisturbAsync(userId.Value, ct);

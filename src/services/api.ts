@@ -1534,6 +1534,7 @@ export interface NotificationRolePreferencesDto {
 }
 
 export interface UserNotificationsQuery {
+  notificationId?: number;
   status?: 'active' | 'unread' | 'read' | 'archived' | 'all' | string;
   type?: string;
   search?: string;
@@ -5768,8 +5769,9 @@ export class ApiService {
     return this.request<UserNotificationTypeDto[]>('/notifications/inbox/types');
   }
 
-  async getUserNotifications(params?: UserNotificationsQuery) {
+  async getUserNotifications(params?: UserNotificationsQuery, signal?: AbortSignal) {
     const q = buildQuery({
+      notificationId: params?.notificationId,
       status: params?.status ?? 'active',
       type: params?.type,
       search: params?.search,
@@ -5783,7 +5785,8 @@ export class ApiService {
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 25,
     });
-    return this.request<PagedResult<UserNotificationDto>>(`/notifications/inbox${q}`);
+    return this.request<PagedResult<UserNotificationDto>>(`/notifications/inbox${q}`,
+      { signal, cache: params?.notificationId === undefined ? undefined : 'no-store' });
   }
 
   async getUnreadUserNotificationCount() {
