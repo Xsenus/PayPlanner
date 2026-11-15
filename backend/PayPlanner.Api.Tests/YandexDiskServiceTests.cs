@@ -161,7 +161,7 @@ public sealed class YandexDiskServiceTests
         {
             var list = () => service.ListBoundFolderAsync(connection.Id, folder, "Decisions", 0, ct);
             if (change == "unchanged")
-                Assert.Equal("file.pdf", Assert.Single((await list()).Items).Name);
+                Assert.Equal("file.pdf", Assert.Single((await list()).Page.Items).Name);
             else
                 Assert.Equal(failureStatus, (await Assert.ThrowsAsync<YandexDiskOperationException>(list)).StatusCode);
         }
@@ -210,6 +210,83 @@ public sealed class YandexDiskServiceTests
         Assert.True((await copy()).Success);
         Assert.Contains(requests, row => row.Url.Contains("Case%2042%2FDecisions%2Ffile.pdf&overwrite=false", StringComparison.Ordinal));
         Assert.Single(requests, row => row.Method == HttpMethod.Put);
+    }
+
+    [Theory]
+    [InlineData("unchanged")]
+    [InlineData("replaced")]
+    [InlineData("removed")]
+    [InlineData("different path")]
+    [InlineData("root")]
+    public async Task BoundCopyChecksTheFolderSelectedInThePicker(string change)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var resourceId = "original-subfolder";
+        var folderMissing = false;
+        var transfers = new List<string>();
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            if (url.Contains("/resources/upload?", StringComparison.Ordinal))
+            {
+                transfers.Add("upload link");
+                return JsonResponse("""{"href":"https://upload.local/case-file"}""");
+            }
+            if (url == "https://upload.local/case-file")
+            {
+                transfers.Add("put");
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
+            if (url.Contains("/resources/download?", StringComparison.Ordinal))
+            {
+                transfers.Add("download link");
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+            var path = "disk:/Clients/Case 42";
+            var id = "case-folder";
+            if (url.Contains("%2FDecisions&", StringComparison.Ordinal))
+            {
+                if (folderMissing) return new HttpResponseMessage(HttpStatusCode.NotFound);
+                path += "/Decisions";
+                id = resourceId;
+            }
+            if (url.Contains("%2FContracts&", StringComparison.Ordinal))
+            {
+                path += "/Contracts";
+                id = resourceId;
+            }
+            return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path, resource_id = id }));
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var connection = await service.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
+        { Name = "Clients", OAuthToken = "owned-test-token", RootPath = "/Clients", IsEnabled = true });
+        var ct = CancellationToken.None;
+        var folder = await service.GetExistingFolderIdentityAsync(connection.Id, "Case 42", ct);
+        var listed = await service.ListBoundFolderAsync(connection.Id, folder, "Decisions", 0, ct);
+        var version = Assert.IsType<string>(listed.FolderVersion);
+        Assert.Matches("^[A-F0-9]{64}$", version);
+        Assert.Equal(version, (await service.ListBoundFolderAsync(connection.Id, folder, "Decisions", 100, ct)).FolderVersion);
+        if (change == "replaced") resourceId = "new-subfolder";
+        if (change == "removed") folderMissing = true;
+        var file = change == "different path" ? "Contracts/file.pdf" : change == "root" ? "file.pdf" : "Decisions/file.pdf";
+        using var content = new MemoryStream([1, 2, 3]);
+        var copy = () => service.UploadToExistingFolderAsync(connection.Id, folder, file, content, "application/pdf", ct, version);
+
+        if (change == "unchanged")
+        {
+            Assert.True((await copy()).Success);
+            Assert.Equal(new[] { "upload link", "put" }, transfers);
+            return;
+        }
+
+        var failure = await Assert.ThrowsAsync<YandexDiskOperationException>(copy);
+        Assert.Equal(409, failure.StatusCode);
+        Assert.True(failure.FolderSelectionChanged);
+        Assert.False(failure.OutcomeUnknown);
+        var verification = await Assert.ThrowsAsync<YandexDiskOperationException>(
+            () => service.VerifyBoundFileAsync(connection.Id, folder, file, content, ct, version));
+        Assert.True(verification.FolderSelectionChanged);
+        Assert.Empty(transfers);
     }
 
     [Theory]

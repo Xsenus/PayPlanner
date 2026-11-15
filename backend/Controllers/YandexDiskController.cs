@@ -1173,7 +1173,7 @@ public sealed class YandexDiskController : ControllerBase
 
         try
         {
-            var listing = await _service.ListBoundFolderAsync(binding.ConnectionId, binding.Folder, relative, Math.Max(0, offset), ct);
+            var (listing, folderVersion) = await _service.ListBoundFolderAsync(binding.ConnectionId, binding.Folder, relative, Math.Max(0, offset), ct);
             if (await CheckCaseFolderReadAsync(caseId, stored, ct) is { } changed) return changed;
             var prefix = listing.Current.FullPath.TrimEnd('/') + "/";
             var items = listing.Items.Where(item => item.Type is "file" or "dir"
@@ -1182,7 +1182,7 @@ public sealed class YandexDiskController : ControllerBase
                 .Select(item => new CaseDiskFolderItem(item.Name, item.Type == "dir", item.Size, item.Modified))
                 .ToList();
             var next = (long)listing.Offset + listing.Limit;
-            return new CaseDiskFolderPage(items, listing.Limit > 0 && next > offset && next < listing.Total ? (int)next : null, listing.Limit);
+            return new CaseDiskFolderPage(items, listing.Limit > 0 && next > offset && next < listing.Total ? (int)next : null, listing.Limit, folderVersion);
         }
         catch (YandexDiskOperationException ex)
         {
@@ -1229,27 +1229,28 @@ public sealed class YandexDiskController : ControllerBase
 
     [HttpGet("crm/cases/{caseId:int}/folder/documents/{documentId:int}/verification")]
     public Task<ActionResult<YandexDiskOperationResultDto>> VerifyBoundCaseDocument(int caseId, int documentId,
-        [FromHeader(Name = "If-Match")] string? version, [FromQuery] string? path, CancellationToken ct)
+        [FromHeader(Name = "If-Match")] string? version, [FromQuery] string? path, CancellationToken ct, [FromQuery] string? folderVersion = null)
     {
         Response.Headers.CacheControl = "no-store";
-        return UseBoundCaseDocumentAsync(caseId, documentId, version, path, ct, verifyOnly: true);
+        return UseBoundCaseDocumentAsync(caseId, documentId, version, path, ct, verifyOnly: true, folderVersion: folderVersion);
     }
 
     [HttpPost("crm/cases/{caseId:int}/folder/tasks/{taskId:int}/files/{fileId:int}")]
     public Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundTaskFile(int caseId, int taskId, int fileId,
-        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct, [FromQuery] string? path = null)
-        => UseBoundTaskFileAsync(caseId, taskId, fileId, version, path, ct);
+        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct, [FromQuery] string? path = null,
+        [FromQuery] string? folderVersion = null)
+        => UseBoundTaskFileAsync(caseId, taskId, fileId, version, path, ct, folderVersion: folderVersion);
 
     [HttpGet("crm/cases/{caseId:int}/folder/tasks/{taskId:int}/files/{fileId:int}/verification")]
     public Task<ActionResult<YandexDiskOperationResultDto>> VerifyBoundTaskFile(int caseId, int taskId, int fileId,
-        [FromHeader(Name = "If-Match")] string? version, [FromQuery] string? path, CancellationToken ct)
+        [FromHeader(Name = "If-Match")] string? version, [FromQuery] string? path, CancellationToken ct, [FromQuery] string? folderVersion = null)
     {
         Response.Headers.CacheControl = "no-store";
-        return UseBoundTaskFileAsync(caseId, taskId, fileId, version, path, ct, verifyOnly: true);
+        return UseBoundTaskFileAsync(caseId, taskId, fileId, version, path, ct, verifyOnly: true, folderVersion: folderVersion);
     }
 
     private async Task<ActionResult<YandexDiskOperationResultDto>> UseBoundTaskFileAsync(int caseId, int taskId, int fileId,
-        string? version, string? path, CancellationToken ct, bool verifyOnly = false)
+        string? version, string? path, CancellationToken ct, bool verifyOnly = false, string? folderVersion = null)
     {
         if (!TryCaseFolderPath(path, out var relative)) return BadRequest("Некорректный путь внутри папки дела.");
         var files = await QueryVisibleCaseTaskFilesAsync(caseId, taskId, ct);
@@ -1261,7 +1262,7 @@ public sealed class YandexDiskController : ControllerBase
             {
                 var current = await QueryVisibleCaseTaskFilesAsync(caseId, taskId, token);
                 return await current.AnyAsync(item => item.Id == fileId && item.ClientCaseDocumentId == documentId, token);
-            }, verifyOnly);
+            }, verifyOnly, folderVersion);
         }
 
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
@@ -1296,10 +1297,10 @@ public sealed class YandexDiskController : ControllerBase
         if (!await SourceIsCurrent(ct)) return NotFound();
         var destination = relative.Length == 0 ? fileName : $"{relative}/{fileName}";
         if (verifyOnly)
-            return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream, SourceIsCurrent, ct);
+            return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream, SourceIsCurrent, ct, folderVersion);
         return await WriteToBoundCaseFolderAsync(caseId, stored, binding, destination, stream, attachment.ContentType,
             "CrmTaskFileUploadedToCaseFolder", "Вложение задачи сохранено в папке дела на Яндекс.Диске.",
-            new { CaseId = caseId, TaskId = taskId, FileId = fileId }, ct);
+            new { CaseId = caseId, TaskId = taskId, FileId = fileId }, ct, folderVersion);
     }
 
     private async Task<IQueryable<TaskJournalFile>> QueryVisibleCaseTaskFilesAsync(int caseId, int taskId, CancellationToken ct)
@@ -1330,15 +1331,15 @@ public sealed class YandexDiskController : ControllerBase
 
     [HttpPost("crm/cases/{caseId:int}/folder/documents/{documentId:int}/subfolder")]
     public async Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundCaseDocumentToSubfolder(int caseId, int documentId,
-        [FromHeader(Name = "If-Match")] string? version, [FromQuery] string? path, CancellationToken ct)
+        [FromHeader(Name = "If-Match")] string? version, [FromQuery] string? path, CancellationToken ct, [FromQuery] string? folderVersion = null)
     {
         if (string.IsNullOrEmpty(path)) return BadRequest("Выберите подпапку дела.");
-        return await UseBoundCaseDocumentAsync(caseId, documentId, version, path, ct);
+        return await UseBoundCaseDocumentAsync(caseId, documentId, version, path, ct, folderVersion: folderVersion);
     }
 
     private async Task<ActionResult<YandexDiskOperationResultDto>> UseBoundCaseDocumentAsync(int caseId, int documentId,
         string? version, string? path, CancellationToken ct, Func<CancellationToken, Task<bool>>? sourceIsCurrent = null,
-        bool verifyOnly = false)
+        bool verifyOnly = false, string? folderVersion = null)
     {
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
         if (clientCase is null) return NotFound();
@@ -1366,20 +1367,20 @@ public sealed class YandexDiskController : ControllerBase
         if (verifyOnly)
             return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream,
                 async token => await IsCurrentCaseDocumentAsync(document, token)
-                    && (sourceIsCurrent is null || await sourceIsCurrent(token)), ct);
+                    && (sourceIsCurrent is null || await sourceIsCurrent(token)), ct, folderVersion);
         return await WriteToBoundCaseFolderAsync(caseId, stored, binding, destination, stream, document.ContentType,
             "CrmDocumentUploadedToCaseFolder", "Документ сохранён в папке дела на Яндекс.Диске.",
-            new { CaseId = caseId, DocumentId = documentId }, ct);
+            new { CaseId = caseId, DocumentId = documentId }, ct, folderVersion);
     }
 
     private async Task<ActionResult<YandexDiskOperationResultDto>> VerifyBoundCopyAsync(int caseId, string? stored,
         CaseFolderBinding binding, string destination, Stream stream, Func<CancellationToken, Task<bool>> sourceIsCurrent,
-        CancellationToken ct)
+        CancellationToken ct, string? folderVersion)
     {
         if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is { } unavailable) return unavailable;
         try
         {
-            var verification = await _service.VerifyBoundFileAsync(binding.ConnectionId, binding.Folder, destination, stream, ct);
+            var verification = await _service.VerifyBoundFileAsync(binding.ConnectionId, binding.Folder, destination, stream, ct, folderVersion);
             if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is { } changed) return changed;
             if (!await sourceIsCurrent(ct)) return NotFound();
             return new YandexDiskOperationResultDto
@@ -1397,7 +1398,7 @@ public sealed class YandexDiskController : ControllerBase
 
     private async Task<ActionResult<YandexDiskOperationResultDto>> WriteToBoundCaseFolderAsync(
         int caseId, string? stored, CaseFolderBinding binding, string destination, Stream stream, string contentType,
-        string auditAction, string auditDescription, object auditMetadata, CancellationToken ct)
+        string auditAction, string auditDescription, object auditMetadata, CancellationToken ct, string? folderVersion)
     {
         // Access and destination may change while the document is prepared, including during a replica read.
         var currentCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
@@ -1408,7 +1409,7 @@ public sealed class YandexDiskController : ControllerBase
         try
         {
             var result = await _service.UploadToExistingFolderAsync(binding.ConnectionId, binding.Folder,
-                destination, stream, contentType, ct);
+                destination, stream, contentType, ct, folderVersion);
             if (result.Success) await AddAuditAsync(auditAction, auditDescription, auditMetadata, ct);
             return new YandexDiskOperationResultDto { Success = result.Success, Path = destination };
         }
@@ -1445,6 +1446,7 @@ public sealed class YandexDiskController : ControllerBase
             : ex.StatusCode switch
             {
                 404 => new NotFoundObjectResult("Папка или файл недоступны. Проверьте привязку дела."),
+                409 when ex.FolderSelectionChanged => new ConflictObjectResult("Подпапка дела изменилась. Выберите папку заново."),
                 409 => new ConflictObjectResult("Папка изменилась или файл с таким именем уже существует."),
                 412 => new ObjectResult("Не удалось подтвердить прежнюю папку на Яндекс.Диске. Если папку перенесли или заменили, администратору нужно привязать её заново.") { StatusCode = 412 },
                 >= 500 => new ObjectResult("Яндекс.Диск временно недоступен.") { StatusCode = 502 },
@@ -1519,4 +1521,4 @@ public sealed record SetCaseDiskFolderRequest(string? ConnectionId, string? Path
 public sealed record CaseDiskFolderState(bool Linked, string? ConnectionId, string? Path, string? Version);
 public sealed record CaseDiskFolderChoices(IReadOnlyList<string> Folders, int? NextOffset);
 public sealed record CaseDiskFolderItem(string Name, bool IsDirectory, long? Size, DateTime? Modified);
-public sealed record CaseDiskFolderPage(IReadOnlyList<CaseDiskFolderItem> Items, int? NextOffset, int PageSize);
+public sealed record CaseDiskFolderPage(IReadOnlyList<CaseDiskFolderItem> Items, int? NextOffset, int PageSize, string? FolderVersion);

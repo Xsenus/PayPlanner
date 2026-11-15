@@ -87,20 +87,23 @@ public interface IYandexDiskService
         => throw new NotSupportedException();
     Task<YandexDiskListResponseDto> ListExistingFoldersPageAsync(string connectionId, string path, int offset, CancellationToken ct)
         => throw new NotSupportedException();
-    Task<YandexDiskListResponseDto> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, int offset, CancellationToken ct)
+    Task<YandexDiskBoundFolderListing> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, int offset, CancellationToken ct)
         => throw new NotSupportedException();
     Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, CancellationToken ct)
         => throw new NotSupportedException();
     Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
-        string fileName, Stream content, string? contentType, CancellationToken ct)
+        string fileName, Stream content, string? contentType, CancellationToken ct, string? folderVersion = null)
         => throw new NotSupportedException();
-    Task<BoundDiskFileVerification> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName, Stream content, CancellationToken ct)
+    Task<BoundDiskFileVerification> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+        string fileName, Stream content, CancellationToken ct, string? folderVersion = null)
         => throw new NotSupportedException();
 }
 
 public enum BoundDiskFileVerification { Unconfirmed, Match, Different }
 
 public sealed record YandexDiskFolderIdentity(string ResourceId, string FullPath);
+
+public sealed record YandexDiskBoundFolderListing(YandexDiskListResponseDto Page, string? FolderVersion);
 
 public sealed record YandexDiskDownload(string FileName, string ContentType, byte[] Content);
 
@@ -143,6 +146,7 @@ public sealed class YandexDiskOperationException : Exception
     // Only a transfer that has reached the blob PUT can have committed bytes
     // without a reliable acknowledgement. REST/link failures remain unavailable.
     public bool OutcomeUnknown { get; init; }
+    public bool FolderSelectionChanged { get; init; }
 }
 
 public sealed class YandexDiskService : IYandexDiskService
@@ -879,17 +883,17 @@ public sealed class YandexDiskService : IYandexDiskService
         return listing;
     }
 
-    public async Task<YandexDiskListResponseDto> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
+    public async Task<YandexDiskBoundFolderListing> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
         string relative, int offset, CancellationToken ct)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         var target = await ResolveBoundReadPathAsync(settings, folder, relative, ct);
-        var validateFolder = await CaptureBoundFolderCheckAsync(settings, folder, target, ct);
+        var (version, validateFolder) = await CaptureBoundFolderCheckAsync(settings, folder, target, ct);
         var listing = await ListAsync(settings, target, 100, offset, ct, createMissingRoot: false);
         await validateFolder(ct);
         if (listing.Current.Type != "dir" || listing.Current.FullPath != BuildFullPath(settings.RootPath, target))
             throw new YandexDiskOperationException(409, "Яндекс.Диск не подтвердил выбранную папку.");
-        return listing;
+        return new(listing, version);
     }
 
     public async Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
@@ -898,7 +902,7 @@ public sealed class YandexDiskService : IYandexDiskService
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         var filePath = NormalizeRequiredRelativePath(relative, "Выберите файл для скачивания.");
         var target = await ResolveBoundReadPathAsync(settings, folder, filePath, ct);
-        var validateFolder = await CaptureBoundFolderCheckAsync(settings, folder, target[..target.LastIndexOf('/')], ct);
+        var (_, validateFolder) = await CaptureBoundFolderCheckAsync(settings, folder, target[..target.LastIndexOf('/')], ct);
         var download = await OpenReadAsync(settings, target, ct, validateFolder);
         try
         {
@@ -913,10 +917,10 @@ public sealed class YandexDiskService : IYandexDiskService
     }
 
     public async Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
-        string fileName, Stream content, string? contentType, CancellationToken ct)
+        string fileName, Stream content, string? contentType, CancellationToken ct, string? folderVersion = null)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
-        var (target, validateDestination) = await PrepareBoundFileDestinationAsync(settings, folder, fileName, ct);
+        var (target, validateDestination) = await PrepareBoundFileDestinationAsync(settings, folder, fileName, ct, folderVersion);
         var start = content.CanSeek ? content.Position : (long?)null;
         YandexDiskOperationResultDto result;
         try
@@ -946,33 +950,54 @@ public sealed class YandexDiskService : IYandexDiskService
     }
 
     public async Task<BoundDiskFileVerification> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName,
-        Stream content, CancellationToken ct)
+        Stream content, CancellationToken ct, string? folderVersion = null)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
-        var (target, validateDestination) = await PrepareBoundFileDestinationAsync(settings, folder, fileName, ct);
+        var (target, validateDestination) = await PrepareBoundFileDestinationAsync(settings, folder, fileName, ct, folderVersion);
         return await CompareBoundFileAsync(settings, target, content, validateDestination, ct);
     }
 
     private async Task<(string Path, Func<CancellationToken, Task> Validate)> PrepareBoundFileDestinationAsync(
-        YandexDiskSettingsState settings, YandexDiskFolderIdentity folder, string fileName, CancellationToken ct)
+        YandexDiskSettingsState settings, YandexDiskFolderIdentity folder, string fileName, CancellationToken ct, string? folderVersion)
     {
         var target = await ResolveBoundPathAsync(settings, folder, fileName, ct);
         var parent = target[..target.LastIndexOf('/')];
-        return (target, await CaptureBoundFolderCheckAsync(settings, folder, parent, ct));
+        var (_, validate) = await CaptureBoundFolderCheckAsync(settings, folder, parent, ct, folderVersion);
+        return (target, validate);
     }
 
-    private async Task<Func<CancellationToken, Task>> CaptureBoundFolderCheckAsync(
-        YandexDiskSettingsState settings, YandexDiskFolderIdentity folder, string path, CancellationToken ct)
+    private static string GetBoundSubfolderVersion(YandexDiskFolderIdentity folder, YandexDiskFolderIdentity subfolder)
+        => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { folder, subfolder })));
+
+    private async Task<(string? Version, Func<CancellationToken, Task> Validate)> CaptureBoundFolderCheckAsync(
+        YandexDiskSettingsState settings, YandexDiskFolderIdentity folder, string path, CancellationToken ct,
+        string? expectedFolderVersion = null)
     {
-        var subfolder = BuildFullPath(settings.RootPath, path) == folder.FullPath
-            ? null : await ReadFolderIdentityAsync(settings, path, ct);
-        return async token =>
+        YandexDiskFolderIdentity? subfolder;
+        try
+        {
+            subfolder = BuildFullPath(settings.RootPath, path) == folder.FullPath
+                ? null : await ReadFolderIdentityAsync(settings, path, ct);
+        }
+        catch (YandexDiskOperationException ex) when (expectedFolderVersion is not null && ex.StatusCode is 404 or 409)
+        {
+            throw BoundFolderSelectionChanged();
+        }
+
+        var version = subfolder is null ? null : GetBoundSubfolderVersion(folder, subfolder);
+        if (expectedFolderVersion is not null && !string.Equals(expectedFolderVersion, version, StringComparison.Ordinal))
+            throw BoundFolderSelectionChanged();
+
+        return (version, async token =>
         {
             await ResolveBoundReadPathAsync(settings, folder, "", token);
             if (subfolder is not null && await ReadFolderIdentityAsync(settings, path, token) != subfolder)
-                throw new YandexDiskOperationException(409, "Подпапка дела изменилась. Выберите папку заново.");
-        };
+                throw BoundFolderSelectionChanged();
+        });
     }
+
+    private static YandexDiskOperationException BoundFolderSelectionChanged()
+        => new(409, "Подпапка дела изменилась. Выберите папку заново.") { FolderSelectionChanged = true };
 
     private async Task<BoundDiskFileVerification> CompareBoundFileAsync(YandexDiskSettingsState settings, string target, Stream content,
         Func<CancellationToken, Task> validateDestination, CancellationToken ct)

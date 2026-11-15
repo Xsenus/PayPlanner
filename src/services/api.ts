@@ -724,6 +724,7 @@ export interface CaseDiskFolderChoices {
 }
 
 export interface CaseDiskFolderPage {
+  folderVersion?: string | null;
   items: { name: string; isDirectory: boolean; size: number | null; modified: string | null }[];
   nextOffset: number | null;
   pageSize: number;
@@ -3464,31 +3465,32 @@ export class ApiService {
     });
   }
 
-  async uploadCaseDocumentToBoundDiskFolder(caseId: number, documentId: number, version: string, signal?: AbortSignal, path?: string) {
-    const query = buildQuery({ path });
+  async uploadCaseDocumentToBoundDiskFolder(caseId: number, documentId: number, version: string, signal?: AbortSignal, path?: string,
+    folderVersion?: string) {
+    const query = buildQuery({ path, folderVersion });
     const destination = path ? '/subfolder' : '';
     return this.request<YandexDiskOperationResultDto>(`/yandex-disk/crm/cases/${caseId}/folder/documents/${documentId}${destination}${query}`, {
       method: 'POST', signal, headers: { 'If-Match': version },
     });
   }
 
-  async verifyCaseDocumentOnBoundDisk(caseId: number, documentId: number, version: string, path: string) {
-    const query = buildQuery({ path: path || undefined });
+  async verifyCaseDocumentOnBoundDisk(caseId: number, documentId: number, version: string, path: string, folderVersion?: string) {
+    const query = buildQuery({ path: path || undefined, folderVersion });
     return this.request<YandexDiskOperationResultDto>(`/yandex-disk/crm/cases/${caseId}/folder/documents/${documentId}/verification${query}`, {
       cache: 'no-store', headers: { 'If-Match': version },
     });
   }
 
-  async uploadTaskFileToBoundCaseDiskFolder(caseId: number, taskId: number, fileId: number, version: string, path?: string) {
-    const query = buildQuery({ path });
+  async uploadTaskFileToBoundCaseDiskFolder(caseId: number, taskId: number, fileId: number, version: string, path?: string, folderVersion?: string) {
+    const query = buildQuery({ path, folderVersion });
     return this.request<YandexDiskOperationResultDto>(`/yandex-disk/crm/cases/${caseId}/folder/tasks/${taskId}/files/${fileId}${query}`, {
       method: 'POST', headers: { 'If-Match': version },
     });
   }
 
   async verifyTaskFileOnBoundCaseDisk(caseId: number, taskId: number, fileId: number, version: string, path: string,
-    signal?: AbortSignal) {
-    const query = buildQuery({ path: path || undefined });
+    signal?: AbortSignal, folderVersion?: string) {
+    const query = buildQuery({ path: path || undefined, folderVersion });
     return this.request<YandexDiskOperationResultDto>(
       `/yandex-disk/crm/cases/${caseId}/folder/tasks/${taskId}/files/${fileId}/verification${query}`,
       { cache: 'no-store', signal, headers: { 'If-Match': version } },

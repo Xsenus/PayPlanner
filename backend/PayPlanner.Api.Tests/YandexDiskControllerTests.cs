@@ -562,14 +562,19 @@ public sealed class YandexDiskControllerTests
         Assert.IsType<BadRequestObjectResult>((await controller.UploadBoundCaseDocumentToSubfolder(
             clientCase.Id, document.Id, bound.Version, null, ct)).Result);
         Assert.Equal(1, service.BoundUploadCount);
-        var nested = await controller.UploadBoundCaseDocumentToSubfolder(clientCase.Id, document.Id, bound.Version, "Суд/Решения", ct);
+        var listed = await controller.ListCaseFolder(clientCase.Id, "Суд/Решения", 0, bound.Version, ct);
+        var folderVersion = Assert.IsType<CaseDiskFolderPage>(listed.Value).FolderVersion;
+        Assert.Equal("chosen-folder", folderVersion);
+        var nested = await controller.UploadBoundCaseDocumentToSubfolder(clientCase.Id, document.Id, bound.Version, "Суд/Решения", ct, folderVersion);
+        Assert.Equal(folderVersion, service.BoundUploadFolderVersion);
         Assert.Equal("Суд/Решения/report.pdf", nested.Value!.Path);
         Assert.Equal(nested.Value.Path, service.BoundUploadPath);
 
         var staleVerification = await controller.VerifyBoundCaseDocument(clientCase.Id, document.Id, originalVersion, null, ct);
         Assert.Equal(412, Assert.IsType<ObjectResult>(staleVerification.Result).StatusCode);
         Assert.Null(service.BoundVerifiedPath);
-        var verified = await controller.VerifyBoundCaseDocument(clientCase.Id, document.Id, bound.Version, "Суд/Решения", ct);
+        var verified = await controller.VerifyBoundCaseDocument(clientCase.Id, document.Id, bound.Version, "Суд/Решения", ct, folderVersion);
+        Assert.Equal(folderVersion, service.BoundVerifiedFolderVersion);
         Assert.True(verified.Value!.Success);
         Assert.Equal("Суд/Решения/report.pdf", verified.Value.Path);
         Assert.Equal(verified.Value.Path, service.BoundVerifiedPath);
@@ -683,7 +688,8 @@ public sealed class YandexDiskControllerTests
         reader.BeforeReadReturns = null;
         attachment.ClientCaseDocument = document;
         await db.SaveChangesAsync(ct);
-        var copied = await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct, "Суд/Приложения");
+        var copied = await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct, "Суд/Приложения", "linked-folder");
+        Assert.Equal("linked-folder", service.BoundUploadFolderVersion);
         Assert.True(copied.Value!.Success);
         Assert.Equal("Суд/Приложения/report.pdf", copied.Value.Path);
         Assert.Equal(copied.Value.Path, service.BoundUploadPath);
@@ -695,7 +701,8 @@ public sealed class YandexDiskControllerTests
         Assert.Equal(412, Assert.IsType<ObjectResult>(staleVerification.Result).StatusCode);
         Assert.Null(service.BoundVerifiedPath);
         var linkedVerification = (await employee.VerifyBoundTaskFile(clientCase.Id, task.Id, attachment.Id,
-            bound.Version, "Суд/Приложения", ct)).Value!;
+            bound.Version, "Суд/Приложения", ct, "linked-folder")).Value!;
+        Assert.Equal("linked-folder", service.BoundVerifiedFolderVersion);
         Assert.True(linkedVerification.Success);
         Assert.Equal("Суд/Приложения/report.pdf", linkedVerification.Path);
         Assert.Equal(linkedVerification.Path, service.BoundVerifiedPath);
@@ -736,14 +743,16 @@ public sealed class YandexDiskControllerTests
             task.ClientCaseId = clientCase.Id;
             await db.SaveChangesAsync(ct);
             taskReader.BeforeReadReturns = null;
-            var managedCopy = (await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct, "Суд")).Value!;
+            var managedCopy = (await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct, "Суд", "attachment-folder")).Value!;
+            Assert.Equal("attachment-folder", service.BoundUploadFolderVersion);
             Assert.True(managedCopy.Success);
             Assert.Equal("Суд/report.pdf", managedCopy.Path);
             Assert.Equal(managedCopy.Path, service.BoundUploadPath);
             Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
 
             var verified = (await employee.VerifyBoundTaskFile(clientCase.Id, task.Id, attachment.Id,
-                bound.Version, "Суд", ct)).Value!;
+                bound.Version, "Суд", ct, "attachment-folder")).Value!;
+            Assert.Equal("attachment-folder", service.BoundVerifiedFolderVersion);
             Assert.True(verified.Success);
             Assert.Equal("Суд/report.pdf", verified.Path);
             Assert.Equal(verified.Path, service.BoundVerifiedPath);
@@ -1202,26 +1211,31 @@ public sealed class YandexDiskControllerTests
         public int BoundUploadCount { get; private set; }
         public string? BoundVerifiedPath { get; private set; }
         public byte[]? BoundVerifiedContent { get; private set; }
+        public string? BoundUploadFolderVersion { get; private set; }
+        public string? BoundVerifiedFolderVersion { get; private set; }
         public Func<Task>? BeforeBoundVerifyReturns { get; set; }
         public BoundDiskFileVerification BoundVerification { get; set; } = BoundDiskFileVerification.Match;
 
-        public async Task<BoundDiskFileVerification> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName, Stream content, CancellationToken ct)
+        public async Task<BoundDiskFileVerification> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+            string fileName, Stream content, CancellationToken ct, string? folderVersion = null)
         {
             using var buffer = new MemoryStream();
             await content.CopyToAsync(buffer, ct);
             BoundVerifiedPath = fileName;
+            BoundVerifiedFolderVersion = folderVersion;
             BoundVerifiedContent = buffer.ToArray();
             if (BeforeBoundVerifyReturns is not null) await BeforeBoundVerifyReturns();
             return BoundVerification;
         }
 
         public async Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
-            string fileName, Stream content, string? contentType, CancellationToken ct)
+            string fileName, Stream content, string? contentType, CancellationToken ct, string? folderVersion = null)
         {
             using var buffer = new MemoryStream();
             await content.CopyToAsync(buffer, ct);
             BoundUploadContent = buffer.ToArray();
             BoundUploadPath = fileName;
+            BoundUploadFolderVersion = folderVersion;
             BoundUploadCount++;
             return new() { Success = true, Path = fileName };
         }
@@ -1244,17 +1258,20 @@ public sealed class YandexDiskControllerTests
                 Total = 102,
             });
 
-        public Task<YandexDiskListResponseDto> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
+        public Task<YandexDiskBoundFolderListing> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
             string relative, int offset, CancellationToken ct)
-            => Task.FromResult(new YandexDiskListResponseDto
+        {
+            var path = relative.Length > 0 ? folder.FullPath + "/" + relative : folder.FullPath;
+            return Task.FromResult(new YandexDiskBoundFolderListing(new YandexDiskListResponseDto
             {
-                Current = new() { FullPath = folder.FullPath, Type = "dir" },
+                Current = new() { FullPath = path, Type = "dir" },
                 Items =
                 [
-                    new() { Name = "report.pdf", Type = "file", FullPath = folder.FullPath + "/report.pdf" },
+                    new() { Name = "report.pdf", Type = "file", FullPath = path + "/report.pdf" },
                     new() { Name = "foreign.pdf", Type = "file", FullPath = "disk:/Outside/foreign.pdf" },
                 ],
-            });
+            }, relative.Length > 0 ? "chosen-folder" : null));
+        }
 
         public Func<Task>? BeforeBoundFileReturned { get; set; }
         public MemoryStream? LastBoundFileStream { get; private set; }
