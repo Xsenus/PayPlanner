@@ -1,19 +1,26 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { defaultRestrictedRolePermissions } from '../../types/permissions';
-import { setRolePermissions } from '../../services/permissionsService';
+import { getRolePermissions, hasConfirmedRolePermissions, refreshRolePermissions, refreshRolePermissionsAfterSignal, setRolePermissions } from '../../services/permissionsService';
+import { USER_NOTIFICATIONS_EVENT } from '../../utils/userNotifications';
 import { apiService } from '../../services/api';
 import { canAccessTab } from '../../appRouting';
 import { RolePermissionsModal } from './RolePermissionsModal';
 import type { Role } from './types';
 
 vi.mock('../../services/permissionsService', () => ({
-  getRolePermissions: () => structuredClone(defaultRestrictedRolePermissions),
+  getRolePermissions: vi.fn(() => structuredClone(defaultRestrictedRolePermissions)),
+  hasConfirmedRolePermissions: vi.fn(() => true),
   refreshRolePermissions: vi.fn().mockResolvedValue(undefined),
+  refreshRolePermissionsAfterSignal: vi.fn().mockResolvedValue(undefined),
   resetRolePermissions: vi.fn(),
   setRolePermissions: vi.fn().mockResolvedValue(undefined),
-  subscribeOnPermissionsChange: () => () => {},
+  subscribeOnPermissionsChange: (listener: (roleId?: number) => void) => {
+    const handle = (event: Event) => listener((event as CustomEvent<number>).detail);
+    window.addEventListener('test:role-permissions', handle);
+    return () => window.removeEventListener('test:role-permissions', handle);
+  },
 }));
 vi.mock('../../services/api', () => ({
   apiService: {
@@ -30,7 +37,114 @@ vi.mock('../../services/api', () => ({
 }));
 vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'Asia/Novosibirsk' }));
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(getRolePermissions).mockImplementation(() => structuredClone(defaultRestrictedRolePermissions));
+  vi.mocked(hasConfirmedRolePermissions).mockReturnValue(true);
+});
+
+it('keeps role edits during refresh and requires review before replacing a different saved version', async () => {
+  const user = userEvent.setup();
+  const role = { id: 80, name: 'Секретарь' } as Role;
+  const baseline = structuredClone(defaultRestrictedRolePermissions);
+  baseline.accounts.canView = true;
+  vi.mocked(getRolePermissions).mockReturnValue(baseline);
+  let finishRefresh!: (permissions: typeof baseline) => void;
+  vi.mocked(refreshRolePermissionsAfterSignal).mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve; }));
+  render(<RolePermissionsModal role={role} canEdit onClose={() => {}} />);
+  const accounting = await screen.findByRole('button', { name: 'Закрыть «Бухгалтерия»' });
+  await user.click(accounting);
+  await user.click(screen.getByRole('button', { name: /Финансовый контур/ }));
+  const accountsSection = within(screen.getByRole('heading', { name: 'Счета' }).closest('section')!);
+  const view = accountsSection.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ });
+  const save = screen.getByRole('button', { name: 'Сохранить права' });
+  expect(view).toHaveProperty('checked', false);
+
+  act(() => window.dispatchEvent(new CustomEvent('test:role-permissions', { detail: 80 })));
+  expect(view).toHaveProperty('checked', false);
+  expect(save).toHaveProperty('disabled', false);
+  const realtime = new CustomEvent(USER_NOTIFICATIONS_EVENT, { detail: { source: 'realtime', reason: 'role-permissions-changed' } });
+  act(() => window.dispatchEvent(realtime));
+  expect(refreshRolePermissionsAfterSignal).toHaveBeenCalledExactlyOnceWith(80, realtime);
+  expect(save).toHaveProperty('disabled', true);
+
+  const latest = structuredClone(baseline);
+  latest.payments.canView = true;
+  vi.mocked(getRolePermissions).mockReturnValue(latest);
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('test:role-permissions', { detail: 80 }));
+    finishRefresh(latest);
+  });
+  expect(screen.getByRole('alert').textContent).toContain('Сохранённые права роли изменились');
+  expect(view).toHaveProperty('checked', false);
+  expect(save).toHaveProperty('disabled', true);
+  expect(setRolePermissions).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole('button', { name: 'Заменить черновик актуальными правами' }));
+  expect(view).toHaveProperty('checked', true);
+  await user.click(view);
+  await user.click(save);
+  expect(setRolePermissions).toHaveBeenCalledExactlyOnceWith(80, expect.objectContaining({
+    accounts: expect.objectContaining({ canView: false }),
+    payments: expect.objectContaining({ canView: true }),
+  }));
+});
+
+it('checks the saved rights again on submit even when no notification arrived', async () => {
+  const user = userEvent.setup();
+  const role = { id: 82, name: 'Секретарь' } as Role;
+  const baseline = structuredClone(defaultRestrictedRolePermissions);
+  vi.mocked(getRolePermissions).mockReturnValue(baseline);
+  render(<RolePermissionsModal role={role} canEdit onClose={() => {}} />);
+  await user.click(screen.getByRole('button', { name: /Финансовый контур/ }));
+  const account = within(screen.getByRole('heading', { name: 'Счета' }).closest('section')!);
+  const view = account.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ });
+  await user.click(view);
+
+  const latest = structuredClone(baseline);
+  latest.payments.canView = true;
+  vi.mocked(refreshRolePermissions).mockImplementationOnce(async () => {
+    vi.mocked(getRolePermissions).mockReturnValue(latest);
+  });
+  await user.click(screen.getByRole('button', { name: 'Сохранить права' }));
+  expect(await screen.findByText(/Сохранённые права роли изменились/)).toBeTruthy();
+  expect(view).toHaveProperty('checked', true);
+  expect(setRolePermissions).not.toHaveBeenCalled();
+});
+
+it('does not save if the dialog closes while its last read is pending', async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  let finishRead!: () => void;
+  vi.mocked(refreshRolePermissions).mockReturnValueOnce(new Promise<void>(resolve => { finishRead = resolve; }));
+  render(<RolePermissionsModal role={{ id: 81, name: 'Секретарь' } as Role} canEdit onClose={onClose} />);
+
+  await user.click(screen.getByRole('button', { name: 'Сохранить права' }));
+  expect(refreshRolePermissions).toHaveBeenCalledExactlyOnceWith(81);
+  await user.click(screen.getAllByRole('button', { name: 'Закрыть' })[0]);
+  await act(async () => finishRead());
+
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(setRolePermissions).not.toHaveBeenCalled();
+});
+
+it('keeps the role draft out of the save path while the saved rights are unconfirmed', async () => {
+  const user = userEvent.setup();
+  render(<RolePermissionsModal role={{ id: 81, name: 'Секретарь' } as Role} canEdit onClose={() => {}} />);
+  await user.click(screen.getByRole('button', { name: /Финансовый контур/ }));
+  const account = within(screen.getByRole('heading', { name: 'Счета' }).closest('section')!);
+  const view = account.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ });
+  await user.click(view);
+  vi.mocked(hasConfirmedRolePermissions).mockReturnValue(false);
+  act(() => window.dispatchEvent(new CustomEvent('test:role-permissions', { detail: 81 })));
+  expect(view).toHaveProperty('checked', true);
+  expect(screen.getByRole('button', { name: 'Сохранить права' })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Проверить права ещё раз' })).toBeTruthy();
+  vi.mocked(hasConfirmedRolePermissions).mockReturnValue(true);
+  act(() => window.dispatchEvent(new CustomEvent('test:role-permissions', { detail: 81 })));
+  expect(view).toHaveProperty('checked', true);
+  expect(screen.getByRole('button', { name: 'Сохранить права' })).toHaveProperty('disabled', false);
+});
 
 it('revokes the real permissions of a navigation group without changing other sections', async () => {
   const user = userEvent.setup();

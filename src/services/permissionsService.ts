@@ -13,6 +13,7 @@ type PermissionsCache = Map<number, RolePermissions>;
 type LoadingCache = Map<number, Promise<RolePermissions>>;
 
 const cache: PermissionsCache = new Map();
+const confirmedRoles = new Set<number>();
 const loading: LoadingCache = new Map();
 const generations = new Map<number, number>();
 const signalRefreshes = new WeakMap<Event, Map<number, Promise<RolePermissions>>>();
@@ -111,16 +112,21 @@ async function fetchRolePermissions(roleId: number): Promise<RolePermissions> {
   const generation = generations.get(roleId) ?? 0;
   const promise = apiService
     .getRolePermissions(roleId)
-    .then((response) => normalizePermissions(response))
+    .then(response => {
+      if (!response || typeof response !== 'object' || Array.isArray(response)) throw new Error('Права роли не подтверждены.');
+      return { permissions: normalizePermissions(response), confirmed: true };
+    })
     .catch((error) => {
       console.warn('Не удалось загрузить права роли', error);
-      return clonePermissions(defaultRestrictedRolePermissions);
+      return { permissions: clonePermissions(defaultRestrictedRolePermissions), confirmed: false };
     })
-    .then((normalized) => {
+    .then(({ permissions: normalized, confirmed }) => {
       if ((generations.get(roleId) ?? 0) !== generation) {
         return clonePermissions(cache.get(roleId) ?? defaultRestrictedRolePermissions);
       }
       cache.set(roleId, normalized);
+      if (confirmed) confirmedRoles.add(roleId);
+      else confirmedRoles.delete(roleId);
       notify(roleId);
       return normalized;
     })
@@ -150,6 +156,10 @@ export function hasLoadedRolePermissions(roleId?: number | null): boolean {
   return !roleId || cache.has(roleId);
 }
 
+export function hasConfirmedRolePermissions(roleId: number): boolean {
+  return confirmedRoles.has(roleId);
+}
+
 export async function refreshRolePermissions(roleId: number) {
   await fetchRolePermissions(roleId);
 }
@@ -175,6 +185,7 @@ export async function setRolePermissions(roleId: number, permissions: RolePermis
   generations.set(roleId, (generations.get(roleId) ?? 0) + 1);
   loading.delete(roleId);
   cache.set(roleId, normalized);
+  confirmedRoles.add(roleId);
   notify(roleId);
 }
 
@@ -183,6 +194,7 @@ export async function resetRolePermissions(roleId: number) {
   generations.set(roleId, (generations.get(roleId) ?? 0) + 1);
   loading.delete(roleId);
   cache.delete(roleId);
+  confirmedRoles.delete(roleId);
   notify(roleId);
 }
 

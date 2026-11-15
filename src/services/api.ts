@@ -5322,7 +5322,7 @@ export class ApiService {
 
   // ===== Role permissions =====
   async getRolePermissions(roleId: number) {
-    return this.request<RolePermissions>(`/role-permissions/${roleId}`);
+    return this.request<RolePermissions>(`/role-permissions/${roleId}`, { cache: 'no-store' });
   }
 
   async getRoleCalendarVisibleUserOptions() {

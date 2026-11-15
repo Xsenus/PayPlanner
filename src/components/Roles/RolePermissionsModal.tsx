@@ -30,7 +30,9 @@ import type { LucideIcon } from 'lucide-react';
 import type { Role } from './types';
 import {
   getRolePermissions,
+  hasConfirmedRolePermissions,
   refreshRolePermissions,
+  refreshRolePermissionsAfterSignal,
   resetRolePermissions,
   setRolePermissions,
   subscribeOnPermissionsChange,
@@ -44,9 +46,35 @@ import {
   type MenuSectionKey,
   type RolePermissions,
 } from '../../types/permissions';
+import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { getObjectAuditActorLabel } from '../../utils/objectAudit';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
+import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
+
+type PermissionsDraft = {
+  baseline: RolePermissions;
+  latest: RolePermissions;
+  edited: RolePermissions;
+};
+
+function newPermissionsDraft(permissions: RolePermissions): PermissionsDraft {
+  return { baseline: permissions, latest: permissions, edited: permissions };
+}
+
+function permissionsKey(permissions: RolePermissions): string {
+  return JSON.stringify({
+    ...permissions,
+    calendar: { ...permissions.calendar, visibleUserIds: [...(permissions.calendar.visibleUserIds ?? [])].sort((a, b) => a - b) },
+  });
+}
+
+function receiveRolePermissions(draft: PermissionsDraft, latest: RolePermissions): PermissionsDraft {
+  const latestKey = permissionsKey(latest);
+  const editedKey = permissionsKey(draft.edited);
+  if (latestKey === editedKey || editedKey === permissionsKey(draft.baseline)) return newPermissionsDraft(latest);
+  return { ...draft, latest };
+}
 
 interface RolePermissionsModalProps {
   role: Role;
@@ -553,12 +581,23 @@ export function RolePermissionsModal({
   const timeZoneId = useUserTimeZone();
   const isProtectedRole = Boolean(role.isSystemRole);
   const isReadOnly = isProtectedRole || !canEdit;
+  const operationOwner = useAsyncOperationOwner(`${role.id}:${isReadOnly}`);
 
-  const [permissions, setPermissionsState] = useState<RolePermissions>(() =>
-    getRolePermissions(role.id),
-  );
+  const [permissionDraft, setPermissionDraft] = useState(() => newPermissionsDraft(getRolePermissions(role.id)));
+  const permissions = permissionDraft.edited;
+  const [permissionsConfirmed, setPermissionsConfirmed] = useState(() => hasConfirmedRolePermissions(role.id));
+  const [checkingPermissions, setCheckingPermissions] = useState(false);
+  const serverPermissionsChanged = permissionsKey(permissionDraft.latest) !== permissionsKey(permissionDraft.baseline);
+  const setPermissionsState = (update: (previous: RolePermissions) => RolePermissions) => {
+    setPermissionDraft(previous => ({ ...previous, edited: update(previous.edited) }));
+  };
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
+
+  useEffect(() => {
+    setSaving(false);
+    setResetting(false);
+  }, [role.id, isReadOnly]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeGroup, setActiveGroup] = useState<GroupKey>('core');
   const sectionHeadingPrefix = useId();
@@ -583,7 +622,8 @@ export function RolePermissionsModal({
   }, []);
 
   useEffect(() => {
-    setPermissionsState(getRolePermissions(role.id));
+    setPermissionDraft(newPermissionsDraft(getRolePermissions(role.id)));
+    setPermissionsConfirmed(hasConfirmedRolePermissions(role.id));
     setErrorMessage(null);
     setActiveGroup('core');
     setSectionToFocus(null);
@@ -621,11 +661,35 @@ export function RolePermissionsModal({
   useEffect(() => {
     const unsubscribe = subscribeOnPermissionsChange((changedRoleId) => {
       if (changedRoleId === undefined || changedRoleId === role.id) {
-        setPermissionsState(getRolePermissions(role.id));
+        const latest = getRolePermissions(role.id);
+        const confirmed = hasConfirmedRolePermissions(role.id);
+        setPermissionsConfirmed(confirmed);
+        if (confirmed) setPermissionDraft(previous => receiveRolePermissions(previous, latest));
       }
     });
 
     return unsubscribe;
+  }, [role.id]);
+
+  useEffect(() => {
+    let active = true;
+    let request = 0;
+    setCheckingPermissions(false);
+
+    const recheck = (event: Event) => {
+      const detail = event instanceof CustomEvent ? event.detail as UserNotificationsChangedDetail | null : null;
+      if (detail?.source !== 'realtime' || !['reconnected', 'role-permissions-changed'].includes(detail.reason ?? '')) return;
+      const current = ++request;
+      setCheckingPermissions(true);
+      void refreshRolePermissionsAfterSignal(role.id, event).finally(() => {
+        if (active && current === request) setCheckingPermissions(false);
+      });
+    };
+    window.addEventListener(USER_NOTIFICATIONS_EVENT, recheck);
+    return () => {
+      active = false;
+      window.removeEventListener(USER_NOTIFICATIONS_EVENT, recheck);
+    };
   }, [role.id]);
 
   const activeGroupConfig = useMemo(
@@ -880,38 +944,60 @@ export function RolePermissionsModal({
     });
   };
 
+  const handleClose = () => {
+    operationOwner.invalidate();
+    onClose();
+  };
+
   const handleSave = async () => {
+    if (isReadOnly || saving || resetting || serverPermissionsChanged || checkingPermissions || !hasConfirmedRolePermissions(role.id)) return;
+    const owner = operationOwner.capture();
     setSaving(true);
     setErrorMessage(null);
 
     try {
+      await refreshRolePermissions(role.id);
+      if (!operationOwner.isCurrent(owner)) return;
+      if (!hasConfirmedRolePermissions(role.id)) {
+        setPermissionsConfirmed(false);
+        return;
+      }
+      const latest = getRolePermissions(role.id);
+      const latestKey = permissionsKey(latest);
+      if (latestKey !== permissionsKey(permissionDraft.baseline) && latestKey !== permissionsKey(permissions)) {
+        setPermissionDraft(previous => receiveRolePermissions(previous, latest));
+        return;
+      }
+
       await setRolePermissions(role.id, permissions);
+      if (!operationOwner.isCurrent(owner)) return;
       onSaved?.();
       onClose();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Не удалось сохранить права');
+      if (operationOwner.isCurrent(owner)) setErrorMessage(error instanceof Error ? error.message : 'Не удалось сохранить права');
     } finally {
-      setSaving(false);
+      if (operationOwner.isCurrent(owner)) setSaving(false);
     }
   };
 
   const handleReset = async () => {
+    if (isReadOnly || saving || resetting || serverPermissionsChanged || checkingPermissions || !hasConfirmedRolePermissions(role.id)) return;
+    const owner = operationOwner.capture();
     setResetting(true);
     setErrorMessage(null);
 
     try {
       await resetRolePermissions(role.id);
       await refreshRolePermissions(role.id);
-      setPermissionsState(getRolePermissions(role.id));
+      if (!operationOwner.isCurrent(owner)) return;
+      if (hasConfirmedRolePermissions(role.id)) setPermissionDraft(newPermissionsDraft(getRolePermissions(role.id)));
       onSaved?.();
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : 'Не удалось сбросить права к стандартным значениям',
-      );
+      if (operationOwner.isCurrent(owner)) {
+        setErrorMessage(error instanceof Error ? error.message : 'Не удалось сбросить права к стандартным значениям');
+      }
     } finally {
-      setResetting(false);
+      if (operationOwner.isCurrent(owner)) setResetting(false);
     }
   };
 
@@ -944,7 +1030,7 @@ export function RolePermissionsModal({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="rounded-xl p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
             aria-label="Закрыть"
           >
@@ -991,7 +1077,7 @@ export function RolePermissionsModal({
                   <button
                     type="button"
                     onClick={handleReset}
-                    disabled={isReadOnly || saving || resetting}
+                    disabled={isReadOnly || saving || resetting || serverPermissionsChanged || checkingPermissions || !permissionsConfirmed}
                     className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <RotateCcw className="h-4 w-4" />
@@ -1030,6 +1116,24 @@ export function RolePermissionsModal({
 
           <div className="min-h-0 overflow-y-auto bg-white">
             <div className="px-6 py-5">
+              {checkingPermissions && <p role="status" className="mb-5 text-sm text-slate-600">Проверяем сохранённые права роли…</p>}
+              {!checkingPermissions && !permissionsConfirmed && (
+                <div role="status" className="mb-5 space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                  <p>Пока не удалось подтвердить сохранённые права роли.</p>
+                  <button type="button" className="font-semibold underline" onClick={() => void refreshRolePermissions(role.id)}>
+                    Проверить права ещё раз
+                  </button>
+                </div>
+              )}
+              {!checkingPermissions && permissionsConfirmed && serverPermissionsChanged && (
+                <div role="alert" className="mb-5 space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                  <p>Сохранённые права роли изменились. Ваши отметки остались в форме. Загрузите актуальные права и внесите нужные изменения заново.</p>
+                  <button type="button" disabled={saving || resetting} className="font-semibold underline disabled:opacity-50"
+                    onClick={() => setPermissionDraft(previous => newPermissionsDraft(previous.latest))}>
+                    Заменить черновик актуальными правами
+                  </button>
+                </div>
+              )}
               {errorMessage ? (
                 <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
                   {errorMessage}
@@ -1388,7 +1492,7 @@ export function RolePermissionsModal({
             <div className="flex flex-col gap-3 sm:flex-row">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
               >
                 Закрыть
@@ -1398,7 +1502,7 @@ export function RolePermissionsModal({
                 <button
                   type="button"
                   onClick={handleSave}
-                  disabled={saving || resetting}
+                  disabled={saving || resetting || serverPermissionsChanged || checkingPermissions || !permissionsConfirmed}
                   className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <ShieldCheck className={`h-4 w-4 ${saving ? 'animate-spin' : ''}`} />

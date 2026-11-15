@@ -121,6 +121,25 @@ describe('permissionsService', () => {
     expect(hasLoadedRolePermissions(42)).toBe(true);
   });
 
+  it('distinguishes a failed refresh from confirmed restricted rights', async () => {
+    vi.resetModules();
+    const { apiService } = await import('./api');
+    const { getRolePermissions, hasConfirmedRolePermissions, refreshRolePermissions } = await import('./permissionsService');
+    vi.mocked(apiService.getRolePermissions)
+      .mockResolvedValueOnce({ accounts: { canView: true } } as never)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({} as never);
+    await refreshRolePermissions(93);
+    expect(hasConfirmedRolePermissions(93)).toBe(true);
+    expect(getRolePermissions(93).accounts.canView).toBe(true);
+    await refreshRolePermissions(93);
+    expect(hasConfirmedRolePermissions(93)).toBe(false);
+    expect(getRolePermissions(93).accounts.canView).toBe(false);
+    await refreshRolePermissions(93);
+    expect(hasConfirmedRolePermissions(93)).toBe(true);
+    expect(getRolePermissions(93).accounts.canView).toBe(false);
+  });
+
   it('does not open missing sections when the server returns a partial permissions dto', async () => {
     vi.resetModules();
     const { apiService } = await import('./api');
