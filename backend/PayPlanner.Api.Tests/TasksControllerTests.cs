@@ -3143,6 +3143,7 @@ public partial class TasksControllerTests : IDisposable
         var finances = await Finances();
         var notifications = new RecordingNotificationService();
         var controller = CreateController(db, notifications, author);
+        var openedResult = task.Result;
         UpsertTaskJournalItemRequest EditRequest() => new()
         {
             ClientId = task.ClientId,
@@ -3157,6 +3158,7 @@ public partial class TasksControllerTests : IDisposable
             ApprovalDueAt = task.ApprovalDueAt,
             Status = "done",
             Result = "Исправленный результат",
+            CompletionSnapshot = new TaskJournalCompletionSnapshotRequest { WasCompleted = true, Result = openedResult },
             ContractorPaymentEnabled = task.ContractorPaymentEnabled,
             ContractorPaymentAmount = task.ContractorPaymentAmount,
             ContractorPaymentDueDate = task.ContractorPaymentDueDate,
@@ -3624,6 +3626,57 @@ public partial class TasksControllerTests : IDisposable
         var result = await controller.GetTask(hiddenTask.Id, CancellationToken.None);
 
         Assert.IsType<NotFoundResult>(result.Result);
+    }
+
+    [Theory]
+    [InlineData("done", true, "Сохранено другим сотрудником", "Исходный результат", "Сохранено другим сотрудником", false)]
+    [InlineData("done", true, "Сохранено другим сотрудником", "Сохранено другим сотрудником", "Сохранено другим сотрудником", false)]
+    [InlineData("done", true, "Исходный результат", "Новый результат", "Новый результат", true)]
+    [InlineData("done", true, "Сохранено другим сотрудником", "Новый результат", null, false)]
+    [InlineData("inProgress", true, "Исходный результат", "Исходный результат", null, false)]
+    [InlineData("done", false, "Исходный результат", "Исходный результат", null, false)]
+    public async Task UpdateTask_CompletedResultUsesTheOpenedSnapshot(
+        string currentStatus, bool wasCompleted, string currentResult, string requestedResult, string? acceptedResult, bool resultChanged)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "result-full-edit@fixture.local", "Редактор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, result: currentResult, status: currentStatus);
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+
+        var response = await controller.UpdateTask(task.Id, new UpsertTaskJournalItemRequest
+        {
+            ClientId = client.Id,
+            Title = "Уточнённое название",
+            DueAt = task.DueAt,
+            Status = wasCompleted ? "done" : "inProgress",
+            Result = requestedResult,
+            CompletionSnapshot = new TaskJournalCompletionSnapshotRequest
+            {
+                WasCompleted = wasCompleted,
+                Result = "Исходный результат",
+            },
+        }, CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var stored = await db.TaskJournalItems.AsNoTracking().SingleAsync(row => row.Id == task.Id);
+        var history = await db.TaskJournalComments.Where(row => row.TaskJournalItemId == task.Id).ToArrayAsync();
+        Assert.Equal(currentStatus, stored.Status);
+        Assert.Empty(await db.TaskStatusNotificationOutboxes.Where(row => row.TaskJournalItemId == task.Id).ToArrayAsync());
+        if (acceptedResult is null)
+        {
+            Assert.IsType<ConflictObjectResult>(response.Result);
+            Assert.Equal(task.Title, stored.Title);
+            Assert.Equal(currentResult, stored.Result);
+            Assert.Empty(history);
+        }
+        else
+        {
+            var saved = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+            Assert.Equal("Уточнённое название", stored.Title);
+            Assert.Equal(acceptedResult, stored.Result);
+            Assert.Equal(acceptedResult, saved.Result);
+            Assert.Equal(resultChanged, history.Any(row => row.Text.Contains("Результат", StringComparison.Ordinal)));
+        }
     }
 
     [Fact]

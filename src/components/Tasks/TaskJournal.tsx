@@ -154,6 +154,7 @@ import {
   type TaskRecurrenceFrequency,
   type TaskJournalStatus,
   type TaskJournalType,
+  type TaskJournalCompletionSnapshot,
   type TaskJournalUpsertPayload,
 } from '../../utils/taskJournalStore';
 import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
@@ -1109,6 +1110,14 @@ function moveDueAtToDate(currentDueAt: string, targetDate: Date) {
     ? `${String(current.hour).padStart(2, '0')}:${String(current.minute).padStart(2, '0')}`
     : '09:00';
   return fromTimeZoneDateTimeInput(`${toLocalDateKey(targetDate)}T${time}`, activeTaskJournalTimeZoneId);
+}
+
+function getTaskCompletionSnapshot(task: TaskJournalItem): TaskJournalCompletionSnapshot {
+  return { wasCompleted: task.status === 'done', result: task.result };
+}
+
+function taskToUpdatePayload(task: TaskJournalItem, overrides: Partial<TaskJournalUpsertPayload>) {
+  return { ...taskToPayload(task, overrides), completionSnapshot: getTaskCompletionSnapshot(task) };
 }
 
 function taskToPayload(task: TaskJournalItem, overrides: Partial<TaskJournalUpsertPayload> = {}): TaskJournalUpsertPayload {
@@ -5884,7 +5893,7 @@ export function TaskJournal({
   };
 
   const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials,
-    operation?: DocumentDeliveryRead): Promise<boolean> => {
+    operation?: DocumentDeliveryRead, completionSnapshot?: TaskJournalCompletionSnapshot): Promise<boolean> => {
     if (!taskId && !canCreateTasks) {
       toast.error('У роли нет права на создание задач.', 'Журнал задач');
       return false;
@@ -5974,7 +5983,7 @@ export function TaskJournal({
     try {
       let retainedCreatedCard = false;
       if (taskId) {
-        const updated = await apiService.updateTaskJournalItem(taskId, normalized);
+        const updated = await apiService.updateTaskJournalItem(taskId, { ...normalized, completionSnapshot });
         if (operation && !operation.isCurrent()) return false;
         toast.success('Задача обновлена.', 'Журнал задач');
         if (routeTaskId === taskId) {
@@ -6612,7 +6621,7 @@ export function TaskJournal({
 
     setCalendarMovingTaskId(task.id);
     try {
-      await apiService.updateTaskJournalItem(task.id, taskToPayload(task, { dueAt: nextDueAt }));
+      await apiService.updateTaskJournalItem(task.id, taskToUpdatePayload(task, { dueAt: nextDueAt }));
       setCalendarSelectedDate(targetDate);
       toast.success(
         scheduleConflict
@@ -6655,7 +6664,7 @@ export function TaskJournal({
 
     setCalendarMovingTaskId(task.id);
     try {
-      await apiService.updateTaskJournalItem(task.id, taskToPayload(task, { dueAt: targetDueAt.toISOString() }));
+      await apiService.updateTaskJournalItem(task.id, taskToUpdatePayload(task, { dueAt: targetDueAt.toISOString() }));
       setCalendarSelectedDate(getCalendarDateForTaskValue(targetDueAt));
       toast.success(
         scheduleConflict
@@ -6686,7 +6695,7 @@ export function TaskJournal({
 
     setCalendarResizingTaskId(task.id);
     try {
-      await apiService.updateTaskJournalItem(task.id, taskToPayload(task, { plannedDurationMinutes: nextDuration }));
+      await apiService.updateTaskJournalItem(task.id, taskToUpdatePayload(task, { plannedDurationMinutes: nextDuration }));
       toast.success('Длительность задачи обновлена.', 'Календарь задач');
       await refreshTasks();
       emitTaskChange();
@@ -12405,7 +12414,8 @@ type TaskModalProps = {
   canCopyFilesToCaseDisk: boolean;
   onClose: () => void;
   onEnableEdit: () => void;
-  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, operation?: DocumentDeliveryRead) => Promise<boolean>;
+  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials,
+    operation?: DocumentDeliveryRead, completionSnapshot?: TaskJournalCompletionSnapshot) => Promise<boolean>;
   onBillingUpdated: (task: TaskJournalItem) => void | Promise<void>;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
@@ -12549,8 +12559,8 @@ function TaskModal({
   const isPage = presentation === 'page';
   const isModernChrome = chrome === 'modern';
   const taskId = state?.task?.id ?? null;
-  // Keep the version that supplied the result in this form across billing refreshes.
-  const resultSourceUpdatedAt = useRef(state?.task?.updatedAt ?? null);
+  // Keep the snapshot that supplied the result in this form across billing refreshes.
+  const resultSource = useRef(state?.task);
   const resultOwner = useDocumentDeliveryOwner(JSON.stringify([
     currentUserId, taskId, state?.mode, canCompleteTask, canSwitchToEdit, taskSettings.requireCompletionResult,
   ]));
@@ -13081,12 +13091,16 @@ function TaskModal({
     files: pendingFiles,
   };
 
+  const persistTaskForm = (nextForm: TaskForm, existingTaskId?: number, operation?: DocumentDeliveryRead) =>
+    onSave(nextForm, existingTaskId, getCreationMaterials(), operation,
+      existingTaskId && resultSource.current ? getTaskCompletionSnapshot(resultSource.current) : undefined);
+
   const saveTask = async (nextForm: TaskForm, existingTaskId?: number, operation?: DocumentDeliveryRead) => {
     if (taskSavingRef.current) return;
     taskSavingRef.current = true;
     setTaskSaving(true);
     try {
-      await onSave(nextForm, existingTaskId, getCreationMaterials(), operation);
+      await persistTaskForm(nextForm, existingTaskId, operation);
     } finally {
       taskSavingRef.current = false;
       setTaskSaving(false);
@@ -13138,9 +13152,9 @@ function TaskModal({
     setTaskSaving(true);
     setResultError(null);
     try {
-      const saved = await onResultSave(task, 'done', form.result, operation, resultSourceUpdatedAt.current);
+      const saved = await onResultSave(task, 'done', form.result, operation, resultSource.current?.updatedAt ?? null);
       if (saved && operation.isCurrent()) {
-        resultSourceUpdatedAt.current = saved.updatedAt ?? null;
+        resultSource.current = saved;
       }
     } finally {
       taskSavingRef.current = false;
@@ -13221,7 +13235,7 @@ function TaskModal({
       }
       const saved = goToBillingWizard ? true : isReadOnly && state?.task
         ? await onResultSave(state.task, nextForm.status, nextForm.result, operation)
-        : await onSave(nextForm, approvalResultPrompt.taskId, getCreationMaterials(), operation);
+        : await persistTaskForm(nextForm, approvalResultPrompt.taskId, operation);
       if (!operation.isCurrent()) return;
       if (!saved) {
         setApprovalResultPromptError('Не удалось подтвердить сохранение результата задачи. Введённый текст и выбранные файлы остаются в окне; повторите действие позже.');

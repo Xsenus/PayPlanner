@@ -311,6 +311,11 @@ export interface TaskBillingContext {
   contracts: TaskBillingContractOption[];
 }
 
+export interface TaskJournalCompletionSnapshot {
+  wasCompleted: boolean;
+  result: string;
+}
+
 export type TaskJournalUpsertPayload = Omit<TaskJournalItem,
   'id' | 'createdAt' | 'updatedAt' | 'authorUserId' | 'authorName'
   | 'recurrenceNextAt' | 'recurrencePreviousTaskId' | 'recurrenceSequence'> & {

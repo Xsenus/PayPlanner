@@ -28,6 +28,7 @@ public class UpsertTaskJournalItemRequest
     public string Status { get; set; } = "new";
     public bool IsUnderControl { get; set; }
     public string? Result { get; set; }
+    public TaskJournalCompletionSnapshotRequest? CompletionSnapshot { get; set; }
     public string? ChangeComment { get; set; }
     public List<string> Reminders { get; set; } = [];
     public List<string> Channels { get; set; } = [];
@@ -42,6 +43,12 @@ public class UpsertTaskJournalItemRequest
     public int? RecurrenceTimeMinutes { get; set; }
     public bool RecurrenceSkipWeekends { get; set; }
     public string? RecurrenceTimeZoneId { get; set; }
+}
+
+public sealed class TaskJournalCompletionSnapshotRequest
+{
+    public bool WasCompleted { get; set; }
+    public string? Result { get; set; }
 }
 
 public class TaskJournalParticipantRequest

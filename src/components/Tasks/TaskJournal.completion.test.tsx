@@ -281,7 +281,41 @@ describe('TaskJournal', () => {
     fireEvent.change(screen.getByTestId('task-result-field'), { target: { value: 'Результат из полного редактора' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Сохранить' }).at(-1)!);
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101,
-      expect.objectContaining({ result: 'Результат из полного редактора', status: 'done' })));
+      expect.objectContaining({
+        result: 'Результат из полного редактора',
+        status: 'done',
+        completionSnapshot: { wasCompleted: true, result: 'Исправленный результат' },
+      })));
+  });
+
+  it.each(['legacy', 'modern'] as const)('retains the full edit draft when a completed result conflicts in the %s card', async (taskCardWindowMode) => {
+    const task = createTask({ status: 'done', result: 'Исходный результат' });
+    const message = 'Результат задачи изменился. Откройте её заново, чтобы проверить актуальный текст.';
+    apiMock.getTaskJournalItem.mockResolvedValue(task);
+    apiMock.updateTaskJournalItem.mockRejectedValueOnce(new Error(`HTTP 409 Conflict - ${JSON.stringify({ message })}`));
+    await renderJournal([task], { settings: { taskCardWindowMode }, waitForTitle: null });
+    fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'all' } });
+    await screen.findAllByText(task.title);
+    fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
+    let card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    fireEvent.click(within(card).getAllByRole('button', { name: 'Редактировать задачу' })[0]);
+    await screen.findByRole('heading', { name: 'Редактировать задачу' });
+
+    card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    const title = within(card).getByTestId('task-title-input');
+    const result = within(card).getByTestId('task-result-field');
+    fireEvent.change(title, { target: { value: 'Новый заголовок' } });
+    fireEvent.change(result, { target: { value: 'Моя правка' } });
+    fireEvent.click(within(card).getAllByRole('button', { name: 'Сохранить' }).at(-1)!);
+
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(message, 'Журнал задач'));
+    expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({
+      title: 'Новый заголовок', result: 'Моя правка',
+      completionSnapshot: { wasCompleted: true, result: 'Исходный результат' },
+    }));
+    expect(title).toHaveProperty('value', 'Новый заголовок');
+    expect(result).toHaveProperty('value', 'Моя правка');
+    expect(toastMock.success).not.toHaveBeenCalled();
   });
 
   it.each(['legacy', 'modern'] as const)('validates a corrected result and prevents concurrent saving in the %s card', async (taskCardWindowMode) => {

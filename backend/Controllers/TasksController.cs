@@ -4259,6 +4259,29 @@ public class TasksController : ControllerBase
         }
         participants = ResetApprovalQueueIfStartingApproval(previousStatus, nextStatus, participants);
         var nextResult = NormalizeCompletionResult(nextStatus, request.Result);
+        if (request.CompletionSnapshot is { } snapshot)
+        {
+            var isCompleted = string.Equals(previousStatus, "done", StringComparison.OrdinalIgnoreCase);
+            if (snapshot.WasCompleted != isCompleted)
+            {
+                return Conflict(new { message = "Статус задачи изменился. Откройте её заново перед сохранением." });
+            }
+
+            if (isCompleted)
+            {
+                var originalResult = NormalizeOptional(snapshot.Result);
+                var currentResult = NormalizeOptional(entity.Result);
+                if (string.Equals(nextResult, originalResult, StringComparison.Ordinal))
+                {
+                    nextResult = currentResult;
+                }
+                else if (!string.Equals(currentResult, originalResult, StringComparison.Ordinal)
+                    && !string.Equals(currentResult, nextResult, StringComparison.Ordinal))
+                {
+                    return Conflict(new { message = "Результат задачи изменился. Откройте её заново, чтобы проверить актуальный текст." });
+                }
+            }
+        }
         var updateAllowAdminForceCompletion = CanAdminForceCompleteTask(access, settings, nextStatus);
         var statusValidation = ValidateStatusRules(nextStatus, nextResult, participants.Items, settings.RequireCompletionResult, updateAllowAdminForceCompletion);
         if (statusValidation is not null)
@@ -4280,7 +4303,7 @@ public class TasksController : ControllerBase
         var previousAssigneeUserId = entity.AssigneeUserId;
         var previousAssigneeName = entity.AssigneeName;
         var previousContractorPaymentInputs = GetContractorPaymentInputs(entity);
-        var changeLabels = BuildTaskChangeLabels(entity, request, binding, participants, nextStatus).ToList();
+        var changeLabels = BuildTaskChangeLabels(entity, request, binding, participants, nextStatus, nextResult).ToList();
         if (newBindingBilling is not null)
         {
             changeLabels.Add(newBindingBilling.Classification == TaskClientBillingClassification.Billable
@@ -4395,7 +4418,8 @@ public class TasksController : ControllerBase
             : null;
         var preserveCompletedPayment = string.Equals(previousStatus, "done", StringComparison.OrdinalIgnoreCase)
             && string.Equals(nextStatus, "done", StringComparison.OrdinalIgnoreCase)
-            && request.Result is not null && previousContractorPaymentInputs == GetContractorPaymentInputs(entity);
+            && (request.Result is not null || request.CompletionSnapshot is not null)
+            && previousContractorPaymentInputs == GetContractorPaymentInputs(entity);
         if (!preserveCompletedPayment)
         {
             await SyncContractorPaymentAsync(entity, await ResolveContractorPaymentResultBaseDateAsync(previousStatus, nextStatus, entity.UpdatedAt, ct), ct);
@@ -9747,7 +9771,8 @@ public class TasksController : ControllerBase
         UpsertTaskJournalItemRequest request,
         TaskClientBinding binding,
         TaskParticipantsResolution participants,
-        string nextStatus)
+        string nextStatus,
+        string? nextResult)
     {
         var changes = new List<string>();
 
@@ -9779,7 +9804,7 @@ public class TasksController : ControllerBase
         AddIfChanged(changes, "Тип", TaskTypeLabel(entity.Type), TaskTypeLabel(NormalizeEnumValue(request.Type, AllowedTypes, "task")));
         AddIfChanged(changes, "Приоритет", TaskPriorityLabel(entity.Priority), TaskPriorityLabel(NormalizeEnumValue(request.Priority, AllowedPriorities, "normal")));
         AddIfChanged(changes, "Статус", TaskStatusLabel(entity.Status), TaskStatusLabel(nextStatus));
-        AddIfChanged(changes, "Результат", NormalizeOptional(entity.Result), NormalizeOptional(request.Result));
+        AddIfChanged(changes, "Результат", NormalizeOptional(entity.Result), nextResult);
         var currentReminders = DeserializeList(entity.RemindersJson);
         var nextReminders = SerializeListForCompare(request.Reminders, AllowedReminders, ["atDue"]);
         if (!SameStringSet(currentReminders, nextReminders))

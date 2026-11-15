@@ -408,6 +408,7 @@ describe('TaskJournal', () => {
       clientId: 10,
       title: 'Тестовая задача',
       dueAt: expect.any(String),
+      completionSnapshot: { wasCompleted: false, result: createTask().result },
     }));
     expect(apiMock.updateTaskJournalItem.mock.calls[0][1].dueAt).not.toEqual(createTask().dueAt);
   });

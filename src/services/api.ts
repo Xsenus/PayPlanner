@@ -5930,7 +5930,10 @@ export class ApiService {
     });
   }
 
-  async updateTaskJournalItem(id: number, payload: TaskJournalUpsertPayload) {
+  async updateTaskJournalItem(
+    id: number,
+    payload: TaskJournalUpsertPayload & { completionSnapshot?: TaskJournalCompletionSnapshot },
+  ) {
     return this.request<TaskJournalItem>(`/tasks/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -10710,5 +10713,6 @@ import type {
   TaskJournalTemplate,
   TaskJournalTemplateBindingType,
   TaskJournalTemplateUpsertPayload,
+  TaskJournalCompletionSnapshot,
   TaskJournalUpsertPayload,
 } from '../utils/taskJournalStore';
