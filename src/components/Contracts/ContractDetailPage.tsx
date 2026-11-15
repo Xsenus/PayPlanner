@@ -32,7 +32,7 @@ import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelect
 import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDeliveryModal';
 import { ElectronicSignatureModal } from '../Documents/ElectronicSignatureModal';
 import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog';
-import { ContractTerminationDialog, type ContractTerminationInput } from './ContractTerminationDialog';
+import { ContractTerminationDialog, type ContractTerminationInput, type DebtClosureRecovery } from './ContractTerminationDialog';
 import { ContractTasksPanel, type ContractTaskListPosition } from './ContractTasksPanel';
 import { ContractCommentsPanel } from './ContractCommentsPanel';
 import { ContractDocumentCases, type ContractDocumentCasePosition } from './ContractDocumentCases';
@@ -462,7 +462,11 @@ export function ContractDetailPage({
     rolePermissions.accounts.viewScope, canViewPayments, rolePermissions.payments.viewScope,
     requiresFinancialActionReason, contract?.status, contract?.updatedAt]));
   const [terminationRequest, setTerminationRequest] = useState<{ scope: string; owner: DocumentDeliveryRead } | null>(null);
-  useEffect(() => { setTerminationRequest(null); }, [terminationOwner.scope]);
+  const [debtClosureRecovery, setDebtClosureRecovery] = useState<DebtClosureRecovery | null>(null);
+  useEffect(() => {
+    setTerminationRequest(null);
+    setDebtClosureRecovery(null);
+  }, [terminationOwner.scope]);
   const addendumOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canExport, contract?.status, contract?.updatedAt, editMode]));
   const [addendumRequest, setAddendumRequest] = useState<DocumentDeliveryRead | null>(null);
   const [addendumRecovery, setAddendumRecovery] = useState<{ scope: string; value: UnconfirmedAddendum } | null>(null);
@@ -3582,8 +3586,8 @@ export function ContractDetailPage({
       {terminationRequest?.scope === terminationOwner.scope && terminationRequest.owner.isCurrent() && !terminateDisabled ? (
         <ContractTerminationDialog contractId={contract.id} number={contract.number || String(contract.id)}
           initialDate={todayYMD()} requiresReason={requiresFinancialActionReason} owner={terminationRequest.owner}
-          canCancelInstallments={canCancelInstallments}
-          onClose={() => setTerminationRequest(null)}
+          canCancelInstallments={canCancelInstallments} debtClosureRecovery={debtClosureRecovery}
+          onDebtClosureRecovery={setDebtClosureRecovery} onClose={() => setTerminationRequest(null)}
           onSubmit={input => submitTermination(input, terminationRequest.owner)} />
       ) : null}
       {addendumRequest?.isCurrent() && canEditContract && canExport && !workflowDisabled && (

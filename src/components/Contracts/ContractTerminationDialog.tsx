@@ -23,6 +23,8 @@ type Props = {
   requiresReason: boolean;
   canCancelInstallments: boolean;
   owner: DocumentDeliveryRead;
+  debtClosureRecovery: DebtClosureRecovery | null;
+  onDebtClosureRecovery: (recovery: DebtClosureRecovery | null) => void;
   onClose: () => void;
   onSubmit: (input: ContractTerminationInput) => Promise<void>;
 };
@@ -46,6 +48,8 @@ type ReviewedCancellation = Pick<TerminationInvoice, 'paid' | 'outstanding' | 'c
 type CancellationEvidence = {
   invoiceId: number; number: string; requested: number; outstandingBefore: number; paidBefore: number; cancelledBefore: number;
 };
+
+export type DebtClosureRecovery = { evidence: CancellationEvidence; successNotice: string };
 
 function confirmsDebtClosure(invoice: TerminationInvoice | undefined, expected: CancellationEvidence) {
   if (!invoice?.ownershipConfirmed || invoice.direction !== 'Income' || invoice.id !== expected.invoiceId) return false;
@@ -100,7 +104,10 @@ function previewInstallmentClosure(invoice: TerminationInvoice, amount: number, 
   return remaining === 0 ? affected : [];
 }
 
-export function ContractTerminationDialog({ contractId, number, initialDate, requiresReason, canCancelInstallments, owner, onClose, onSubmit }: Props) {
+export function ContractTerminationDialog({
+  contractId, number, initialDate, requiresReason, canCancelInstallments, owner,
+  debtClosureRecovery, onDebtClosureRecovery, onClose, onSubmit,
+}: Props) {
   const headingId = useId();
   const outstandingNoticeId = useId();
   const offsetHintId = useId();
@@ -129,7 +136,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [reviewedCancellation, setReviewedCancellation] = useState<ReviewedCancellation | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
   const [cancellationAmount, setCancellationAmount] = useState('');
-  const closureToVerify = useRef<{ evidence: CancellationEvidence; successNotice: string } | null>(null);
+  const closureToVerify = useRef(debtClosureRecovery);
   const [unconfirmedCancellation, setUnconfirmedCancellation] = useState<CancellationEvidence | null>(null);
   const [notice, setNotice] = useState('');
 
@@ -150,8 +157,13 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
       const closure = closureToVerify.current;
       if (closure) {
         const invoice = Array.isArray(value?.invoices) ? value.invoices.find(item => item?.id === closure.evidence.invoiceId) : undefined;
-        if (confirmsDebtClosure(invoice, closure.evidence)) setNotice(closure.successNotice);
-        else setUnconfirmedCancellation(closure.evidence);
+        if (confirmsDebtClosure(invoice, closure.evidence)) {
+          setNotice(closure.successNotice);
+          setUnconfirmedCancellation(null);
+          onDebtClosureRecovery(null);
+        } else {
+          setUnconfirmedCancellation(closure.evidence);
+        }
         closureToVerify.current = null;
       }
       setCheck(value);
@@ -159,7 +171,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
       if (current()) setCheckError(extractDisplayErrorMessage(error, 'Не удалось проверить неоплаченные счета договора.'));
     });
     return () => controller.abort();
-  }, [attempt, contractId, owner]);
+  }, [attempt, contractId, owner, onDebtClosureRecovery]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -195,6 +207,14 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
       invoiceId: cancellation.id, number: cancellation.number, requested: amountToClose / 100,
       outstandingBefore: cancellation.outstanding, paidBefore: cancellation.paid, cancelledBefore: cancellation.cancelledOutstanding,
     };
+    const successNotice = partialClose
+      ? `По счёту ${cancellation.number} закрыто ${money(amountToClose / 100)} задолженности${cancellation.scope === 'DirectInvoiceRemainder' ? '' : ' по рассрочке'}.`
+      : cancellation.scope === 'DirectInvoiceRemainder'
+        ? `Неоплаченный остаток по счёту ${cancellation.number} закрыт.`
+        : cancellation.scope === 'InstallmentRemainders'
+          ? `Неоплаченные остатки по счёту ${cancellation.number} закрыты.`
+          : `Неоплаченные взносы по счёту ${cancellation.number} отменены.`;
+    const recovery = { evidence, successNotice };
     submitting.current = true;
     setBusy(true);
     setSubmitError('');
@@ -210,14 +230,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
         rememberSettlement();
         setCancellationInvoiceId(null);
         setCancellationReason('');
-        const successNotice = partialClose
-          ? `По счёту ${cancellation.number} закрыто ${money(amountToClose / 100)} задолженности${cancellation.scope === 'DirectInvoiceRemainder' ? '' : ' по рассрочке'}.`
-          : cancellation.scope === 'DirectInvoiceRemainder'
-            ? `Неоплаченный остаток по счёту ${cancellation.number} закрыт.`
-            : cancellation.scope === 'InstallmentRemainders'
-              ? `Неоплаченные остатки по счёту ${cancellation.number} закрыты.`
-              : `Неоплаченные взносы по счёту ${cancellation.number} отменены.`;
-        closureToVerify.current = { evidence, successNotice };
+        closureToVerify.current = recovery;
+        onDebtClosureRecovery(recovery);
       }
     } catch (error) {
       if (owner.isCurrent()) {
@@ -228,7 +242,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
           const message = extractDisplayErrorMessage(error, 'Не удалось закрыть неоплаченную сумму.');
           setSubmitError(conflict ? `${message} Проверьте обновлённый остаток перед подтверждением.` : message);
         } else {
-          setUnconfirmedCancellation(evidence);
+          closureToVerify.current = recovery;
+          onDebtClosureRecovery(recovery);
         }
         if (!conflict) setCancellationInvoiceId(null);
       }
@@ -258,6 +273,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const hasPaymentsToReview = standalonePayments.some(payment => payment.requiresInvoiceLinkReview);
   const reviewCurrentCheck = () => {
     if (submitting.current || !owner.isCurrent()) return;
+    if (unconfirmedCancellation) closureToVerify.current = debtClosureRecovery;
     rememberSettlement();
     refreshCheck();
   };
@@ -391,6 +407,11 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                 <button type="button" className="font-medium text-indigo-700 underline" onClick={refreshCheck}>Проверить счета ещё раз</button>
               </div>
             ) : <p role="status" className="text-sm text-slate-600">Проверяем счета договора…</p>}
+            {!check && debtClosureRecovery && (
+              <p role="status" className="text-sm text-slate-600">
+                Проверяем закрытие остатка по счёту {debtClosureRecovery.evidence.number}. Если проверка прервалась, её можно повторить без новой операции.
+              </p>
+            )}
             {!check && agreedAmount.trim() && (
               <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
                 <label className="grid gap-1">Согласованная итоговая сумма по договору
@@ -782,7 +803,10 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                         target="_blank" rel="noopener noreferrer" className={documentLinkClass}>
                         Открыть счёт для сверки
                       </a>
-                      <button type="button" className="font-semibold underline" onClick={() => setUnconfirmedCancellation(null)}>
+                      <button type="button" className="font-semibold underline" onClick={() => {
+                        setUnconfirmedCancellation(null);
+                        onDebtClosureRecovery(null);
+                      }}>
                         Остаток проверен
                       </button>
                     </div>
