@@ -771,6 +771,7 @@ describe('AccountingOverview', () => {
   });
 
   it('shows recent facts from the same request as the totals with their own currencies', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
       items: [
         { id: 15, source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 900,
@@ -817,6 +818,7 @@ describe('AccountingOverview', () => {
   });
 
   it('opens the confirmed second side of a transfer from the overview', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
     const expense = { id: 12, source: 'Bank', direction: 'Expense', accountingType: 'Fact', amount: 400, currency: 'RUB',
       date: '2026-11-09', isAdvancePayment: false, createdAt: '2026-11-09', isInternalTransfer: true,
@@ -897,6 +899,45 @@ describe('AccountingOverview', () => {
     ]);
   });
 
+  it.each(['page', 'period', 'plan', 'duplicate'] as const)('rejects an unexpected recent operations page (%s) without replacing the turnover', async mismatch => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const operation = { id: 15, amount: 900, currency: 'RUB', source: 'Bank', direction: 'Income',
+      accountingType: 'Fact', date: '2026-11-12', isAdvancePayment: false, createdAt: '2026-11-12', purpose: 'Первая операция' } as const;
+    const next = { ...operation, id: 16, purpose: 'Операция после повтора' };
+    const summary = { startBalance: 200, endBalance: 1100, income: 900, expense: 0, currency: 'RUB',
+      currencyStatus: 'single' as const, incomeCount: 6, expenseCount: 0, bySource: [] };
+    const first = { items: [operation], total: 7, page: 1, pageSize: 5, summary };
+    const second = { ...first, items: [next], page: 2, summary: { ...summary, income: 5000 } };
+    const wrong = { ...next, purpose: 'Неподтверждённая операция' };
+    const unexpected = {
+      page: { ...second, page: 1, items: [wrong] },
+      period: { ...second, items: [{ ...wrong, date: '2026-11-14' }] },
+      plan: { ...second, items: [{ ...wrong, accountingType: 'Plan' as const }] },
+      duplicate: { ...second, items: [wrong, wrong] },
+    };
+    const read = vi.mocked(apiService.getMoneyOperationsPaged);
+    read.mockResolvedValueOnce(first).mockResolvedValueOnce(unexpected[mismatch]).mockResolvedValueOnce(second);
+    const openJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewMoney onOpenMoneyJournal={openJournal} />);
+    await screen.findByRole('button', { name: 'Первая операция' });
+    const totals = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    const readTotals = () => totals.getAllByRole('definition').map(value => value.textContent);
+    const confirmed = readTotals();
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Страницы последних операций' }))
+      .getByRole('button', { name: 'Следующая страница' }));
+    expect(await screen.findByText('Сервер не подтвердил список операций за выбранный период.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: wrong.purpose })).toBeNull();
+    expect(readTotals()).toEqual(confirmed);
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку операций' }));
+    expect(await screen.findByRole('button', { name: next.purpose })).toBeTruthy();
+    expect(readTotals()).toEqual(confirmed);
+    expect(read).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13',
+      accountingType: 'Fact', page: 2, pageSize: 5 }, { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть журнал операций' }));
+    expect(openJournal).toHaveBeenCalledExactlyOnceWith('moneyTotal', { from: '2026-11-01', to: '2026-11-13' });
+  });
+
   it.each([1, 2])('recovers an empty saved operations page to the available page %s', async lastPage => {
     const period = { from: '2026-10-01', to: '2026-10-31' };
     const returnView: AccountingOverviewView = {
@@ -936,6 +977,7 @@ describe('AccountingOverview', () => {
   });
 
   it.each([false, true])('opens the current operation and source payment with invoice protection %s', async (protectedInvoice) => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({

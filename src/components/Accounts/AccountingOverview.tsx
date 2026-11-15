@@ -174,11 +174,23 @@ function useOverviewData<K, T>(
 }
 
 const operationPageSize = 5;
-const loadMoney = ({ from, to, page }: Period & { page?: number }, signal: AbortSignal) =>
-  apiService.getMoneyOperationsPaged({
+const loadMoney = async ({ from, to, page }: Period & { page?: number }, signal: AbortSignal) => {
+  const result = await apiService.getMoneyOperationsPaged({
     from, to, accountingType: 'Fact', pageSize: operationPageSize,
     ...(page !== undefined ? { page } : { includePeriodTurnover: true }),
   }, { signal });
+  if (!Array.isArray(result?.items) || !result.summary || result.page !== (page ?? 1) || result.pageSize !== operationPageSize
+    || !Number.isSafeInteger(result.total) || result.total < 0 || result.items.length > operationPageSize
+    || result.items.some(item => {
+      const day = typeof item?.date === 'string' ? item.date.slice(0, 10) : '';
+      return !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < from || day > to || item.accountingType !== 'Fact'
+        || !Number.isSafeInteger(item.id) || item.id === 0;
+    })
+    || new Set(result.items.map(item => item.id)).size !== result.items.length) {
+    throw new Error('Сервер не подтвердил список операций за выбранный период.');
+  }
+  return result;
+};
 
 const readTurnover = (summary: MoneyOperationsSummary) => summary.periodTurnover ?? {
   currencyStatus: summary.currencyStatus === 'empty' && (summary.incomeCount !== 0 || summary.expenseCount !== 0)
@@ -1995,7 +2007,9 @@ export default function AccountingOverview({
       {((canViewMoney && validPeriod) || canViewAccounts) && (
         <div className={`grid gap-4 ${canViewMoney && validPeriod && canViewAccounts ? 'lg:grid-cols-[minmax(0,3fr)_minmax(0,1fr)]' : ''}`}>
           {canViewMoney && validPeriod && (
-            <Panel title="Денежные остатки и обороты" result={moneyResult} controls={comparisonPeriod && (
+            <Panel title="Денежные остатки и обороты" result={moneyResult}
+              retry={{ label: 'Повторить загрузку оборотов', onClick: () => setMoneyRetry(value => value + 1) }}
+              controls={comparisonPeriod && (
               <label className="flex items-center gap-2 text-sm text-slate-700">
                 <input type="checkbox" checked={currentView.compareTurnover === true}
                   onChange={event => setView({ compareTurnover: event.target.checked })} />
