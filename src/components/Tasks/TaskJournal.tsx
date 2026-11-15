@@ -2819,6 +2819,8 @@ export function TaskJournal({
   const calendarLayout = viewMode === 'calendar' || viewMode === 'timeline';
   const [calendarDepartment, setCalendarDepartment] = useState(initialPreferences.calendarDepartment ?? null);
   const [calendarDepartmentReturn, setCalendarDepartmentReturn] = useState<typeof calendarDepartment>(null);
+  const [expandedCalendarDepartment, setExpandedCalendarDepartment] = useState<typeof calendarDepartment>(null);
+  const calendarDepartmentMembersId = useId();
   const calendarSelectorContainer = useRef<HTMLDivElement>(null);
   const [calendarEmployee, setCalendarEmployee] = useState(initialPreferences.calendarEmployee ?? 'all');
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
@@ -3095,6 +3097,7 @@ export function TaskJournal({
     setAssigneeFilter(nextPreferences.assigneeFilter);
     setCalendarDepartment(nextPreferences.calendarDepartment ?? null);
     setCalendarDepartmentReturn(null);
+    setExpandedCalendarDepartment(null);
     setCalendarEmployee(nextPreferences.calendarEmployee ?? 'all');
     setCalendarAnchorPreference(nextPreferences.calendarAnchor);
     const nextCalendarDate = nextPreferences.calendarAnchor
@@ -3192,6 +3195,7 @@ export function TaskJournal({
     setAssigneeFilter(filters.assigneeFilter);
     setCalendarDepartment(filters.calendarDepartment ?? null);
     setCalendarDepartmentReturn(null);
+    setExpandedCalendarDepartment(null);
     setCalendarEmployee(filters.calendarEmployee ?? 'all');
     setTypeFilter(filters.typeFilter);
     setPriorityFilter(filters.priorityFilter);
@@ -4512,6 +4516,8 @@ export function TaskJournal({
   const calendarRosterReady = !assigneeSnapshot.loading && !assigneeSnapshot.error && !offlineCalendarSnapshot;
   const selectedCalendarDepartment = requestedCalendarDepartment && calendarRosterReady
     ? calendarDepartments.get(requestedCalendarDepartment) : undefined;
+  const calendarDepartmentExpanded = expandedCalendarDepartment?.scope === calendarDepartmentScope
+    && expandedCalendarDepartment.value === requestedCalendarDepartment;
   useEffect(() => {
     if (!selectedCalendarDepartment || !requestedCalendarDepartment) return;
     setCalendarDepartment(previous => previous !== calendarDepartment
@@ -5635,6 +5641,7 @@ export function TaskJournal({
       if (calendarLayout) {
         setCalendarDepartment(null);
         setCalendarDepartmentReturn(null);
+        setExpandedCalendarDepartment(null);
         setCalendarEmployee('all');
       }
     } else if (nextFilter === 'untriaged') {
@@ -7162,6 +7169,7 @@ export function TaskJournal({
                 const department = value.startsWith('department:') ? value.slice('department:'.length) : null;
                 setCalendarDepartment(department ? { scope: calendarDepartmentScope, value: department } : null);
                 setCalendarDepartmentReturn(null);
+                setExpandedCalendarDepartment(null);
                 setCalendarEmployee(department ? 'all' : value);
               }}
               className="h-10 min-w-48 rounded-lg border border-slate-200 bg-white px-3 text-sm"
@@ -7232,9 +7240,15 @@ export function TaskJournal({
                 }}>Вернуться к отделу «{returnDepartment.label}»</button>
             )}
             {selectedCalendarDepartment && requestedCalendarDepartment && (
-              <details key={requestedCalendarDepartment} className="basis-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
-                <summary className="cursor-pointer">Сотрудники в календаре ({selectedCalendarDepartment.ids.size})</summary>
-                <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-normal">
+              <div className="basis-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                <button type="button" aria-expanded={calendarDepartmentExpanded} aria-controls={calendarDepartmentMembersId}
+                  onClick={() => setExpandedCalendarDepartment(calendarDepartmentExpanded ? null
+                    : { scope: calendarDepartmentScope, value: requestedCalendarDepartment })}
+                  className="font-semibold text-blue-700 underline">
+                  Сотрудники в календаре ({selectedCalendarDepartment.ids.size})
+                </button>
+                <ul id={calendarDepartmentMembersId} aria-label="Состав отдела" hidden={!calendarDepartmentExpanded}
+                  className={`mt-2 flex-wrap gap-x-4 gap-y-1 font-normal ${calendarDepartmentExpanded ? 'flex' : 'hidden'}`}>
                   {calendarAssigneeLabels.filter(assignee => selectedCalendarDepartment.ids.has(assignee.id)).map(assignee => (
                     <li key={assignee.id}>
                       <button type="button" className="text-blue-700 underline" aria-label={`Открыть календарь: ${assignee.label}`}
@@ -7247,7 +7261,7 @@ export function TaskJournal({
                     </li>
                   ))}
                 </ul>
-              </details>
+              </div>
             )}
           </div>
         )}
@@ -7268,6 +7282,7 @@ export function TaskJournal({
               <button type="button" className="font-semibold text-blue-700 underline" onClick={() => {
                 setCalendarDepartment(null);
                 setCalendarDepartmentReturn(null);
+                setExpandedCalendarDepartment(null);
                 setCalendarEmployee('all');
               }}>Показать все доступные календари</button>
             )}

@@ -882,9 +882,8 @@ describe('TaskJournal', () => {
     expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
       expect.objectContaining({ responsibleUserIds: [7, 8] }), expect.anything()));
-    const members = screen.getByText('Сотрудники в календаре (2)');
-    members.closest('details')!.open = true;
-    expect(within(members.closest('details')!).getByRole('button', { name: /Открыть календарь: Анна/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Сотрудники в календаре (2)' }));
+    expect(within(screen.getByRole('list', { name: 'Состав отдела' })).getByRole('button', { name: /Открыть календарь: Анна/ })).toBeTruthy();
     const reads = apiMock.getCaseCalendarEvents.mock.calls.length;
 
     let resolveRoster!: (items: typeof assignees) => void;
@@ -920,8 +919,8 @@ describe('TaskJournal', () => {
       expect.objectContaining({ responsibleUserId: 7 }), expect.anything());
     expect(refresh).toHaveProperty('disabled', false);
     expect(caseCalendar.queryByText('Сроки и судебные события появятся после проверки выбранного календаря.')).toBeNull();
-    const currentMembers = screen.getByText('Сотрудники в календаре (1)').closest('details')!;
-    currentMembers.open = true;
+    expect(screen.getByRole('button', { name: 'Сотрудники в календаре (1)' }).getAttribute('aria-expanded')).toBe('true');
+    const currentMembers = screen.getByRole('list', { name: 'Состав отдела' });
     expect(within(currentMembers).queryByText('Анна')).toBeNull();
     fireEvent.click(within(currentMembers).getByRole('button', { name: /Открыть календарь: Администратор/ }));
     expect(selector).toHaveProperty('value', '7');
@@ -949,8 +948,13 @@ describe('TaskJournal', () => {
     expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
       expect.objectContaining({ responsibleUserIds: [7, 8] }), expect.anything()));
-    expect(screen.getByText('Сотрудники в календаре (2)')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Сотрудники в календаре (2)' }).getAttribute('aria-expanded')).toBe('true');
+    expect(within(screen.getByRole('list', { name: 'Состав отдела' })).getByRole('button', { name: /Открыть календарь: Анна/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Вернуться к отделу «Офис»' })).toBeNull();
+    fireEvent.change(selector, { target: { value: 'all' } });
+    fireEvent.change(selector, { target: { value: 'department:1' } });
+    expect(screen.getByRole('button', { name: 'Сотрудники в календаре (2)' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('list', { name: 'Состав отдела' })).toBeNull();
   });
 
   it('retries court events for the selected calendar and ignores the previous department response', async () => {
