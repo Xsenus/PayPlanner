@@ -2064,7 +2064,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it.each(['switch', 'unavailable', 'missing from list', 'detail denied', 'list denied', 'temporary detail failure', 'concurrent refresh'] as const)(
+  it.each(['switch', 'unavailable', 'missing from list', 'detail denied', 'list denied', 'temporary detail failure', 'concurrent refresh', 'shrunk invoice page'] as const)(
     'rechecks quick selections when the invoice is replaced or refreshed (%s)', async scenario => {
     const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
     const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
@@ -2073,7 +2073,13 @@ describe('TaskJournal', () => {
       lineItems: [{ id: 1, name: automatic.title, quantity: 1, unit: 'шт', price: 500 }],
     };
     const other = { ...invoice, id: 988, number: 'СВ-988' };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice, other], total: 2 });
+    if (scenario === 'shrunk invoice page') {
+      apiMock.getInvoices.mockImplementation(async params => params?.page === 2
+        ? { items: [invoice], total: 26 }
+        : { items: [other], total: 26 });
+    } else {
+      apiMock.getInvoices.mockResolvedValue({ items: [invoice, other], total: 2 });
+    }
     apiMock.getInvoice.mockResolvedValueOnce(invoice);
     if (scenario === 'unavailable') {
       apiMock.getInvoice.mockRejectedValueOnce(new ApiHttpFailure(404, 'Счёт недоступен.'));
@@ -2085,6 +2091,10 @@ describe('TaskJournal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     const picker = await dialog.findByRole('combobox', { name: /^Счёт для сверки/ });
+    if (scenario === 'shrunk invoice page') {
+      fireEvent.click(await dialog.findByRole('button', { name: 'Следующие счета' }));
+      await waitFor(() => expect(dialog.getByRole('button', { name: 'Предыдущие счета' })).toHaveProperty('disabled', false));
+    }
     fireEvent.click(picker);
     fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
     const namedMatches = await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' });
@@ -2101,6 +2111,20 @@ describe('TaskJournal', () => {
       await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
       expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
       expect(dialog.getByText('Счёт изменился или недоступен. Выберите счёт заново.')).toBeTruthy();
+    } else if (scenario === 'shrunk invoice page') {
+      let finishInvoiceRefresh!: () => void;
+      apiMock.getInvoices.mockImplementationOnce(() => new Promise(resolve => {
+        finishInvoiceRefresh = () => resolve({ items: [], total: 1 });
+      })).mockResolvedValue({ items: [other], total: 1 });
+      fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета' }));
+      await waitFor(() => expect(finishInvoiceRefresh).toBeDefined());
+      expect(dialog.getByRole('button', { name: 'Подготовить новый счёт' })).toHaveProperty('disabled', true);
+      expect(dialog.getByRole('button', { name: 'Отметить как внутренние' })).toHaveProperty('disabled', true);
+      await act(async () => finishInvoiceRefresh());
+      await dialog.findByText('Выбрано задач: 1');
+      expect(dialog.queryByRole('button', { name: 'Предыдущие счета' })).toBeNull();
+      expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
+      expect(dialog.getByRole('button', { name: 'Подготовить новый счёт' })).toHaveProperty('disabled', false);
     } else if (scenario === 'concurrent refresh') {
       const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
       let finishSelectionRefresh: (() => void) | undefined;

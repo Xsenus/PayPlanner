@@ -628,6 +628,16 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     unselectTasks(ids);
     setRemovedQuickCount(ids.length);
   }, [unselectTasks]);
+  const changeInvoicePage = useCallback((page: number) => {
+    removeQuickSelectionsForChangedInvoice();
+    setLinkedTasksExpanded(false);
+    setLinkedTaskPosition(initialLinkedTaskPosition);
+    setInvoices(null);
+    setInvoice(null);
+    setInvoiceId(null);
+    setInvoicePage(page);
+    setMatchFilterInvoiceId(null);
+  }, [removeQuickSelectionsForChangedInvoice]);
   const markInvoiceUnavailable = useCallback(() => {
     removeQuickSelectionsForChangedInvoice();
     setInvoice(null);
@@ -673,7 +683,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const blockedOutsideList = selectedOutsideList.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
-  const billingActionsDisabled = taskActionsDisabled || linkCheckIncomplete || Boolean(writeError || selectionRefreshError);
+  const quickSelectionNeedsInvoice = quickSelections.current.size > 0 && !invoiceReady;
+  const billingActionsDisabled = taskActionsDisabled || linkCheckIncomplete || quickSelectionNeedsInvoice
+    || Boolean(writeError || selectionRefreshError);
   const pageGroups = new Map<string, TaskJournalItem[]>();
   for (const task of shownPageTasks) {
     const key = JSON.stringify([task.clientCaseId ?? null, task.billingContractId ?? null]);
@@ -971,11 +983,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         if (controller.signal.aborted) return;
         const lastPage = Math.max(1, Math.ceil(page.total / invoicePageSize));
         if (invoicePage > lastPage) {
-          setLinkedTasksExpanded(false);
-          setLinkedTaskPosition(initialLinkedTaskPosition);
-          setInvoice(null);
-          setMatchFilterInvoiceId(null);
-          setInvoicePage(lastPage);
+          changeInvoicePage(lastPage);
           return;
         }
         const items = page.items.filter(item => isActiveIncomeInvoice(item)
@@ -991,7 +999,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         setInvoiceError(extractDisplayErrorMessage(error, 'Не удалось загрузить счета.'));
       });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoiceCaseFilter?.id, invoicePage, invoiceFilters, reload, invoiceListRetry, markInvoiceUnavailable]);
+  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoiceCaseFilter?.id, invoicePage, invoiceFilters, reload, invoiceListRetry, changeInvoicePage, markInvoiceUnavailable]);
 
   useEffect(() => {
     if (invoiceMissing) markInvoiceUnavailable();
@@ -1073,13 +1081,6 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setRefreshNotice('');
     setTasks(null);
     setTaskPage(page);
-  };
-  const changeInvoicePage = (page: number) => {
-    removeQuickSelectionsForChangedInvoice();
-    setLinkedTasksExpanded(false);
-    setLinkedTaskPosition(initialLinkedTaskPosition);
-    setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
-    setMatchFilterInvoiceId(null);
   };
   const refreshInvoices = () => {
     if (saving.current || bulk.busy) return;
@@ -1947,6 +1948,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             </ul>
           </details>}
         </div>}
+        {quickSelectionNeedsInvoice && (
+          <p role="status" className="text-sm text-slate-700">Для действий с быстрыми отметками дождитесь загрузки счёта или снимите эти отметки.</p>
+        )}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="mr-auto">Выбрано задач: {selected.length}</span>
           {selected.length > 0 && <button type="button" disabled={taskActionsDisabled || bulk.busy} className="rounded border px-3 py-1.5"
