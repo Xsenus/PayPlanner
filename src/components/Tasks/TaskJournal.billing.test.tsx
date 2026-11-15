@@ -1058,6 +1058,63 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledOnce();
   });
 
+  it('checks skipped works together and opens only a verified invoice for the current client', async () => {
+    const first = createTask({ id: 351, title: 'Первая работа по счёту', status: 'new', billingStatus: 'unbilled' });
+    const second = createTask({ ...first, id: 352, title: 'Вторая работа по счёту' });
+    const unresolved = createTask({ ...first, id: 353, title: 'Работа без подтверждённого счёта' });
+    const tasks = [first, second, unresolved];
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
+    const reconciliation = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    for (const task of tasks) {
+      fireEvent.click(await reconciliation.findByRole('checkbox', { name: new RegExp(task.title) }));
+    }
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Отметить как внутренние' }));
+    const bulk = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
+    apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({
+      requested: 3, updated: 0, unchanged: 0, skipped: 3, conflicted: 0,
+      items: tasks.map(task => ({ id: task.id, outcome: 'skipped', reason: 'invoiced', updatedAt: task.updatedAt ?? null } as const)),
+    });
+    const submit = bulk.getByRole('button', { name: 'Отметить как внутренние' });
+    await waitFor(() => expect(submit).toHaveProperty('disabled', false));
+    fireEvent.click(submit);
+    await bulk.findByText(/Пропущено: 3/);
+    fireEvent.click(bulk.getByRole('button', { name: 'Закрыть' }));
+
+    const invoiceId = 989;
+    const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+    let reviewReads = 0;
+    apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
+      const query = args[0];
+      if (query?.status !== 'all' || query.taskIds?.length !== 3) return readTasks(...args);
+      const firstMatch = { ...first, billingInvoiceId: invoiceId };
+      const secondMatch = { ...second, billingInvoiceId: invoiceId };
+      const items = ++reviewReads === 1 ? [firstMatch, { ...secondMatch, clientId: (first.clientId ?? 0) + 1 }]
+        : [firstMatch, secondMatch, unresolved];
+      return { items, total: items.length, page: 1, pageSize: 3 };
+    });
+    const verify = reconciliation.getByRole('button', { name: 'Проверить связанные счета', exact: true });
+    fireEvent.click(verify);
+    expect(await reconciliation.findByText('Не удалось проверить связи задач со счетами. Повторите проверку.')).toBeTruthy();
+    expect(reconciliation.queryByRole('button', { name: 'Проверить доступ к счёту' })).toBeNull();
+    fireEvent.click(verify);
+    expect(await reconciliation.findByText('Не удалось подтвердить связь со счётом для задач №353.')).toBeTruthy();
+    const group = reconciliation.getByText(/связаны с одним счётом/).closest('p')!;
+    expect(within(group).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual(['/tasks/351', '/tasks/352']);
+    const invoice = { id: invoiceId, number: 'СВ-989', type: 'Income', clientId: first.clientId };
+    apiMock.getInvoice.mockResolvedValueOnce({ ...invoice, clientId: (first.clientId ?? 0) + 1 }).mockResolvedValueOnce(invoice);
+    fireEvent.click(within(group).getByRole('button', { name: 'Проверить доступ к счёту' }));
+    const retryInvoice = await within(group).findByRole('button', { name: 'Повторить проверку счёта' });
+    expect(within(group).queryByRole('link', { name: /Открыть счёт/ })).toBeNull();
+    fireEvent.click(retryInvoice);
+    expect((await within(group).findByRole('link', { name: 'Открыть счёт №СВ-989' })).getAttribute('href')).toBe('/invoices/989');
+    expect(apiMock.getInvoice).toHaveBeenCalledTimes(2);
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledOnce();
+  });
+
   it('leaves repeated invoice and task names for manual selection during reconciliation', async () => {
     const first = createTask({ id: 331, title: 'Изучение материалов', billingStatus: 'unbilled' });
     const tasks = [

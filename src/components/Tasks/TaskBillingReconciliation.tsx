@@ -145,6 +145,80 @@ function OtherInvoiceLink({ invoiceId, clientId, legalEntityId }: {
   );
 }
 
+async function readBillingInvoiceReview(
+  ids: number[],
+  readVisibleTasks: (ids: number[], signal: AbortSignal) => Promise<TaskJournalItem[]>,
+  signal: AbortSignal,
+) {
+  const byInvoice = new Map<number, number[]>();
+  const withoutConfirmedLink = new Set(ids);
+  for (let offset = 0; offset < ids.length; offset += taskRefreshBatchSize) {
+    signal.throwIfAborted();
+    const batch = await readVisibleTasks(ids.slice(offset, offset + taskRefreshBatchSize), signal);
+    for (const task of batch) {
+      if (task.billingInvoiceId == null) continue;
+      const linked = byInvoice.get(task.billingInvoiceId) ?? [];
+      linked.push(task.id);
+      byInvoice.set(task.billingInvoiceId, linked);
+      withoutConfirmedLink.delete(task.id);
+    }
+  }
+  return { byInvoice, withoutConfirmedLink: [...withoutConfirmedLink] };
+}
+
+function BillingInvoiceReview({ ids, readVisibleTasks, clientId, legalEntityId }: {
+  ids: number[];
+  readVisibleTasks: (ids: number[], signal: AbortSignal) => Promise<TaskJournalItem[]>;
+  clientId?: number | null;
+  legalEntityId?: number | null;
+}) {
+  const request = useRef<AbortController | null>(null);
+  const [review, setReview] = useState<Awaited<ReturnType<typeof readBillingInvoiceReview>> | null>(null);
+  const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>('idle');
+  useEffect(() => () => request.current?.abort(), []);
+
+  const check = async () => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setReview(null);
+    setStatus('loading');
+    try {
+      const current = await readBillingInvoiceReview(ids, readVisibleTasks, controller.signal);
+      controller.signal.throwIfAborted();
+      setReview(current);
+      setStatus('idle');
+    } catch {
+      if (!controller.signal.aborted) setStatus('failed');
+    } finally {
+      request.current = null;
+    }
+  };
+  return (
+    <div className="mt-2 space-y-1">
+      <button type="button" className="font-medium text-indigo-700 underline disabled:opacity-50"
+        disabled={status === 'loading'} onClick={() => void check()}>
+        {review ? 'Проверить связанные счета ещё раз' : 'Проверить связанные счета'}
+      </button>
+      {status === 'loading' && <p role="status">Проверяем связи задач со счетами…</p>}
+      {status === 'failed' && <p role="alert">Не удалось проверить связи задач со счетами. Повторите проверку.</p>}
+      {review && (
+        <div role="status" className="space-y-1">
+          {[...review.byInvoice].map(([invoiceId, taskIds]) => (
+            <p key={invoiceId}>
+              Задачи <CheckedTaskLinks ids={taskIds} /> связаны с одним счётом.{' '}
+              <OtherInvoiceLink invoiceId={invoiceId} clientId={clientId} legalEntityId={legalEntityId} />
+            </p>
+          ))}
+          {review.withoutConfirmedLink.length > 0 && (
+            <p>Не удалось подтвердить связь со счётом для задач {review.withoutConfirmedLink.map(id => `№${id}`).join(', ')}.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const paymentStatusLabels: Record<PaymentStatus, string> = {
   Pending: 'Ожидает оплаты',
   Processing: 'Частично оплачен',
@@ -591,7 +665,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [taskError, setTaskError] = useState('');
   const [invoiceError, setInvoiceError] = useState('');
   const [detailError, setDetailError] = useState('');
-  const [result, setResult] = useState<{ summary: string; unresolved: { id: number; reason: TaskBillingBulkReason | null }[] } | null>(null);
+  const [result, setResult] = useState<{
+    sequence: number;
+    summary: string;
+    unresolved: { id: number; reason: TaskBillingBulkReason | null }[];
+  } | null>(null);
+  const invoicedResultIds = result?.unresolved.filter(item => item.reason === 'invoiced').map(item => item.id) ?? [];
   const [writeError, setWriteError] = useState('');
   const [selectionRefreshError, setSelectionRefreshError] = useState('');
   const [draftError, setDraftError] = useState('');
@@ -841,7 +920,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (!message.length) message.push(items.length === taskIds.length
         ? 'Учёт выбранных задач не изменился.' : 'Результат операции пока не подтверждён.');
       if (unresolved.length > 0) message.push(`Требуют проверки: ${unresolved.length}.`);
-      setResult({ summary: message.join(' '), unresolved });
+      setResult(previous => ({ sequence: (previous?.sequence ?? 0) + 1, summary: message.join(' '), unresolved }));
     },
   });
   const ownerChangeBlocked = taskActionsDisabled || bulk.busy || pendingLinkCheck.current !== null;
@@ -2082,6 +2161,10 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         {selectionToRefresh && <p role="status" className="text-sm text-slate-700">Обновляем выбранные задачи…</p>}
         {result && <div className="space-y-1 text-sm">
           <p role="status" className={result.unresolved.length ? 'text-amber-800' : 'text-emerald-800'}>{result.summary}</p>
+          {invoicedResultIds.length > 0 && (
+            <BillingInvoiceReview key={result.sequence} ids={invoicedResultIds} readVisibleTasks={readVisibleTaskBatch}
+              clientId={clientId} legalEntityId={legalEntityId} />
+          )}
           {result.unresolved.length > 0 && <details className="rounded border px-2 py-1">
             <summary className="cursor-pointer">{result.unresolved.some(item => item.reason === null)
               ? 'Задачи, которые требуют проверки' : 'Причины пропуска и конфликтов'} ({result.unresolved.length})</summary>
