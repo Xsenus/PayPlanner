@@ -2210,7 +2210,7 @@ describe('TaskJournal', () => {
     }
   });
 
-  it.each(['refresh tasks', 'prepare draft'] as const)('drops only changed quick marks when the selected work is reread (%s)', async scenario => {
+  it.each(['refresh tasks', 'prepare draft', 'refresh invoice'] as const)('drops only changed quick marks after a refresh (%s)', async scenario => {
     const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled', result: 'Исходный результат' });
     const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
     const unchanged = createTask({ ...automatic, id: 702, title: 'Подготовка запроса' });
@@ -2238,17 +2238,27 @@ describe('TaskJournal', () => {
     fireEvent.click(matches);
 
     const version = '2026-11-15T08:00:00.0000000Z';
-    tasks[0] = { ...automatic, result: 'Новый результат', updatedAt: version };
-    tasks[1] = { ...manual, result: 'Ручная отметка сохраняется', updatedAt: version };
     const draft = dialog.getByRole('button', { name: 'Подготовить новый счёт' });
-    fireEvent.click(scenario === 'refresh tasks' ? dialog.getByRole('button', { name: 'Обновить задачи' }) : draft);
-
-    await dialog.findByText('Сняты быстрые отметки с изменившихся задач: 1.');
+    const invoiceRefresh = scenario === 'refresh invoice';
+    if (invoiceRefresh) {
+      apiMock.getInvoice.mockResolvedValueOnce({
+        ...invoice, billingReconciliationUpdatedAt: version,
+        lineItems: [{ ...invoice.lineItems[0], quantity: 2 }, invoice.lineItems[1]],
+      });
+      fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета' }));
+      expect(draft).toHaveProperty('disabled', true);
+      await dialog.findByText('Сняты быстрые отметки, которые больше не удалось подтвердить: 1. Изменился состав счёта.');
+    } else {
+      tasks[0] = { ...automatic, result: 'Новый результат', updatedAt: version };
+      tasks[1] = { ...manual, result: 'Ручная отметка сохраняется', updatedAt: version };
+      fireEvent.click(scenario === 'refresh tasks' ? dialog.getByRole('button', { name: 'Обновить задачи' }) : draft);
+      await dialog.findByText('Сняты быстрые отметки с изменившихся задач: 1.');
+    }
     const changed = dialog.getByText('Какие задачи изменились (1)').closest('details')!;
     changed.open = true;
     const review = within(changed);
     expect(review.getByRole('link', { name: /№700/ })).toHaveAttribute('href', '/tasks/700');
-    expect(review.getByText(/Проверьте совпадение с позицией счёта вручную/)).toBeTruthy();
+    expect(review.getByText(invoiceRefresh ? /Изменился счёт или его позиция/ : /Проверьте совпадение с позицией счёта вручную/)).toBeTruthy();
     expect(await dialog.findByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
     expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
     expect(dialog.getByRole('checkbox', { name: /№702/ })).toHaveProperty('checked', true);
@@ -2260,7 +2270,7 @@ describe('TaskJournal', () => {
     fireEvent.click(prepare);
     await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       billingTaskIds: [manual.id, unchanged.id],
-      expectedBillingTaskUpdatedAtById: { [manual.id]: version, [unchanged.id]: unchanged.updatedAt },
+      expectedBillingTaskUpdatedAtById: { [manual.id]: invoiceRefresh ? manual.updatedAt : version, [unchanged.id]: unchanged.updatedAt },
     })));
   });
 
@@ -2308,10 +2318,13 @@ describe('TaskJournal', () => {
     fireEvent.click(refresh);
     await dialog.findByText(current.description);
     await waitFor(() => expect(link).toHaveProperty('disabled', false));
-    fireEvent.click(link);
+    if (change === 'linked duplicate') fireEvent.click(link);
 
     const notice = await dialog.findByText(/Сняты быстрые отметки, которые больше не удалось подтвердить: 1/);
-    const reviewTasks = within(notice.closest('[role="status"]')! as HTMLElement);
+    const status = notice.closest('[role="status"]')! as HTMLElement;
+    const details = status.querySelector('details');
+    if (details) details.open = true;
+    const reviewTasks = within(status);
     const taskLink = reviewTasks.getByRole('link', { name: 'Открыть задачу №700 в новой вкладке' });
     expect(taskLink.getAttribute('href')).toBe('/tasks/700');
     expect(reviewTasks.getByText(change === 'linked duplicate'
