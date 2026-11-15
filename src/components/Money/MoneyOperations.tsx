@@ -97,6 +97,9 @@ type BankStatementImportScope = {
 type BankImportView = Pick<BankStatementImportBatchDetail,
   'rowsPage' | 'rowsSearch' | 'rowsPendingReconciliationOnly' | 'rowsNeedingAttentionOnly'>;
 
+type BankImportRowAction = 'edit' | 'transfer' | 'invoice' | 'result' | 'history';
+type BankImportRow = BankStatementImportBatchDetail['rows'][number];
+
 type BankImportOperationEditor = {
   scope: BankStatementImportScope;
   operationId: number;
@@ -3286,6 +3289,10 @@ export function MoneyOperations({
   const bankImportOperationEditorRef = useRef<BankImportOperationEditor | null>(null);
   const bankImportDialogRef = useRef<HTMLDivElement>(null);
   const bankImportCloseRef = useRef<HTMLButtonElement>(null);
+  const bankImportRefreshRef = useRef<HTMLButtonElement>(null);
+  const bankImportReturnFocus = useRef<{
+    scope: BankStatementImportScope; batchId: number; rowId: number; rowNumber: number; action: BankImportRowAction;
+  } | null>(null);
   const bankStatementPickerScopeRef = useRef<BankStatementImportScope | null>(null);
   const bankImportScopeRef = useRef<BankStatementImportScope>({ key: '', canImport: false, target: null });
   const bankImportMountedRef = useRef(true);
@@ -3659,6 +3666,7 @@ export function MoneyOperations({
   const activeImportReconciliationResult = importReconciliationResult?.scope === bankImportScopeRef.current
     && (!importReconciliationResult.showReversals || canOpenLinkedAccounts) ? importReconciliationResult : null;
   const closeBankImportDetail = () => {
+    bankImportReturnFocus.current = null;
     if (selectedBankImport) {
       const views = bankImportViewsRef.current;
       const { id, rowsPage, rowsSearch, rowsPendingReconciliationOnly, rowsNeedingAttentionOnly } = selectedBankImport;
@@ -3674,9 +3682,37 @@ export function MoneyOperations({
     setBankImportDetailsLoading(false);
     setBankImportOpeningOperationId(null);
   };
-  const handleBankImportKeyDown = useModalFocusTrap(bankImportDialogRef,
-    Boolean(selectedBankImport) && !modalOpen && !activeTransferPair && !activeImportReconciliationResult,
-    closeBankImportDetail, bankImportCloseRef);
+  const bankImportVisible = Boolean(selectedBankImport) && !modalOpen && !activeTransferPair && !activeImportReconciliationResult;
+  const handleBankImportKeyDown = useModalFocusTrap(bankImportDialogRef, bankImportVisible, closeBankImportDetail, bankImportCloseRef);
+  useEffect(() => {
+    const pending = bankImportReturnFocus.current;
+    if (!pending || !bankImportVisible || bankImportDetailsLoading || bankImportOpeningOperationId !== null) return;
+    if (pending.scope !== bankImportScopeRef.current || pending.batchId !== selectedBankImport?.id) {
+      bankImportReturnFocus.current = null;
+      return;
+    }
+    const active = document.activeElement;
+    if (active !== document.body && active !== bankImportCloseRef.current && active !== bankImportRefreshRef.current) {
+      bankImportReturnFocus.current = null;
+      return;
+    }
+    if (bankImportRefreshReason) {
+      bankImportRefreshRef.current?.focus();
+      return;
+    }
+    bankImportReturnFocus.current = null;
+    const rows = Array.from(bankImportDialogRef.current?.querySelectorAll<HTMLTableRowElement>('[data-bank-import-row]') ?? []);
+    const findAction = (row: HTMLTableRowElement | undefined) => {
+      const actions = Array.from(row?.querySelectorAll<HTMLButtonElement>('[data-bank-import-action]:not(:disabled)') ?? []);
+      return actions.find(button => button.dataset.bankImportAction === pending.action)
+        ?? actions.find(button => button.dataset.bankImportAction === 'result') ?? actions[0];
+    };
+    const originalRow = rows.find(row => row.dataset.bankImportRow === String(pending.rowId));
+    const nextRows = rows.filter(row => Number(row.dataset.bankImportRowNumber) > pending.rowNumber);
+    const previousRows = rows.filter(row => Number(row.dataset.bankImportRowNumber) < pending.rowNumber).reverse();
+    (findAction(originalRow) ?? nextRows.map(findAction).find(Boolean)
+      ?? previousRows.map(findAction).find(Boolean) ?? bankImportCloseRef.current)?.focus();
+  }, [bankImportDetailsLoading, bankImportOpeningOperationId, bankImportRefreshReason, bankImportVisible, selectedBankImport]);
   useEffect(() => {
     if (!canOpenLinkedAccounts) {
       bankImportHistoryAbortRef.current?.abort();
@@ -3684,6 +3720,7 @@ export function MoneyOperations({
     }
   }, [canOpenLinkedAccounts]);
   useEffect(() => {
+    bankImportReturnFocus.current = null;
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
     setSelectedBankImport(null);
@@ -4844,7 +4881,7 @@ export function MoneyOperations({
   };
 
   const handleOpenImportedOperation = async (
-    operationId: number, batch?: BankStatementImportBatchDetail, action: 'edit' | 'transfer' | 'invoice' | 'result' | 'history' = 'edit',
+    operationId: number, batch?: BankStatementImportBatchDetail, action: BankImportRowAction = 'edit', originRow?: BankImportRow,
   ) => {
     const readOnly = action === 'result' || action === 'history';
     if (!permissions.payments.canView || (!readOnly && !canEditMoneyOperations) || operationId <= 0
@@ -4866,6 +4903,11 @@ export function MoneyOperations({
       if (batch?.moneyAccountId != null && operation.moneyAccountId !== batch.moneyAccountId) {
         throw new Error('Счёт операции изменился. Обновите карточку выписки перед уточнением.');
       }
+      const rememberRow = () => {
+        bankImportReturnFocus.current = batch && originRow
+          ? { scope, batchId: batch.id, rowId: originRow.id, rowNumber: originRow.rowNumber, action }
+          : null;
+      };
       if (readOnly) {
         if ((action === 'result' && operation.matchStatus !== 'Matched')
           || (action === 'history' && operation.accountingType !== 'Fact')
@@ -4873,6 +4915,7 @@ export function MoneyOperations({
           || (operation.direction !== 'Income' && operation.direction !== 'Expense')) {
           throw new Error('Состояние сверки изменилось. Обновите карточку выписки.');
         }
+        rememberRow();
         setImportReconciliationResult({ operation, scope, showReversals: action === 'history' });
         return;
       }
@@ -4890,12 +4933,14 @@ export function MoneyOperations({
         if (!canReviewTransferPair(operation)) {
           throw new Error('Для подтверждения перевода нужна фактическая операция с денежным счётом. Сверенные счета и авансы разбираются отдельно.');
         }
+        rememberRow();
         setTransferPair({ operation, scope, batch });
         return;
       }
       if (isProtectedMoneyOperation(operation)) {
         throw new Error('Операция недоступна для уточнения. Обновите карточку выписки.');
       }
+      rememberRow();
       bankImportOperationEditorRef.current = { scope, operationId, batchId: batch?.id ?? null,
         page: batch?.rowsPage ?? 1, search: batch?.rowsSearch ?? '',
         pendingReconciliationOnly: batch?.rowsPendingReconciliationOnly ?? false,
@@ -7483,7 +7528,7 @@ export function MoneyOperations({
                     <p role="status">{bankImportRefreshReason === 'saved'
                       ? 'Изменения сохранены. Обновите выписку, чтобы увидеть результат.'
                       : 'Результат сверки не подтверждён. Обновите выписку перед следующим действием со строкой.'}</p>
-                    <button type="button"
+                    <button type="button" ref={bankImportRefreshRef}
                       onClick={() => void handleOpenBankImport(selectedBankImport.id, bankImportScopeRef.current,
                         selectedBankImport.rowsPage ?? 1, selectedBankImport.rowsSearch ?? '',
                         selectedBankImport.rowsPendingReconciliationOnly, selectedBankImport.rowsNeedingAttentionOnly)}
@@ -7509,7 +7554,7 @@ export function MoneyOperations({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {selectedBankImport.rows.map((row) => (
-                      <tr key={row.id} className="hover:bg-slate-50">
+                      <tr key={row.id} data-bank-import-row={row.id} data-bank-import-row-number={row.rowNumber} className="hover:bg-slate-50">
                         <td className="px-3 py-2 text-slate-500">{row.rowNumber}</td>
                         <td className="px-3 py-2">
                           <span className={`inline-flex rounded-full px-2 py-1 text-xs font-medium ${getBankImportStatusClassName(row.status)}`}>
@@ -7552,31 +7597,31 @@ export function MoneyOperations({
                           {bankImportRefreshReason ? <span className="text-xs text-slate-500">Требуется обновление</span>
                             : row.moneyOperationId != null && row.moneyOperationId > 0 ? (
                             <div className="flex flex-wrap justify-end gap-1">
-                              <button type="button" aria-label={`Открыть денежную операцию строки ${row.rowNumber}`}
+                              <button type="button" data-bank-import-action="edit" aria-label={`Открыть денежную операцию строки ${row.rowNumber}`}
                                 disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
-                                onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport)}
+                                onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'edit', row)}
                                 className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Открыть операцию</button>
                               {row.operationMatchStatus === 'Matched' && !row.isInternalTransfer && (
-                                <button type="button" aria-label={`Результат сверки строки ${row.rowNumber}`}
+                                <button type="button" data-bank-import-action="result" aria-label={`Результат сверки строки ${row.rowNumber}`}
                                   disabled={bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
-                                  onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'result')}
+                                  onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'result', row)}
                                   className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">
                                   Результат сверки
                                 </button>
                               )}
-                              {(row.isInternalTransfer || row.operationMatchStatus !== 'Matched') && <button type="button"
+                              {(row.isInternalTransfer || row.operationMatchStatus !== 'Matched') && <button type="button" data-bank-import-action="transfer"
                                 aria-label={`${row.isInternalTransfer ? 'Открыть перевод' : 'Сверить перевод'} по строке ${row.rowNumber}`}
                                 disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
-                                onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'transfer')}
+                                onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'transfer', row)}
                                 className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">{row.isInternalTransfer ? 'Открыть перевод' : 'Сверить перевод'}</button>}
-                              {row.operationMatchStatus !== 'Matched' && !row.isInternalTransfer && <button type="button" aria-label={`Сверить со счётом строку ${row.rowNumber}`}
+                              {row.operationMatchStatus !== 'Matched' && !row.isInternalTransfer && <button type="button" data-bank-import-action="invoice" aria-label={`Сверить со счётом строку ${row.rowNumber}`}
                                 disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
-                                onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'invoice')}
+                                onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'invoice', row)}
                                 className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Сверить со счётом</button>}
                               {canOpenLinkedAccounts && row.operationMatchStatus !== 'Matched' && !row.isInternalTransfer && (
-                                <button type="button" aria-label={`История сверки строки ${row.rowNumber}`}
+                                <button type="button" data-bank-import-action="history" aria-label={`История сверки строки ${row.rowNumber}`}
                                   disabled={bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
-                                  onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'history')}
+                                  onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport, 'history', row)}
                                   className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">История сверки</button>
                               )}
                             </div>

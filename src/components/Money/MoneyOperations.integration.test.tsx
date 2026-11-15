@@ -5309,6 +5309,7 @@ describe('MoneyOperations integration', () => {
       expect(updateMoneyOperationMock).not.toHaveBeenCalled();
       await user.keyboard('{Escape}');
       const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
+      expect(document.activeElement).toBe(within(statement).getByRole('button', { name: 'Результат сверки строки 51' }));
       expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
     });
@@ -5440,11 +5441,13 @@ describe('MoneyOperations integration', () => {
       if (failRefresh) {
         expect(within(statement).getByText('Изменения сохранены. Обновите выписку, чтобы увидеть результат.')).toBeTruthy();
         expect(within(statement).queryByRole('button', { name: 'Сверить со счётом строку 51' })).toBeNull();
-        await user.click(within(statement).getByRole('button', { name: 'Обновить строки выписки' }));
+        const retry = within(statement).getByRole('button', { name: 'Обновить строки выписки' });
+        expect(document.activeElement).toBe(retry);
+        await user.click(retry);
       }
       await within(statement).findByText('Поиск: «ёжик». Найдено: 50 из 130.');
       expect(within(statement).getByRole('checkbox', { name: 'Только операции к сверке' })).toHaveProperty('checked', true);
-      expect(within(statement).getByRole('button', { name: 'Сверить со счётом строку 1' })).toBeTruthy();
+      expect(document.activeElement).toBe(within(statement).getByRole('button', { name: 'Сверить со счётом строку 1' }));
       expect(within(statement).queryByRole('button', { name: 'Обновить строки выписки' })).toBeNull();
       expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1);
       expect(getBankStatementImportMock).toHaveBeenLastCalledWith(1, 1, 'ёжик', expect.any(AbortSignal), true);
@@ -5584,6 +5587,7 @@ describe('MoneyOperations integration', () => {
       const statement = await screen.findByRole('dialog', { name: 'statement.csv' });
       await within(statement).findByText('Счёт 201');
       expect(within(statement).getByText('Сверено')).toBeTruthy();
+      expect(document.activeElement).toBe(within(statement).getByRole('button', { name: 'Результат сверки строки 51' }));
       expect(within(statement).queryByRole('button', { name: 'Сверить со счётом строку 51' })).toBeNull();
       expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
