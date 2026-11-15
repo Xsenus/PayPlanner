@@ -343,13 +343,16 @@ public class WebPushNotificationServiceTests
     [InlineData("done", true, "current", false, true)]
     [InlineData("new", false, "current", false, true)]
     [InlineData("new", true, "current", true, true)]
-    [InlineData("new", true, "legacy", true, true)]
+    [InlineData("new", true, "legacy", false, false)]
+    [InlineData("new", true, "legacy", false, true)]
     [InlineData("new", true, "changed-deadline", false, false)]
     [InlineData("new", true, "expired-window", false, true)]
     [InlineData("new", true, "disabled-channel", false, false)]
     [InlineData("new", true, "removed-reminder", false, true)]
     [InlineData("new", true, "wrong-task", false, true)]
     [InlineData("new", true, "current-local-day", true, true)]
+    [InlineData("new", true, "daily-deadline-moved", false, false)]
+    [InlineData("new", true, "daily-deadline-moved", false, true)]
     [InlineData("new", true, "previous-local-day", false, true)]
     public async Task TaskReminder_WebPushChecksCurrentTask(string status, bool assigned, string schedule, bool shouldSend, bool retry)
     {
@@ -357,7 +360,7 @@ public class WebPushNotificationServiceTests
         var user = await CreateUserWithSubscriptionAsync(db, "reminder-push@example.com");
         var subscription = await db.UserPushSubscriptions.SingleAsync();
         var dueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
-        var dailyOverdue = schedule is "current-local-day" or "previous-local-day";
+        var dailyOverdue = schedule is "current-local-day" or "previous-local-day" or "daily-deadline-moved";
         if (dailyOverdue)
         {
             db.UserSettings.Add(new UserSetting
@@ -386,7 +389,7 @@ public class WebPushNotificationServiceTests
             {
                 "legacy" => $"task:{task.Id}:reminder",
                 "wrong-task" => $"task:{task.Id + 1}:reminder:before15m:20260604100000",
-                "current-local-day" => $"task:{task.Id}:reminder:dailyOverdue:20260605",
+                "current-local-day" or "daily-deadline-moved" => $"task:{task.Id}:reminder:dailyOverdue:20260605",
                 "previous-local-day" => $"task:{task.Id}:reminder:dailyOverdue:20260604",
                 _ => $"task:{task.Id}:reminder:before15m:20260604100000",
             },
@@ -394,6 +397,7 @@ public class WebPushNotificationServiceTests
             ObjectType = "task",
             ObjectId = task.Id,
             TaskJournalItemId = task.Id,
+            MetadataJson = JsonSerializer.Serialize(new { dueAt }),
         });
         db.UserNotifications.Add(notification);
         await db.SaveChangesAsync();
@@ -413,7 +417,7 @@ public class WebPushNotificationServiceTests
 
         task.Status = status;
         task.AssigneeUserId = assigned ? user.Id : null;
-        if (schedule == "changed-deadline") task.DueAt = dueAt.AddMinutes(1);
+        if (schedule is "changed-deadline" or "daily-deadline-moved") task.DueAt = dueAt.AddMinutes(1);
         if (schedule == "disabled-channel") task.ChannelsJson = """["email"]""";
         if (schedule == "removed-reminder") task.RemindersJson = "[]";
         await db.SaveChangesAsync();

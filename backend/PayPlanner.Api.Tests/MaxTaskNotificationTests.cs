@@ -331,7 +331,8 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("before1h", 40, "Напоминание за час")]
     [InlineData("atDue", 0, "Напоминание в срок")]
     [InlineData("dailyOverdue", -2880, "Ежедневное напоминание о просрочке")]
-    public async Task TaskReminder_DeliversWhenTheOriginalScheduleIsStillCurrent(string reminder, int dueInMinutes, string expectedLabel)
+    [InlineData("dailyOverdue", -2880, null)]
+    public async Task TaskReminder_DeliversWhenTheOriginalScheduleIsStillCurrent(string reminder, int dueInMinutes, string? expectedLabel)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
@@ -354,13 +355,37 @@ public sealed partial class MaxOutboxServiceTests
             ? CalendarTimeZoneHelper.ToUserLocal(fixture.Now,
                 CalendarTimeZoneHelper.ResolveTimeZone("Asia/Novosibirsk")).ToString("yyyyMMdd", CultureInfo.InvariantCulture)
             : task.DueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
-        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with
+        var eventKey = FormattableString.Invariant($"task:{task.Id}:reminder:{reminder}:{keyDate}");
+        fixture.Db.UserNotifications.Add(new UserNotification
         {
-            EventKey = FormattableString.Invariant($"task:{task.Id}:reminder:{reminder}:{keyDate}"),
-        }, CancellationToken.None);
+            RecipientUserId = fixture.UserId,
+            EventKey = eventKey,
+            Type = UserNotificationTypes.TaskReminder,
+            ObjectType = "task",
+            ObjectId = task.Id,
+            TaskJournalItemId = task.Id,
+            MetadataJson = JsonSerializer.Serialize(new { reminderKey = reminder, dueAt = task.DueAt }),
+        });
+        await fixture.Db.SaveChangesAsync();
+        var message = await fixture.Outbox.QueueAsync(
+            TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with { EventKey = eventKey }, default);
+
+        if (expectedLabel is null)
+        {
+            task.DueAt = task.DueAt.AddMinutes(30);
+            await fixture.Db.SaveChangesAsync();
+        }
 
         var api = new RecordingApiClient();
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+        if (expectedLabel is null)
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
+            Assert.Equal("task-reminder-outside-current-schedule", message.LastErrorCode);
+            return;
+        }
+
         var sent = Assert.Single(api.Messages);
         Assert.Equal($"Задача: {task.Title}\n{expectedLabel}\nhttps://crm.example.test/tasks/{task.Id}", sent.Text);
         Assert.Equal(MaxOutboxStatuses.Sent, message.Status);

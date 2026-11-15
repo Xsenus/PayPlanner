@@ -729,7 +729,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     IsReminderOverdue(task, reminderKey, nowUtc) ? "rose" : "amber",
                     task,
-                    new { reminderKey, dueAt = task.DueAt },
+                    new { reminderKey, dueAt },
                     cancellationToken,
                     recipientNotificationChannels[recipientUserId]);
             }

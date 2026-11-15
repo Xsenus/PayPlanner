@@ -606,6 +606,7 @@ public sealed class MaxOutboxProcessor(
                             && (!notification.TaskJournalItemId.HasValue || notification.TaskJournalItemId == notification.ObjectId)
                                 ? notification.ObjectId : null,
                         ChangeMetadata = notification.Type == UserNotificationTypes.TaskChanged
+                            || notification.Type == UserNotificationTypes.TaskReminder
                             || notification.Type == UserNotificationTypes.TaskAssigned
                             || notification.Type == UserNotificationTypes.TaskApprovalOverdue
                             || notification.Type == UserNotificationTypes.TaskApproved
@@ -1065,13 +1066,14 @@ public sealed class MaxOutboxProcessor(
             return (null, null, TaskDeliveryCancellationCode(notificationType));
         }
 
+        var metadata = source is not null && source.TaskId == taskId && source.Type == notificationType
+            ? source.ChangeMetadata : null;
         if (notificationType == UserNotificationTypes.TaskReminder)
         {
             return await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db, tasks, taskId, recipientId,
-                eventKey, timeProvider.GetUtcNow().UtcDateTime, ct);
+                eventKey, metadata, timeProvider.GetUtcNow().UtcDateTime, ct);
         }
 
-        var metadata = source?.TaskId == taskId ? source?.ChangeMetadata : null;
         var title = notificationType switch
         {
             UserNotificationTypes.TaskCompleted => await ReadCurrentCompletionTitleAsync(tasks, taskId, recipientId, eventKey, ct),

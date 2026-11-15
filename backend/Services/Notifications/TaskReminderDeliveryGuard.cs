@@ -10,8 +10,8 @@ namespace PayPlanner.Api.Services.Notifications;
 internal static class TaskReminderDeliveryGuard
 {
     internal static async Task<(string? Title, string? Reminder, string? CancellationCode)> ReadCurrentMaxReminderAsync(PaymentContext context,
-        IQueryable<TaskJournalItem> visibleTasks, int taskId, int recipientUserId, string eventKey, DateTime nowUtc,
-        CancellationToken ct)
+        IQueryable<TaskJournalItem> visibleTasks, int taskId, int recipientUserId, string eventKey,
+        string? metadataJson, DateTime nowUtc, CancellationToken ct)
     {
         var parts = eventKey.Split(':', 6);
         if (parts.Length != 5 || parts[0] != "task" || parts[2] != "reminder"
@@ -44,7 +44,8 @@ internal static class TaskReminderDeliveryGuard
             || !ContainsSetting(task.RemindersJson, parts[3]))
             return (null, null, "task-reminder-settings-changed");
 
-        return await MatchesCurrentScheduleAsync(context, recipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct)
+        return MatchesOriginalDueAt(metadataJson, task.DueAt)
+            && await MatchesCurrentScheduleAsync(context, recipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct)
             ? (task.Title, parts[3], null)
             : (null, null, "task-reminder-outside-current-schedule");
     }
@@ -61,6 +62,25 @@ internal static class TaskReminderDeliveryGuard
             : dueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
         return dateKey == expectedKey
             && TaskJournalReminderNotificationService.IsReminderDue(dueAt, reminder, nowUtc, zone);
+    }
+
+    private static bool MatchesOriginalDueAt(string? metadataJson, DateTime currentDueAt)
+    {
+        if (string.IsNullOrWhiteSpace(metadataJson)) return true;
+        try
+        {
+            using var metadata = JsonDocument.Parse(metadataJson);
+            if (metadata.RootElement.ValueKind != JsonValueKind.Object) return false;
+            // The daily key stays stable for deduplication, so its date alone cannot prove the original deadline.
+            if (!metadata.RootElement.TryGetProperty("dueAt", out var dueAt)) return true;
+            return dueAt.ValueKind == JsonValueKind.String && dueAt.TryGetDateTime(out var originalDueAt)
+                && CalendarTimeZoneHelper.NormalizeUtcInstant(originalDueAt)
+                    == CalendarTimeZoneHelper.NormalizeUtcInstant(currentDueAt);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool ContainsSetting(string? json, string value)
@@ -88,19 +108,16 @@ internal static class TaskReminderDeliveryGuard
         var assignedTask = context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(notification.RecipientUserId)
             .Where(task => task.Id == taskId);
         var parts = notification.EventKey.Split(':', 6);
-        if (parts.Length < 3 || parts[0] != "task" || parts[2] != "reminder"
+        if (parts.Length != 5 || parts[0] != "task" || parts[2] != "reminder"
             || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var sourceTaskId)
             || sourceTaskId != taskId)
             return false;
-
-        // Old entries have no schedule fields to compare.
-        if (parts.Length == 3) return await assignedTask.AnyAsync(ct);
-        if (parts.Length != 5) return false;
 
         var task = await assignedTask.Select(item => new { item.DueAt, item.RemindersJson, item.ChannelsJson })
             .SingleOrDefaultAsync(ct);
         return task is not null && ContainsSetting(task.ChannelsJson, NotificationChannels.InApp)
             && ContainsSetting(task.RemindersJson, parts[3])
+            && MatchesOriginalDueAt(notification.MetadataJson, task.DueAt)
             && await MatchesCurrentScheduleAsync(context, notification.RecipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct);
     }
 
