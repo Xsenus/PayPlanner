@@ -299,7 +299,7 @@ public class PaymentsV2Controller : ControllerBase
             .Select(group => new StandaloneContractPaymentSummaryDto(group.Key,
                 group.Sum(payment => payment.PaidAmount > 0m && payment.PaidAmount < payment.Amount
                     ? payment.PaidAmount : payment.Amount),
-                group.Max(payment => payment.LastPaymentDate ?? payment.PaidDate)))
+                group.Max(payment => payment.LastPaymentDate ?? payment.PaidDate), null))
             .ToListAsync(ct);
         var incomeDate = totals.FirstOrDefault(item => item.Type == PaymentType.Income)?.LastPaymentDate;
         var expenseDate = totals.FirstOrDefault(item => item.Type == PaymentType.Expense)?.LastPaymentDate;

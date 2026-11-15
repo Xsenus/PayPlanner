@@ -1305,7 +1305,7 @@ public sealed class YandexDiskController : ControllerBase
         var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
         if (access?.Permission?.CanView != true || !access.Permission.CanExport)
             return _db.TaskJournalFiles.AsNoTracking().Where(_ => false);
-        return await _db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(access.Visibility, _db)
+        return _db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(access.Visibility, _db)
             .Where(task => task.Id == taskId && task.ClientCaseId == caseId)
             .SelectMany(task => task.Files);
     }
