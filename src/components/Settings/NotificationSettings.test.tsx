@@ -124,6 +124,7 @@ describe('журнал доставки', () => {
       ['cancelled', 'task-source-unresolved'],
       ['cancelled', 'task-schedule-conflict-no-longer-current'],
       ['cancelled', 'task-cancellation-no-longer-current'],
+      ['cancelled', 'task-due-at-duplicate'],
       ['cancelled', 'recipient-link-conflict'],
       ['failed', 'delivery-outcome-unknown'],
       ['failed', 'provider-timeout'],
@@ -198,6 +199,9 @@ describe('журнал доставки', () => {
       expect(screen.getByText(cancellationReason, { selector: 'span' }).getAttribute('title')).toBe('task-cancellation-no-longer-current');
       expect(screen.getByText(cancellationReason, { selector: 'option' })).toHaveProperty('value', 'task-cancellation-no-longer-current');
       fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
+      const duplicateDeadlineReason = 'По этому изменению срока уже есть отправка или попытка с неизвестным результатом.';
+      expect((await screen.findByText(duplicateDeadlineReason, { selector: 'span' })).getAttribute('title')).toBe('task-due-at-duplicate');
+      expect(screen.getByText(duplicateDeadlineReason, { selector: 'option' })).toHaveProperty('value', 'task-due-at-duplicate');
       const recipientConflict = 'Один аккаунт MAX привязан к разным получателям CRM.';
       expect((await screen.findByText(recipientConflict, { selector: 'span' })).getAttribute('title')).toBe('recipient-link-conflict');
       expect(screen.getByText(recipientConflict, { selector: 'option' })).toHaveProperty('value', 'recipient-link-conflict');

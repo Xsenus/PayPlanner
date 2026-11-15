@@ -3000,6 +3000,7 @@ const maxDeliveryCancellationCodes = [
   'task-reminder-duplicate',
   'task-completion-duplicate',
   'task-assignment-duplicate',
+  'task-due-at-duplicate',
   'task-reminder-recipient-not-assigned',
   'task-reminder-settings-changed',
   'task-reminder-outside-current-schedule',
@@ -3029,6 +3030,8 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'По этому завершению уже есть отправка или попытка с неизвестным результатом.';
     case 'task-assignment-duplicate':
       return 'По этому назначению уже есть отправка или попытка с неизвестным результатом.';
+    case 'task-due-at-duplicate':
+      return 'По этому изменению срока уже есть отправка или попытка с неизвестным результатом.';
     case 'task-reminder-recipient-not-assigned':
       return 'Получатель больше не указан исполнителем задачи.';
     case 'task-reminder-settings-changed':

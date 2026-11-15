@@ -49,6 +49,9 @@ public sealed partial class MaxOutboxServiceTests
                 ? FormattableString.Invariant($"task:{task.Id}:reminder:atDue:{task.DueAt:yyyyMMddHHmmss}") : fixture.Request().EventKey,
         };
 
+    private static string DeadlineChangeKey(int taskId, DateTime dueAt, int actorId, DateTime changedAt)
+        => FormattableString.Invariant($"task:{taskId}:due-at:{dueAt:yyyyMMddHHmmssffffff}:{actorId}:{changedAt.Ticks}");
+
     [Theory]
     [InlineData(null, true)]
     [InlineData("sent", true)]
@@ -182,6 +185,10 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData(MaxOutboxStatuses.Failed, UserNotificationTypes.TaskAssigned)]
     [InlineData("known-failure", UserNotificationTypes.TaskAssigned)]
     [InlineData(MaxOutboxStatuses.Queued, UserNotificationTypes.TaskAssigned, true)]
+    [InlineData(MaxOutboxStatuses.Queued, UserNotificationTypes.TaskChanged)]
+    [InlineData(MaxOutboxStatuses.Sent, UserNotificationTypes.TaskChanged)]
+    [InlineData(MaxOutboxStatuses.Failed, UserNotificationTypes.TaskChanged)]
+    [InlineData("known-failure", UserNotificationTypes.TaskChanged)]
     public async Task TaskProcessorSuppressesAnAlreadyQueuedDuplicate(string previousStatus, string notificationType, bool reassignment = false)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -203,6 +210,11 @@ public sealed partial class MaxOutboxServiceTests
             var key = reassignment
                 ? FormattableString.Invariant($"task:{task.Id}:reassigned-to:{fixture.UserId}:{fixture.Now:yyyyMMddHHmmssfff}")
                 : FormattableString.Invariant($"task:{task.Id}:assigned");
+            request = request with { EventKey = key, TaskId = task.Id };
+        }
+        if (notificationType == UserNotificationTypes.TaskChanged)
+        {
+            var key = DeadlineChangeKey(task.Id, task.DueAt, fixture.UserId, fixture.Now);
             request = request with { EventKey = key, TaskId = task.Id };
         }
         var first = await fixture.Outbox.QueueAsync(request, default);
@@ -250,6 +262,7 @@ public sealed partial class MaxOutboxServiceTests
             {
                 UserNotificationTypes.TaskCompleted => MaxOutboxService.DuplicateTaskCompletion,
                 UserNotificationTypes.TaskAssigned => MaxOutboxService.DuplicateTaskAssignment,
+                UserNotificationTypes.TaskChanged => MaxOutboxService.DuplicateTaskDueAtChange,
                 _ => MaxOutboxService.DuplicateTaskReminder,
             };
             Assert.Equal(expectedCode, duplicate.LastErrorCode);
@@ -267,12 +280,17 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("relinked-after-unknown-outcome", true, UserNotificationTypes.TaskAssigned)]
     [InlineData("relinked-after-cancellation", false, UserNotificationTypes.TaskAssigned)]
     [InlineData("changed-address", true, UserNotificationTypes.TaskAssigned, true)]
+    [InlineData("changed-address", true, UserNotificationTypes.TaskChanged)]
+    [InlineData("relinked-after-send", true, UserNotificationTypes.TaskChanged)]
+    [InlineData("relinked-after-unknown-outcome", true, UserNotificationTypes.TaskChanged)]
+    [InlineData("relinked-after-cancellation", false, UserNotificationTypes.TaskChanged)]
     public async Task TaskQueueKeepsOneDeliveryAcrossAddressAndLinkChanges(string scenario, bool reuseOriginal,
         string notificationType = UserNotificationTypes.TaskCompleted, bool reassignment = false)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
         var assignment = notificationType == UserNotificationTypes.TaskAssigned;
+        var deadlineChange = notificationType == UserNotificationTypes.TaskChanged;
         var reassignmentPrefix = FormattableString.Invariant($"task:{task.Id}:reassigned-to:{fixture.UserId}:");
         var request = TaskRequest(fixture, task, notificationType) with
         {
@@ -280,6 +298,7 @@ public sealed partial class MaxOutboxServiceTests
             {
                 (true, true) => FormattableString.Invariant($"{reassignmentPrefix}{fixture.Now:yyyyMMddHHmmssfff}"),
                 (true, false) => FormattableString.Invariant($"task:{task.Id}:assigned"),
+                _ when deadlineChange => DeadlineChangeKey(task.Id, task.DueAt, fixture.UserId, fixture.Now),
                 _ => FormattableString.Invariant($"task:{task.Id}:status:{Guid.NewGuid():N}"),
             },
             TaskId = task.Id,
@@ -320,7 +339,9 @@ public sealed partial class MaxOutboxServiceTests
 
         var nextEventKey = assignment
             ? FormattableString.Invariant($"{reassignmentPrefix}{fixture.Now.AddMilliseconds(1):yyyyMMddHHmmssfff}")
-            : FormattableString.Invariant($"task:{task.Id}:status:{Guid.NewGuid():N}");
+            : deadlineChange
+                ? DeadlineChangeKey(task.Id, task.DueAt.AddHours(1), fixture.UserId, fixture.Now.AddMilliseconds(1))
+                : FormattableString.Invariant($"task:{task.Id}:status:{Guid.NewGuid():N}");
         var nextEvent = await queue.QueueAsync(updated with { EventKey = nextEventKey }, default);
         Assert.NotEqual(saved.Id, nextEvent.Id);
         Assert.Equal(reuseOriginal ? 2 : 3, await fixture.Db.MaxOutboxMessages.CountAsync());
