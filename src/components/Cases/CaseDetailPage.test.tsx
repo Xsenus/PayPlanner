@@ -5372,6 +5372,54 @@ describe('CaseDetailPage', () => {
     expect(copy).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])('recovers from an unavailable disk copy with the original visible in CRM: %s', async sourceVisible => {
+    vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, version: '"bound"', connectionId: null, path: null });
+    const source = createCaseDocument({ id: 9, originalFileName: 'claim.pdf' });
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue(sourceVisible ? [source] : [{ ...source, id: 11 }]);
+    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+    copy.mockReset().mockResolvedValue({ success: true, path: 'claim.pdf' });
+    const disk = vi.mocked(apiService.downloadCaseDiskFile);
+    const diskBlob = new Blob(['disk']);
+    disk.mockReset().mockRejectedValueOnce(new ApiHttpFailure(404, 'Папка или файл недоступны.'))
+      .mockResolvedValueOnce({ blob: diskBlob, fileName: 'claim.pdf' });
+    const original = vi.mocked(apiService.downloadCaseDocument);
+    const originalBlob = new Blob(['CRM']);
+    original.mockResolvedValueOnce({ blob: originalBlob, fileName: 'claim.pdf' });
+    const old = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    const createUrl = vi.fn(() => 'blob:case-copy');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
+    onTestFinished(() => { if (old) Object.defineProperty(URL, 'createObjectURL', old); else Reflect.deleteProperty(URL, 'createObjectURL'); });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => click.mockRestore());
+
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
+    const file = new File(['claim'], 'claim.pdf');
+    fireEvent.change(await screen.findByLabelText('Файл документа'), { target: { files: [file] } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Сохранить копию в папку дела на Яндекс.Диске' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Загрузить$/u }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Скачать копию с Яндекс.Диска' }));
+    await screen.findByText('Копия на Яндекс.Диске или её папка недоступны.');
+    expect(screen.queryByText('Копия в папке дела: claim.pdf')).toBeNull();
+    expect(screen.queryByText('Документ «claim.pdf» сохранён в CRM и в папке дела на Яндекс.Диске.')).toBeNull();
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(original).not.toHaveBeenCalled();
+    if (sourceVisible) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Скачать исходный документ из CRM' }));
+      await waitFor(() => expect(original).toHaveBeenCalledExactlyOnceWith(15, 9, { signal: expect.any(AbortSignal) }));
+      await waitFor(() => expect(createUrl).toHaveBeenCalledWith(originalBlob));
+    } else {
+      expect(screen.queryByRole('button', { name: 'Скачать исходный документ из CRM' })).toBeNull();
+    }
+    const retry = screen.getByRole('button', { name: 'Повторить скачивание копии' });
+    await waitFor(() => expect(retry).toHaveProperty('disabled', false));
+    fireEvent.click(retry);
+    expect(await screen.findByText('Копия в папке дела: claim.pdf')).toBeTruthy();
+    expect(createUrl).toHaveBeenLastCalledWith(diskBlob);
+    expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9, '"bound"');
+  });
+
   it.each(['success', 'error', 'unconfirmed', 'unknown server result', 'changed'] as const)('keeps the CRM upload when the bound folder copy returns %s', async outcome => {
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"original"' });
