@@ -1180,7 +1180,7 @@ public sealed class MaxOutboxProcessor(
             && eventKey.Contains(":reassigned-to:", StringComparison.Ordinal))
         {
             var expectedPrefix = FormattableString.Invariant($"{MaxTaskNotificationPresentation.ReassignedToPrefix(taskId)}{recipientId}:");
-            if (!eventKey.StartsWith(expectedPrefix, StringComparison.Ordinal)) return Task.FromResult<string?>(null);
+            if (ReadReassignmentStamp(eventKey, expectedPrefix) is null) return Task.FromResult<string?>(null);
             tasks = tasks.ForCurrentAssignee(recipientId);
         }
         else
@@ -1197,7 +1197,7 @@ public sealed class MaxOutboxProcessor(
         var tasks = visibleTasks.Where(task => task.Id == taskId);
         if (notificationType == UserNotificationTypes.TaskChanged)
         {
-            var (explicitRecipient, transitionToken) = ReadTaskChangeContext(changeMetadata);
+            var (explicitRecipient, transitionToken, assigneeRecorded, recordedAssigneeId) = ReadTaskChangeContext(changeMetadata);
             tasks = tasks.WhereOpenForTaskNotification();
             if (transitionToken is not null)
                 tasks = tasks.Where(task => task.StatusTransitionToken == transitionToken);
@@ -1206,7 +1206,7 @@ public sealed class MaxOutboxProcessor(
             if (eventKey.StartsWith(reassignmentPrefix, StringComparison.Ordinal))
             {
                 var formerAssigneePrefix = FormattableString.Invariant($"{reassignmentPrefix}{recipientId}:");
-                if (!eventKey.StartsWith(formerAssigneePrefix, StringComparison.Ordinal))
+                if (ReadReassignmentStamp(eventKey, formerAssigneePrefix) is null)
                     return Task.FromResult<string?>(null);
 
                 tasks = tasks.Where(task => task.AssigneeUserId != recipientId
@@ -1219,6 +1219,8 @@ public sealed class MaxOutboxProcessor(
                     return Task.FromResult<string?>(null);
 
                 tasks = ForTaskParticipants(tasks, recipientId);
+                if (assigneeRecorded)
+                    tasks = tasks.Where(task => task.AssigneeUserId == recordedAssigneeId);
             }
             else if (!explicitRecipient)
                 tasks = ForTaskParticipants(tasks, recipientId);
@@ -1397,7 +1399,8 @@ public sealed class MaxOutboxProcessor(
         return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
     }
 
-    private static (bool ExplicitRecipient, string? TransitionToken) ReadTaskChangeContext(string? metadata)
+    private static (bool ExplicitRecipient, string? TransitionToken, bool AssigneeRecorded, int? AssigneeId)
+        ReadTaskChangeContext(string? metadata)
     {
         if (metadata is null) return default;
         try
@@ -1410,7 +1413,20 @@ public sealed class MaxOutboxProcessor(
                 && value.ValueKind == JsonValueKind.True;
             var transitionToken = root.TryGetProperty("statusTransitionToken", out var token) && token.ValueKind == JsonValueKind.String
                 ? token.GetString() : null;
-            return (explicitRecipient, string.IsNullOrWhiteSpace(transitionToken) ? null : transitionToken);
+            var assigneeRecorded = false;
+            int? assigneeId = null;
+            if (root.TryGetProperty("assigneeUserId", out var assignee))
+            {
+                if (assignee.ValueKind == JsonValueKind.Null)
+                    assigneeRecorded = true;
+                else if (assignee.ValueKind == JsonValueKind.Number && assignee.TryGetInt32(out var id) && id > 0)
+                {
+                    assigneeRecorded = true;
+                    assigneeId = id;
+                }
+            }
+
+            return (explicitRecipient, string.IsNullOrWhiteSpace(transitionToken) ? null : transitionToken, assigneeRecorded, assigneeId);
         }
         catch (JsonException)
         {

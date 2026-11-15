@@ -3691,6 +3691,7 @@ public partial class NotificationServiceTests
             AuthorName = author.FullName,
             AssigneeUserId = newAssignee.Id,
             AssigneeName = newAssignee.FullName,
+            UpdatedAt = new DateTime(2026, 10, 31, 12, 34, 56, 789, DateTimeKind.Utc),
             DueAt = DateTime.UtcNow.AddHours(4),
             RemindersJson = "[]",
             ChannelsJson = "[\"inApp\"]",
@@ -3718,12 +3719,14 @@ public partial class NotificationServiceTests
 
         var newAssigneeNotification = Assert.Single(notifications, item => item.RecipientUserId == newAssignee.Id);
         Assert.Equal(UserNotificationTypes.TaskAssigned, newAssigneeNotification.Type);
+        Assert.Equal($"task:{task.Id}:reassigned-to:{newAssignee.Id}:20261031123456789", newAssigneeNotification.EventKey);
         Assert.Contains("Задача назначена вам", newAssigneeNotification.Title, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Старый исполнитель", newAssigneeNotification.BodyPreview, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Новый исполнитель", newAssigneeNotification.BodyPreview, StringComparison.OrdinalIgnoreCase);
 
         var previousAssigneeNotification = Assert.Single(notifications, item => item.RecipientUserId == previousAssignee.Id);
         Assert.Equal(UserNotificationTypes.TaskChanged, previousAssigneeNotification.Type);
+        Assert.Equal($"task:{task.Id}:reassigned-from:{previousAssignee.Id}:20261031123456789", previousAssigneeNotification.EventKey);
         Assert.Equal("amber", previousAssigneeNotification.Tone);
         Assert.Contains("Задача снята с вас", previousAssigneeNotification.Title, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Передали задачу другому исполнителю.", previousAssigneeNotification.BodyPreview, StringComparison.OrdinalIgnoreCase);

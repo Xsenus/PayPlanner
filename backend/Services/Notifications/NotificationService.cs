@@ -906,7 +906,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         var templateStorage = assignedTemplateDefinition is null && changedTemplateDefinition is null
             ? new NotificationTemplateStorage()
             : await LoadTemplateStorageAsync(cancellationToken);
-        var eventStamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+        var eventStamp = (task.UpdatedAt ?? task.CreatedAt).ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
         var deliveries = new List<NotificationDelivery>();
 
         if (currentAssigneeUserId.HasValue && currentAssigneeUserId.Value != actorUserId)

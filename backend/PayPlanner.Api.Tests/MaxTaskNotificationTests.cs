@@ -496,7 +496,7 @@ public sealed partial class MaxOutboxServiceTests
         {
             EventKey = notificationType == UserNotificationTypes.TaskCompleted
                 ? $"task:{task.Id}:completed"
-                : $"task:{task.Id}:reassigned-to:{fixture.UserId}:current",
+                : $"task:{task.Id}:reassigned-to:{fixture.UserId}:20261114043000000",
         };
         var message = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
         change.TaskId = task.Id;
@@ -1114,6 +1114,7 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("change-former-assignee-co-assignee", false)]
     [InlineData("change-former-assignee-closed", false)]
     [InlineData("change-former-assignee-wrong-recipient", false)]
+    [InlineData("change-former-assignee-invalid-timestamp", false)]
     [InlineData("comment-removed-recipient", false)]
     [InlineData("comment-current", true)]
     [InlineData("comment-on-closed-task", true)]
@@ -1142,7 +1143,8 @@ public sealed partial class MaxOutboxServiceTests
         if (isRemoval)
         {
             var recipientInKey = scenario == "change-former-assignee-wrong-recipient" ? fixture.UserId + 1 : fixture.UserId;
-            key = $"task:{task.Id}:reassigned-from:{recipientInKey}:20261114044000000";
+            var stamp = scenario == "change-former-assignee-invalid-timestamp" ? "20261314044000000" : "20261114044000000";
+            key = $"task:{task.Id}:reassigned-from:{recipientInKey}:{stamp}";
         }
         if (scenario is "change-explicit" or "change-explicit-after-close")
         {
@@ -1514,16 +1516,18 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("reassigned", "assignee", "done", false)]
     [InlineData("initial", "assignee", " CANCELLED ", false)]
     [InlineData("wrong-recipient-key", "assignee", "new", false)]
+    [InlineData("invalid-timestamp", "assignee", "new", false)]
     public async Task TaskAssignmentNotification_RequiresCurrentRoleAndOpenTask(
         string assignment, string role, string status, bool shouldSend)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
         (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        var stamp = assignment == "invalid-timestamp" ? "20261314043000000" : "20261114043000000";
         var request = TaskRequest(fixture, task) with
         {
             EventKey = assignment == "initial" ? $"task:{task.Id}:assigned"
-                : $"task:{task.Id}:reassigned-to:{(assignment == "wrong-recipient-key" ? fixture.UserId + 1 : fixture.UserId)}:20261114043000000",
+                : $"task:{task.Id}:reassigned-to:{(assignment == "wrong-recipient-key" ? fixture.UserId + 1 : fixture.UserId)}:{stamp}",
         };
         var queued = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
         task.Status = status;
@@ -1669,6 +1673,57 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(superseded ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Sent, first.Status);
         Assert.Equal(superseded ? "task-reassignment-replaced" : null, first.LastErrorCode);
         if (current is not null) Assert.Equal(MaxOutboxStatuses.Sent, current.Status);
+    }
+
+    [Theory]
+    [InlineData("current-assignee", true)]
+    [InlineData("changed-assignee", false)]
+    [InlineData("still-unassigned", true)]
+    [InlineData("assigned-since-queue", false)]
+    [InlineData("legacy-metadata", true)]
+    public async Task ObserverReassignmentChecksTheRecordedAssigneeWithoutWaitingForANewerNotice(string scenario, bool shouldSend)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var permissions = await fixture.Db.RolePermissions.SingleAsync();
+        permissions.ViewScope = DataVisibilityScope.All;
+        task.Participants.Add(new TaskJournalParticipant
+        {
+            UserId = fixture.UserId, Role = "observer", DisplayName = "Наблюдатель",
+        });
+        var assignee = new User
+        {
+            Email = "observer-reassignment-assignee@example.test", FullName = "Исполнитель", PasswordHash = "hash",
+            RoleId = permissions.RoleId, IsActive = true, IsApproved = true,
+        };
+        fixture.Db.Users.Add(assignee);
+        await fixture.Db.SaveChangesAsync();
+        var originalAssigneeId = scenario is "still-unassigned" or "assigned-since-queue" ? (int?)null : assignee.Id;
+        task.AssigneeUserId = originalAssigneeId;
+        var key = $"task:{task.Id}:reassigned-observer:{fixture.UserId}:20261114043000000";
+        fixture.Db.UserNotifications.Add(new UserNotification
+        {
+            RecipientUserId = fixture.UserId, Type = UserNotificationTypes.TaskChanged, EventKey = key,
+            ObjectType = "task", ObjectId = task.Id, TaskJournalItemId = task.Id,
+            MetadataJson = scenario == "legacy-metadata" ? "{}" : JsonSerializer.Serialize(new { assigneeUserId = originalAssigneeId }),
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskChanged) with
+        {
+            EventKey = key, TaskId = task.Id,
+        }, default);
+
+        if (scenario is "changed-assignee" or "legacy-metadata") task.AssigneeUserId = null;
+        if (scenario == "assigned-since-queue") task.AssigneeUserId = assignee.Id;
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
+        Assert.Equal(shouldSend ? null : "task-change-no-longer-current", message.LastErrorCode);
     }
 
     [Theory]
