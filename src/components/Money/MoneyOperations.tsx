@@ -304,7 +304,7 @@ function mapMoneyOperationToForm(source: MoneyOperationSource, initialData?: Mon
     ...initialData,
     source: initialData.source ?? source,
     currency: initialData.currency ?? null,
-    date: toDateInputValue(initialData.date) || defaultForm.date,
+    date: toDateInputValue(initialData.date),
     recognitionDate: toDateInputValue(initialData.recognitionDate) || '',
     createdAt: initialData.createdAt ?? new Date().toISOString(),
   };
@@ -2016,6 +2016,7 @@ function MoneyOperationModal({
 }) {
   const timeZoneId = useUserTimeZone();
   const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData, timeZoneId));
+  const operationDateDrafts = useRef<Partial<Record<MoneyOperationAccountingType, string>>>({});
   const dateHelpId = useId();
   const [showRecognitionDate, setShowRecognitionDate] = useState(Boolean(initialData?.recognitionDate));
   const [error, setError] = useState<string | null>(null);
@@ -2139,6 +2140,7 @@ function MoneyOperationModal({
       editorSession.current = { source, initialData };
       const nextForm = mapMoneyOperationToForm(source, initialData, timeZoneId);
       openedForm.current = nextForm;
+      operationDateDrafts.current = {};
       setShowRecognitionDate(Boolean(nextForm.recognitionDate));
       const defaultAccount = initialMoneyAccount(sourceMoneyAccounts, preferredMoneyAccountId);
       setForm(
@@ -2268,6 +2270,13 @@ function MoneyOperationModal({
 
   const setField = <K extends keyof MoneyOperation>(key: K, value: MoneyOperation[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
+  };
+  const handleAccountingTypeChange = (accountingType: MoneyOperationAccountingType) => {
+    if (accountingType === form.accountingType) return;
+    operationDateDrafts.current[form.accountingType] = form.date;
+    const date = operationDateDrafts.current[accountingType] ?? '';
+    setForm((previous) => ({ ...previous, accountingType, date }));
+    setError(null);
   };
   const setAmount = (amount: number) => {
     setForm((prev) => ({
@@ -2427,6 +2436,14 @@ function MoneyOperationModal({
       setError('Историческая операция доступна только для просмотра. Её счёт и принадлежность сохраняются.');
       return;
     }
+    if (form.direction === 'Transfer' && isPlannedOperation) {
+      setError('Перевод между счетами можно сохранить только как факт.');
+      return;
+    }
+    if (!form.date) {
+      setError(isPlannedOperation ? 'Укажите плановую дату операции.' : 'Укажите дату движения денег.');
+      return;
+    }
     if (!Number.isFinite(form.amount) || form.amount <= 0) {
       setError('Сумма денежной операции должна быть больше нуля.');
       return;
@@ -2563,7 +2580,7 @@ function MoneyOperationModal({
                 value={form.accountingType}
                 aria-label="Тип учёта денежной операции"
                 disabled={bankFactFieldsLocked}
-                onChange={(event) => setField('accountingType', event.target.value as MoneyOperationAccountingType)}
+                onChange={(event) => handleAccountingTypeChange(event.target.value as MoneyOperationAccountingType)}
                 className="border-none bg-transparent text-sm font-medium text-slate-700 focus:outline-none">
                 <option value="Fact">Факт</option>
                 <option value="Plan">План</option>

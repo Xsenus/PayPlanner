@@ -2406,7 +2406,7 @@ describe('MoneyOperations integration', () => {
     })));
   });
 
-  it('creates a paired transfer between money accounts from the operation form', async () => {
+  it.each([false, true])('creates a paired transfer only as a fact (starts as a plan: %s)', async (startsAsPlan) => {
     const user = userEvent.setup();
 
     render(<MoneyOperations source="Bank" />);
@@ -2424,6 +2424,16 @@ describe('MoneyOperations integration', () => {
     await user.type(screen.getByLabelText('Сумма, RUB'), '12000');
     await user.clear(screen.getByLabelText(/^Назначение$/));
     await user.type(screen.getByLabelText(/^Назначение$/), 'Инкассация в кассу');
+
+    const accountingType = screen.getByLabelText('Тип учёта денежной операции');
+    if (startsAsPlan) {
+      await user.selectOptions(accountingType, 'Plan');
+      fireEvent.change(screen.getByLabelText('Плановая дата операции'), { target: { value: '2026-04-26' } });
+      await user.click(getLastButton('Сохранить'));
+      expect(await screen.findByText('Перевод между счетами можно сохранить только как факт.')).toBeTruthy();
+      expect(createMoneyOperationTransferMock).not.toHaveBeenCalled();
+      await user.selectOptions(accountingType, 'Fact');
+    }
 
     const modalSaveButton = screen
       .getAllByRole('button', { name: 'Сохранить' })
@@ -3105,6 +3115,36 @@ describe('MoneyOperations integration', () => {
       1, expect.objectContaining({ accountingType: 'Plan', date: '2026-04-22', recognitionDate: '2026-04-18' }),
     ));
   }, 15000);
+
+  it.each([
+    ['Plan', 'Fact', 'Плановая дата операции', 'Дата движения денег', 'Укажите дату движения денег.'],
+    ['Fact', 'Plan', 'Дата движения денег', 'Плановая дата операции', 'Укажите плановую дату операции.'],
+  ] as const)('keeps operation dates separate when switching from %s to %s', async (from, to, fromLabel, toLabel, error) => {
+    const user = userEvent.setup();
+    operations = [createOperation({ moneyAccountId: 101, accountingType: from,
+      date: '2026-04-20', recognitionDate: '2026-04-18' })];
+    render(<MoneyOperations source="Bank" />);
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' }));
+    const accountingType = dialog.getByLabelText('Тип учёта денежной операции');
+    expect(dialog.getByLabelText(fromLabel)).toHaveProperty('value', '2026-04-20');
+    await user.selectOptions(accountingType, to);
+    expect(dialog.getByLabelText(toLabel)).toHaveProperty('value', '');
+    await user.click(dialog.getByRole('button', { name: 'Сохранить' }));
+    expect(await dialog.findByText(error)).toBeTruthy();
+    expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+
+    fireEvent.change(dialog.getByLabelText(toLabel), { target: { value: '2026-04-23' } });
+    await user.selectOptions(accountingType, from);
+    expect(dialog.getByLabelText(fromLabel)).toHaveProperty('value', '2026-04-20');
+    await user.selectOptions(accountingType, to);
+    expect(dialog.getByLabelText(toLabel)).toHaveProperty('value', '2026-04-23');
+    expect(dialog.getByLabelText('Дата признания расхода')).toHaveProperty('value', '2026-04-18');
+    await user.click(dialog.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(
+      1, expect.objectContaining({ accountingType: to, date: '2026-04-23', recognitionDate: '2026-04-18' }),
+    ));
+  });
 
   it('previews an invoice found by ID before linking it to a bank operation', async () => {
     const user = userEvent.setup();
@@ -5526,7 +5566,7 @@ describe('MoneyOperations integration', () => {
       expect(statement.getByRole('searchbox')).toHaveProperty('value', 'ёжик');
       expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(1);
       expect(updateMoneyOperationMock).not.toHaveBeenCalled();
-      expect(toastSuccessMock).not.toHaveBeenCalled();
+      expect(toastSuccessMock).toHaveBeenCalledExactlyOnceWith('Создано операций: 129. Пропущено: 1.', 'Выписка банка');
     }, 15000);
 
     it('retries the allocation history from the statement without reopening the reconciliation result', async () => {
@@ -6724,16 +6764,21 @@ describe('MoneyOperations integration', () => {
     await selectBankImportAccount(user);
     await user.click(screen.getByRole('button', { name: 'Проверить' }));
     await waitFor(() => expect(runBankStatementAutoImportMock).toHaveBeenCalledTimes(1));
-    const requestsBefore = getMoneyOperationsPagedMock.mock.calls.length;
+    const requestsBeforeRevocation = getMoneyOperationsPagedMock.mock.calls.length;
     permissionsState.paymentsCanCreate = false;
     rerender(<MoneyOperations source="Bank" />);
+    const expectedRequests = requestsBeforeRevocation + 1;
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenCalledTimes(expectedRequests));
+    expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ moneyAccountId: undefined, accountName: undefined }), expectAbortOptions(),
+    );
     await act(async () => complete(createBankFolderRunResult({ filesFound: 1, created: 1, errors: ['bad.csv: Ошибка чтения.'] })));
     expect(screen.queryByRole('alert', { name: 'Результат подгрузки выписок' })).toBeNull();
     expect(screen.queryByRole('status', { name: 'Результат подгрузки выписок' })).toBeNull();
     expect(toastInfoMock).not.toHaveBeenCalled();
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).not.toHaveBeenCalled();
-    expect(getMoneyOperationsPagedMock).toHaveBeenCalledTimes(requestsBefore);
+    expect(getMoneyOperationsPagedMock).toHaveBeenCalledTimes(expectedRequests);
   });
 
   it.each(['file', 'folder'] as const)('bank import context: %s uses the explicitly selected stable ID across identical account names', async mode => {
@@ -6868,16 +6913,21 @@ describe('MoneyOperations integration', () => {
       fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(['synthetic'], 'statement.csv')] } });
     } else await user.click(screen.getByRole('button', { name: 'Проверить' }));
     await waitFor(() => expect(pendingRequest).toHaveBeenCalledTimes(1));
-    const requestsBeforeCompletion = getMoneyOperationsPagedMock.mock.calls.length;
+    const requestsBeforeRevocation = getMoneyOperationsPagedMock.mock.calls.length;
     permissionsState.paymentsCanCreate = false;
     rerender(<MoneyOperations source="Bank" />);
+    const expectedRequests = requestsBeforeRevocation + 1;
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenCalledTimes(expectedRequests));
+    expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ moneyAccountId: undefined, accountName: undefined }), expectAbortOptions(),
+    );
     await act(async () => {
       if (fail) reject(new Error('stale failure'));
       else complete({ rowsRead: 1, created: 1, skipped: 0, errors: [], operations: [], checkedAt: '2026-10-24T00:00:00Z', filesFound: 1, files: [] });
     });
     expect(toastSuccessMock).not.toHaveBeenCalled();
     expect(toastErrorMock).not.toHaveBeenCalled();
-    expect(getMoneyOperationsPagedMock).toHaveBeenCalledTimes(requestsBeforeCompletion);
+    expect(getMoneyOperationsPagedMock).toHaveBeenCalledTimes(expectedRequests);
     expect(screen.queryByText(/Импорт выписки: прочитано/)).toBeNull();
     expect(screen.queryByText(/Проверено файлов:/)).toBeNull();
   });
