@@ -65,6 +65,7 @@ export type AccountingOverviewView = {
   supplierDocuments?: Record<string, number>;
   taxRegister?: TaxRegisterView;
   plannedTax?: PlannedTaxView;
+  balanceCompanyId?: number;
 };
 const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
 const internalTransferLabel = 'Внутренний перевод';
@@ -841,10 +842,26 @@ function TaxRegisterExport({ companyId, year, enabled }: { companyId: number; ye
   );
 }
 
-function BalancesBySource({ rows, startDate, endDate, onNavigate, onOpenAccount }: {
+function balanceCompanyOptions(rows: MoneyOperationAccountSummary[]) {
+  const names = new Map<number, string>();
+  for (const row of rows) {
+    if (row.moneyAccountId == null || row.companyId == null) continue;
+    const name = row.companyName?.trim();
+    if (name || !names.has(row.companyId)) names.set(row.companyId, name || `Компания №${row.companyId}`);
+  }
+  const counts = new Map<string, number>();
+  for (const name of names.values()) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return Array.from(names, ([id, name]) => ({
+    id, name: (counts.get(name) ?? 0) > 1 ? `${name} · №${id}` : name,
+  })).sort((left, right) => left.name.localeCompare(right.name, 'ru'));
+}
+
+function BalancesBySource({ rows, startDate, endDate, companyId, onCompanyChange, onNavigate, onOpenAccount }: {
   rows: MoneyOperationAccountSummary[];
   startDate: string;
   endDate: string;
+  companyId?: number;
+  onCompanyChange: (id?: number) => void;
   onNavigate: (tab: AccountingMoneyTab) => void;
   onOpenAccount?: (tab: AccountingMoneyTab, accountId: number) => void;
 }) {
@@ -853,8 +870,12 @@ function BalancesBySource({ rows, startDate, endDate, onNavigate, onOpenAccount 
     accounts: Array<{ id: number; companyId: number; name: string; currency: string; openingBalance: number | null; balance: number }>;
   }>();
   const totals = new Map<string, number>();
+  const openingTotals = new Map<string, number | null>();
+  const companies = balanceCompanyOptions(rows);
+  const companyNames = new Map(companies.map(company => [company.id, company.name]));
   let excluded = false;
   for (const row of rows) {
+    if (companyId !== undefined && row.companyId !== companyId) continue;
     if (!Object.hasOwn(sources, row.source) || row.currencyStatus !== 'single'
       || row.moneyAccountId == null || row.companyId == null
       || !row.currency || !/^[A-Z]{3}$/.test(row.currency)
@@ -870,6 +891,9 @@ function BalancesBySource({ rows, startDate, endDate, onNavigate, onOpenAccount 
     });
     grouped.set(row.source, group);
     totals.set(row.currency, (totals.get(row.currency) ?? 0) + row.endBalance);
+    const opening = openingTotals.get(row.currency);
+    openingTotals.set(row.currency, opening === null || row.startBalance == null || !Number.isFinite(row.startBalance)
+      ? null : (opening ?? 0) + row.startBalance);
   }
 
   return (
@@ -878,6 +902,19 @@ function BalancesBySource({ rows, startDate, endDate, onNavigate, onOpenAccount 
         Остатки по привязанным денежным счетам на конец дня <time dateTime={endDate}>{toRuDate(endDate)}</time>.
         Начало периода: <time dateTime={startDate}>{toRuDate(startDate)}</time>.
       </p>
+      {(companies.length > 0 || companyId !== undefined) && (
+        <label className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+          Компания по остаткам
+          <select className="rounded border border-slate-300 px-2 py-1" value={companyId ?? ''} onChange={event => {
+            const value = event.target.value;
+            if (!value || companyNames.has(Number(value))) onCompanyChange(value ? Number(value) : undefined);
+          }}>
+            <option value="">Все компании</option>
+            {companyId !== undefined && !companyNames.has(companyId) && <option value={companyId}>Выбранная компания</option>}
+            {companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
+          </select>
+        </label>
+      )}
       {excluded && <p className="mb-2 text-sm text-amber-800">Строки без подтверждённой валюты, источника, остатка или привязки к счёту и компании исключены.</p>}
       {grouped.size === 0 ? <p className="text-sm text-slate-600">Нет остатков с подтверждённой валютой.</p> : (
         <ul className="divide-y divide-slate-100 text-sm">
@@ -889,9 +926,11 @@ function BalancesBySource({ rows, startDate, endDate, onNavigate, onOpenAccount 
             for (const account of accounts) nameCounts.set(account.name, (nameCounts.get(account.name) ?? 0) + 1);
             return (
               <li key={source} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
-                <button type="button" className="font-medium text-indigo-700 hover:underline" onClick={() => onNavigate(sources[source].tab)}>
-                  {sources[source].label}
-                </button>
+                {companyId === undefined
+                  ? <button type="button" className="font-medium text-indigo-700 hover:underline" onClick={() => onNavigate(sources[source].tab)}>
+                    {sources[source].label}
+                  </button>
+                  : <span className="font-medium text-slate-900">{sources[source].label}</span>}
                 <ul aria-label={`Остатки по валютам · ${sources[source].label}`} className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
                   {Array.from(amounts).sort(([left], [right]) => left.localeCompare(right)).map(([currency, amount]) => (
                     <li key={currency}>{money(amount, currency)}</li>
@@ -905,10 +944,13 @@ function BalancesBySource({ rows, startDate, endDate, onNavigate, onOpenAccount 
                         ? `${account.name} · №${account.id}` : account.name || `Счёт №${account.id}`;
                       return <li key={`${account.companyId}:${account.id}:${account.currency}`}
                         className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2">
-                        {onOpenAccount
-                          ? <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
-                              onClick={() => onOpenAccount(sources[source].tab, account.id)}>{label}</button>
-                          : <span className="break-words">{label}</span>}
+                        <div className="min-w-0">
+                          {onOpenAccount
+                            ? <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
+                                onClick={() => onOpenAccount(sources[source].tab, account.id)}>{label}</button>
+                            : <span className="break-words">{label}</span>}
+                          <p className="break-words text-xs text-slate-600">{companyNames.get(account.companyId)}</p>
+                        </div>
                         <dl className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums">
                           <div><dt className="text-slate-600">На начало</dt><dd>{money(account.openingBalance, account.currency)}</dd></div>
                           <div><dt className="text-slate-600">На конец</dt><dd>{money(account.balance, account.currency)}</dd></div>
@@ -920,6 +962,14 @@ function BalancesBySource({ rows, startDate, endDate, onNavigate, onOpenAccount 
               </li>
             );
           })}
+          <li className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-b-lg bg-slate-50 px-2 py-2 font-semibold text-slate-900">
+            <span>На начало по показанным счетам</span>
+            <ul aria-label="Итого на начало по валютам" className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+              {Array.from(openingTotals).sort(([left], [right]) => left.localeCompare(right)).map(([currency, amount]) => (
+                <li key={currency}>{amount === null ? `${currency} · нет подтверждённой суммы` : money(amount, currency)}</li>
+              ))}
+            </ul>
+          </li>
           <li className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-b-lg bg-slate-50 px-2 py-2 font-semibold text-slate-900">
             <span>Итого по показанным счетам</span>
             <ul aria-label="Итого по валютам" className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
@@ -2103,6 +2153,7 @@ export default function AccountingOverview({
             <Panel title="Остатки по источникам" result={accountBalances}
               retry={{ label: 'Повторить загрузку остатков', onClick: () => setAccountBalancesRetry(value => value + 1) }}>
               {rows => <BalancesBySource rows={rows} startDate={from} endDate={to} onNavigate={openMoney}
+                companyId={currentView.balanceCompanyId} onCompanyChange={balanceCompanyId => setView({ balanceCompanyId })}
                 onOpenAccount={onOpenMoneyJournal && ((tab, moneyAccountId) => onOpenMoneyJournal(tab, { from, to, moneyAccountId }))} />}
             </Panel>
           </>

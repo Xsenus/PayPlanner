@@ -660,6 +660,12 @@ public partial class MoneyOperationsController : ControllerBase
                 })
                 .ToListAsync(cancellationToken);
 
+            var companyIds = rows.Where(row => row.MoneyAccountId.HasValue && row.CompanyId.HasValue)
+                .Select(row => row.CompanyId!.Value).Distinct().ToArray();
+            var companyNames = companyIds.Length == 0 ? new Dictionary<int, string>() : await _db.LegalEntities.AsNoTracking()
+                .Where(company => companyIds.Contains(company.Id))
+                .ToDictionaryAsync(company => company.Id, company => company.ShortName, cancellationToken);
+
             return rows.Select(row =>
             {
                 var confirmed = row.MoneyAccountId.HasValue && row.CompanyId.HasValue && !string.IsNullOrWhiteSpace(row.Currency);
@@ -669,6 +675,8 @@ public partial class MoneyOperationsController : ControllerBase
                     Source = ParseEnum<MoneyOperationSource>(row.Source),
                     AccountName = row.AccountName ?? row.LegacyName,
                     CompanyId = row.CompanyId,
+                    CompanyName = row.MoneyAccountId.HasValue && row.CompanyId is int companyId
+                        ? companyNames.GetValueOrDefault(companyId) : null,
                     MoneyAccountId = row.MoneyAccountId,
                     Currency = row.Currency,
                     CurrencyStatus = !row.MoneyAccountId.HasValue || !row.CompanyId.HasValue ? "unattributed"

@@ -762,6 +762,8 @@ public class MoneySummaryCurrencyTests
         var accounts = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationAccountSummaryDto>>(Assert.IsType<OkObjectResult>(accountsResult.Result).Value);
         var account = Assert.Single(accounts);
         Assert.Equal(own.Id, account.CompanyId);
+        Assert.Equal("Своя", account.CompanyName);
+        Assert.DoesNotContain(accounts, item => item.CompanyName == foreign.ShortName);
         Assert.Equal(10m, account.Income);
         var dailyResult = await controller.GetDailyBalances(new DateTime(2026, 10, 20), new DateTime(2026, 10, 20), MoneyOperationSource.Bank, null);
         var daily = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationDailyBalanceDto>>(Assert.IsType<OkObjectResult>(dailyResult.Result).Value));
@@ -868,14 +870,18 @@ public class MoneySummaryCurrencyTests
         Assert.Equal(5, summaries.Count);
         var rubles = Assert.Single(summaries, row => row.MoneyAccountId == first.Id && row.Currency == "RUB");
         Assert.Equal("Одинаковый", rubles.AccountName);
+        Assert.Equal(company1.ShortName, rubles.CompanyName);
         Assert.Equal(100m, rubles.StartBalance);
         Assert.Equal(50m, rubles.Income);
         Assert.Equal(150m, rubles.EndBalance);
         Assert.Equal(25m, Assert.Single(summaries, row => row.MoneyAccountId == first.Id && row.Currency == "USD").EndBalance);
-        Assert.Equal(999m, Assert.Single(summaries, row => row.MoneyAccountId == second.Id).EndBalance);
+        var secondSummary = Assert.Single(summaries, row => row.MoneyAccountId == second.Id);
+        Assert.Equal(company2.ShortName, secondSummary.CompanyName);
+        Assert.Equal(999m, secondSummary.EndBalance);
         Assert.Null(Assert.Single(summaries, row => row.MoneyAccountId == first.Id && row.Currency is null).EndBalance);
         var legacy = Assert.Single(summaries, row => row.MoneyAccountId is null);
         Assert.Equal("unattributed", legacy.CurrencyStatus);
+        Assert.Null(legacy.CompanyName);
         Assert.Null(legacy.EndBalance);
         var unbounded = await controller.GetAccountSummaries(null, to, MoneyOperationSource.Bank);
         var allRows = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationAccountSummaryDto>>(Assert.IsType<OkObjectResult>(unbounded.Result).Value);

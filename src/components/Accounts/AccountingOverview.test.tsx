@@ -255,6 +255,59 @@ describe('AccountingOverview', () => {
     expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
   });
 
+  it('keeps balances and account links within the selected company and restores the selection on return', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currency: 'RUB',
+        currencyStatus: 'single', incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const first = {
+      accountName: 'Банк-партнёр', source: 'Bank', currencyStatus: 'single', currency: 'RUB',
+      moneyAccountId: 11, companyId: 1, companyName: 'Первая компания', startBalance: 100, income: 200,
+      expense: 0, endBalance: 300, incomeCount: 1, expenseCount: 0,
+    } as const;
+    const second = {
+      ...first, moneyAccountId: 22, companyId: 2, companyName: 'Вторая компания', startBalance: 400, endBalance: 600,
+    };
+    const summary = vi.mocked(apiService.getMoneyOperationAccountSummaries);
+    summary.mockResolvedValue([first, second]);
+    const open = vi.fn();
+    function OverviewRoute() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [inJournal, setInJournal] = useState(false);
+      return inJournal ? <button type="button" onClick={() => setInJournal(false)}>Вернуться в обзор</button>
+        : <AccountingOverview {...props} canViewMoney view={view} onViewChange={setView}
+          onOpenMoneyJournal={(...args) => { open(...args); setInJournal(true); }} />;
+    }
+    render(<OverviewRoute />);
+    const panel = () => within(screen.getByRole('heading', { name: 'Остатки по источникам' }).closest('section')!);
+    const select = await panel().findByRole('combobox', { name: 'Компания по остаткам' });
+    fireEvent.change(select, { target: { value: '2' } });
+    expect(summary).toHaveBeenCalledOnce();
+    expect(within(panel().getByRole('list', { name: 'Итого на начало по валютам' })).getByRole('listitem').textContent)
+      .toBe(formatCurrencySmart(400).full);
+    expect(within(panel().getByRole('list', { name: 'Итого по валютам' })).getByRole('listitem').textContent)
+      .toBe(formatCurrencySmart(600).full);
+    expect(panel().queryByRole('button', { name: 'Банк' })).toBeNull();
+
+    fireEvent.click(panel().getByText('Счета · Банк (1)'));
+    expect(panel().queryByText('Первая компания', { selector: 'p' })).toBeNull();
+    expect(panel().getByText('Вторая компания', { selector: 'p' })).toBeTruthy();
+    fireEvent.click(panel().getByRole('button', { name: 'Банк-партнёр' }));
+    expect(open).toHaveBeenCalledExactlyOnceWith('moneyBank', { from: '2026-11-01', to: '2026-11-13', moneyAccountId: 22 });
+
+    summary.mockResolvedValue([first]);
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    expect(await panel().findByRole('combobox', { name: 'Компания по остаткам' })).toHaveProperty('value', '2');
+    expect(panel().getByText('Нет остатков с подтверждённой валютой.')).toBeTruthy();
+    expect(panel().queryByRole('list', { name: 'Итого по валютам' })).toBeNull();
+    fireEvent.change(panel().getByRole('combobox', { name: 'Компания по остаткам' }), { target: { value: '' } });
+    expect(within(panel().getByRole('list', { name: 'Итого по валютам' })).getByRole('listitem').textContent)
+      .toBe(formatCurrencySmart(300).full);
+  });
+
   it('shows confirmed balances by source and currency even when the journal totals are mixed', async () => {
     vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
@@ -289,6 +342,8 @@ describe('AccountingOverview', () => {
     expect(balances.getByText('13.11.2026', { selector: 'time' }).getAttribute('datetime')).toBe('2026-11-13');
     expect(balances.getByText('01.11.2026', { selector: 'time' }).getAttribute('datetime')).toBe('2026-11-01');
     expect(balances.getByRole('button', { name: 'Электронные деньги' })).toBeTruthy();
+    const opening = within(balances.getByRole('list', { name: 'Итого на начало по валютам' }));
+    expect(opening.getByText('USD · нет подтверждённой суммы')).toBeTruthy();
     const total = within(balances.getByRole('list', { name: 'Итого по валютам' }));
     expect(total.getAllByRole('listitem').map(item => item.textContent)).toEqual([
       formatCurrencySmart(259.25, { currency: 'RUB' }).full,

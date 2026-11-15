@@ -75,6 +75,7 @@ public sealed class MoneyOperationAccountSummaryDto
     public MoneyOperationSource Source { get; init; }
     public int? MoneyAccountId { get; init; }
     public int? CompanyId { get; init; }
+    public string? CompanyName { get; init; }
     public string CurrencyStatus { get; init; } = "unknown";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)] public string? Currency { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)] public decimal? StartBalance { get; init; }
