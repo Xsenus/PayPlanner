@@ -1725,11 +1725,11 @@ public class PaymentsControllerTests
     }
 
     [Theory]
-    [InlineData(false, 2026, false)]
-    [InlineData(true, 2026, false)]
-    [InlineData(false, 2027, true)]
-    [InlineData(true, 2027, true)]
-    public async Task UpdateInvoiceManaged_WhenCashOrderNumberIsAlreadyUsed_GeneratesFreeNumber(bool archived, int orderYear, bool checkWrongSeries)
+    [InlineData(false, 2026)]
+    [InlineData(true, 2026)]
+    [InlineData(false, 2027)]
+    [InlineData(true, 2027)]
+    public async Task UpdateInvoiceManaged_UsesFreeCashOrderNumberAndPreservesAnIssuedAnnualNumber(bool archived, int orderYear)
     {
         await using var db = await CreateContextAsync();
 
@@ -1794,7 +1794,7 @@ public class PaymentsControllerTests
         update.PaymentDocumentDate = orderDate;
 
         await AuthenticatePaymentWriterAsync(db, controller);
-        if (checkWrongSeries)
+        if (orderYear >= 2027)
         {
             foreach (var wrongNumber in new[] { "ПКО-2026-9999", "РКО-2027-9999" })
             {
@@ -1821,6 +1821,26 @@ public class PaymentsControllerTests
         Assert.Equal(updated.PaymentOrderNumber, linkedOrder.Number);
         Assert.Equal(CashOrderType.Incoming, linkedOrder.Type);
         Assert.Equal(CashOrderStatus.Posted, linkedOrder.Status);
+
+        if (orderYear < 2027) return;
+
+        update.PaymentOrderNumber = "ПКО-2027-0010";
+        update.Description = "Отклонённое изменение";
+        var rejected = Assert.IsType<BadRequestObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, update, default));
+        Assert.Equal(CashOrderNumbering.AssignedNumberChangeMessage, JsonSerializer.SerializeToElement(rejected.Value).GetProperty("message").GetString());
+        db.ChangeTracker.Clear();
+        var unchanged = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == installment.Id);
+        Assert.Equal(linkedOrder.Number, unchanged.PaymentOrderNumber);
+        Assert.Equal("Cash installment 1/8", unchanged.Description);
+        Assert.Equal(linkedOrder.Number, (await db.CashOrders.AsNoTracking().SingleAsync(order => order.PaymentId == installment.Id)).Number);
+
+        update.PaymentOrderNumber = null;
+        update.Description = "Уточнённое описание";
+        var edited = Assert.IsType<Payment>(Assert.IsType<OkObjectResult>(
+            await controller.UpdateInvoiceManaged(installment.Id, update, default)).Value);
+        Assert.Equal("Уточнённое описание", edited.Description);
+        Assert.Equal(linkedOrder.Number, edited.PaymentOrderNumber);
+        Assert.Equal(linkedOrder.Id, (await db.CashOrders.AsNoTracking().SingleAsync(order => order.PaymentId == installment.Id)).Id);
     }
 
     [Fact]

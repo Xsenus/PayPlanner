@@ -3414,6 +3414,9 @@ public class PaymentsController : ControllerBase
             return BadRequest(new { message = CashOrderNumbering.AssignedSeriesChangeMessage });
 
         var requestedNumber = Normalize(payment.PaymentOrderNumber);
+        if (orderToUpdate is { Date.Year: >= 2027 } && requestedNumber is not null && requestedNumber != orderToUpdate.Number)
+            return BadRequest(new { message = CashOrderNumbering.AssignedNumberChangeMessage });
+
         if (requestedNumber is not null && requestedNumber != orderToUpdate?.Number
             && !CashOrderNumbering.MatchesAssignedSeries(requestedNumber, orderType, orderDate))
             return BadRequest(new { message = CashOrderNumbering.WrongSeriesMessage });
