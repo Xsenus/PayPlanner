@@ -1085,38 +1085,53 @@ public sealed class MaxOutboxProcessor(
         return (title, null, title is null ? cancellationCode : null);
     }
 
+    private const string ReassignmentStampFormat = "yyyyMMddHHmmssfff";
+
     private async Task<bool> HasNewerReassignmentNoticeAsync(int taskId, int recipientId, string notificationType,
         string eventKey, CancellationToken ct)
     {
-        var direction = notificationType switch
-        {
-            UserNotificationTypes.TaskAssigned => MaxTaskNotificationPresentation.ReassignedToPrefix(taskId),
-            UserNotificationTypes.TaskChanged => MaxTaskNotificationPresentation.ReassignedFromPrefix(taskId),
-            _ => null,
-        };
-        if (direction is null) return false;
+        if (notificationType is not (UserNotificationTypes.TaskAssigned or UserNotificationTypes.TaskChanged)) return false;
 
-        var prefix = FormattableString.Invariant($"{direction}{recipientId}:");
-        if (!IsDatedReassignmentKey(eventKey, prefix)) return false;
+        var assigned = ReassignmentRecipientPrefix(MaxTaskNotificationPresentation.ReassignedToPrefix(taskId), recipientId);
+        var removed = ReassignmentRecipientPrefix(MaxTaskNotificationPresentation.ReassignedFromPrefix(taskId), recipientId);
+        var observed = ReassignmentRecipientPrefix(MaxTaskNotificationPresentation.ReassignedObserverPrefix(taskId), recipientId);
+        var original = ReadReassignmentStamp(eventKey, notificationType, assigned, removed, observed);
+        if (original is null) return false;
 
-        // Inbox notices survive a delivery retry or changes to the verified MAX account.
-        // Use only a later notice for the same task, employee and direction.
-        var latestKey = await db.UserNotifications.AsNoTracking()
-            .Where(item => item.RecipientUserId == recipientId && item.Type == notificationType
-                && item.ObjectType == "task" && item.ObjectId == taskId
+        // The recipient can move between assignee and observer roles while messages are queued.
+        var stampLength = ReassignmentStampFormat.Length;
+        var stamp = eventKey[^stampLength..];
+        var laterNotices = db.UserNotifications.AsNoTracking()
+            .Where(item => item.RecipientUserId == recipientId && item.ObjectType == "task" && item.ObjectId == taskId
                 && (!item.TaskJournalItemId.HasValue || item.TaskJournalItemId == taskId)
-                && item.EventKey.StartsWith(prefix) && item.EventKey.Length == eventKey.Length)
-            .OrderByDescending(item => item.EventKey)
-            .Select(item => item.EventKey)
-            .FirstOrDefaultAsync(ct);
-        return latestKey is not null && IsDatedReassignmentKey(latestKey, prefix)
-            && string.CompareOrdinal(latestKey, eventKey) > 0;
+                && ((item.Type == UserNotificationTypes.TaskAssigned && item.EventKey.StartsWith(assigned)
+                        && item.EventKey.Length == assigned.Length + stampLength)
+                    || (item.Type == UserNotificationTypes.TaskChanged
+                        && ((item.EventKey.StartsWith(removed) && item.EventKey.Length == removed.Length + stampLength)
+                            || (item.EventKey.StartsWith(observed) && item.EventKey.Length == observed.Length + stampLength))))
+                && string.Compare(item.EventKey.Substring(item.EventKey.Length - stampLength), stamp) > 0)
+            .Select(item => new { item.EventKey, item.Type });
+        await foreach (var notice in laterNotices.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (ReadReassignmentStamp(notice.EventKey, notice.Type, assigned, removed, observed) > original)
+                return true;
+        }
+        return false;
     }
 
-    private static bool IsDatedReassignmentKey(string eventKey, string prefix)
+    private static string ReassignmentRecipientPrefix(string prefix, int recipientId)
+        => FormattableString.Invariant($"{prefix}{recipientId}:");
+
+    private static DateTime? ReadReassignmentStamp(string eventKey, string type, string assigned, string removed, string observed)
+        => type == UserNotificationTypes.TaskAssigned
+            ? ReadReassignmentStamp(eventKey, assigned)
+            : ReadReassignmentStamp(eventKey, removed) ?? ReadReassignmentStamp(eventKey, observed);
+
+    private static DateTime? ReadReassignmentStamp(string eventKey, string prefix)
         => eventKey.StartsWith(prefix, StringComparison.Ordinal)
-            && DateTime.TryParseExact(eventKey.AsSpan(prefix.Length), "yyyyMMddHHmmssfff",
-                CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+            && DateTime.TryParseExact(eventKey.AsSpan(prefix.Length), ReassignmentStampFormat,
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var stamp)
+            ? stamp : null;
 
     private static string TaskDeliveryCancellationCode(string notificationType) => notificationType switch
     {
@@ -1196,6 +1211,14 @@ public sealed class MaxOutboxProcessor(
 
                 tasks = tasks.Where(task => task.AssigneeUserId != recipientId
                     && !task.Participants.Any(participant => participant.UserId == recipientId && participant.Role.ToLower() == "assignee"));
+            }
+            else if (eventKey.StartsWith(MaxTaskNotificationPresentation.ReassignedObserverPrefix(taskId), StringComparison.Ordinal))
+            {
+                var observerPrefix = ReassignmentRecipientPrefix(MaxTaskNotificationPresentation.ReassignedObserverPrefix(taskId), recipientId);
+                if (ReadReassignmentStamp(eventKey, observerPrefix) is null)
+                    return Task.FromResult<string?>(null);
+
+                tasks = ForTaskParticipants(tasks, recipientId);
             }
             else if (!explicitRecipient)
                 tasks = ForTaskParticipants(tasks, recipientId);

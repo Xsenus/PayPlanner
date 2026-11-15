@@ -44,6 +44,8 @@ internal static class MaxTaskNotificationPresentation
 
     internal static string ReassignedToPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:reassigned-to:");
 
+    internal static string ReassignedObserverPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:reassigned-observer:");
+
     internal static string? ReadSpecificEventLabel(string notificationType, int taskId, string eventKey)
         => notificationType switch
         {
@@ -51,6 +53,8 @@ internal static class MaxTaskNotificationPresentation
                 => "Задача назначена вам",
             UserNotificationTypes.TaskChanged when eventKey.StartsWith(ReassignedFromPrefix(taskId), StringComparison.Ordinal)
                 => "Задача снята с вас",
+            UserNotificationTypes.TaskChanged when eventKey.StartsWith(ReassignedObserverPrefix(taskId), StringComparison.Ordinal)
+                => "Изменён исполнитель задачи",
             UserNotificationTypes.TaskChanged when eventKey.StartsWith(DueAtPrefix(taskId), StringComparison.Ordinal)
                 => "Изменён срок задачи",
             _ => null,

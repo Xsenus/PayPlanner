@@ -1596,6 +1596,82 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("observer", true)]
+    [InlineData("to", true)]
+    [InlineData("from", true)]
+    [InlineData("foreign-task", false)]
+    [InlineData("wrong-recipient-key", false)]
+    [InlineData("wrong-type", false)]
+    [InlineData("malformed", false)]
+    [InlineData("removed-observer", false)]
+    [InlineData("closed", false)]
+    [InlineData("wrong-original-recipient", false)]
+    public async Task ObserverReassignmentSendsOnlyTheCurrentChangeToAParticipant(string newer, bool superseded)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        task.AssigneeUserId = newer == "to" ? fixture.UserId : null;
+        task.AuthorUserId = null;
+        if (newer != "removed-observer")
+            task.Participants.Add(new TaskJournalParticipant
+            {
+                UserId = fixture.UserId, Role = "observer", DisplayName = "Наблюдатель",
+            });
+        if (newer == "closed") task.Status = "done";
+
+        var prefix = $"task:{task.Id}:reassigned-observer:{fixture.UserId}:";
+        var firstKey = newer == "wrong-original-recipient"
+            ? $"task:{task.Id}:reassigned-observer:{fixture.UserId + 1}:20261114043000000"
+            : prefix + "20261114043000000";
+        var newerType = newer is "to" or "wrong-type" ? UserNotificationTypes.TaskAssigned : UserNotificationTypes.TaskChanged;
+        var newerKey = newer switch
+        {
+            "to" or "from" => $"task:{task.Id}:reassigned-{newer}:{fixture.UserId}:20261114043100000",
+            "wrong-recipient-key" => $"task:{task.Id}:reassigned-observer:{fixture.UserId + 1}:20261114043100000",
+            _ => prefix + (newer == "malformed" ? "20991301000000000" : "20261114043100000"),
+        };
+
+        fixture.Db.UserNotifications.Add(new UserNotification
+        {
+            RecipientUserId = fixture.UserId, Type = newerType, EventKey = newerKey,
+            ObjectType = "task", ObjectId = newer == "foreign-task" ? task.Id + 1 : task.Id, TaskJournalItemId = task.Id,
+        });
+        if (superseded)
+        {
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId, Type = UserNotificationTypes.TaskChanged, EventKey = prefix + "20991301000000000",
+                ObjectType = "task", ObjectId = task.Id, TaskJournalItemId = task.Id,
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskChanged) with { EventKey = firstKey, TaskId = task.Id };
+        var first = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
+        var current = superseded
+            ? await fixture.Outbox.QueueAsync(request with { EventKey = newerKey, NotificationType = newerType }, CancellationToken.None)
+            : null;
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        if (newer is "removed-observer" or "closed" or "wrong-original-recipient")
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Cancelled, first.Status);
+            Assert.Equal("task-change-no-longer-current", first.LastErrorCode);
+            return;
+        }
+
+        var label = newer switch { "to" => "Задача назначена вам", "from" => "Задача снята с вас", _ => "Изменён исполнитель задачи" };
+        Assert.Equal($"Задача: {task.Title}\n{label}\nhttps://crm.example.test/tasks/{task.Id}", Assert.Single(api.Messages).Text);
+        Assert.Equal(superseded ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Sent, first.Status);
+        Assert.Equal(superseded ? "task-reassignment-replaced" : null, first.LastErrorCode);
+        if (current is not null) Assert.Equal(MaxOutboxStatuses.Sent, current.Status);
+    }
+
+    [Theory]
     [InlineData("permission")]
     [InlineData("participant")]
     [InlineData("active")]

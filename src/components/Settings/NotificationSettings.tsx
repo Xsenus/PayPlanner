@@ -3047,7 +3047,7 @@ function maxDeliveryCancellationReason(code: string): string {
     case 'task-removal-no-longer-current':
       return 'Задача закрыта или снятие с исполнителя больше не актуально.';
     case 'task-reassignment-replaced':
-      return 'По этой задаче и сотруднику есть более свежее уведомление о том же назначении или снятии.';
+      return 'По этой задаче и сотруднику уже есть более свежее уведомление о смене исполнителя.';
     case 'task-approval-no-longer-current':
       return 'Согласование, срок или получатель изменились либо задача недоступна.';
     case 'task-approval-decision-no-longer-current':

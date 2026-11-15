@@ -18,6 +18,7 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests
     [InlineData("admin", true)]
     [InlineData("foreign", false)]
     [InlineData("sales", false)]
+    [InlineData("observer-switch", true)]
     public async Task ShortTaskMessageUsesFreshDatabaseVisibilityOnPostgreSql(string scope, bool allowed)
     {
         await using var lease = await databases.CreateDatabaseAsync("pp_max_task_access_");
@@ -46,7 +47,7 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests
             AssigneeUserId = colleague.Id,
             SalesRequestId = scope == "sales" ? 901 : null
         };
-        if (scope == "sales") task.AssigneeUserId = user.Id;
+        if (scope is "sales" or "observer-switch") task.AssigneeUserId = user.Id;
         if (scope == "participant") task.Participants.Add(new TaskJournalParticipant { UserId = user.Id, DisplayName = user.FullName });
         db.TaskJournalItems.Add(task);
         db.MaxRecipientLinks.Add(new MaxRecipientLink
@@ -58,14 +59,40 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests
             LinkTokenHash = Guid.NewGuid().ToString("N")
         });
         await db.SaveChangesAsync();
-        var queued = await new MaxOutboxService(db, settings, protection, clock).QueueAsync(new MaxQueueRequest(
-            user.Id, MaxMessengerScenarios.Notifications, new string('я', 240), "ignored",
-            "Открыть задачу", $"https://crm.example.test/tasks/{task.Id}", UserNotificationTypes.TaskAssigned), CancellationToken.None);
+        var outbox = new MaxOutboxService(db, settings, protection, clock);
+        var request = new MaxQueueRequest(user.Id, MaxMessengerScenarios.Notifications, new string('я', 240), "ignored",
+            "Открыть задачу", $"https://crm.example.test/tasks/{task.Id}", UserNotificationTypes.TaskAssigned);
+        int? observerMessageId = null;
+        if (scope == "observer-switch")
+        {
+            request = request with { EventKey = $"task:{task.Id}:reassigned-to:{user.Id}:20261023114500000", TaskId = task.Id };
+            db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = user.Id, Type = UserNotificationTypes.TaskAssigned, EventKey = request.EventKey,
+                ObjectType = "task", ObjectId = task.Id, TaskJournalItemId = task.Id,
+            });
+            await db.SaveChangesAsync();
+            var observerMessage = await outbox.QueueAsync(request with
+            {
+                EventKey = $"task:{task.Id}:reassigned-observer:{user.Id}:20261023113000000",
+                NotificationType = UserNotificationTypes.TaskChanged,
+            }, CancellationToken.None);
+            observerMessageId = observerMessage.Id;
+        }
+
+        var queued = await outbox.QueueAsync(request, CancellationToken.None);
         db.ChangeTracker.Clear();
         var api = new BlockingMaxApi();
         api.Release.TrySetResult();
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://crm.example.test/" }).Build();
-        Assert.Equal(1, await new MaxOutboxProcessor(db, settings, api, protection, clock, NullLogger<MaxOutboxProcessor>.Instance, configuration).ProcessBatchAsync(CancellationToken.None));
+        Assert.Equal(observerMessageId.HasValue ? 2 : 1, await new MaxOutboxProcessor(db, settings, api, protection, clock,
+            NullLogger<MaxOutboxProcessor>.Instance, configuration).ProcessBatchAsync(CancellationToken.None));
+        if (observerMessageId is int observerId)
+        {
+            var earlier = await db.MaxOutboxMessages.AsNoTracking().SingleAsync(x => x.Id == observerId);
+            Assert.Equal(MaxOutboxStatuses.Cancelled, earlier.Status);
+            Assert.Equal("task-reassignment-replaced", earlier.LastErrorCode);
+        }
         var stored = await db.MaxOutboxMessages.AsNoTracking().SingleAsync(x => x.Id == queued.Id);
         Assert.Equal(allowed ? 1 : 0, api.Calls);
         Assert.Equal(allowed ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, stored.Status);
