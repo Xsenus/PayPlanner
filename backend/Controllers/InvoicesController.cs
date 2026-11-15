@@ -1784,13 +1784,6 @@ public class InvoicesController : ControllerBase
             && request.Amount != VatCalculator.DocumentTotal(request.LineItems.Select(item => new VatLine(item.Quantity, item.Price, item.VatRate))))
             return BadRequest(new { message = "Сумма счёта должна совпадать с суммой округлённых позиций." });
 
-        var caseOwner = ResolveInvoiceCaseOwner(request);
-        var clientCaseValidation = await ValidateInvoiceClientCasesAsync(caseOwner.ClientId, caseOwner.LegalEntityId, request, ct);
-        if (clientCaseValidation.Error is not null)
-        {
-            return clientCaseValidation.Error;
-        }
-
         var billingTaskIds = (request.BillingTaskIds ?? [])
             .Where(id => id > 0)
             .Distinct()
@@ -1802,7 +1795,14 @@ public class InvoicesController : ControllerBase
         if (expectedBillingTaskVersions is not null && (billingTaskIds.Count == 0
             || expectedBillingTaskVersions.Count != billingTaskIds.Count
             || billingTaskIds.Any(id => !expectedBillingTaskVersions.ContainsKey(id))))
-            return BadRequest(new { message = "Не удалось подтвердить состав задач в черновике. Подготовьте счёт заново из «Анализа оплаты задач»." });
+            return BadRequest(new { code = "invoice-billing-tasks-changed", message = "Не удалось подтвердить состав задач в черновике. Подготовьте счёт заново из «Анализа оплаты задач»." });
+
+        var caseOwner = ResolveInvoiceCaseOwner(request);
+        var clientCaseValidation = expectedBillingTaskVersions is null
+            ? await ValidateInvoiceClientCasesAsync(caseOwner.ClientId, caseOwner.LegalEntityId, request, ct)
+            : (Error: (ActionResult?)null, ClientCaseIds: new List<int>());
+        if (clientCaseValidation.Error is not null)
+            return clientCaseValidation.Error;
 
         await using var createTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         if (requestId is { } lockedRequestId && actorId is { } lockedActorId && payloadIdentity is not null)
@@ -1865,6 +1865,17 @@ public class InvoicesController : ControllerBase
             return BadRequest(new { code = "invoice-billing-tasks-changed", message = "В счёт можно добавить только ещё не выставленные платные задачи по фактической оплате." });
         }
 
+        // A task may have changed the very counterparty or case that caused form validation to fail.
+        if (expectedBillingTaskVersions is not null)
+        {
+            if (billingTasks.Any(task =>
+                PaymentDomainService.NormalizeUtcInstant(task.UpdatedAt) != expectedBillingTaskVersions[task.Id]?.UtcDateTime))
+                return UnprocessableEntity(new { code = "invoice-billing-tasks-changed", message = "После подготовки счёта выбранные задачи изменились. Обновите сверку и подготовьте новый черновик." });
+            clientCaseValidation = await ValidateInvoiceClientCasesAsync(caseOwner.ClientId, caseOwner.LegalEntityId, request, ct);
+            if (clientCaseValidation.Error is not null)
+                return clientCaseValidation.Error;
+        }
+
         if (billingTasks.Any(task => task.ClientId != request.ClientId || task.LegalEntityId != request.LegalEntityId))
         {
             return BadRequest(new { message = "Все выбранные задачи должны относиться к контрагенту счёта." });
@@ -1874,10 +1885,6 @@ public class InvoicesController : ControllerBase
         {
             return BadRequest(new { message = "Добавьте в счёт все дела, к которым относятся выбранные задачи." });
         }
-
-        if (expectedBillingTaskVersions is not null && billingTasks.Any(task =>
-            PaymentDomainService.NormalizeUtcInstant(task.UpdatedAt) != expectedBillingTaskVersions[task.Id]?.UtcDateTime))
-            return UnprocessableEntity(new { code = "invoice-billing-tasks-changed", message = "После подготовки счёта выбранные задачи изменились. Обновите сверку и подготовьте новый черновик." });
 
         var actValidation = await ValidateInvoiceActsAsync(request.ClientId, request.LegalEntityId, request, null, null, ct);
         if (actValidation.Error is not null)

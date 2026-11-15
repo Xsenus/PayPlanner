@@ -358,18 +358,33 @@ public class InvoicesControllerCrudTests
         Assert.Equal(1, await db.Invoices.CountAsync());
     }
 
-    [Fact]
-    public async Task Create_RejectsAStaleTaskDraftBeforeCreatingTheInvoice()
+    [Theory]
+    [InlineData("edited")]
+    [InlineData("task-moved-to-another-case")]
+    [InlineData("case-and-task-transferred")]
+    public async Task Create_RejectsAStaleTaskDraftBeforeCreatingTheInvoice(string change)
     {
         await using var db = await CreateContextAsync();
         var actorId = await CreateUserAsync(db, "Billing Admin", roleName: "admin");
         var clientId = await CreateClientAsync(db, "Billing Client");
         var caseId = await CreateClientCaseAsync(db, clientId, "Billing Case");
+        var currentClientId = change == "case-and-task-transferred"
+            ? await CreateClientAsync(db, "Another Client")
+            : clientId;
+        var currentCaseId = change == "task-moved-to-another-case"
+            ? await CreateClientCaseAsync(db, clientId, "Another Billing Case")
+            : caseId;
+        if (currentClientId != clientId)
+        {
+            var transferredCase = await db.ClientCases.SingleAsync(item => item.Id == caseId);
+            transferredCase.ClientId = currentClientId;
+        }
+
         var selectedAt = new DateTime(2026, 7, 15, 10, 10, 10, DateTimeKind.Utc);
         var task = new TaskJournalItem
         {
-            ClientId = clientId,
-            ClientCaseId = caseId,
+            ClientId = currentClientId,
+            ClientCaseId = currentCaseId,
             ObjectName = "Billing Case",
             Title = "Уточнённая работа",
             AuthorUserId = actorId,
@@ -388,7 +403,8 @@ public class InvoicesControllerCrudTests
         request.ClientCaseIds = [caseId];
         request.BillingTaskIds = [task.Id];
         request.ExpectedBillingTaskUpdatedAtById = new Dictionary<int, DateTimeOffset?> { [task.Id + 1] = selectedAt };
-        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+        var invalidSnapshot = Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+        Assert.Equal("invoice-billing-tasks-changed", JsonSerializer.SerializeToElement(invalidSnapshot.Value).GetProperty("code").GetString());
 
         request.ExpectedBillingTaskUpdatedAtById = new Dictionary<int, DateTimeOffset?> { [task.Id] = selectedAt };
         var changedTasks = Assert.IsType<UnprocessableEntityObjectResult>((await controller.Create(request, default)).Result);
@@ -397,6 +413,19 @@ public class InvoicesControllerCrudTests
         Assert.Null((await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).BillingInvoiceId);
 
         request.ExpectedBillingTaskUpdatedAtById[task.Id] = selectedAt.AddSeconds(1);
+        if (change != "edited")
+        {
+            var stillInvalid = Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+            var response = JsonSerializer.SerializeToElement(stillInvalid.Value);
+            var message = response.ValueKind == JsonValueKind.String
+                ? response.GetString()
+                : response.GetProperty("message").GetString();
+            Assert.Contains(change == "task-moved-to-another-case" ? "Добавьте в счёт все дела" : "Дела не связаны", message);
+            Assert.Empty(await db.Invoices.ToListAsync());
+        }
+
+        request.ClientId = currentClientId;
+        request.ClientCaseIds = [currentCaseId];
         var saved = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
         Assert.Equal(saved.Id, (await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).BillingInvoiceId);
         var replay = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>((await controller.Create(request, default)).Result).Value);
