@@ -134,7 +134,7 @@ describe('TaskJournal', () => {
       const view = await renderJournal(rows, { initialView: 'calendar', periodMode: 'day', assignees, waitForTitle: null });
       const picker = await screen.findByLabelText('Календарь сотрудника или отдела');
       const departmentKey = legacy ? 'юристы' : '2';
-      const option = 'department:' + departmentKey;
+      const option = 'department:' + (legacy ? 'name:' : '') + departmentKey;
       await waitFor(() => expect(picker.querySelector(`option[value="${option}"]`)).toBeTruthy());
       fireEvent.change(picker, { target: { value: option } });
       expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
@@ -922,7 +922,7 @@ describe('TaskJournal', () => {
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
       expect.objectContaining({ responsibleUserId: 9 }), { signal: expect.any(AbortSignal) }));
-    fireEvent.change(filter, { target: { value: 'department:офис' } });
+    fireEvent.change(filter, { target: { value: 'department:name:офис' } });
     expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
     expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
@@ -956,6 +956,46 @@ describe('TaskJournal', () => {
     expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
     await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
       expect.objectContaining({ responsibleUserId: 10 }), { signal: expect.any(AbortSignal) }));
+  });
+
+  it('separates a department name made of digits from a different department with that ID', async () => {
+    const storageKey = 'pp.task_journal.filters.v1.user:7';
+    const staff = [
+      { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 2, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.test', department: '2' },
+    ];
+    const tasks = staff.map(assignee => createTask({
+      id: 100 + assignee.id, title: 'Задача ' + assignee.name, assigneeUserId: assignee.id,
+      assigneeName: assignee.name, dueAt: todayAt(11), participants: [],
+    }));
+    window.localStorage.setItem(storageKey, JSON.stringify({
+      viewMode: 'calendar', calendarDepartment: { scope: JSON.stringify([7, null, 'all', true, []]), value: '2' },
+    }));
+    const view = await renderJournal(tasks, { initialView: 'calendar', assignees: staff, waitForTitle: null });
+    const picker = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(picker).findByText('2 (отдел)');
+    expect(within(picker).getByText('Офис (отдел)')).toBeTruthy();
+    expect(await screen.findByText('Прежний выбор отдела неоднозначен. Выберите отдел заново.')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-107')).toBeNull();
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
+
+    fireEvent.change(picker, { target: { value: 'department:2' } });
+    expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserId: 7 }), expect.anything()));
+    view.unmount();
+
+    render(<TaskJournal />);
+    const reopenedPicker = await screen.findByLabelText('Календарь сотрудника или отдела');
+    expect(await screen.findByTestId('task-calendar-task-107')).toBeTruthy();
+    expect(reopenedPicker).toHaveProperty('value', 'department:2');
+    fireEvent.change(reopenedPicker, { target: { value: 'department:name:2' } });
+    expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-107')).toBeNull();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserId: 8 }), expect.anything()));
   });
 
   it('keeps the selected department and refreshes its members before showing calendar tasks and case events', async () => {
@@ -1152,7 +1192,7 @@ describe('TaskJournal', () => {
       const employee = { id: 8, name: 'Анна', email: 'anna@example.test', departmentId: legacy ? null : 2, department: 'Юристы' };
       const colleague = { ...employee, id: 9, name: 'Мария', email: 'maria@example.test' };
       const pickerLabel = 'Календарь сотрудника или отдела';
-      const departmentOption = legacy ? 'department:юристы' : 'department:2';
+      const departmentOption = legacy ? 'department:name:юристы' : 'department:2';
       const backLabel = 'Вернуться к отделу «Юристы»';
       const view = await renderJournal([createTask()], {
         initialView: 'calendar', assignees: [employee, colleague], waitForTitle: null,
@@ -1337,15 +1377,15 @@ describe('TaskJournal', () => {
     const filterLabel = 'Календарь сотрудника или отдела';
     const filter = await screen.findByLabelText(filterLabel);
     await within(filter).findByText('Офис (отдел)');
-    fireEvent.change(filter, { target: { value: 'department:офис' } });
-    expect(filter).toHaveProperty('value', 'department:офис');
+    fireEvent.change(filter, { target: { value: 'department:name:офис' } });
+    expect(filter).toHaveProperty('value', 'department:name:офис');
     first.unmount();
 
     apiMock.getTaskJournalAssignees.mockRejectedValueOnce(new Error('HTTP 503 Service unavailable'));
     apiMock.getCaseCalendarEvents.mockClear();
     const restored = await renderJournal(rows, options);
     expect(await screen.findByText('Не удалось загрузить список календарей сотрудников и отделов.')).toBeTruthy();
-    expect(screen.getByLabelText(filterLabel)).toHaveProperty('value', 'department:офис');
+    expect(screen.getByLabelText(filterLabel)).toHaveProperty('value', 'department:name:офис');
     expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
     expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку календарей' }));

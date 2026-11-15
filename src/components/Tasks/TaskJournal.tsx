@@ -266,7 +266,7 @@ function isKeyword(value: string | null | undefined): value is string {
   return Boolean(value);
 }
 
-type CalendarDepartmentPreference = { scope: string; value: string };
+type CalendarDepartmentPreference = { scope: string; value: string; kind?: 'id' | 'name' };
 
 type TaskJournalFilterPreferences = {
   viewMode: ViewMode;
@@ -704,19 +704,29 @@ function getTaskDateRangeBounds(dateFrom: string, dateTo: string, timeZoneId: st
 }
 
 function readCalendarDepartmentPreference(value?: CalendarDepartmentPreference | null): CalendarDepartmentPreference | null {
-  return typeof value?.scope === 'string' && typeof value.value === 'string' && value.value.trim()
-    ? value : null;
+  if (typeof value?.scope !== 'string' || typeof value.value !== 'string' || !value.value.trim()) return null;
+  if (value.kind === 'id' && !/^[1-9]\d*$/.test(value.value)) return null;
+  return { scope: value.scope, value: value.value, kind: value.kind === 'name' || value.kind === 'id' ? value.kind : undefined };
+}
+
+function calendarDepartmentPreference(scope: string, key: string): CalendarDepartmentPreference {
+  return key.startsWith('name:')
+    ? { scope, value: key.slice('name:'.length), kind: 'name' }
+    : { scope, value: key, kind: 'id' };
 }
 
 function getCalendarDepartmentKey(
   preference: CalendarDepartmentPreference | null,
   scope: string,
   legacyGroups: ReadonlyMap<string, string>,
+  groups: ReadonlyMap<string, unknown>,
 ): string | null {
-  if (!preference || (preference.scope !== scope && !/^[1-9]\d*$/.test(preference.value))) {
-    return null;
-  }
-  return legacyGroups.get(preference.value) ?? preference.value;
+  if (!preference) return null;
+  const { kind, value } = preference;
+  if (kind === 'id') return value;
+  const namedKey = legacyGroups.get(value) ?? `name:${value}`;
+  if (!kind && /^[1-9]\d*$/.test(value)) return namedKey !== value && groups.has(namedKey) ? null : value;
+  return preference.scope === scope ? namedKey : null;
 }
 
 function normalizeTaskJournalFilterPreferences(
@@ -4628,7 +4638,7 @@ export function TaskJournal({
         !visibleTaskCalendarUserIds && departmentIds?.size === 1 ? departmentIds.values().next().value : undefined
       );
       if (!departmentId && !label) continue;
-      const key = departmentId ? String(departmentId) : name;
+      const key = departmentId ? String(departmentId) : `name:${name}`;
       const groupLabel = departmentId ? departmentLabelsById.get(departmentId) ?? `Отдел №${departmentId}` : label;
       const group = groups.get(key) ?? { label: groupLabel, ids: new Set<number>() };
       group.ids.add(assignee.id);
@@ -4637,12 +4647,13 @@ export function TaskJournal({
     for (const [key, group] of groups) {
       const name = normalizeDepartmentName(group.label);
       const departmentIds = departmentIdsByName.get(name);
-      if (departmentIds && (departmentIds.size > 1 || groups.has(name))) {
-        group.label += key === name ? ' · без номера отдела' : ` · №${key}`;
+      const namedKey = `name:${name}`;
+      if (departmentIds && (departmentIds.size > 1 || groups.has(namedKey))) {
+        group.label += key === namedKey ? ' · без номера отдела' : ` · №${key}`;
       }
     }
     for (const [name, ids] of departmentIdsByName) {
-      if (visibleTaskCalendarUserIds || ids.size !== 1 || groups.has(name)) continue;
+      if (visibleTaskCalendarUserIds || ids.size !== 1 || groups.has(`name:${name}`)) continue;
       const key = String(ids.values().next().value);
       if (groups.has(key)) legacyGroups.set(name, key);
     }
@@ -4652,18 +4663,21 @@ export function TaskJournal({
   const calendarPreferencesCurrent = filterOwnerKey === getTaskJournalFilterStorageKey(currentUserId, preferenceMode);
   const storedCalendarDepartment = calendarLayout && calendarPreferencesCurrent && canViewEmployeeTaskCalendars
     ? calendarDepartment : null;
-  const requestedCalendarDepartment = getCalendarDepartmentKey(storedCalendarDepartment, calendarDepartmentScope, legacyCalendarDepartments);
+  const requestedCalendarDepartment = getCalendarDepartmentKey(storedCalendarDepartment, calendarDepartmentScope, legacyCalendarDepartments, calendarDepartments);
   const calendarDepartmentNeedsReselection = storedCalendarDepartment !== null && requestedCalendarDepartment === null;
+  const ambiguousLegacyDepartment = calendarDepartmentNeedsReselection && storedCalendarDepartment.kind === undefined
+    && /^[1-9]\d*$/.test(storedCalendarDepartment.value);
   const calendarRosterReady = !assigneeSnapshot.loading && !assigneeSnapshot.error && !offlineCalendarSnapshot;
   const selectedCalendarDepartment = requestedCalendarDepartment && calendarRosterReady
     ? calendarDepartments.get(requestedCalendarDepartment) : undefined;
   const calendarDepartmentExpanded = Boolean(selectedCalendarDepartment)
-    && getCalendarDepartmentKey(expandedCalendarDepartment, calendarDepartmentScope, legacyCalendarDepartments) === requestedCalendarDepartment;
+    && getCalendarDepartmentKey(expandedCalendarDepartment, calendarDepartmentScope, legacyCalendarDepartments, calendarDepartments) === requestedCalendarDepartment;
   useEffect(() => {
     if (!selectedCalendarDepartment || !requestedCalendarDepartment) return;
+    const confirmed = calendarDepartmentPreference(calendarDepartmentScope, requestedCalendarDepartment);
     setCalendarDepartment(previous => previous !== calendarDepartment
-      || (previous?.scope === calendarDepartmentScope && previous.value === requestedCalendarDepartment)
-      ? previous : { scope: calendarDepartmentScope, value: requestedCalendarDepartment });
+      || (previous?.scope === confirmed.scope && previous.value === confirmed.value && previous.kind === confirmed.kind)
+      ? previous : confirmed);
   }, [calendarDepartment, calendarDepartmentScope, requestedCalendarDepartment, selectedCalendarDepartment]);
   const calendarDepartmentUnresolved = storedCalendarDepartment !== null && !selectedCalendarDepartment;
   const requestedCalendarEmployeeId = calendarLayout && calendarPreferencesCurrent && canViewEmployeeTaskCalendars
@@ -4677,7 +4691,7 @@ export function TaskJournal({
     ? assigneeById.get(requestedCalendarEmployeeId) : undefined;
   const calendarEmployeeUnresolved = requestedCalendarEmployeeId !== null && !selectedCalendarEmployee;
   const returnDepartmentKey = selectedCalendarEmployee
-    ? getCalendarDepartmentKey(calendarDepartmentReturn, calendarDepartmentScope, legacyCalendarDepartments) : null;
+    ? getCalendarDepartmentKey(calendarDepartmentReturn, calendarDepartmentScope, legacyCalendarDepartments, calendarDepartments) : null;
   const returnDepartment = returnDepartmentKey ? calendarDepartments.get(returnDepartmentKey) : undefined;
   const calendarSelectionUnresolved = calendarDepartmentUnresolved || calendarEmployeeUnresolved;
   const departmentCalendarRosterPending = calendarLayout && !isAdminUser && taskCalendarViewScope === 'department'
@@ -7438,7 +7452,7 @@ export function TaskJournal({
               onChange={(event) => {
                 const value = event.target.value;
                 const department = value.startsWith('department:') ? value.slice('department:'.length) : null;
-                setCalendarDepartment(department ? { scope: calendarDepartmentScope, value: department } : null);
+                setCalendarDepartment(department ? calendarDepartmentPreference(calendarDepartmentScope, department) : null);
                 setCalendarDepartmentReturn(null);
                 setExpandedCalendarDepartment(null);
                 setCalendarEmployee(department ? 'all' : value);
@@ -7511,7 +7525,7 @@ export function TaskJournal({
               <button type="button" className="font-semibold text-blue-700 underline"
                 onClick={() => {
                   calendarSelectorContainer.current?.querySelector<HTMLButtonElement>('button[role="combobox"]')?.focus();
-                  setCalendarDepartment({ scope: calendarDepartmentScope, value: returnDepartmentKey });
+                  setCalendarDepartment(calendarDepartmentPreference(calendarDepartmentScope, returnDepartmentKey));
                   setCalendarDepartmentReturn(null);
                   setCalendarEmployee('all');
                 }}>Вернуться к отделу «{returnDepartment.label}»</button>
@@ -7520,7 +7534,7 @@ export function TaskJournal({
               <div className="basis-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
                 <button type="button" aria-expanded={calendarDepartmentExpanded} aria-controls={calendarDepartmentMembersId}
                   onClick={() => setExpandedCalendarDepartment(calendarDepartmentExpanded ? null
-                    : { scope: calendarDepartmentScope, value: requestedCalendarDepartment })}
+                    : calendarDepartmentPreference(calendarDepartmentScope, requestedCalendarDepartment))}
                   className="font-semibold text-blue-700 underline">
                   Сотрудники в календаре ({selectedCalendarDepartment.ids.size})
                 </button>
@@ -7531,7 +7545,7 @@ export function TaskJournal({
                       <button type="button" className="text-blue-700 underline" aria-label={`Открыть календарь: ${assignee.label}`}
                         onClick={() => {
                           calendarSelectorContainer.current?.querySelector<HTMLButtonElement>('button[role="combobox"]')?.focus();
-                          setCalendarDepartmentReturn({ scope: calendarDepartmentScope, value: requestedCalendarDepartment });
+                          setCalendarDepartmentReturn(calendarDepartmentPreference(calendarDepartmentScope, requestedCalendarDepartment));
                           setCalendarDepartment(null);
                           setCalendarEmployee(String(assignee.id));
                         }}>{assignee.label}</button>
@@ -7553,7 +7567,8 @@ export function TaskJournal({
           <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-slate-700">
             <p role="status">{assigneeSnapshot.loading
               ? 'Проверяем доступ к выбранному календарю…'
-              : calendarDepartmentNeedsReselection ? 'Права на календари изменились. Выберите отдел заново.'
+              : ambiguousLegacyDepartment ? 'Прежний выбор отдела неоднозначен. Выберите отдел заново.'
+                : calendarDepartmentNeedsReselection ? 'Права на календари изменились. Выберите отдел заново.'
                 : 'Выбранный календарь недоступен. Выберите другой календарь.'}</p>
             {calendarRosterReady && (
               <button type="button" className="font-semibold text-blue-700 underline" onClick={() => {
