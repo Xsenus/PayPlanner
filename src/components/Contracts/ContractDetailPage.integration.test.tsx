@@ -3058,6 +3058,40 @@ describe('ContractDetailPage integration', () => {
       77, expect.any(String), 'Договор прекращается по соглашению', null, 'Остаток 550 руб.', { financialReviewVersion: 'review-two' }));
   });
 
+  it.each(['due date', 'paid date', 'removed paid date'] as const)('explains a standalone payment date correction (%s)', async field => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const payment = { id: 44, reference: 'Доплата по договору', direction: 'Income' as const, dueDate: '2026-05-15',
+      paid: 300, outstanding: 700, lastPaidDate: '2026-05-05' };
+    const after = field === 'due date' ? { ...payment, dueDate: '2026-05-18' }
+      : { ...payment, lastPaidDate: field === 'removed paid date' ? null : '2026-05-08' };
+    const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, invoiceCount: 0, invoices: [],
+      hasStandaloneOutstanding: true, hasStandalonePayments: true, standalonePayments: [payment], financialReviewVersion: 'review-one' };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check)
+      .mockResolvedValue({ ...check, financialReviewVersion: 'review-two', standalonePayments: [after] });
+    vi.mocked(apiService.terminateContract).mockImplementation(savedTermination);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    await dialog.findByRole('link', { name: payment.reference });
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению' } });
+    fireEvent.change(dialog.getByLabelText('Финансовые условия', { exact: true }), { target: { value: 'Остаток 700 руб.' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета и платежи' }));
+
+    const review = within(await dialog.findByRole('table', { name: 'Изменения при сверке' }));
+    expect(review.getByRole('columnheader', { name: field === 'due date' ? 'Срок до и после' : 'Дата последней оплаты до и после' })).toBeTruthy();
+    const difference = field === 'due date' ? '15.05.2026 → 18.05.2026'
+      : field === 'removed paid date' ? '05.05.2026 → —' : '05.05.2026 → 08.05.2026';
+    expect(review.getByRole('cell', { name: difference })).toBeTruthy();
+    const submit = dialog.getByRole('button', { name: 'Оформить расторжение' });
+    expect(submit).toHaveProperty('disabled', true);
+    expect(dialog.getByLabelText('Финансовые условия')).toHaveProperty('value', 'Остаток 700 руб.');
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить сверку' }));
+    fireEvent.click(submit);
+    await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledExactlyOnceWith(
+      77, expect.any(String), 'По соглашению', null, 'Остаток 700 руб.', { financialReviewVersion: 'review-two' }));
+  });
+
   it('keeps the closing draft after a conflict and uses the refreshed invoice on retry', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;
