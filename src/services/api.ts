@@ -5937,10 +5937,21 @@ export class ApiService {
     });
   }
 
-  async updateTaskJournalStatus(id: number, status: TaskJournalStatus, result?: string, dueAt?: string) {
+  async updateTaskJournalStatus(
+    id: number,
+    status: TaskJournalStatus,
+    result?: string,
+    dueAt?: string,
+    correction?: { expectedUpdatedAt: string | null },
+  ) {
     return this.request<TaskJournalItem>(`/tasks/${id}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status, result, dueAt }),
+      body: JSON.stringify({
+        status,
+        result,
+        dueAt,
+        ...(correction ? { hasExpectedUpdatedAt: true, expectedUpdatedAt: correction.expectedUpdatedAt } : {}),
+      }),
     });
   }
 

@@ -6100,9 +6100,12 @@ export function TaskJournal({
   };
 
   const saveResultWithReadback = async (task: TaskJournalItem, status: TaskJournalStatus, result?: string,
-    operation?: DocumentDeliveryRead) => {
+    operation?: DocumentDeliveryRead, expectedUpdatedAt?: string | null) => {
     const session = captureAuthSessionIdentity();
     try {
+      if (expectedUpdatedAt !== undefined) {
+        return await apiService.updateTaskJournalStatus(task.id, status, result, undefined, { expectedUpdatedAt });
+      }
       return await apiService.updateTaskJournalStatus(task.id, status, result);
     } catch (error) {
       if ((operation && !operation.isCurrent()) || error instanceof AuthSessionChangedError
@@ -6118,16 +6121,16 @@ export function TaskJournal({
   };
 
   const handleResultSave = async (task: TaskJournalItem, status: TaskJournalStatus, result: string,
-    operation?: DocumentDeliveryRead): Promise<boolean> => {
+    operation?: DocumentDeliveryRead, expectedUpdatedAt?: string | null): Promise<TaskJournalItem | null> => {
     const normalizedResult = result.trim();
     if (status === 'done' && requireCompletionResult && !normalizedResult) {
       toast.error(TASK_COMPLETION_RESULT_REQUIRED_MESSAGE, 'Журнал задач');
-      return false;
+      return null;
     }
 
     try {
-      const updated = await saveResultWithReadback(task, status, normalizedResult, operation);
-      if (operation && !operation.isCurrent()) return false;
+      const updated = await saveResultWithReadback(task, status, normalizedResult, operation, expectedUpdatedAt);
+      if (operation && !operation.isCurrent()) return null;
       toast.success(
         status === 'onApproval' || status === 'overdueApproval'
           ? 'Задача отправлена на согласование.'
@@ -6141,12 +6144,12 @@ export function TaskJournal({
       }
       await refreshTasks();
       emitTaskChange();
+      return updated;
     } catch (error) {
-      if (operation && !operation.isCurrent()) return false;
+      if (operation && !operation.isCurrent()) return null;
       toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить результат по задаче.'), 'Журнал задач');
-      return false;
+      return null;
     }
-    return true;
   };
 
   const closeCompletionPrompt = () => {
@@ -12407,7 +12410,8 @@ type TaskModalProps = {
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
   onOpenLegalEntity?: (legalEntityId: number) => void | Promise<void>;
-  onResultSave: (task: TaskJournalItem, status: TaskJournalStatus, result: string, operation?: DocumentDeliveryRead) => Promise<boolean>;
+  onResultSave: (task: TaskJournalItem, status: TaskJournalStatus, result: string,
+    operation?: DocumentDeliveryRead, expectedUpdatedAt?: string | null) => Promise<TaskJournalItem | null>;
   onApprovalDecision: (
     taskId: number,
     decision: 'approved' | 'revisionRequested',
@@ -12545,6 +12549,8 @@ function TaskModal({
   const isPage = presentation === 'page';
   const isModernChrome = chrome === 'modern';
   const taskId = state?.task?.id ?? null;
+  // Keep the version that supplied the result in this form across billing refreshes.
+  const resultSourceUpdatedAt = useRef(state?.task?.updatedAt ?? null);
   const resultOwner = useDocumentDeliveryOwner(JSON.stringify([
     currentUserId, taskId, state?.mode, canCompleteTask, canSwitchToEdit, taskSettings.requireCompletionResult,
   ]));
@@ -13132,7 +13138,10 @@ function TaskModal({
     setTaskSaving(true);
     setResultError(null);
     try {
-      await onResultSave(task, 'done', form.result, operation);
+      const saved = await onResultSave(task, 'done', form.result, operation, resultSourceUpdatedAt.current);
+      if (saved && operation.isCurrent()) {
+        resultSourceUpdatedAt.current = saved.updatedAt ?? null;
+      }
     } finally {
       taskSavingRef.current = false;
       setTaskSaving(false);

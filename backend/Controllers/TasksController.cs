@@ -3753,7 +3753,7 @@ public class TasksController : ControllerBase
         // The binding may have changed after the preliminary read. Never clear a newly attached contract.
         if (entity.BillingContractId.HasValue || !string.IsNullOrEmpty(entity.BillingModeSnapshot))
             return Conflict(new { message = "Договорная связь задачи изменилась. Обновите сведения перед сменой учёта." });
-        if (request.HasExpectedUpdatedAt && (!TryReadTaskBillingVersion(request.ExpectedUpdatedAt, out var expectedVersion)
+        if (request.HasExpectedUpdatedAt && (!TryReadTaskVersion(request.ExpectedUpdatedAt, out var expectedVersion)
                 || entity.UpdatedAt?.Ticks != expectedVersion?.Ticks))
             return Conflict(new { message = "Задача изменилась. Обновите сведения перед сменой учёта." });
         if (!TaskClientBillingClassification.IsDecision(request.Classification))
@@ -3893,7 +3893,7 @@ public class TasksController : ControllerBase
         var expected = new Dictionary<int, DateTime?>();
         foreach (var (id, token) in versions)
         {
-            if (id <= 0 || !TryReadTaskBillingVersion(token, out var version))
+            if (id <= 0 || !TryReadTaskVersion(token, out var version))
             {
                 return BadRequest(new { message = "Некорректная версия выбранной задачи. Обновите список." });
             }
@@ -4507,6 +4507,24 @@ public class TasksController : ControllerBase
             && request.Result is not null && requestedDueAt == entity.DueAt;
         var canFullyEdit = CanFullyModifyTask(entity, access, access.Permission?.CanEdit == true,
             access.Permission?.CanEditOthers == true, settings);
+        if (request.HasExpectedUpdatedAt)
+        {
+            if (!canFullyEdit)
+            {
+                return Forbid();
+            }
+
+            if (!TryReadTaskVersion(request.ExpectedUpdatedAt, out var expectedVersion))
+            {
+                return BadRequest(new { message = "Не удалось проверить версию задачи. Откройте её заново." });
+            }
+
+            if (!isCompletedResultCorrection || (!MatchesTaskVersion(entity.UpdatedAt, expectedVersion, _db.Database.IsNpgsql())
+                && !string.Equals(NormalizeOptional(entity.Result), NormalizeOptional(request.Result), StringComparison.Ordinal)))
+            {
+                return Conflict(new { message = "Задача изменилась. Откройте её заново, чтобы проверить актуальный результат." });
+            }
+        }
         var canUpdateStatus = (isCompletedResultCorrection && canFullyEdit)
             || CanUpdateTaskStatus(entity, access, settings, nextStatus);
         // A lost response may lead the assigned executor to repeat the exact
@@ -5421,7 +5439,16 @@ public class TasksController : ControllerBase
             .Select(task => task.Id).ToArrayAsync(ct)).ToHashSet();
     }
 
-    private static bool TryReadTaskBillingVersion(string? value, out DateTime? version)
+    private static bool MatchesTaskVersion(DateTime? current, DateTime? expected, bool postgres)
+    {
+        if (current == expected) return true;
+        // PostgreSQL stores timestamps at microsecond precision. An immediate API response
+        // can still contain the original .NET ticks before the entity is read back.
+        return postgres && current.HasValue && expected.HasValue
+            && current.Value.Ticks / TimeSpan.TicksPerMicrosecond == expected.Value.Ticks / TimeSpan.TicksPerMicrosecond;
+    }
+
+    private static bool TryReadTaskVersion(string? value, out DateTime? version)
     {
         version = null;
         if (value is null) return true;

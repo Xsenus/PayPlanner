@@ -2,7 +2,7 @@ import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState,
 import { TaskJournal } from './TaskJournal';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { type TaskJournalItem } from '../../utils/taskJournalStore';
+import { TASK_JOURNAL_EVENT, type TaskJournalItem } from '../../utils/taskJournalStore';
 
 describe('TaskJournal', () => {
   setupTaskJournalTests();
@@ -206,6 +206,39 @@ describe('TaskJournal', () => {
     }));
   });
 
+  it.each(['legacy', 'modern'] as const)('keeps the unsaved correction after a version conflict in the %s card', async (taskCardWindowMode) => {
+    const task = createTask({
+      status: 'done', result: 'Исходный результат', updatedAt: '2026-11-15T08:00:00.0000000Z',
+      clientBillingClassification: 'billable', billingStatus: 'unbilled',
+    });
+    const message = 'Задача изменилась. Откройте её заново, чтобы проверить актуальный результат.';
+    apiMock.getTaskJournalItem.mockResolvedValue(task);
+    apiMock.updateTaskJournalStatus.mockRejectedValueOnce(new Error(`HTTP 409 Conflict - ${JSON.stringify({ message })}`));
+    await renderJournal([task], { settings: { taskCardWindowMode }, waitForTitle: null });
+    fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'all' } });
+    await screen.findAllByText('Тестовая задача');
+    fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
+
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    const input = within(card).getByTestId('task-result-field') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Несохранённое уточнение' } });
+    apiMock.getTaskJournalItem.mockResolvedValue({
+      ...task, result: 'Сохранено во втором окне', updatedAt: '2026-11-15T08:01:00.0000000Z',
+      clientBillingClassification: 'internal', billingStatus: 'internal',
+    });
+    act(() => window.dispatchEvent(new CustomEvent(TASK_JOURNAL_EVENT, { detail: { bulkBillingIds: [task.id] } })));
+    await waitFor(() => expect(within(card).getAllByTestId(`task-billing-badge-${task.id}`)
+      .some((badge) => badge.textContent?.includes('НЕ ДЛЯ СЧЁТА'))).toBe(true));
+    fireEvent.click(within(card).getByRole('button', { name: 'Сохранить результат' }));
+
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(message, 'Журнал задач'));
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(101, 'done', 'Несохранённое уточнение', undefined,
+      { expectedUpdatedAt: task.updatedAt });
+    expect(input.value).toBe('Несохранённое уточнение');
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['legacy', true], ['legacy', false], ['modern', true], ['modern', false],
   ] as const)('corrects a completed result from the %s card with retry and reopening (admin: %s)', async (taskCardWindowMode, admin) => {
@@ -230,7 +263,8 @@ describe('TaskJournal', () => {
     expect(tasks[0].result).toBe('Исходный результат с ошибкой');
     fireEvent.click(within(card).getByRole('button', { name: 'Сохранить результат' }));
     await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(2));
-    expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, 'done', 'Исправленный результат');
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, 'done', 'Исправленный результат', undefined,
+      { expectedUpdatedAt: tasks[0].updatedAt });
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
     card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     expect((within(card).getByTestId('task-result-field') as HTMLTextAreaElement).value).toBe('Исправленный результат');

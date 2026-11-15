@@ -3199,6 +3199,54 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Theory]
+    [InlineData("done", "Исправлено в другом окне")]
+    [InlineData("inProgress", "Прежний результат")]
+    public async Task UpdateStatus_CompletedResultCorrectionRejectsStaleSnapshot(string currentStatus, string currentResult)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateAdminUserAsync(db, "result-race@fixture.local", "Редактор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var openedVersion = new DateTime(2026, 11, 15, 8, 0, 0, DateTimeKind.Utc);
+        var currentVersion = openedVersion.AddMinutes(1);
+        var task = await CreateTaskAsync(db, user.Id, client.Id, user.Id, status: currentStatus, result: currentResult,
+            updatedAt: currentVersion);
+        db.ChangeTracker.Clear();
+
+        var controller = CreateController(db, new RecordingNotificationService(), user);
+        var request = new UpdateTaskJournalStatusRequest
+        {
+            Status = "done",
+            Result = "Правка из старой карточки",
+            HasExpectedUpdatedAt = true,
+            ExpectedUpdatedAt = openedVersion.ToString("O"),
+        };
+
+        var stale = await controller.UpdateStatus(task.Id, request, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(stale.Result);
+        db.ChangeTracker.Clear();
+        var unchanged = await db.TaskJournalItems.AsNoTracking().SingleAsync(row => row.Id == task.Id);
+        Assert.Equal(currentStatus, unchanged.Status);
+        Assert.Equal(currentResult, unchanged.Result);
+        Assert.Equal(currentVersion, unchanged.UpdatedAt);
+        Assert.Empty(await db.TaskJournalComments.Where(row => row.TaskJournalItemId == task.Id).ToArrayAsync());
+        Assert.Empty(await db.TaskStatusNotificationOutboxes.Where(row => row.TaskJournalItemId == task.Id).ToArrayAsync());
+
+        if (currentStatus == "done")
+        {
+            request.Result = currentResult;
+            var retry = await controller.UpdateStatus(task.Id, request, CancellationToken.None);
+            var confirmed = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(retry.Result).Value);
+            Assert.Equal(currentVersion.ToString("O"), confirmed.UpdatedAt);
+            Assert.Empty(await db.TaskJournalComments.Where(row => row.TaskJournalItemId == task.Id).ToArrayAsync());
+
+            request.ExpectedUpdatedAt = confirmed.UpdatedAt;
+            request.Result = "Правка после повторного открытия";
+            var accepted = await controller.UpdateStatus(task.Id, request, CancellationToken.None);
+            Assert.Equal(request.Result, Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(accepted.Result).Value).Result);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task UpdateStatus_CompletedResultCorrectionStillRequiresPermission(bool author)
@@ -3212,7 +3260,7 @@ public partial class TasksControllerTests : IDisposable
         await db.SaveChangesAsync();
         var controller = CreateController(db, new RecordingNotificationService(), user);
         var response = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
-        { Status = "done", Result = "Запрещённое изменение" }, CancellationToken.None);
+        { Status = "done", Result = "Запрещённое изменение", HasExpectedUpdatedAt = true }, CancellationToken.None);
         Assert.IsType<ForbidResult>(response.Result);
         db.ChangeTracker.Clear();
         Assert.Equal("Защищённый результат", await db.TaskJournalItems.Where(row => row.Id == task.Id).Select(row => row.Result).SingleAsync());
