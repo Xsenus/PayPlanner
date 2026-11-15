@@ -386,6 +386,10 @@ public sealed class StorageObjectServiceTests
     [InlineData("short")]
     [InlineData("long")]
     [InlineData("io")]
+    [InlineData("timeout")]
+    [InlineData("unavailable")]
+    [InlineData("unknown")]
+    [InlineData("missing")]
     [InlineData("locatorRace")]
     [InlineData("statusRace")]
     public async Task ReadDoesNotReturnBytesChangedAfterMetadataVerification(string failure)
@@ -425,6 +429,13 @@ public sealed class StorageObjectServiceTests
             if (failure == "statusRace") return db.StorageReplicas.Where(r => r.ProviderKey == "local")
                 .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, StorageReplicaStatuses.Corrupt));
             if (failure == "io") throw new IOException("Owned synthetic read failure");
+            if (failure == "timeout") throw new OperationCanceledException("Owned synthetic provider timeout");
+            if (failure is "unavailable" or "unknown") return Task.CompletedTask;
+            if (failure == "missing")
+            {
+                local.Objects.Remove(locator);
+                return Task.CompletedTask;
+            }
             local.Objects[locator] = failure switch
             {
                 "short" => bytes[..^1],
@@ -433,6 +444,8 @@ public sealed class StorageObjectServiceTests
             };
             return Task.CompletedTask;
         };
+        if (failure == "unavailable") local.ReadOverride = StorageOperationStatus.Unavailable;
+        if (failure == "unknown") local.ReadOverride = StorageOperationStatus.Unknown;
         await using var read = await service.OpenReadAsync(created.ObjectId, CancellationToken.None);
         Assert.NotNull(read);
         using var actual = new MemoryStream();
@@ -450,6 +463,24 @@ public sealed class StorageObjectServiceTests
         await read.DisposeAsync();
         Assert.False(File.Exists(staged.Name));
         Assert.Empty(Directory.EnumerateFiles(Path.GetTempPath(), $"pp_verified_read_{created.ObjectId:N}_*.tmp"));
+        var replica = await db.StorageReplicas.AsNoTracking().SingleAsync(r => r.ProviderKey == "local");
+        var transient = failure is "io" or "timeout" or "unavailable" or "unknown";
+        var expectedStatus = failure switch
+        {
+            "statusRace" => StorageReplicaStatuses.Corrupt,
+            "checksum" or "short" or "long" or "missing" => StorageReplicaStatuses.Suspect,
+            _ => StorageReplicaStatuses.Available,
+        };
+        Assert.Equal(expectedStatus, replica.Status);
+        if (transient)
+        {
+            local.BeforeRead = null;
+            local.ReadOverride = null;
+            await using var recovered = await service.OpenReadAsync(created.ObjectId, CancellationToken.None);
+            Assert.Equal("local", recovered?.ProviderKey);
+            Assert.Equal(2, local.ReadCalls);
+            Assert.Equal(1, mirror.ReadCalls);
+        }
     }
 
     [Theory]
@@ -1053,6 +1084,7 @@ public sealed class StorageObjectServiceTests
         public Stream? LastRead { get; private set; }
         public void ResetReadCounters() { HeadCalls = 0; ReadCalls = 0; LastRead = null; }
         public StorageOperationStatus? HeadOverride { get; set; }
+        public StorageOperationStatus? ReadOverride { get; set; }
         public bool OmitHeadChecksum { get; set; }
         public StorageProviderCapabilities Capabilities { get; } = new(true, true, true, true, false, false, false, false, false);
 
@@ -1089,6 +1121,7 @@ public sealed class StorageObjectServiceTests
         {
             ReadCalls++;
             if (BeforeRead is not null) await BeforeRead();
+            if (ReadOverride is { } status) return new(status, locator, null, 0);
             return Objects.TryGetValue(locator, out var bytes)
                 ? new StorageReadResult(StorageOperationStatus.Succeeded, locator, LastRead = new MemoryStream(bytes, writable: false), bytes.Length)
                 : new StorageReadResult(StorageOperationStatus.NotFound, locator, null, 0);

@@ -516,11 +516,14 @@ public sealed partial class StorageObjectService(
             }
             if (providerHealth is not null && !providerHealth.CanAttempt(replica.ProviderKey)) continue;
             FileStream? verified = null;
+            var suspect = false;
             try
             {
                 await using var read = await provider.OpenReadAsync(replica.Locator, cancellationToken);
                 if (read.Status == StorageOperationStatus.Succeeded && read.Content is not null)
                     verified = await StageVerifiedReadAsync(objectId, read.Content, generation, cancellationToken);
+                suspect = read.Status == StorageOperationStatus.NotFound
+                    || read is { Status: StorageOperationStatus.Succeeded, Content: not null } && verified is null;
                 providerHealth?.Record(replica.ProviderKey,
                     verified is not null ? StorageOperationStatus.Succeeded
                         : read.Status == StorageOperationStatus.Succeeded ? StorageOperationStatus.Unavailable : read.Status,
@@ -531,6 +534,7 @@ public sealed partial class StorageObjectService(
             {
                 if (verified is not null) await verified.DisposeAsync();
                 verified = null;
+                suspect = false;
                 providerHealth?.Record(replica.ProviderKey, StorageOperationStatus.Unavailable, "Replica stream read failed.");
             }
             catch (VerifiedReadStagingException)
@@ -547,7 +551,8 @@ public sealed partial class StorageObjectService(
             }
             if (verified is null)
             {
-                await MarkReplicaSuspectAsync(replica, generation, "Replica stream could not be verified.", cancellationToken);
+                if (suspect)
+                    await MarkReplicaSuspectAsync(replica, generation, "Replica stream could not be verified.", cancellationToken);
                 continue;
             }
             var handedOff = false;
