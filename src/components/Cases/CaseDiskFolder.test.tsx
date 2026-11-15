@@ -210,11 +210,13 @@ it('returns to the actual previous page when a listing fails or the provider cha
   const file = (name: string) => ({ name, isDirectory: false, size: 321, modified: null });
   const first = { items: [file('Первый.pdf')], nextOffset: 100, pageSize: 100 };
   const second = { items: [file('Второй.pdf')], nextOffset: 140, pageSize: 40 };
+  const shortenedSecond = { ...second, nextOffset: null };
   list.mockResolvedValueOnce(first).mockResolvedValueOnce(second)
     .mockRejectedValueOnce(new Error('Не удалось прочитать список'))
     .mockResolvedValueOnce(second)
     .mockResolvedValueOnce({ items: [file('Третий.pdf')], nextOffset: null, pageSize: 30 })
-    .mockResolvedValueOnce(second).mockResolvedValueOnce(first);
+    .mockResolvedValueOnce({ items: [], nextOffset: null, pageSize: 30 })
+    .mockResolvedValueOnce(shortenedSecond).mockResolvedValueOnce(first);
   render(<StaffDiskFolder />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Далее' }));
@@ -225,11 +227,13 @@ it('returns to the actual previous page when a listing fails or the provider cha
   await screen.findByText('Второй.pdf');
   fireEvent.click(screen.getByRole('button', { name: 'Далее' }));
   await screen.findByText('Третий.pdf');
-  fireEvent.click(screen.getByRole('button', { name: /^Назад$/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить список' }));
+  expect(screen.queryByText('Третий.pdf')).toBeNull();
   await screen.findByText('Второй.pdf');
+  expect(screen.queryByRole('button', { name: 'Далее' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /^Назад$/ }));
   await screen.findByText('Первый.pdf');
-  expect(list.mock.calls.map(([, , offset]) => offset)).toEqual([0, 100, 140, 100, 140, 100, 0]);
+  expect(list.mock.calls.map(([, , offset]) => offset)).toEqual([0, 100, 140, 100, 140, 140, 100, 0]);
   expect(screen.queryByRole('button', { name: /^Назад$/ })).toBeNull();
 });
 

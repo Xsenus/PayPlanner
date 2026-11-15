@@ -95,8 +95,8 @@ export function CaseDiskFolder({
   const { capture, begin } = owner;
   const ownerScope = owner.scope;
   const listingRequest = useMemo(
-    () => open && binding?.linked ? { caseId, relativePath, offset, capture, binding, revision, listingRevision } : null,
-    [open, binding, caseId, relativePath, offset, capture, revision, listingRevision],
+    () => open && binding?.linked ? { caseId, relativePath, offset, previousOffsets, capture, binding, revision, listingRevision } : null,
+    [open, binding, caseId, relativePath, offset, previousOffsets, capture, revision, listingRevision],
   );
   const [listingResult, setListingResult] = useState<{ request: NonNullable<typeof listingRequest>; listing: FolderListing } | null>(null);
   const listing = listingResult?.request === listingRequest ? listingResult.listing : null;
@@ -159,13 +159,13 @@ export function CaseDiskFolder({
     if (!operation) return;
     const controller = new AbortController();
     const current = () => operation.isCurrent() && !controller.signal.aborted;
-    const { caseId, relativePath, offset, binding } = listingRequest;
+    const { caseId, relativePath, offset, previousOffsets, binding } = listingRequest;
     if (!binding.version) return;
     void apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal).then(value => {
       if (!current()) return;
       if (offset > 0 && value.items.length === 0 && value.nextOffset == null) {
-        setOffset(0);
-        setPreviousOffsets([]);
+        setOffset(previousOffsets.at(-1) ?? 0);
+        setPreviousOffsets(previousOffsets.slice(0, -1));
         return;
       }
       setListingResult({ request: listingRequest, listing: { kind: 'ready', page: value } });
