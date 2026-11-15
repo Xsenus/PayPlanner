@@ -2085,7 +2085,8 @@ describe('TaskJournal', () => {
       apiMock.getInvoice.mockRejectedValueOnce(new ApiHttpFailure(404, 'Счёт недоступен.'));
     }
     apiMock.getInvoice.mockResolvedValue(other);
-    await renderJournal([automatic, manual], { billingAnalysisMode: true });
+    const onCreateInvoiceDraft = vi.fn();
+    await renderJournal([automatic, manual], { billingAnalysisMode: true, onCreateInvoiceDraft });
     fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Отправка документов' }));
     fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
@@ -2171,6 +2172,12 @@ describe('TaskJournal', () => {
     expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
     expect(dialogMock.confirm).not.toHaveBeenCalled();
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    if (scenario === 'shrunk invoice page') {
+      fireEvent.click(dialog.getByRole('button', { name: 'Подготовить новый счёт' }));
+      await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        billingTaskIds: [manual.id],
+      })));
+    }
   });
 
   it.each(['linked duplicate', 'changed price', 'changed before confirmation'])('removes only an obsolete quick selection after an invoice conflict (%s)', async change => {
