@@ -215,9 +215,11 @@ describe('TaskJournal', () => {
     { periodMode: 'week', selectedDay: '2026-11-19' },
     { periodMode: 'month', selectedDay: '2026-10-30' },
   ] as const)('restores the selected day in an employee calendar for $periodMode', async ({ periodMode, selectedDay }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-11-16T12:00:00Z'));
     const key = 'pp.task_journal.filters.v1.calendar.user:7';
     window.localStorage.setItem(key, JSON.stringify({ viewMode: 'calendar', periodMode, calendarEmployee: '8' }));
+    apiMock.getTaskJournalItems.mockResolvedValue({ items: [], page: 1, pageSize: 200, total: 0 });
     apiMock.getTaskJournalAssignees.mockResolvedValue([
       { id: 8, name: 'Анна', email: 'anna@example.com', department: 'Офис' },
     ]);
@@ -225,9 +227,11 @@ describe('TaskJournal', () => {
       const date = new Date(`${key}T12:00:00`);
       return `Выбрать ${date.toLocaleDateString('ru-RU', { day: '2-digit', month: 'long', year: 'numeric' })}`.replace(/\s+/g, ' ');
     };
+    const dayButton = async (day: string) => within(await screen.findByTestId('task-calendar-mobile-strip'))
+      .getByRole('button', { name: dayLabel(day) });
     const first = render(<TaskJournal initialView="calendar" calendarEntry />);
-    fireEvent.click(await screen.findByRole('button', { name: dayLabel(selectedDay) }));
-    expect(screen.getByRole('button', { name: dayLabel(selectedDay) }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(await dayButton(selectedDay));
+    expect((await dayButton(selectedDay)).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByLabelText('Перейти к дате календаря')).toHaveProperty('value', '2026-11-16');
     expect(JSON.parse(window.localStorage.getItem(key) ?? '{}')).toMatchObject({
       calendarAnchor: '2026-11-16', calendarSelectedDay: selectedDay, calendarEmployee: '8',
@@ -235,13 +239,13 @@ describe('TaskJournal', () => {
     first.unmount();
 
     render(<TaskJournal initialView="calendar" calendarEntry />);
-    const restored = await screen.findByRole('button', { name: dayLabel(selectedDay) });
+    const restored = await dayButton(selectedDay);
     expect(restored.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByLabelText('Календарь сотрудника или отдела')).toHaveProperty('value', '8');
     expect(screen.getByLabelText('Перейти к дате календаря')).toHaveProperty('value', '2026-11-16');
 
     fireEvent.click(screen.getByRole('button', { name: 'Сегодня' }));
-    expect(screen.getByRole('button', { name: dayLabel('2026-11-16') }).getAttribute('aria-pressed')).toBe('true');
+    expect((await dayButton('2026-11-16')).getAttribute('aria-pressed')).toBe('true');
     const preferences = JSON.parse(window.localStorage.getItem(key) ?? '{}');
     expect(preferences.calendarAnchor).toBeUndefined();
     expect(preferences.calendarSelectedDay).toBeUndefined();
@@ -801,6 +805,8 @@ describe('TaskJournal', () => {
   it('lets an administrator select a department or an individual calendar', async () => {
     permissionsState.calendarViewScope = 'own';
     window.localStorage.setItem('pp.task_journal.filters_panel.v1.user:7', 'collapsed');
+    let rejectRoster!: (error: Error) => void;
+    apiMock.getTaskJournalAssignees.mockImplementationOnce(() => new Promise((_, reject) => { rejectRoster = reject; }));
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
       { id: 8, name: 'Анна', email: 'anna@example.com', department: 'Офис' },
@@ -812,7 +818,15 @@ describe('TaskJournal', () => {
     })), { initialView: 'calendar', assignees, waitForTitle: null });
     const filter = await screen.findByLabelText('Календарь сотрудника или отдела');
     const filtersToggle = screen.getByTestId('task-filters-toggle');
-    expect(within(filter).getByText('Анна (Офис)')).toBeTruthy();
+    const picker = screen.getByRole('combobox', {
+      name: /^Календарь сотрудника или отдела/,
+      description: 'Загружаем список сотрудников и отделов…',
+    });
+    expect(within(filter).queryByText('Анна (Офис)')).toBeNull();
+    await act(async () => rejectRoster(new Error('HTTP 503')));
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку календарей' }));
+    expect(await within(filter).findByText('Анна (Офис)')).toBeTruthy();
+    expect(picker.getAttribute('aria-describedby')).toBeNull();
     expect(within(filter).getByText('Анна (Юристы)')).toBeTruthy();
     expect(within(filter).getAllByText('Офис (отдел)')).toHaveLength(1);
     expect(filtersToggle.getAttribute('aria-expanded')).toBe('false');
@@ -1017,7 +1031,7 @@ describe('TaskJournal', () => {
     expect(reopened).toHaveProperty('value', '8');
     fireEvent.click(back);
     expect(reopened).toHaveProperty('value', 'department:1');
-    expect(screen.getByRole('button', { name: 'Сотрудники в календаре (2)' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: 'Сотрудники в календаре (2)', expanded: true })).toBeTruthy();
     expect(within(screen.getByRole('list', { name: 'Состав отдела' })).getByText('Анна')).toBeTruthy();
   });
 

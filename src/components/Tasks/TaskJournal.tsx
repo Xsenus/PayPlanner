@@ -2844,6 +2844,7 @@ export function TaskJournal({
   const [calendarDepartmentReturn, setCalendarDepartmentReturn] = useState(initialPreferences.calendarDepartmentReturn ?? null);
   const [expandedCalendarDepartment, setExpandedCalendarDepartment] = useState(initialPreferences.expandedCalendarDepartment ?? null);
   const calendarDepartmentMembersId = useId();
+  const calendarPickerStatusId = useId();
   const calendarSelectorContainer = useRef<HTMLDivElement>(null);
   const [calendarEmployee, setCalendarEmployee] = useState(initialPreferences.calendarEmployee ?? 'all');
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
@@ -4574,6 +4575,11 @@ export function TaskJournal({
     && !calendarRosterReady && !offlineCalendarSnapshot;
   const calendarScopeUnconfirmed = calendarLayout
     && (!calendarPreferencesCurrent || calendarSelectionUnresolved || departmentCalendarRosterPending);
+  const canRefreshCalendarRoster = canViewEmployeeTaskCalendars && canReadTaskAssignees && !offlineCalendarSnapshot;
+  const calendarPickerStatus = canRefreshCalendarRoster && !calendarSelectionUnresolved && !departmentCalendarRosterPending
+    ? assigneeSnapshot.loading ? 'Загружаем список сотрудников и отделов…'
+      : calendarRosterReady && calendarAssigneeLabels.length === 0 ? 'Нет доступных календарей сотрудников и отделов.' : null
+    : null;
   const calendarPickerValue = calendarDepartmentNeedsReselection ? 'unconfirmed-department'
     : requestedCalendarDepartment ? 'department:' + requestedCalendarDepartment : effectiveAssigneeFilter;
   const selectedAssigneeTimeZoneId = useMemo(() => {
@@ -7263,6 +7269,7 @@ export function TaskJournal({
               }}
               className="h-10 min-w-48 rounded-lg border border-slate-200 bg-white px-3 text-sm"
               aria-label="Календарь сотрудника или отдела"
+              aria-describedby={calendarPickerStatus ? calendarPickerStatusId : undefined}
               searchable
               searchPlaceholder="Имя, отдел, № сотрудника или «отдел №…»"
               matchesSearch={(option, query) => {
@@ -7312,12 +7319,17 @@ export function TaskJournal({
                 if (date) openCalendarDate(dateKeyToCalendarDate(date));
               }}
             />
-            {canViewEmployeeTaskCalendars && canReadTaskAssignees && !offlineCalendarSnapshot && !assigneeSnapshot.error && (
+            {canRefreshCalendarRoster && !assigneeSnapshot.error && (
               <button type="button" className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-xs disabled:opacity-50"
                 disabled={assigneeSnapshot.loading} onClick={() => void assigneeSnapshot.refresh()}>
                 <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${assigneeSnapshot.loading ? 'animate-spin' : ''}`} />
                 Обновить список календарей
               </button>
+            )}
+            {calendarPickerStatus && (
+              <p id={calendarPickerStatusId} role="status" className="basis-full text-xs font-normal text-slate-600">
+                {calendarPickerStatus}
+              </p>
             )}
             {returnDepartment && calendarDepartmentReturn && (
               <button type="button" className="font-semibold text-blue-700 underline"
