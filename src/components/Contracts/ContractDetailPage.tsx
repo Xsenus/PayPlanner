@@ -335,8 +335,11 @@ export function ContractDetailPage({
     if (accountingDocumentOrigin && !canReturnToAccountingDocuments) setAccountingDocumentOrigin(null);
   }, [accountingDocumentOrigin, canReturnToAccountingDocuments]);
   const [settlementRevision, setSettlementRevision] = useState(0);
+  const [invoiceSummaryRevision, setInvoiceSummaryRevision] = useState(0);
+  const [standaloneSummaryRevision, setStandaloneSummaryRevision] = useState(0);
+  const [actSummaryRevision, setActSummaryRevision] = useState(0);
   const [settlement, setSettlement] = useState<{ key: string; result: SettlementResult } | null>(null);
-  const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
+  const settlementKey = JSON.stringify([detailScope, rolePermissions.accounts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision, invoiceSummaryRevision]);
   const showFinancialSummaries = (activeTab === 'chronology' || activeTab === 'analytics' || (activeTab === 'overview' && !editMode))
     && contract?.id === contractId;
   const showAccountingSummaries = showFinancialSummaries || (contract?.id === contractId && activeTab === 'documents');
@@ -359,7 +362,7 @@ export function ContractDetailPage({
   const showSettlement = showAccountingSummaries && canViewInvoices;
   const settlementResult = showSettlement && settlement?.key === settlementKey ? settlement.result : null;
   const [standaloneSettlement, setStandaloneSettlement] = useState<{ key: string; result: StandaloneSettlementResult } | null>(null);
-  const standaloneKey = JSON.stringify([detailScope, rolePermissions.payments, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
+  const standaloneKey = JSON.stringify([detailScope, rolePermissions.payments, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision, standaloneSummaryRevision]);
   const showStandaloneSettlement = (showFinancialSummaries || showAgreementSettlement) && canViewPayments;
   const standaloneResult = showStandaloneSettlement && standaloneSettlement?.key === standaloneKey ? standaloneSettlement.result : null;
   const [outstandingPaymentsScope, setOutstandingPaymentsScope] = useState<string | null>(null);
@@ -415,7 +418,7 @@ export function ContractDetailPage({
     return () => controller.abort();
   }, [contractId, showStandaloneSettlement, standaloneKey]);
   const [actSummary, setActSummary] = useState<{ key: string; result: ActsSummary | { error: true } } | null>(null);
-  const actSummaryKey = JSON.stringify([detailScope, rolePermissions.acts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision]);
+  const actSummaryKey = JSON.stringify([detailScope, rolePermissions.acts, contract?.updatedAt, contract?.auditUpdatedAt, settlementRevision, actSummaryRevision]);
   const showActSummary = showAccountingSummaries && canViewActs;
   const actSummaryResult = showActSummary && actSummary?.key === actSummaryKey ? actSummary.result : null;
   const loadedActSummary = actSummaryResult && !('error' in actSummaryResult) ? actSummaryResult : null;
@@ -1600,11 +1603,23 @@ export function ContractDetailPage({
   ]) : [];
   const chronologyLoading = (showSettlement && !settlementResult) || (showStandaloneSettlement && !standaloneResult)
     || (showActSummary && !actSummaryResult);
+  const invoiceSummaryError = settlementResult && 'error' in settlementResult ? settlementResult.error : null;
+  const standaloneSummaryError = standaloneResult && 'error' in standaloneResult ? standaloneResult.error : null;
   const chronologyErrors = [
-    settlementResult && 'error' in settlementResult ? settlementResult.error : null,
-    standaloneResult && 'error' in standaloneResult ? standaloneResult.error : null,
+    invoiceSummaryError,
+    standaloneSummaryError,
     actSummaryFailed ? 'Не удалось загрузить дату подписания акта.' : null,
   ].filter(Boolean);
+
+  const retryChronologySummaries = () => {
+    if (invoiceSummaryError) setInvoiceSummaryRevision(value => value + 1);
+    if (standaloneSummaryError) setStandaloneSummaryRevision(value => value + 1);
+    if (actSummaryFailed) setActSummaryRevision(value => value + 1);
+  };
+  const retryAccountingCounts = () => {
+    if (invoiceSummaryError) setInvoiceSummaryRevision(value => value + 1);
+    if (actSummaryResult && accountingActCount === null) setActSummaryRevision(value => value + 1);
+  };
 
   const settlementPanels = (
     <>
@@ -1612,7 +1627,7 @@ export function ContractDetailPage({
         <section aria-label="Оплаты и остатки по счетам" className="rounded border bg-white p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 ref={settlementHeading} tabIndex={-1} className="font-semibold">Оплаты и остатки по счетам</h3>
-            <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
+            <button type="button" onClick={() => setInvoiceSummaryRevision(value => value + 1)}
               className="text-sm font-medium text-blue-700 hover:underline">Обновить оплаты</button>
           </div>
           {!settlementResult ? <p role="status" className="mt-2 text-sm text-slate-600">Загрузка оплат…</p>
@@ -1658,7 +1673,7 @@ export function ContractDetailPage({
         <section aria-label="Оплаты вне счетов" className="rounded border bg-white p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold">Оплаты вне счетов</h3>
-            <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
+            <button type="button" onClick={() => setStandaloneSummaryRevision(value => value + 1)}
               className="text-sm font-medium text-blue-700 hover:underline">Обновить отдельные платежи</button>
           </div>
           {!standaloneResult ? <p role="status" className="mt-2 text-sm text-slate-600">Загрузка отдельных платежей…</p>
@@ -2173,7 +2188,7 @@ export function ContractDetailPage({
               {loadedActSummary?.lastSignedAt && <p className="mt-1 text-sm">Последнее подписание акта <time dateTime={loadedActSummary.lastSignedAt}>{formatDate(loadedActSummary.lastSignedAt)}</time></p>}
               {actSummaryFailed && (
                 <p className="mt-1 text-sm text-rose-700">Не удалось загрузить дату подписания акта.{' '}
-                  <button type="button" onClick={() => setSettlementRevision(value => value + 1)} className="underline">Повторить</button>
+                  <button type="button" onClick={() => setActSummaryRevision(value => value + 1)} className="underline">Повторить</button>
                 </p>
               )}
               {!editMode && canViewActs && (
@@ -2451,8 +2466,10 @@ export function ContractDetailPage({
         </button>
       )}
       {canReturnToAgreement && (
-        <button type="button" onClick={openTerminationAgreement}
-          className="mb-3 text-sm font-medium text-blue-700 hover:underline">
+        <button type="button" onClick={() => {
+          setSettlementRevision(value => value + 1);
+          openTerminationAgreement();
+        }} className="mb-3 text-sm font-medium text-blue-700 hover:underline">
           Вернуться к соглашению о расторжении
         </button>
       )}
@@ -3189,7 +3206,7 @@ export function ContractDetailPage({
                 </div>
               )}
               {((settlementResult && 'error' in settlementResult) || (actSummaryResult && accountingActCount === null)) && (
-                <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
+                <button type="button" onClick={retryAccountingCounts}
                   className="self-center text-sm font-medium text-blue-700 underline">Обновить число документов</button>
               )}
             </div>
@@ -3459,7 +3476,7 @@ export function ContractDetailPage({
           {chronologyErrors.length > 0 && (
             <div role="alert" className="space-y-1 text-sm text-rose-700">
               {chronologyErrors.map((message, index) => <p key={index}>{message}</p>)}
-              <button type="button" onClick={() => setSettlementRevision(value => value + 1)} className="underline">Повторить загрузку</button>
+              <button type="button" onClick={retryChronologySummaries} className="underline">Повторить загрузку</button>
             </div>
           )}
           {chronologyEvents.length > 0
@@ -3485,7 +3502,7 @@ export function ContractDetailPage({
               {actSummaryFailed && (
                 <p role="alert" className="mt-2 text-sm text-rose-700">
                   Не удалось загрузить сводку по актам.{' '}
-                  <button type="button" onClick={() => setSettlementRevision(value => value + 1)} className="underline">
+                  <button type="button" onClick={() => setActSummaryRevision(value => value + 1)} className="underline">
                     Повторить
                   </button>
                 </p>
