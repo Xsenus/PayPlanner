@@ -1407,17 +1407,19 @@ public sealed class YandexDiskController : ControllerBase
         CancellationToken ct, string? folderVersion)
     {
         // Access and destination may change while the document is prepared, including during a replica read.
-        var currentCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
-        if (currentCase is null) return NotFound();
-        var currentValue = await ReadCaseFolderValueAsync(caseId, ct);
-        if (!string.Equals(stored, currentValue, StringComparison.Ordinal) || ReadBindingForCase(currentValue, currentCase) is null)
-            return CaseFolderChanged();
+        if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is { } unavailable) return unavailable;
         if (!await sourceIsCurrent(ct)) return NotFound();
         try
         {
             var result = await _service.UploadToExistingFolderAsync(binding.ConnectionId, binding.Folder,
                 destination, stream, contentType, ct, folderVersion);
-            if (result.Success) await AddAuditAsync(auditAction, auditDescription, auditMetadata, ct);
+            if (result.Success)
+            {
+                await AddAuditAsync(auditAction, auditDescription, auditMetadata, ct);
+                // The file may already exist remotely. A changed binding or source is not a confirmed copy.
+                if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is not null || !await sourceIsCurrent(ct))
+                    return UnconfirmedBoundFolderWrite();
+            }
             return new YandexDiskOperationResultDto { Success = result.Success, Path = destination };
         }
         catch (YandexDiskOperationException ex)
@@ -1449,7 +1451,7 @@ public sealed class YandexDiskController : ControllerBase
 
     private static ActionResult MapBoundFolderError(YandexDiskOperationException ex)
         => ex.OutcomeUnknown
-            ? new ObjectResult("Не удалось подтвердить запись на Яндекс.Диск. Проверьте содержимое папки перед повтором.") { StatusCode = 502 }
+            ? UnconfirmedBoundFolderWrite()
             : ex.StatusCode switch
             {
                 404 => new NotFoundObjectResult("Папка или файл недоступны. Проверьте привязку дела."),
@@ -1463,6 +1465,9 @@ public sealed class YandexDiskController : ControllerBase
                 >= 500 => new ObjectResult("Яндекс.Диск временно недоступен.") { StatusCode = 502 },
                 _ => new BadRequestObjectResult("Яндекс.Диск не подтвердил доступ к папке или файлу."),
             };
+
+    private static ObjectResult UnconfirmedBoundFolderWrite()
+        => new("Не удалось подтвердить запись на Яндекс.Диск. Проверьте содержимое папки перед повтором.") { StatusCode = 502 };
 
     private async Task<ClientCase?> FindVisibleDiskCaseAsync(int caseId, CancellationToken ct, bool forEdit = false)
     {

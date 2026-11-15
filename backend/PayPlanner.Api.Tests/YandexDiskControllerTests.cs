@@ -641,6 +641,33 @@ public sealed class YandexDiskControllerTests
         Assert.Equal(412, Assert.IsType<ObjectResult>(unboundDuringRead.Result).StatusCode);
         Assert.Equal(2, service.BoundUploadCount);
         Assert.False(reader.Stream!.CanRead);
+
+        reader.BeforeReadReturns = null;
+        var unbound = (await controller.GetCaseFolder(clientCase.Id, ct)).Value!;
+        bound = (await controller.SetCaseFolder(clientCase.Id, new("test-disk", "Clients/Case", unbound.Version), ct)).Value!;
+        var previousVersion = document.Version;
+        service.BeforeBoundUploadReturns = async () =>
+        {
+            document.Version++;
+            await db.SaveChangesAsync(ct);
+        };
+        var editedDuringUpload = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct);
+        Assert.Equal(502, Assert.IsType<ObjectResult>(editedDuringUpload.Result).StatusCode);
+        Assert.Null(editedDuringUpload.Value);
+        Assert.Equal(3, service.BoundUploadCount);
+        Assert.False(reader.Stream!.CanRead);
+        document.Version = previousVersion;
+        await db.SaveChangesAsync(ct);
+
+        service.BeforeBoundUploadReturns = async () =>
+        {
+            Assert.False((await controller.UnbindCaseFolder(clientCase.Id, bound.Version, ct)).Value!.Linked);
+        };
+        var unboundDuringUpload = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct);
+        Assert.Equal(502, Assert.IsType<ObjectResult>(unboundDuringUpload.Result).StatusCode);
+        Assert.Null(unboundDuringUpload.Value);
+        Assert.Equal(4, service.BoundUploadCount);
+        Assert.False(reader.Stream!.CanRead);
     }
 
     [Fact]
@@ -817,6 +844,18 @@ public sealed class YandexDiskControllerTests
             File.Delete(filePath);
             Assert.IsType<NotFoundResult>((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Result);
             Assert.Equal(3, service.BoundUploadCount);
+
+            taskReader.Status = ProductStorageReadStatus.Available;
+            service.BeforeBoundUploadReturns = async () =>
+            {
+                taskPermission.CanExport = false;
+                await db.SaveChangesAsync(ct);
+            };
+            var revokedDuringUpload = await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct);
+            Assert.Equal(502, Assert.IsType<ObjectResult>(revokedDuringUpload.Result).StatusCode);
+            Assert.Null(revokedDuringUpload.Value);
+            Assert.Equal(4, service.BoundUploadCount);
+            Assert.False(taskReader.Stream!.CanRead);
         }
         finally
         {
@@ -1311,6 +1350,7 @@ public sealed class YandexDiskControllerTests
         public string? BoundUploadFolderVersion { get; private set; }
         public string? BoundVerifiedFolderVersion { get; private set; }
         public Func<Task>? BeforeBoundVerifyReturns { get; set; }
+        public Func<Task>? BeforeBoundUploadReturns { get; set; }
         public BoundDiskFileVerification BoundVerification { get; set; } = BoundDiskFileVerification.Match;
 
         public async Task<BoundDiskFileVerification> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
@@ -1335,6 +1375,7 @@ public sealed class YandexDiskControllerTests
             BoundUploadPath = fileName;
             BoundUploadFolderVersion = folderVersion;
             BoundUploadCount++;
+            if (BeforeBoundUploadReturns is not null) await BeforeBoundUploadReturns();
             return new() { Success = true, Path = fileName };
         }
 
