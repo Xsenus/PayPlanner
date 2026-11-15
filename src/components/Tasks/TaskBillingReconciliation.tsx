@@ -274,10 +274,28 @@ function InvoiceLineQuantity({ item }: { item: InvoiceLineItem }) {
 function taskChangedSinceSelection(previous: TaskJournalItem, current: TaskJournalItem) {
   return previous.updatedAt !== current.updatedAt || previous.clientCaseId !== current.clientCaseId
     || previous.billingContractId !== current.billingContractId || previous.billingContractNumber !== current.billingContractNumber
-    || previous.title !== current.title || previous.result !== current.result || previous.status !== current.status
+    || previous.title !== current.title || previous.description !== current.description
+    || previous.result !== current.result || previous.status !== current.status
     || previous.createdAt !== current.createdAt || previous.clientCaseTitle !== current.clientCaseTitle
     || previous.objectName !== current.objectName || previous.billingMode !== current.billingMode
     || previous.clientBillingClassification !== current.clientBillingClassification;
+}
+
+type QuickWorkSelection = { position: string; task: TaskJournalItem };
+
+function removeChangedQuickSelections(refreshed: Map<number, TaskJournalItem>, quickSelections: Map<number, QuickWorkSelection>) {
+  const rows: SelectionReviewRow[] = [];
+  for (const [id, task] of refreshed) {
+    const quick = quickSelections.get(id);
+    if (!quick || !taskChangedSinceSelection(quick.task, task)) continue;
+    quickSelections.delete(id);
+    refreshed.delete(id);
+    rows.push({
+      id, title: task.title, removed: true,
+      reason: 'Данные изменились. Проверьте совпадение с позицией счёта вручную.',
+    });
+  }
+  return rows;
 }
 
 export type BillingReconciliationOwner = {
@@ -472,7 +490,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [linkCheckRequested, setLinkCheckRequested] = useState(false);
   const notifyChanged = useRef(onChanged);
   const [selection, setSelection] = useState(() => new Map<number, TaskJournalItem>());
-  const quickSelections = useRef(new Map<number, string>());
+  const quickSelections = useRef(new Map<number, QuickWorkSelection>());
   const initialSelection = useRef([...new Set(initialIds)]);
   const [taskPage, setTaskPage] = useState(1);
   const [invoicePage, setInvoicePage] = useState(1);
@@ -937,6 +955,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         partialLinkCheck.current = null;
         setLinkCheckRequested(false);
       }
+      const changedQuick = removeChangedQuickSelections(refreshed, quickSelections.current);
+      const review = [...removed, ...changedQuick];
       const importedIds = new Set(initialSelection.current);
       setSelection(previous => new Map(selectionToRefresh.flatMap(id => {
         const task = refreshed.get(id);
@@ -947,12 +967,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
       const importingSelection = initialSelection.current.length > 0;
       initialSelection.current = [];
-      setRefreshNotice(removed.length > 0
+      setRefreshNotice(review.length > 0
         ? <>
-            <p>{importingSelection
+            {removed.length > 0 && <p>{importingSelection
               ? `Не удалось перенести задачи, которых больше нет в сверке: ${removed.length}.`
-              : `Сняты отметки с задач, которых больше нет в сверке: ${removed.length}. Проверьте оставшиеся задачи перед привязкой.`}</p>
-            <RemovedWorkDetails rows={removed} clientId={clientId} legalEntityId={legalEntityId} />
+              : `Сняты отметки с задач, которых больше нет в сверке: ${removed.length}. Проверьте оставшиеся задачи перед привязкой.`}</p>}
+            {changedQuick.length > 0 && <p>Сняты быстрые отметки с изменившихся задач: {changedQuick.length}.</p>}
+            <RemovedWorkDetails rows={review} clientId={clientId} legalEntityId={legalEntityId} />
           </>
         : importingSelection || attempt ? '' : 'Выбранные задачи обновлены. Сверьте их с текущим составом счёта перед привязкой.');
       setSelectionToRefresh(null);
@@ -1064,7 +1085,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       const matches = matchingPageTasks.filter(task => !linkedNames.has(normalizeWorkName(task.title)));
       for (const task of matches) {
         const position = quickMatchPosition(invoice.id, invoiceWorkPositions.get(normalizeWorkName(task.title)));
-        if (position !== undefined) quickSelections.current.set(task.id, position);
+        if (position !== undefined) quickSelections.current.set(task.id, { position, task });
       }
       selectTasks(matches);
     } catch {
@@ -1215,14 +1236,18 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (removedIds.length > 0 || updated) {
         const removed = await explainRemovedWork(removedIds, controller.signal, null);
         if (controller.signal.aborted || !active.current) return;
-        setSelection(new Map(current.map(task => [task.id, task])));
+        const refreshed = new Map(current.map(task => [task.id, task]));
+        const changedQuick = removeChangedQuickSelections(refreshed, quickSelections.current);
+        const review = [...removed, ...changedQuick];
+        setSelection(refreshed);
         for (const id of removedIds) quickSelections.current.delete(id);
         setTasks(null);
         setTaskListRetry(value => value + 1);
-        setRefreshNotice(removed.length > 0
+        setRefreshNotice(review.length > 0
           ? <>
-              <p>{`Для нового счёта больше не подходят задачи: ${removed.length}. Проверьте оставшиеся отметки перед подготовкой счёта.`}</p>
-              <RemovedWorkDetails rows={removed} clientId={clientId} legalEntityId={legalEntityId} />
+              {removed.length > 0 && <p>{`Для нового счёта больше не подходят задачи: ${removed.length}. Проверьте оставшиеся отметки перед подготовкой счёта.`}</p>}
+              {changedQuick.length > 0 && <p>Сняты быстрые отметки с изменившихся задач: {changedQuick.length}.</p>}
+              <RemovedWorkDetails rows={review} clientId={clientId} legalEntityId={legalEntityId} />
             </>
           : 'Данные выбранных задач изменились. Проверьте список и снова нажмите «Подготовить новый счёт».');
         return;
@@ -1344,7 +1369,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           let reason: string;
           if (!positions?.length) reason = 'В счёте больше нет позиции с таким названием.';
           else if (positions.length > 1) reason = 'В счёте несколько позиций с таким названием.';
-          else if (position !== quickSelections.current.get(task.id)) reason = 'Изменился счёт или его позиция.';
+          else if (position !== quickSelections.current.get(task.id)?.position) reason = 'Изменился счёт или его позиция.';
           else if (currentLinkedNames?.has(name)) reason = 'К счёту уже привязана задача с таким названием.';
           else if ((taskWorkIds.get(name)?.size ?? 0) > 1) reason = 'Среди задач для сверки есть одноимённые работы.';
           else if (!currentLinkedNames) reason = 'Не удалось проверить задачи, уже привязанные к счёту.';

@@ -2195,6 +2195,60 @@ describe('TaskJournal', () => {
     }
   });
 
+  it.each(['refresh tasks', 'prepare draft'] as const)('drops only changed quick marks when the selected work is reread (%s)', async scenario => {
+    const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled', result: 'Исходный результат' });
+    const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
+    const unchanged = createTask({ ...automatic, id: 702, title: 'Подготовка запроса' });
+    const tasks = [automatic, manual, unchanged];
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: automatic.clientId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
+      lineItems: [automatic, unchanged].map((task, index) => ({
+        id: index + 1, name: task.title, quantity: 1, unit: 'шт', price: 500,
+      })),
+    };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    const onCreateInvoiceDraft = vi.fn();
+    await renderJournal(tasks, { billingAnalysisMode: true, onCreateInvoiceDraft });
+    fireEvent.click(screen.getByRole('button', { name: /3 задачи без счёта/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Отправка документов' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    const matches = await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' });
+    fireEvent.click(matches);
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (2)' }));
+    await dialog.findByText('Выбрано задач: 3');
+    fireEvent.click(matches);
+
+    const version = '2026-11-15T08:00:00.0000000Z';
+    tasks[0] = { ...automatic, result: 'Новый результат', updatedAt: version };
+    tasks[1] = { ...manual, result: 'Ручная отметка сохраняется', updatedAt: version };
+    const draft = dialog.getByRole('button', { name: 'Подготовить новый счёт' });
+    fireEvent.click(scenario === 'refresh tasks' ? dialog.getByRole('button', { name: 'Обновить задачи' }) : draft);
+
+    await dialog.findByText('Сняты быстрые отметки с изменившихся задач: 1.');
+    const changed = dialog.getByText('Какие задачи изменились (1)').closest('details')!;
+    changed.open = true;
+    const review = within(changed);
+    expect(review.getByRole('link', { name: /№700/ })).toHaveAttribute('href', '/tasks/700');
+    expect(review.getByText(/Проверьте совпадение с позицией счёта вручную/)).toBeTruthy();
+    expect(await dialog.findByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
+    expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
+    expect(dialog.getByRole('checkbox', { name: /№702/ })).toHaveProperty('checked', true);
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+
+    const prepare = dialog.getByRole('button', { name: 'Подготовить новый счёт' });
+    await waitFor(() => expect(prepare).toHaveProperty('disabled', false));
+    fireEvent.click(prepare);
+    await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      billingTaskIds: [manual.id, unchanged.id],
+      expectedBillingTaskUpdatedAtById: { [manual.id]: version, [unchanged.id]: unchanged.updatedAt },
+    })));
+  });
+
   it.each(['linked duplicate', 'changed price', 'changed before confirmation'])('removes only an obsolete quick selection after an invoice conflict (%s)', async change => {
     const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
     const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
