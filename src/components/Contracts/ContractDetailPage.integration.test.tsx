@@ -908,7 +908,7 @@ describe('ContractDetailPage integration', () => {
     const heading = await screen.findByRole('heading', { name: 'Документы связанных дел' });
     expect(cases).toHaveBeenLastCalledWith(77, 2, { signal: expect.any(AbortSignal) });
     const target = caseStillLinked ? await screen.findByRole('button', { name: 'Дело клиента · № 22' }) : heading;
-    await waitFor(() => expect(target).toHaveFocus());
+    await waitFor(() => expect(document.activeElement).toBe(target));
   });
 
   it('opens contract tasks on demand and uses the existing task navigation', async () => {
@@ -996,12 +996,12 @@ describe('ContractDetailPage integration', () => {
 
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenTask={open} initialTaskListPosition={position} />);
     const heading = await screen.findByRole('heading', { name: 'Задачи по договору' });
-    expect(screen.getByLabelText('Поиск задач договора')).toHaveValue('заявление');
-    expect(screen.getByLabelText('Статус задач договора')).toHaveValue('done');
+    expect(screen.getByLabelText('Поиск задач договора')).toHaveProperty('value', 'заявление');
+    expect(screen.getByLabelText('Статус задач договора')).toHaveProperty('value', 'done');
     expect(list).toHaveBeenNthCalledWith(1, { billingContractId: 77, page: 2, pageSize: 10, search: 'заявление',
       status: 'done', sortBy: 'dueAt', sortDir: 'desc' }, { signal: expect.any(AbortSignal) });
     const focus = taskStillMatches ? await screen.findByRole('button', { name: targetTask.title }) : heading;
-    await waitFor(() => expect(focus).toHaveFocus());
+    await waitFor(() => expect(document.activeElement).toBe(focus));
     if (!taskStillMatches) expect(screen.getByRole('button', { name: firstTask.title })).toBeTruthy();
   });
 
@@ -3091,18 +3091,21 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
-  it.each(['refresh', 'conflict', 'failed refresh', 'invoice replaced', 'return from invoice'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
+  it.each(['refresh', 'conflict', 'failed refresh', 'invoice replaced', 'return from invoice', 'closed debt changed'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, outstanding: 0, ownershipConfirmed: true };
     const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
       invoiceCount: 1, hasStandalonePayments: false };
     const loadCheck = vi.mocked(apiService.getContractTerminationCheck)
-      .mockResolvedValueOnce({ ...check, settlementVersion: 'first', invoices: [{ ...invoice, paid: 1000 }] });
+      .mockResolvedValueOnce({ ...check, settlementVersion: 'first', invoices: [{
+        ...invoice, paid: 1000, ...(mode === 'closed debt changed' && { amount: 1020, cancelledOutstanding: 20 }),
+      }] });
     if (mode === 'failed refresh') loadCheck.mockRejectedValueOnce(new Error('Счета временно недоступны.'));
     const replaced = mode === 'invoice replaced';
-    loadCheck.mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [replaced
-      ? { ...invoice, id: 42, number: 'Д-42', paid: 1000 }
-      : { ...invoice, paid: 1200 }] });
+    const closureChanged = mode === 'closed debt changed';
+    const updatedInvoice = replaced ? { ...invoice, id: 42, number: 'Д-42', paid: 1000 }
+      : closureChanged ? { ...invoice, amount: 1060, paid: 1000, cancelledOutstanding: 60 } : { ...invoice, paid: 1200 };
+    loadCheck.mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [updatedInvoice] });
     const terminate = vi.mocked(apiService.terminateContract);
     if (mode === 'conflict') terminate.mockRejectedValueOnce(new Error('Данные для расчёта изменились.'));
     terminate.mockResolvedValueOnce({ ...contractFixture, status: 'Terminated' } as Contract);
@@ -3141,12 +3144,17 @@ describe('ContractDetailPage integration', () => {
     const changes = within(dialog.getByRole('table', { name: 'Изменения по счетам' }));
     const changedRow = within(changes.getByRole('row', { name: replaced ? /Д-42/ : /Д-41/ }));
     expect(changedRow.getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, '')))
-      .toEqual(replaced ? ['—', '1000₽', '—', '0₽'] : ['1000₽', '1200₽', '0₽', '0₽']);
+      .toEqual(replaced ? ['—', '1000₽', '—', '0₽']
+        : closureChanged ? ['1000₽', '1000₽', '0₽', '0₽', '20₽', '60₽'] : ['1000₽', '1200₽', '0₽', '0₽']);
     if (replaced) {
       const removedRow = within(changes.getByRole('row', { name: /Д-41.*Больше не входит в расчёт/ }));
       expect(removedRow.getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, '')))
         .toEqual(['1000₽', '—', '0₽', '—']);
       expect(dialog.queryByText('Оплачено до обновления')).toBeNull();
+      expect(dialog.queryByRole('table', { name: 'Изменения по соглашению' })).toBeNull();
+    } else if (closureChanged) {
+      expect(dialog.getByText('Закрыто долга до обновления').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('20₽');
+      expect(dialog.getByText('Закрыто долга сейчас').nextElementSibling?.textContent?.replace(/\s/g, '')).toBe('60₽');
       expect(dialog.queryByRole('table', { name: 'Изменения по соглашению' })).toBeNull();
     } else {
       expect(dialog.getByText(/К зачёту 300\s₽/)).toBeTruthy();
@@ -3169,6 +3177,6 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.queryByRole('table', { name: 'Изменения по счетам' })).toBeNull();
     fireEvent.click(submit);
     await waitFor(() => expect(terminate).toHaveBeenCalledTimes(previousCalls + 1));
-    expect(terminate.mock.calls[previousCalls][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: replaced ? 100 : 300 });
+    expect(terminate.mock.calls[previousCalls][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: replaced || closureChanged ? 100 : 300 });
   });
 });

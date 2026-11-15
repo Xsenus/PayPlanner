@@ -32,9 +32,9 @@ const invoiceHref = (invoice: { id: number; direction: string }) =>
   `/invoices/${invoice.id}?ppTab=${invoice.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}`;
 
 type TerminationInvoice = NonNullable<ContractTerminationCheck['invoices']>[number];
-type SettlementInvoice = Pick<TerminationInvoice, 'number' | 'paid' | 'outstanding'>;
+type SettlementInvoice = Pick<TerminationInvoice, 'number' | 'paid' | 'outstanding' | 'cancelledOutstanding'>;
 type Installment = NonNullable<TerminationInvoice['installments']>[number];
-type ReviewedCancellation = Pick<TerminationInvoice, 'paid' | 'outstanding' | 'installments'> & { version: string };
+type ReviewedCancellation = Pick<TerminationInvoice, 'paid' | 'outstanding' | 'cancelledOutstanding' | 'installments'> & { version: string };
 
 function compareInstallments(previous: Installment[] | undefined, current: Installment[] | undefined) {
   if (!previous || !current) return [];
@@ -94,7 +94,7 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
   const [overpaymentMode, setOverpaymentMode] = useState<'refund' | 'offset' | 'split'>('refund');
   const [offsetAmount, setOffsetAmount] = useState('');
   const [settlementBeforeRefresh, setSettlementBeforeRefresh] = useState<{
-    version: string; paidCents: number; outstandingCents: number;
+    version: string; paidCents: number; outstandingCents: number; cancelledCents: number;
     outcome: { additionalPayment: number; refund: number; offset: number } | null;
     invoices: Map<number, SettlementInvoice>;
   } | null>(null);
@@ -303,18 +303,22 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
     for (const invoice of invoices) {
       const previous = removed.get(invoice.id);
       removed.delete(invoice.id);
-      if (!previous || previous.paid !== invoice.paid || previous.outstanding !== invoice.outstanding) {
+      if (!previous || previous.paid !== invoice.paid || previous.outstanding !== invoice.outstanding
+        || (previous.cancelledOutstanding ?? 0) !== (invoice.cancelledOutstanding ?? 0)) {
         changedInvoices.push({ id: invoice.id, previous, current: invoice });
       }
     }
     for (const [id, previous] of removed) changedInvoices.push({ id, previous });
   }
+  const changedClosedDebt = changedInvoices.some(({ previous, current }) =>
+    (previous?.cancelledOutstanding ?? 0) !== (current?.cancelledOutstanding ?? 0));
   function rememberSettlement() {
     const version = check?.settlementVersion;
-    if (!version || !agreedAmount.trim() || !Number.isSafeInteger(paidCents) || !Number.isSafeInteger(outstandingCents)) return;
+    if (!version || !agreedAmount.trim() || ![paidCents, outstandingCents, cancelledCents].every(Number.isSafeInteger)) return;
     setSettlementBeforeRefresh(previous => previous ?? {
-      version, paidCents, outstandingCents, outcome: settlementOutcome,
-      invoices: new Map(invoices.map(({ id, number, paid, outstanding }) => [id, { number, paid, outstanding }])),
+      version, paidCents, outstandingCents, cancelledCents, outcome: settlementOutcome,
+      invoices: new Map(invoices.map(({ id, number, paid, outstanding, cancelledOutstanding }) =>
+        [id, { number, paid, outstanding, cancelledOutstanding }])),
     });
   }
   const requiresFinancialTerms = Boolean(previousAgreedAmount || check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
@@ -436,6 +440,12 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                         <dt>Долг сейчас</dt><dd>{money(outstandingCents / 100)}</dd>
                       </dl>
                     )}
+                    {settlementBeforeRefresh.cancelledCents !== cancelledCents && (
+                      <dl className="grid grid-cols-2 gap-x-3 tabular-nums">
+                        <dt>Закрыто долга до обновления</dt><dd>{money(settlementBeforeRefresh.cancelledCents / 100)}</dd>
+                        <dt>Закрыто долга сейчас</dt><dd>{money(cancelledCents / 100)}</dd>
+                      </dl>
+                    )}
                     {changedSettlementAmounts.length > 0 && (
                       <table className="w-full text-left tabular-nums">
                         <caption className="pb-1 text-left font-semibold">Изменения по соглашению</caption>
@@ -463,6 +473,10 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                             <th scope="col" className="p-1">Оплата сейчас</th>
                             <th scope="col" className="p-1">Остаток до обновления</th>
                             <th scope="col" className="p-1">Остаток сейчас</th>
+                            {changedClosedDebt && <>
+                              <th scope="col" className="p-1">Закрыто до обновления</th>
+                              <th scope="col" className="p-1">Закрыто сейчас</th>
+                            </>}
                           </tr></thead>
                           <tbody>{changedInvoices.map(({ id, current, previous }) => (
                             <tr key={id} className="border-t border-amber-200">
@@ -474,6 +488,10 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                               <td className="p-1">{current ? money(current.paid) : '—'}</td>
                               <td className="p-1">{previous ? money(previous.outstanding) : '—'}</td>
                               <td className="p-1">{current ? money(current.outstanding) : '—'}</td>
+                              {changedClosedDebt && <>
+                                <td className="p-1">{previous ? money(previous.cancelledOutstanding ?? 0) : '—'}</td>
+                                <td className="p-1">{current ? money(current.cancelledOutstanding ?? 0) : '—'}</td>
+                              </>}
                             </tr>
                           ))}</tbody>
                         </table>
@@ -525,7 +543,8 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                                 const version = invoice.installmentCancellationVersion;
                                 if (!version) return;
                                 setCancellationInvoiceId(invoice.id);
-                                setReviewedCancellation({ version, paid: invoice.paid, outstanding: invoice.outstanding, installments: invoice.installments });
+                                setReviewedCancellation({ version, paid: invoice.paid, outstanding: invoice.outstanding,
+                                  cancelledOutstanding: invoice.cancelledOutstanding, installments: invoice.installments });
                                 setCancellationAmount(String(limitCents / 100));
                                 setCancellationReason(reason);
                                 setSubmitError('');
@@ -642,6 +661,10 @@ export function ContractTerminationDialog({ contractId, number, initialDate, req
                         <dd>{money(reviewedCancellation.paid)} → {money(cancellation.paid)}</dd>
                         <dt>Остаток до и после обновления</dt>
                         <dd>{money(reviewedCancellation.outstanding)} → {money(cancellation.outstanding)}</dd>
+                        {(reviewedCancellation.cancelledOutstanding ?? 0) !== cancellation.cancelledOutstanding && <>
+                          <dt>Закрыто долга до и после обновления</dt>
+                          <dd>{money(reviewedCancellation.cancelledOutstanding ?? 0)} → {money(cancellation.cancelledOutstanding)}</dd>
+                        </>}
                       </dl>
                     )}
                     {installmentChanges.length > 0 && (
