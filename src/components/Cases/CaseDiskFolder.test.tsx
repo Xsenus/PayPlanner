@@ -363,6 +363,42 @@ it('hides old files after a rejected download and lists the new folder only afte
   expect(download.mock.calls).toEqual([[42, 'Старый.pdf', '"old"']]);
 });
 
+it.each(['file', 'conflict'] as const)('ignores a delayed download %s after the case folder is rebound', async late => {
+  const read = vi.mocked(apiService.getCaseDiskFolder);
+  read.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"old"' })
+    .mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"new"' });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  list.mockResolvedValueOnce({ items: [{ name: 'Старый.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100 })
+    .mockResolvedValueOnce({ items: [{ name: 'Новый.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100 });
+  const download = vi.mocked(apiService.downloadCaseDiskFile);
+  type Download = Awaited<ReturnType<typeof apiService.downloadCaseDiskFile>>;
+  let complete!: (value: Download) => void;
+  let fail!: (error: Error) => void;
+  const newBlob = new Blob(['new']);
+  download.mockImplementationOnce(() => new Promise<Download>((resolve, reject) => { complete = resolve; fail = reject; }))
+    .mockResolvedValueOnce({ blob: newBlob, fileName: 'Новый.pdf' });
+
+  const { rerender } = render(<StaffDiskFolder />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Скачать' }));
+  expect(download).toHaveBeenCalledExactlyOnceWith(42, 'Старый.pdf', '"old"');
+  rerender(<StaffDiskFolder bindingRevision={1} />);
+  await screen.findByText('Новый.pdf');
+
+  await act(async () => {
+    if (late === 'file') complete({ blob: new Blob(['old']), fileName: 'Старый.pdf' });
+    else fail(new ApiHttpFailure(412, 'Настройки старой папки изменились.'));
+  });
+  expect(downloadBlob).not.toHaveBeenCalled();
+  expect(screen.queryByText('Настройки старой папки изменились.')).toBeNull();
+  expect(screen.queryByText('Старый.pdf')).toBeNull();
+  const downloadCurrent = screen.getByRole('button', { name: 'Скачать' });
+  expect(downloadCurrent).toHaveProperty('disabled', false);
+  fireEvent.click(downloadCurrent);
+  await waitFor(() => expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(newBlob, 'Новый.pdf'));
+  expect(download).toHaveBeenLastCalledWith(42, 'Новый.pdf', '"new"');
+});
+
 it.each([true, false])('restores the open subfolder and page only for the same verified binding (%s)', async sameBinding => {
   const original = { linked: true, connectionId: 'work', path: 'Дело', version: '"bound"' };
   const read = vi.mocked(apiService.getCaseDiskFolder);
@@ -424,6 +460,45 @@ it('requires the employee to reselect a document before copying it to a changed 
   expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
   expect(copy.mock.calls).toEqual([[42, 17, '"old"'], [42, 17, '"new"']]);
   expect(updatedSelect).toHaveProperty('value', '');
+});
+
+it('keeps a late copy receipt out of the new folder', async () => {
+  vi.mocked(apiService.getCaseDiskFolder)
+    .mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"old"' })
+    .mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"new"' });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  const empty = { items: [], nextOffset: null, pageSize: 100 };
+  list.mockResolvedValueOnce({ ...empty, items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }] })
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce({ ...empty, items: [{ name: 'Новый.pdf', isDirectory: false, size: 123, modified: null }] });
+  const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+  type Copy = Awaited<ReturnType<typeof apiService.uploadCaseDocumentToBoundDiskFolder>>;
+  let complete!: (value: Copy) => void;
+  copy.mockImplementationOnce(() => new Promise<Copy>(resolve => { complete = resolve; }));
+  const document: ClientCaseDocument = {
+    id: 17, clientCaseId: 42, documentKey: 'decision', version: 1, documentType: 'decision', status: 'ready',
+    originalFileName: 'Решение.pdf', contentType: 'application/pdf', sizeBytes: 321,
+    uploadedByName: 'Сотрудник', uploadedAt: '2026-11-13T08:00:00Z', isLatestVersion: true,
+  };
+  const { rerender } = render(<StaffDiskFolder documents={[document]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+  await screen.findByText('На этой странице нет файлов и папок.');
+  fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить в открытую подпапку' }));
+  expect(copy).toHaveBeenCalledExactlyOnceWith(42, 17, '"old"', undefined, 'Суд');
+
+  rerender(<StaffDiskFolder documents={[document]} bindingRevision={1} />);
+  await screen.findByText('Новый.pdf');
+  await act(async () => complete({ success: true, path: 'Суд/Решение.pdf' }));
+
+  expect(screen.queryByText('Документ сохранён в папке дела.')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Скачать сохранённую копию' })).toBeNull();
+  expect(screen.getByLabelText('Документ из карточки дела')).toHaveProperty('value', '');
+  expect(screen.getByLabelText('Документ из карточки дела')).toHaveProperty('disabled', false);
+  expect(list).toHaveBeenCalledTimes(3);
+  expect(list).toHaveBeenLastCalledWith(42, '', 0, '"new"', expect.any(AbortSignal));
+  expect(copy).toHaveBeenCalledTimes(1);
 });
 
 it('returns directly to any parent folder and clears the selected copy when navigating', async () => {

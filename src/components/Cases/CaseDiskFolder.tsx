@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
+import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
 import type { CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
 import { ApiHttpFailure, apiService, type CaseDiskFolderPage, type CaseDiskFolderState, type YandexDiskConnectionDto } from '../../services/api';
 import type { ClientCaseDocument } from '../../types';
@@ -94,6 +95,15 @@ export function CaseDiskFolder({
   const savedCopyPath = savedCopyName ? [relativePath, savedCopyName].filter(Boolean).join('/') : null;
   const { capture, begin } = owner;
   const ownerScope = owner.scope;
+  const { capture: captureBindingEpoch, isCurrent: isCurrentBindingEpoch, invalidate: invalidateBindingEpoch } =
+    useAsyncOperationOwner(JSON.stringify([caseId, ownerScope, binding?.version, bindingRetry, bindingRevision]));
+  const markBindingUnavailable = useCallback((message: string) => {
+    invalidateBindingEpoch();
+    setCopySelection(null);
+    setMessage('');
+    setCopyReceipt(null);
+    onBindingStatus({ kind: 'unavailable', message });
+  }, [invalidateBindingEpoch, onBindingStatus]);
   const connectionRequest = useMemo(
     () => open && canConfigure ? { caseId, ownerScope, capture, connectionRevision } : null,
     [open, canConfigure, caseId, ownerScope, capture, connectionRevision],
@@ -171,7 +181,8 @@ export function CaseDiskFolder({
     const operation = listingRequest.capture();
     if (!operation) return;
     const controller = new AbortController();
-    const current = () => operation.isCurrent() && !controller.signal.aborted;
+    const bindingEpoch = captureBindingEpoch();
+    const current = () => operation.isCurrent() && isCurrentBindingEpoch(bindingEpoch) && !controller.signal.aborted;
     const { caseId, relativePath, offset, previousOffsets, binding } = listingRequest;
     if (!binding.version) return;
     void apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal).then(value => {
@@ -186,8 +197,7 @@ export function CaseDiskFolder({
       if (!current()) return;
       const message = extractDisplayErrorMessage(failure, 'Не удалось открыть папку дела.');
       if (failure instanceof ApiHttpFailure && failure.status === 412) {
-        setCopySelection(null);
-        onBindingStatus({ kind: 'unavailable', message });
+        markBindingUnavailable(message);
       } else {
         const notFound = failure instanceof ApiHttpFailure && failure.status === 404;
         if (notFound) {
@@ -199,7 +209,7 @@ export function CaseDiskFolder({
       }
     });
     return () => controller.abort();
-  }, [listingRequest, onBindingStatus]);
+  }, [listingRequest, captureBindingEpoch, isCurrentBindingEpoch, markBindingUnavailable]);
 
   const navigate = useCallback((path: string, nextOffset = 0) => {
     setError('');
@@ -255,6 +265,7 @@ export function CaseDiskFolder({
   }
 
   function refreshBinding() {
+    invalidateBindingEpoch();
     setChoosingFolder(false);
     setError('');
     setMessage('');
@@ -267,19 +278,18 @@ export function CaseDiskFolder({
     if (busy) return;
     const operation = begin('document:caseDiskFolder');
     if (!operation) return;
+    const bindingEpoch = captureBindingEpoch();
+    const current = () => operation.isCurrent() && isCurrentBindingEpoch(bindingEpoch);
     setBusy(true);
     setError('');
     if (clearMessage) setMessage('');
     try {
-      await action(operation.isCurrent);
+      await action(current);
     } catch (failure) {
-      if (operation.isCurrent()) {
+      if (current()) {
         const message = extractDisplayErrorMessage(failure, 'Не удалось выполнить действие.');
         if (failure instanceof ApiHttpFailure && failure.status === 412) {
-          setCopySelection(null);
-          setMessage('');
-          setCopyReceipt(null);
-          onBindingStatus({ kind: 'unavailable', message });
+          markBindingUnavailable(message);
         } else {
           setError(message);
         }
