@@ -72,30 +72,57 @@ public partial class CasesV2Controller
     private async Task<List<CaseTaskConversationMessage>> ReadTaskConversationRowsAsync(
         IQueryable<InternalChatMessage> query, string? term, int limit, bool chronological, CancellationToken ct)
     {
+        var readableMessages = query;
         var isPostgres = _db.Database.IsNpgsql();
+        var mentionTerm = term?.TrimStart('@').TrimStart();
         if (!string.IsNullOrEmpty(term) && isPostgres)
         {
-            var pattern = "%" + term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+            var pattern = TaskConversationSearchPattern(term);
+            var mentionPattern = string.IsNullOrEmpty(mentionTerm) ? null : TaskConversationSearchPattern(mentionTerm);
+            var readableMentions = ReadableTaskConversationMentions();
             query = query.Where(message =>
                 EF.Functions.ILike(message.Text, pattern, "\\")
                 || (message.Thread.TaskJournalItem != null && EF.Functions.ILike(message.Thread.TaskJournalItem.Title, pattern, "\\"))
                 || (message.AuthorUser != null && EF.Functions.ILike(message.AuthorUser.FullName, pattern, "\\"))
-                || message.Attachments.Any(file => EF.Functions.ILike(file.FileName, pattern, "\\")));
+                || message.Attachments.Any(file => EF.Functions.ILike(file.FileName, pattern, "\\"))
+                || (mentionPattern != null && message.Text.Contains("@")
+                    && readableMentions.Any(mention => mention.MessageId == message.Id
+                        && EF.Functions.ILike(mention.User.FullName, mentionPattern, "\\"))));
         }
 
-        var rows = !string.IsNullOrEmpty(term) && !isPostgres
-            ? await FindTaskConversationMatchesAsync(query, term, limit, chronological, ct)
-            : await ProjectTaskConversation(OrderTaskConversation(query, chronological).Take(limit)).ToListAsync(ct);
+        List<CaseTaskConversationMessage> rows;
+        if (!string.IsNullOrEmpty(term) && !isPostgres)
+        {
+            rows = await FindTaskConversationMatchesAsync(query, term, mentionTerm, limit, chronological, ct);
+        }
+        else
+        {
+            rows = await ProjectTaskConversation(OrderTaskConversation(query, chronological).Take(limit)).ToListAsync(ct);
+            await PopulateTaskConversationMentionsAsync(rows, readableMessages, ct);
+        }
+
         for (var index = 0; index < rows.Count; index++)
         {
             var row = rows[index];
             rows[index] = row with { CreatedAt = DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc) };
         }
+        return rows;
+    }
+
+    private static string TaskConversationSearchPattern(string term)
+        => "%" + term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+
+    private IQueryable<InternalChatMention> ReadableTaskConversationMentions()
+        => _db.InternalChatMentions.AsNoTracking()
+            .Where(mention => mention.User.IsActive && mention.User.IsApproved && mention.User.FullName.Trim() != "");
+
+    private async Task PopulateTaskConversationMentionsAsync(
+        List<CaseTaskConversationMessage> rows, IQueryable<InternalChatMessage> query, CancellationToken ct)
+    {
         var mentionMessageIds = rows.Where(row => row.Text.Contains('@')).Select(row => row.Id).ToArray();
-        if (mentionMessageIds.Length == 0) return rows;
-        var mentions = await _db.InternalChatMentions.AsNoTracking()
+        if (mentionMessageIds.Length == 0) return;
+        var mentions = await ReadableTaskConversationMentions()
             .Where(mention => mentionMessageIds.Contains(mention.MessageId)
-                && mention.User.IsActive && mention.User.IsApproved && mention.User.FullName.Trim() != ""
                 && query.Any(message => message.Id == mention.MessageId))
             .OrderBy(mention => mention.UserId)
             .Select(mention => new { mention.MessageId, Person = new CaseTaskConversationMention(mention.UserId, mention.User.FullName.Trim()) })
@@ -106,7 +133,6 @@ public partial class CasesV2Controller
             var row = rows[index];
             if (mentionsByMessage.Contains(row.Id)) rows[index] = row with { Mentions = mentionsByMessage[row.Id].ToArray() };
         }
-        return rows;
     }
 
     private static IOrderedQueryable<InternalChatMessage> OrderTaskConversation(
@@ -127,8 +153,8 @@ public partial class CasesV2Controller
                 file.Id, file.FileName, file.ContentType, file.Size)).ToArray()));
 
     // SQLite's case folding covers ASCII only. Scan authorized rows in bounded batches.
-    private static async Task<List<CaseTaskConversationMessage>> FindTaskConversationMatchesAsync(
-        IQueryable<InternalChatMessage> query, string term, int limit, bool chronological, CancellationToken ct)
+    private async Task<List<CaseTaskConversationMessage>> FindTaskConversationMatchesAsync(
+        IQueryable<InternalChatMessage> query, string term, string? mentionTerm, int limit, bool chronological, CancellationToken ct)
     {
         const int batchSize = 100;
         var matches = new List<CaseTaskConversationMessage>(limit);
@@ -137,11 +163,14 @@ public partial class CasesV2Controller
         {
             var batch = await ProjectTaskConversation(OrderTaskConversation(batchQuery, chronological).Take(batchSize))
                 .ToListAsync(ct);
+            await PopulateTaskConversationMentionsAsync(batch, batchQuery, ct);
             matches.AddRange(batch.Where(message =>
                 message.Text.Contains(term, StringComparison.OrdinalIgnoreCase)
                 || message.TaskTitle.Contains(term, StringComparison.OrdinalIgnoreCase)
                 || message.AuthorName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true
-                || message.Attachments.Any(file => file.FileName.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                || message.Attachments.Any(file => file.FileName.Contains(term, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(mentionTerm)
+                    && message.Mentions.Any(mention => mention.Name.Contains(mentionTerm, StringComparison.OrdinalIgnoreCase))))
                 .Take(limit - matches.Count));
             if (batch.Count < batchSize) break;
             var last = batch[^1];

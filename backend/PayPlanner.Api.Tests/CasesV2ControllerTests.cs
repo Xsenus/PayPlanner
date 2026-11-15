@@ -14431,10 +14431,15 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal("invoice_created", invoicedWorkOrder.Status);
     }
 
-    [Fact]
-    public async Task TaskConversation_RequiresMembershipAndKeepsOnlyVisibleMessagesInTheOriginalCase()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TaskConversation_RequiresMembershipAndKeepsOnlyVisibleMessagesInTheOriginalCase(bool postgres)
     {
-        await using var db = await CreateContextAsync();
+        await using var lease = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using PaymentContext db = lease is null
+            ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString).Options);
         var owner = await CreateUserAsync(db, "case-chat-owner@example.test", "Владелец", DataVisibilityScope.All);
         var outsider = await CreateUserAsync(db, "case-chat-outsider@example.test", "Коллега", DataVisibilityScope.All);
         var disabledUser = await CreateUserAsync(db, "case-chat-disabled@example.test", "Отключённый сотрудник", DataVisibilityScope.All);
@@ -14483,9 +14488,17 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.All(firstPage.Items.Skip(1), item => Assert.Empty(item.Mentions));
         var searched = await Read(owner, search: "СООБЩЕНИЕ 51");
         Assert.Equal(namedMention, Assert.Single(Assert.Single(searched.Items).Mentions));
-        var commonFeedResult = await CreateController(db, owner).GetConversationFeed(original.Id, null, null, default);
+        var mentionSearch = Assert.Single((await Read(owner, search: "@ВЛАДЕЛЕЦ")).Items);
+        Assert.Equal(firstPage.Items[0].Id, mentionSearch.Id);
+        Assert.Equal(namedMention, Assert.Single(mentionSearch.Mentions));
+        Assert.Contains((await Read(owner, search: "Владелец")).Items, item => item.Id == mentionSearch.Id);
+        Assert.Empty((await Read(owner, search: "@Отключённый сотрудник")).Items);
+        Assert.Empty((await Read(owner, search: "@Коллега")).Items);
+        Assert.Empty((await Read(outsider, search: "@Владелец")).Items);
+        var commonFeedResult = await CreateController(db, owner).GetConversationFeed(original.Id, null, "@ВЛАДЕЛЕЦ", default);
         var commonFeed = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(commonFeedResult.Result).Value);
-        var commonMessage = Assert.Single(commonFeed.Items, item => item.TaskMessage?.Id == firstPage.Items[0].Id);
+        var commonMessage = Assert.Single(commonFeed.Items);
+        Assert.Equal(mentionSearch.Id, commonMessage.TaskMessage?.Id);
         Assert.Equal(namedMention, Assert.Single(commonMessage.TaskMessage!.Mentions));
         var older = await Read(owner, beforeId: firstPage.NextBeforeId);
         Assert.Equal("Сообщение 1", Assert.Single(older.Items).Text);
@@ -14510,7 +14523,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = $"Комментарий {index}",
         }));
         await db.SaveChangesAsync();
-        Assert.Equal(matchingMessage.Id, Assert.Single((await Read(owner, search: " ВЛАДЕЛЕЦ ")).Items).Id);
+        var byName = await Read(owner, search: " ВЛАДЕЛЕЦ ");
+        Assert.Equal(new[] { mentionSearch.Id, matchingMessage.Id }, byName.Items.Select(item => item.Id));
         Assert.Equal(matchingMessage.Id, Assert.Single((await Read(owner, taskId: task.Id, search: "АКТ_100%")).Items).Id);
         var byTitle = await Read(owner, search: "ПЕРЕНЕСЁННАЯ ЗАДАЧА");
         Assert.Equal(50, byTitle.Items.Count);

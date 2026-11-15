@@ -4555,6 +4555,13 @@ describe('CaseDetailPage', () => {
     expect(within(body as HTMLElement).getByText('@участник')).toBeTruthy();
     expect(body.textContent).not.toContain('999');
     expect(body.textContent).not.toContain('@[8]');
+
+    const search = screen.getByRole('searchbox', { name: /упоминание/ });
+    fireEvent.change(search, { target: { value: ' @Анна Иванова ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    const read = mode === 'Все сообщения' ? apiService.getCaseConversationFeed : apiService.getCaseTaskConversation;
+    expect(read).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: '@Анна Иванова' }));
+    expect(await screen.findByText('@Анна Иванова')).toBeTruthy();
   });
 
   it('retries the same older page after a transient conversation error and clears the feed on denied access', async () => {
