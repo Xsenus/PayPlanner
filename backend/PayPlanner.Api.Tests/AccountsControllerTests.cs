@@ -1002,12 +1002,48 @@ public class AccountsControllerTests
         var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(300m, dashboard.UpcomingOutstanding);
         Assert.Equal(2, dashboard.UpcomingPaymentCount);
-        Assert.True(Assert.Single(dashboard.UpcomingPayments, row => row.Id == visible.Id).CanOpenPayment);
+        var accessiblePayment = Assert.Single(dashboard.UpcomingPayments, row => row.Id == visible.Id);
+        Assert.True(accessiblePayment.CanOpenPayment);
+        Assert.Equal(visible.Description, accessiblePayment.DescriptionPreview);
         var installment = Assert.Single(dashboard.UpcomingPayments, row => row.Id == hidden.Id);
         Assert.False(installment.CanOpenPayment);
+        Assert.Null(installment.DescriptionPreview);
         Assert.Equal(invoiceDocument.Id, installment.ExpenseInvoiceId);
         Assert.Null(Assert.Single(dashboard.UpcomingPayments, row => row.Id == visible.Id).ExpenseInvoiceId);
         Assert.All(dashboard.Suppliers, group => Assert.Empty(group.OutstandingPayments));
+    }
+
+    [Fact]
+    public async Task GetPayablesDashboard_ShowsShortPreviewOfAnAccessibleExpenseInvoiceWithoutPaymentAccess()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserWithoutAccountsAccessAsync(db);
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = user.RoleId,
+            Section = RolePermissionCatalog.Accounts,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        var due = DateTime.UtcNow.Date.AddDays(2);
+        var expectedPrefix = new string('а', 159);
+        var document = CreatePayment(due, 450m, $" {expectedPrefix}😀 продолжение ");
+        document.Type = PaymentType.Expense;
+        document.DocumentKind = DocumentKind.Invoice;
+        document.Invoice = new Invoice { Number = "EXP-PREVIEW", Date = due };
+        document.Account = "EXP-PREVIEW";
+        db.Payments.Add(document);
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        SetControllerUser(controller, user);
+        var result = await controller.GetPayablesDashboard(null, null, null, includeUpcomingPaymentAccess: true);
+        var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        var row = Assert.Single(dashboard.UpcomingPayments);
+        Assert.False(row.CanOpenPayment);
+        Assert.Equal(document.Id, row.ExpenseInvoiceId);
+        Assert.Equal(expectedPrefix + "…", row.DescriptionPreview);
+        Assert.Equal(450m, dashboard.UpcomingOutstanding);
     }
 
     [Fact]

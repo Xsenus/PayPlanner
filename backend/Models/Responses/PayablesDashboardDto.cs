@@ -32,6 +32,7 @@ public sealed record UpcomingPayableDto(int Id, string SupplierName, string? Acc
 {
     public bool CanOpenPayment { get; init; }
     public int? ExpenseInvoiceId { get; init; }
+    public string? DescriptionPreview { get; init; }
     public decimal OverdueOutstanding { get; init; }
 }
 

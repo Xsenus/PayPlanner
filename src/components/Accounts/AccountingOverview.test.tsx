@@ -1215,7 +1215,7 @@ describe('AccountingOverview', () => {
       supplierCount: 2, paymentCount: 8, dueBuckets: [], suppliers: [], upcomingPaymentCount: 6,
       upcomingPayments: [
         { id: 77, supplierName: 'Поставщик услуг', accountNumber: 'А-52', dueDate: '2026-11-18', outstandingAmount: 1250,
-          canOpenPayment, expenseInvoiceId: 52 },
+          canOpenPayment, expenseInvoiceId: 52, descriptionPreview: canOpenPayment ? 'Взнос за бухгалтерское сопровождение' : null },
       ],
     });
     const onOpenPayment = vi.fn();
@@ -1225,6 +1225,7 @@ describe('AccountingOverview', () => {
     expect(row.getByText('18.11.2026')).toBeTruthy();
     expect(row.getByText(/Счёт № А-52/)).toBeTruthy();
     expect(row.getByText(/^1 250 ₽$/)).toBeTruthy();
+    expect(Boolean(row.queryByText('Взнос за бухгалтерское сопровождение'))).toBe(Boolean(canOpenPayment));
     expect(screen.getByText('Показано 1 из 6 платежей.')).toBeTruthy();
     const action = row.queryByRole('button', { name: 'Открыть платёж №77 · Поставщик услуг' });
     if (hasHandler && canOpenPayment) {
@@ -1528,18 +1529,20 @@ describe('AccountingOverview', () => {
       suppliers: [{ supplierId: 12, supplierName: 'Поставщик', totalOutstanding: 3000,
         overdueOutstanding: 3000, paymentCount: 1, caseCount: 0,
         outstandingPayments: [{ id: 78, supplierName: 'Поставщик', accountNumber: 'Р-78',
-          dueDate: '2026-11-01', outstandingAmount: 3000 }] }],
+          dueDate: '2026-11-01', outstandingAmount: 3000, descriptionPreview: 'Оплата услуг поставщика' }] }],
     });
     const onOpenPayment = vi.fn();
     const { rerender } = render(<AccountingOverview {...props} canViewAccounts onOpenPayment={onOpenPayment} />);
     const panel = within((await screen.findByRole('heading', { name: 'Мы должны' })).closest('section')!);
     fireEvent.click(await panel.findByText('Платежи поставщику'));
+    expect(panel.getByText('Оплата услуг поставщика')).toBeTruthy();
     fireEvent.click(panel.getByRole('button', { name: 'Платёж по счёту № Р-78' }));
     expect(onOpenPayment).toHaveBeenCalledExactlyOnceWith(78, 'Expense');
     expect(apiService.getPayablesDashboard).toHaveBeenCalledWith(
       { includeOutstandingPayments: true, includeUpcomingPaymentAccess: true }, { signal: expect.any(AbortSignal) });
     rerender(<AccountingOverview {...props} canViewAccounts />);
     expect(panel.queryByText('Платежи поставщику')).toBeNull();
+    expect(panel.queryByText('Оплата услуг поставщика')).toBeNull();
     expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith(undefined, { signal: expect.any(AbortSignal) });
     await panel.findByText('Поставщик');
   });

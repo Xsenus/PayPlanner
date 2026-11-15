@@ -4539,6 +4539,7 @@ export interface UpcomingPayable {
   id: number;
   canOpenPayment?: boolean;
   expenseInvoiceId?: number | null;
+  descriptionPreview?: string | null;
   supplierName: string;
   accountNumber?: string | null;
   dueDate: string;

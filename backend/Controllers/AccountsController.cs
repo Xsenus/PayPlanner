@@ -874,8 +874,8 @@ public class AccountsController : ControllerBase
             .ToHashSet();
         if (displayedPaymentIds.Count > 0)
         {
-            var displayedPayments = visiblePayments.Where(payment => displayedPaymentIds.Contains(payment.Id)).ToArray();
-            var invoiceIdsOnPage = displayedPayments.Where(payment => payment.InvoiceId.HasValue)
+            var displayedPayments = visiblePayments.Where(payment => displayedPaymentIds.Contains(payment.Id)).ToDictionary(payment => payment.Id);
+            var invoiceIdsOnPage = displayedPayments.Values.Where(payment => payment.InvoiceId.HasValue)
                 .Select(payment => payment.InvoiceId!.Value).Distinct().ToArray();
             var linkedInvoices = invoiceIdsOnPage.Length == 0 ? new Dictionary<int, int>() : await _db.Payments.AsNoTracking()
                 .ApplyPaymentVisibility(visibility)
@@ -884,22 +884,41 @@ public class AccountsController : ControllerBase
                 .Where(payment => payment.Type == PaymentType.Expense && payment.DocumentKind == DocumentKind.Invoice
                     && payment.InvoiceId.HasValue && invoiceIdsOnPage.Contains(payment.InvoiceId.Value))
                 .ToDictionaryAsync(payment => payment.InvoiceId!.Value, payment => payment.Id, ct);
-            var invoiceByPayment = displayedPayments.ToDictionary(payment => payment.Id, payment =>
+            var invoiceByPayment = displayedPayments.Values.ToDictionary(payment => payment.Id, payment =>
                 payment.InvoiceId is int invoiceId
                     ? linkedInvoices.TryGetValue(invoiceId, out var representativeId) ? (int?)representativeId : null
                     : payment.DocumentKind == DocumentKind.Invoice && !string.IsNullOrWhiteSpace(payment.Account) ? payment.Id : null);
-            UpcomingPayableDto WithExpenseInvoice(UpcomingPayableDto row) =>
-                row with { ExpenseInvoiceId = invoiceByPayment.GetValueOrDefault(row.Id) };
+            UpcomingPayableDto WithDocumentDetails(UpcomingPayableDto row, bool canOpenPayment)
+            {
+                var expenseInvoiceId = invoiceByPayment.GetValueOrDefault(row.Id);
+                return row with
+                {
+                    ExpenseInvoiceId = expenseInvoiceId,
+                    DescriptionPreview = PayableDescriptionPreview(displayedPayments[row.Id].Description, canOpenPayment, expenseInvoiceId == row.Id),
+                };
+            }
 
-            response.UpcomingPayments = response.UpcomingPayments.Select(WithExpenseInvoice).ToList();
+            response.UpcomingPayments = response.UpcomingPayments.Select(row => WithDocumentDetails(row, row.CanOpenPayment)).ToList();
             foreach (var supplier in response.Suppliers.Where(supplier => supplier.OutstandingPayments.Count > 0))
             {
-                supplier.OutstandingPayments = supplier.OutstandingPayments.Select(WithExpenseInvoice).ToList();
+                // The supplier list already contains only the documents the employee can open.
+                supplier.OutstandingPayments = supplier.OutstandingPayments.Select(row => WithDocumentDetails(row, canOpenPayment: true)).ToList();
             }
         }
 
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
         return Ok(response);
+    }
+
+    private static string? PayableDescriptionPreview(string? description, bool canOpenPayment, bool isVisibleInvoice)
+    {
+        if ((!canOpenPayment && !isVisibleInvoice) || string.IsNullOrWhiteSpace(description)) return null;
+
+        var text = description.Trim();
+        const int limit = 160;
+        if (text.Length <= limit) return text;
+        var length = char.IsHighSurrogate(text[limit - 1]) ? limit - 1 : limit;
+        return text[..length].TrimEnd() + "…";
     }
 
     private async Task<HashSet<int>> ReadSettledPayableInvoiceIdsAsync(int[] invoiceIds,

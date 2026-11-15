@@ -332,6 +332,7 @@ const loadReceivables = ({ page, documents, locateDebtorGroup }: {
 });
 type DebtDocument = {
   id: number; title: string; date: string; outstandingAmount: number; expenseInvoiceId?: number | null; overdueOutstanding?: number;
+  descriptionPreview?: string | null;
 };
 type DebtDocumentPage = { rows: DebtDocument[]; total: number; page: number } | { relocatedPage: number | null };
 type SupplierDocumentSelection = { supplierId?: number; supplierName: string; supplierGroup?: string };
@@ -1136,6 +1137,7 @@ function DebtDocuments({ label, rows, total, onOpen, onOpenExpenseInvoice, expan
                       <button type="button" className="text-sm font-medium text-indigo-700 hover:underline"
                         onClick={() => onOpenExpenseInvoice(invoiceId)}>Открыть счёт</button>
                     )}
+                    {row.descriptionPreview && <p className="basis-full break-words text-xs text-slate-600">{row.descriptionPreview}</p>}
                   </div>
                   <div className="ml-auto text-right tabular-nums">
                     <p className="text-slate-600">{toRuDate(row.date)} · {money(row.outstandingAmount, 'RUB')}</p>
@@ -2020,6 +2022,7 @@ export default function AccountingOverview({
                         return <li key={payment.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                           <div className="min-w-0">
                             <p className="break-words font-medium text-slate-900">{payment.supplierName}</p>
+                            {payment.descriptionPreview && <p className="break-words text-xs text-slate-700">{payment.descriptionPreview}</p>}
                             <p className="break-words text-xs text-slate-600">
                               <time dateTime={payment.dueDate}>{toRuDate(payment.dueDate)}</time>
                               {payment.accountNumber && ` · Счёт № ${payment.accountNumber}`}
