@@ -250,6 +250,7 @@ export function CaseTaskConversation({
   useEffect(() => {
     const element = restoredMessageElement.current;
     if (!restoredMessage || !element) return;
+    if (document.activeElement?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     if (restoredMessage.focus) element.focus({ preventScroll: true });
     element.scrollIntoView?.({ block: restoredMessage.focus ? 'nearest' : 'start' });
   }, [restoredMessage]);

@@ -4479,6 +4479,34 @@ describe('CaseDetailPage', () => {
     await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
   });
 
+  it.each(['поиск', 'композер'])('preserves focus in %s while the return message loads', async control => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Сообщение из карточки задачи',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    let resolvePage!: (page: Awaited<ReturnType<typeof apiService.getCaseConversationFeed>>) => void;
+    vi.mocked(apiService.getCaseConversationFeed).mockImplementationOnce(() => new Promise(resolve => { resolvePage = resolve; }));
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+    try {
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'conversation',
+        conversationPosition: { source: 'all', messageId: 17, pageCount: 1, filters: {} },
+      }} />);
+      const input = control === 'поиск' ? await screen.findByRole('searchbox', { name: /название задачи/ })
+        : await screen.findByLabelText('Сообщение во внутреннюю переписку дела');
+      await waitFor(() => expect(apiService.getCaseConversationFeed).toHaveBeenCalled());
+      input.focus();
+      fireEvent.change(input, { target: { value: 'Новый ввод' } });
+      await act(async () => resolvePage({ items: [{ id: 17, taskMessage }] }));
+      const returned = await screen.findByText(taskMessage.text);
+      expect(document.activeElement).toBe(input);
+      expect(input).toHaveProperty('value', 'Новый ввод');
+      expect(scroll.mock.contexts).not.toContain(returned.closest('article'));
+    } finally {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
   it.each([409, 503] as const)('restores the return position after a page fails with %s', async status => {
     const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ после обновления',
       createdAt: '2026-05-18T11:00:00Z', attachments: [] };
