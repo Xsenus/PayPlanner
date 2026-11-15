@@ -146,7 +146,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var controller = await CreateAuthorizedJournalControllerAsync(db);
         var date = new DateTime(2027, 1, 4);
         const string prefix = "ПКО-2027-";
-        var leading = prefix + new string('9', CashOrderNumbering.MaxNumberLength - prefix.Length - 1);
+        var leading = prefix + new string('9', 64 - prefix.Length - 1);
         db.CashOrders.AddRange(
             new CashOrder { Number = leading + "8", Type = CashOrderType.Incoming, Status = CashOrderStatus.Posted, Date = date, Amount = 100m },
             new CashOrder { Number = leading + "9", Type = CashOrderType.Incoming, Status = CashOrderStatus.Posted, Date = date, Amount = 100m });

@@ -1724,10 +1724,12 @@ public class PaymentsControllerTests
         Assert.Equal(editedPayment.Description, unchangedPayment.Description);
     }
 
+    private const int CashOrderNumberLimit = 64;
+
     private static async Task AddExhaustedCashOrderSeriesAsync(PaymentContext db, CashOrderType type, DateTime date)
     {
         var prefix = $"{(type == CashOrderType.Incoming ? "ПКО" : "РКО")}-{date.Year}-";
-        var tail = new string('9', CashOrderNumbering.MaxNumberLength - prefix.Length - 1);
+        var tail = new string('9', CashOrderNumberLimit - prefix.Length - 1);
         db.CashOrders.AddRange(new[] { "8", "9" }.Select(digit => new CashOrder
         {
             Number = prefix + tail + digit,
@@ -1816,9 +1818,9 @@ public class PaymentsControllerTests
         {
             foreach (var (wrongNumber, expectedMessage) in new[]
             {
-                ("ПКО-2026-9999", CashOrderNumbering.WrongSeriesMessage),
-                ("РКО-2027-9999", CashOrderNumbering.WrongSeriesMessage),
-                (new string('А', CashOrderNumbering.MaxNumberLength + 1), CashOrderNumbering.NumberTooLongMessage),
+                ("ПКО-2026-9999", "В номере кассового ордера должны совпадать вид и год с реквизитами ордера."),
+                ("РКО-2027-9999", "В номере кассового ордера должны совпадать вид и год с реквизитами ордера."),
+                (new string('А', CashOrderNumberLimit + 1), "Номер кассового ордера должен содержать не более 64 символов."),
             })
             {
                 update.PaymentOrderNumber = wrongNumber;
@@ -1826,9 +1828,9 @@ public class PaymentsControllerTests
                 Assert.Equal(expectedMessage, JsonSerializer.SerializeToElement(denied.Value).GetProperty("message").GetString());
                 db.ChangeTracker.Clear();
                 Assert.False(await db.CashOrders.IgnoreQueryFilters().AnyAsync(order => order.PaymentId == installment.Id));
-                var unchanged = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id);
-                Assert.Null(unchanged.PaymentOrderNumber);
-                Assert.Equal(0m, unchanged.PaidAmount);
+                var unchangedInstallment = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id);
+                Assert.Null(unchangedInstallment.PaymentOrderNumber);
+                Assert.Equal(0m, unchangedInstallment.PaidAmount);
             }
             update.PaymentOrderNumber = occupiedNumber;
         }
@@ -1841,7 +1843,7 @@ public class PaymentsControllerTests
             db.ChangeTracker.Clear();
             Assert.False(await db.CashOrders.AnyAsync(order => order.PaymentId == installment.Id));
             Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id)).PaidAmount);
-            update.PaymentOrderNumber = new string('А', CashOrderNumbering.MaxNumberLength);
+            update.PaymentOrderNumber = new string('А', CashOrderNumberLimit);
         }
         var actionResult = await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None);
 
@@ -1849,7 +1851,7 @@ public class PaymentsControllerTests
         var updated = Assert.IsType<Payment>(ok.Value);
         Assert.NotEqual(occupiedNumber, updated.PaymentOrderNumber);
         if (exhausted)
-            Assert.Equal(new string('А', CashOrderNumbering.MaxNumberLength), updated.PaymentOrderNumber);
+            Assert.Equal(new string('А', CashOrderNumberLimit), updated.PaymentOrderNumber);
         else
             Assert.StartsWith($"ПКО-{orderYear}-", updated.PaymentOrderNumber);
 
@@ -1865,7 +1867,8 @@ public class PaymentsControllerTests
         update.PaymentOrderNumber = "ПКО-2027-0010";
         update.Description = "Отклонённое изменение";
         var rejected = Assert.IsType<BadRequestObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, update, default));
-        Assert.Equal(CashOrderNumbering.AssignedNumberChangeMessage, JsonSerializer.SerializeToElement(rejected.Value).GetProperty("message").GetString());
+        Assert.Equal("Номер сохранённого кассового ордера годовой серии изменить нельзя.",
+            JsonSerializer.SerializeToElement(rejected.Value).GetProperty("message").GetString());
         db.ChangeTracker.Clear();
         var unchanged = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == installment.Id);
         Assert.Equal(linkedOrder.Number, unchanged.PaymentOrderNumber);

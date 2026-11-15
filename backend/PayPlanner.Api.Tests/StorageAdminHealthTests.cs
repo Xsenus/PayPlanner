@@ -57,9 +57,9 @@ public sealed class StorageAdminHealthTests
         }
 
         AddCopyOperation(2, StorageOperationStatuses.Pending, bound: true);
-        var stoppedId = AddCopyOperation(3, StorageOperationStatuses.DeadLetter, bound: true, error: StorageOperationProcessor.SourceProviderUnavailable);
+        var stoppedId = AddCopyOperation(3, StorageOperationStatuses.DeadLetter, bound: true, error: "Source provider or locator is unavailable.");
         var staleId = AddCopyOperation(4, StorageOperationStatuses.DeadLetter, generationNumber: 2);
-        var otherId = AddCopyOperation(5, StorageOperationStatuses.DeadLetter, error: StorageOperationProcessor.S3ReplicaMismatch);
+        var otherId = AddCopyOperation(5, StorageOperationStatuses.DeadLetter, error: "Stored S3 replica does not match the expected size or checksum.");
         var leasedId = AddCopyOperation(6, StorageOperationStatuses.DeadLetter, error: "Synthetic private locator: example-private-locator",
             leaseExpiresAt: DateTime.UtcNow.AddHours(1));
         await db.SaveChangesAsync();

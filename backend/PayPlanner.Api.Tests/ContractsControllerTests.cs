@@ -1268,7 +1268,7 @@ public class ContractsControllerTests
             {
                 LinkedInvoiceId = invoice.InvoiceId, Amount = 600m, Direction = MoneyOperationDirection.Expense,
                 AccountingType = MoneyOperationAccountingType.Fact, Source = MoneyOperationSource.Bank, Currency = "RUB",
-                MatchComment = ClientBalanceService.CancelledInvoiceRefundComment, Date = invoice.Date,
+                MatchComment = "Возврат оплаты при аннулировании счёта.", Date = invoice.Date,
             });
         }
         else

@@ -1970,12 +1970,19 @@ public class InvoicesControllerCrudTests
         var payment = await db.Payments.SingleAsync(item => item.Id == invoice.Id);
         payment.Status = PaymentStatus.Overdue;
         payment.PaidAmount = 600m;
+        payment.PaidDate = DateTime.UtcNow.Date.AddDays(-1);
+        await db.SaveChangesAsync();
+        var contracts = new ContractsController(db, new NoopFormRequirementsService()) { ControllerContext = controller.ControllerContext };
+        var before = await contracts.GetTerminationCheck(contractId, default);
+        var beforeRow = Assert.Single(Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(before.Result).Value).Invoices);
+        Assert.Equal(400m, beforeRow.ClosableDirectOutstanding);
+        var originalVersion = Assert.IsType<string>(beforeRow.InstallmentCancellationVersion);
+
         payment.PaidDate = null;
         payment.LastPaymentDate = null;
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
-        var contracts = new ContractsController(db, new NoopFormRequirementsService()) { ControllerContext = controller.ControllerContext };
         var check = await contracts.GetTerminationCheck(contractId, default);
         var row = Assert.Single(Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(check.Result).Value).Invoices);
         Assert.Equal(400m, row.Outstanding);
@@ -1988,7 +1995,7 @@ public class InvoicesControllerCrudTests
             CancellationScope = InvoiceCancellationScope.DirectInvoiceRemainder,
             ExpectedContractId = contractId,
             ExpectedUnpaidInstallmentAmount = 400m,
-            ExpectedInstallmentCancellationVersion = InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment, []),
+            ExpectedInstallmentCancellationVersion = originalVersion,
         };
         Assert.IsType<ConflictObjectResult>((await controller.Cancel(invoice.Id, request, default)).Result);
         Assert.False(await db.Payments.AnyAsync(item => item.InvoiceId == invoice.InvoiceEntityId && item.Id != invoice.Id));
@@ -2198,7 +2205,7 @@ public class InvoicesControllerCrudTests
         var createdDto = Assert.IsType<InvoiceDto>(created.Value);
 
         const string series = "РКО-2027-";
-        var leading = series + new string('9', CashOrderNumbering.MaxNumberLength - series.Length - 1);
+        var leading = series + new string('9', 64 - series.Length - 1);
         if (exhausted)
         {
             db.CashOrders.Add(new CashOrder

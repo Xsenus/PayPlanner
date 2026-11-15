@@ -962,7 +962,7 @@ public class CashOrdersControllerTests
         var controller = CreateController(db, actor, isAdminClaim: false);
         var date = new DateTime(2027, 1, 1);
         const string prefix = "ПКО-2027-";
-        var leading = prefix + new string('9', CashOrderNumbering.MaxNumberLength - prefix.Length - 1);
+        var leading = prefix + new string('9', 64 - prefix.Length - 1);
         var lastNumber = leading + "9";
         CashOrder Draft(string number) => new()
         {
