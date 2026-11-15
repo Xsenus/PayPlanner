@@ -232,6 +232,8 @@ export function TaskJournalSettings({
   const [previewDetailsLoadingMore, setPreviewDetailsLoadingMore] = useState(false);
   const previewDetailsRequestRef = useRef(0);
   const [loading, setLoading] = useState(true);
+  const [settingsReadError, setSettingsReadError] = useState<string | null>(null);
+  const [settingsReadAttempt, setSettingsReadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const finalReportSection = useRef<HTMLElement>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
@@ -277,15 +279,15 @@ export function TaskJournalSettings({
   }, [toast]);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
     Promise.all([
-      apiService.getTaskJournalSettings(),
+      apiService.getTaskJournalSettings({ fresh: true, signal: controller.signal }),
       apiService.getTaskJournalAssignees().catch(() => [] as TaskJournalAssignee[]),
       apiService.getTaskJournalAutomationDiagnostics().catch(() => null),
     ])
       .then(([response, nextAssignees, nextDiagnostics]) => {
-        if (active) {
+        if (!controller.signal.aborted) {
           setSettings({
             ...response,
             contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
@@ -295,26 +297,25 @@ export function TaskJournalSettings({
           });
           setAssignees(nextAssignees);
           setDiagnostics(nextDiagnostics);
+          setSettingsReadError(null);
         }
       })
       .catch((error) => {
-        if (active) {
-          toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить настройки журнала задач.'), 'Журнал задач');
+        if (!controller.signal.aborted) {
+          setSettingsReadError(extractDisplayErrorMessage(error, 'Не удалось загрузить настройки журнала задач.'));
         }
       })
       .finally(() => {
-        if (active) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       });
 
-    return () => {
-      active = false;
-    };
-  }, [toast]);
+    return () => controller.abort();
+  }, [settingsReadAttempt]);
 
   const save = async () => {
-    if (finalReportAssigneeUnavailable) return;
+    if (loading || saving || settingsReadError || finalReportAssigneeUnavailable) return;
     setSaving(true);
     setMessage(null);
     try {
@@ -454,6 +455,21 @@ export function TaskJournalSettings({
     : null;
   const defaultAssigneeUnavailable = diagnostics?.defaultAssigneeUserId != null &&
     diagnostics.defaultAssigneeAvailable === false;
+
+  if (settingsReadError) {
+    return (
+      <div className="rounded-3xl border border-gray-200 bg-white p-6 shadow-sm">
+        <h4 className="text-xl font-semibold text-gray-900">Журнал задач</h4>
+        <p role="alert" className="mt-3 text-sm text-rose-700">{settingsReadError}</p>
+        <button type="button" disabled={loading} onClick={() => {
+          setLoading(true);
+          setSettingsReadAttempt(attempt => attempt + 1);
+        }} className="mt-3 text-sm font-semibold text-blue-700 underline disabled:opacity-50">
+          {loading ? 'Загружаем настройки…' : 'Повторить загрузку настроек'}
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-3xl border border-gray-200 bg-white p-6 shadow-sm">

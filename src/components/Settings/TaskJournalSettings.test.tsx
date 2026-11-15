@@ -291,6 +291,34 @@ describe('TaskJournalSettings', () => {
     ));
   });
 
+  it('loads the saved rules before allowing an administrator to appoint a final report assignee after a read failure', async () => {
+    const savedSettings = { ...settings, requireCompletionResult: false,
+      caseInactivityAutomationEnabled: true, caseInactivityLimit: 13 };
+    let finishRead!: (value: TaskJournalSettingsDto) => void;
+    const pendingRead = new Promise<TaskJournalSettingsDto>(resolve => { finishRead = resolve; });
+    apiMock.getTaskJournalSettings.mockRejectedValueOnce(new Error('Связь с CRM прервалась.'));
+    render(<TaskJournalSettings />);
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Связь с CRM прервалась.');
+    expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /Ответственный за итоговые отчёты/u })).toBeNull();
+    const retry = screen.getByRole('button', { name: 'Повторить загрузку настроек' });
+    apiMock.getTaskJournalSettings.mockReturnValue(pendingRead);
+    fireEvent.click(retry);
+    expect(retry).toHaveProperty('disabled', true);
+    expect(apiMock.updateTaskJournalSettings).not.toHaveBeenCalled();
+    expect(apiMock.getTaskJournalSettings).toHaveBeenLastCalledWith({ fresh: true, signal: expect.any(AbortSignal) });
+
+    await act(async () => { finishRead(savedSettings); });
+    fireEvent.click(await screen.findByRole('combobox', { name: /Ответственный за итоговые отчёты/u }));
+    fireEvent.click(screen.getByRole('option', { name: 'Иван Петров' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledExactlyOnceWith({
+      ...savedSettings, contractTaskBillingMode: 'retainContractTasks',
+      caseFinalReportAssigneeUserId: 8, caseFinalReportAssigneeUserName: 'Иван Петров',
+    }));
+  });
+
   it('keeps the saved assignee visible and lets the administrator replace an ineligible assignee', async () => {
     apiMock.getTaskJournalSettings.mockResolvedValueOnce({
       ...settings, caseFinalReportAssigneeUserId: 7, caseFinalReportAssigneeUserName: 'Наталья Кузьминова',
