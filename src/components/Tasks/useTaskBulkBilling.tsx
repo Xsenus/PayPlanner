@@ -52,6 +52,7 @@ export function useTaskBulkBilling(params: Params) {
   const saving = useRef(false);
   const pendingConfirmation = useRef<AbortController | null>(null);
   const pendingRefresh = useRef<AbortController | null>(null);
+  const deferredRead = useRef<{ firstId: number; operationId: number; revision: number } | null>(null);
   const live = useRef(params);
   live.current = params;
   const snapshotRef = useRef(snapshot);
@@ -286,9 +287,17 @@ export function useTaskBulkBilling(params: Params) {
     const owner = snapshot!; const revision = authorityRef.current.revision;
     const isCurrent = () => !request.signal.aborted && currentScope() && revision === authorityRef.current.revision;
     const ids = remaining.map((task) => task.id);
+    const deferred = deferredRead.current;
+    const startAt = deferred?.operationId === owner.operationId && deferred.revision === revision
+      ? Math.max(0, ids.indexOf(deferred.firstId)) : 0;
+    // Keep unread rows in their own batches so the previous failure cannot block them again.
+    const batches = [ids.slice(startAt), ids.slice(0, startAt)].flatMap(group =>
+      Array.from({ length: Math.ceil(group.length / retryReadBatchSize) }, (_, index) =>
+        group.slice(index * retryReadBatchSize, (index + 1) * retryReadBatchSize)));
     const previousById = new Map(remaining.map(task => [task.id, task]));
     const fetched = new Map<number, TaskJournalItem>();
     const failures: Record<number, string> = {};
+    let firstUnreadId: number | undefined;
     try {
       const freshPolicy = await loadPolicy(owner);
       if (!freshPolicy || !isCurrent()) return;
@@ -296,9 +305,8 @@ export function useTaskBulkBilling(params: Params) {
       if (includeContracts && freshPolicy.mode !== 'allowFutureClassification') {
         setError('Включение договорных задач отключено в настройках. Повтор не отправлен; параметры сохранены.'); return;
       }
-      for (let start = 0; start < ids.length; start += retryReadBatchSize) {
+      for (const [index, taskIds] of batches.entries()) {
         if (!isCurrent()) return;
-        const taskIds = ids.slice(start, start + retryReadBatchSize);
         const requested = new Set(taskIds);
         try {
           let items: TaskJournalItem[];
@@ -329,10 +337,14 @@ export function useTaskBulkBilling(params: Params) {
           if (!isCurrent()) return;
           const unavailable = isHttpErrorStatus(reason, 403) || isHttpErrorStatus(reason, 404);
           for (const id of taskIds) failures[id] = unavailable ? 'Задача недоступна для свежего чтения; в повтор не включена.' : 'Не удалось обновить сведения; в повтор не включена.';
-          if (!unavailable || taskIds.length > 1) break;
+          if (!unavailable || taskIds.length > 1) {
+            firstUnreadId = batches[index + 1]?.[0];
+            break;
+          }
         }
       }
       if (!isCurrent()) return;
+      deferredRead.current = firstUnreadId === undefined ? null : { firstId: firstUnreadId, operationId: owner.operationId, revision };
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
       const desiredType = params.internalOnly ? 'internal' : target;
@@ -350,7 +362,10 @@ export function useTaskBulkBilling(params: Params) {
       setFreshRetry({ ids: freshIds, revision });
       setReadErrors(failures);
       setRefreshRequired(freshIds.length === 0 && Object.keys(failures).length > 0);
-      if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки, для которых ещё нужна смена учёта. Остальные сохранены в списке.`);
+      if (Object.keys(failures).length) {
+        const nextRead = firstUnreadId === undefined ? '' : ' При следующем обновлении начнём с задач, которые ещё не проверили.';
+        setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки, для которых ещё нужна смена учёта. Остальные сохранены в списке.${nextRead}`);
+      }
       if (alreadyMatched.size > 0) {
         const confirmed = new Map(outcomes.map(item => [item.id, item]));
         for (const item of alreadyMatched.values()) confirmed.set(item.id, item);

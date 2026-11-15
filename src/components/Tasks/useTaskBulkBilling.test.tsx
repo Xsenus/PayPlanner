@@ -857,6 +857,38 @@ describe('shared safe bulk billing dialog', () => {
     expect(finalIds).not.toContain(1); expect(finalIds).not.toContain(7);
     expect(mocks.bulk.mock.calls[2][0].expectedUpdatedAtById['31']).toBe('2026-10-24T04:04:05.1111111Z');
   });
+
+  it('starts another refresh with unread tasks after a repeatedly failing batch', async () => {
+    const many = Array.from({ length: 55 }, (_, index) => ({ ...rows[0], id: index + 1, title: `Задача ${index + 1}` }));
+    const ids = many.map(task => task.id);
+    const freshVersion = '2026-10-25T00:00:00.1234567Z';
+    mocks.bulk.mockResolvedValueOnce(result(ids, 'conflict'));
+    mocks.list.mockImplementation(async ({ taskIds, pageSize }: { taskIds: number[]; pageSize: number }) => {
+      if (taskIds.includes(1)) throw new Error('HTTP 503 - Unavailable');
+      return { items: taskIds.map(id => ({ ...many[id - 1], updatedAt: freshVersion })),
+        total: taskIds.length, page: 1, pageSize };
+    });
+
+    render(<Harness tasks={many} />); await open(); submit();
+    await screen.findByText(/Конфликтов: 55/);
+    const refresh = screen.getByRole('button', { name: 'Обновить оставшиеся задачи' });
+    fireEvent.click(refresh);
+    await screen.findByText(/Обновлены сведения 0 из 55/);
+    expect(mocks.list.mock.calls.map(([query]) => query.taskIds)).toEqual([ids.slice(0, 25)]);
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+
+    fireEvent.click(refresh);
+    await screen.findByText(/Готово к повтору после свежего чтения: 30/);
+    expect(mocks.list.mock.calls.map(([query]) => query.taskIds)).toEqual([
+      ids.slice(0, 25), ids.slice(25, 50), ids.slice(50), ids.slice(0, 25),
+    ]);
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
+    expect(mocks.bulk.mock.calls[1][0]).toMatchObject({ ids: ids.slice(25),
+      expectedUpdatedAtById: Object.fromEntries(ids.slice(25).map(id => [id, freshVersion])) });
+    expect(await screen.findByText(/Перед повтором оставшихся 25 задач/)).toBeTruthy();
+  });
   it('requires explicit confirmation before replacing the fixed operation with a new selection', async () => {
     const { rerender } = render(<Harness />); await open();
     rerender(<Harness tasks={[{ ...rows[0], id: 99, title: 'Новая строка' }]} />);
