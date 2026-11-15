@@ -197,13 +197,23 @@ public class NotificationInboxControllerTests
         var item = Assert.Single(page.Items);
         Assert.Equal(!disableModal, item.ForcedModalEnabled);
         Assert.Equal(disableModal, item.ToastEnabled);
+
+        var inbox = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null);
+        var replay = Assert.Single(Assert.IsType<PagedResponse<UserNotificationDto>>(
+            Assert.IsType<OkObjectResult>(inbox.Result).Value).Items);
+        Assert.Equal(item.Id, replay.Id);
+        Assert.Equal(item.ForcedModalEnabled, replay.ForcedModalEnabled);
+        Assert.Equal(item.ToastEnabled, replay.ToastEnabled);
     }
 
     [Theory]
-    [InlineData("reopened")]
-    [InlineData("recompleted")]
-    [InlineData("reassigned-author")]
-    public async Task GetNotifications_ExcludesStaleCompletionFromActionsAndKeepsHistory(string change)
+    [InlineData("reopened", false)]
+    [InlineData("reopened", true)]
+    [InlineData("recompleted", false)]
+    [InlineData("recompleted", true)]
+    [InlineData("reassigned-author", false)]
+    [InlineData("reassigned-author", true)]
+    public async Task GetNotifications_ExcludesStaleCompletionFromActionsAndKeepsHistory(string change, bool disableModal)
     {
         await using var db = await CreateContextAsync();
         var author = await CreateUserAsync(db, "stale-completion@example.test");
@@ -233,6 +243,16 @@ public class NotificationInboxControllerTests
         }
 
         var old = await AddCompletionAsync();
+        if (disableModal)
+        {
+            db.UserSettings.Add(new UserSetting
+            {
+                UserId = author.Id,
+                Key = UserNotificationPreferenceSettings.SettingKey,
+                Value = """{"disabledChannels":{"taskCompleted":["forcedModal"]}}""",
+            });
+            await db.SaveChangesAsync();
+        }
         var controller = CreateController(db, author.Id);
         var before = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null, requiresAction: true);
         Assert.Equal(old.Id, Assert.Single(Assert.IsType<PagedResponse<UserNotificationDto>>(
@@ -261,8 +281,17 @@ public class NotificationInboxControllerTests
         if (current is null) Assert.Empty(actions.Items);
         else Assert.Equal(current.Id, Assert.Single(actions.Items).Id);
         var inbox = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null);
-        Assert.Contains(Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(inbox.Result).Value).Items,
-            item => item.Id == old.Id);
+        var history = Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(inbox.Result).Value);
+        var stale = Assert.Single(history.Items, item => item.Id == old.Id);
+        Assert.False(stale.IsRead);
+        Assert.False(stale.ToastEnabled);
+        Assert.False(stale.ForcedModalEnabled);
+        if (current is not null)
+        {
+            var replacement = Assert.Single(history.Items, item => item.Id == current.Id);
+            Assert.Equal(disableModal, replacement.ToastEnabled);
+            Assert.Equal(!disableModal, replacement.ForcedModalEnabled);
+        }
     }
 
     [Fact]

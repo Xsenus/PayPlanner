@@ -118,9 +118,24 @@ public class NotificationInboxController : ControllerBase
             .Take(pageSize)
             .ToListAsync(ct);
 
+        int[] completionIds = requiresAction == true
+            ? []
+            : items.Where(item => item.Type == UserNotificationTypes.TaskCompleted && !item.IsRead && !item.IsArchived)
+                .Select(item => item.Id).ToArray();
+        var currentCompletionIds = new HashSet<int>();
+        if (completionIds.Length > 0)
+        {
+            var completionRows = _context.UserNotifications.AsNoTracking().Where(item =>
+                completionIds.Contains(item.Id) && item.RecipientUserId == userId.Value
+                && !item.IsRead && !item.IsArchived && item.DeletedAt == null);
+            currentCompletionIds = (await ApplyRequiresActionFilter(completionRows, true, _context, userId.Value)
+                .Select(item => item.Id).ToListAsync(ct)).ToHashSet();
+        }
+
         return Ok(new PagedResponse<UserNotificationDto>
         {
-            Items = items.Select(item => Map(item, preferences, quietHours, timeZone)).ToList(),
+            Items = items.Select(item => Map(item, preferences, quietHours, timeZone,
+                completionIsCurrent: requiresAction == true || currentCompletionIds.Contains(item.Id))).ToList(),
             Total = total,
             Page = page,
             PageSize = pageSize
@@ -879,7 +894,8 @@ public class NotificationInboxController : ControllerBase
         UserNotification item,
         UserNotificationPreferenceSnapshot? preferences = null,
         UserNotificationDoNotDisturbSnapshot? quietHours = null,
-        TimeZoneInfo? timeZone = null)
+        TimeZoneInfo? timeZone = null,
+        bool completionIsCurrent = true)
     {
         var type = UserNotificationTypes.Find(item.Type);
         var effectivePreferences = preferences ?? UserNotificationPreferenceSettings.Empty;
@@ -887,11 +903,13 @@ public class NotificationInboxController : ControllerBase
         var effectiveTimeZone = timeZone ?? TimeZoneInfo.Utc;
         var popupMuted = UserNotificationDoNotDisturbSettings.IsChannelMuted(
             effectiveQuietHours, type, NotificationChannels.Toast, DateTime.UtcNow, effectiveTimeZone);
-        var suppressApprovalPopup = item.Type == UserNotificationTypes.TaskApproved && SuppressesApprovalPopup(item.MetadataJson);
-        var forcedModalEnabled = !suppressApprovalPopup
+        var isCompletion = item.Type == UserNotificationTypes.TaskCompleted;
+        var suppressPopup = (item.Type == UserNotificationTypes.TaskApproved && SuppressesApprovalPopup(item.MetadataJson))
+            || (isCompletion && (!completionIsCurrent || item.IsRead || item.IsArchived || item.TaskJournalItemId is not > 0));
+        var forcedModalEnabled = !suppressPopup
             && type?.PreferenceChannels.Contains(NotificationChannels.ForcedModal, StringComparer.OrdinalIgnoreCase) == true
             && UserNotificationPreferenceSettings.IsChannelEnabled(effectivePreferences, item.Type, NotificationChannels.ForcedModal)
-            && (item.Type != UserNotificationTypes.TaskCompleted || item.TaskJournalItemId is > 0 && !popupMuted);
+            && (!isCompletion || !popupMuted);
         return new UserNotificationDto
         {
             Id = item.Id,
@@ -901,7 +919,7 @@ public class NotificationInboxController : ControllerBase
             Title = item.Title,
             BodyPreview = item.BodyPreview,
             Tone = item.Tone,
-            ToastEnabled = !suppressApprovalPopup && !(item.Type == UserNotificationTypes.TaskCompleted && forcedModalEnabled)
+            ToastEnabled = !suppressPopup && !(isCompletion && forcedModalEnabled)
                 && type?.EffectiveChannels.Contains(NotificationChannels.Toast, StringComparer.OrdinalIgnoreCase) != false
                 && UserNotificationPreferenceSettings.IsChannelEnabled(
                 effectivePreferences,
