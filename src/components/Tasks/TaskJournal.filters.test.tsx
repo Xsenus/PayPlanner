@@ -556,7 +556,7 @@ describe('TaskJournal', () => {
     expect(oldExport.signal.aborted).toBe(true);
     await act(async () => { finishExport({ blob: new Blob(['old']), fileName: 'old.ics' }); });
     expect(toastMock.success).not.toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел');
-    expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(expect.objectContaining({ clientId: 10, clientCaseId: undefined }),
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({ clientId: 10, clientCaseId: undefined }),
       { signal: expect.any(AbortSignal) });
     expect(caseFilter.value).toBe('all');
     expect(within(caseFilter).getByText('БАНКРОТСТВО', { selector: 'option' })).toBeTruthy();

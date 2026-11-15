@@ -27,7 +27,6 @@ const apiMock = vi.hoisted(() => ({
   downloadCaseCalendarIcs: vi.fn(),
   downloadTaskPlanningReport: vi.fn(),
   getCaseCalendarEvents: vi.fn(),
-  getCaseCalendarSummary: vi.fn(),
   getTaskJournalItem: vi.fn(),
   getTaskBillingContext: vi.fn(),
   getTaskBillingInvoices: vi.fn(),
@@ -703,18 +702,6 @@ export function setupTaskJournalTests() {
     apiMock.downloadCaseCalendarIcs.mockResolvedValue({ blob: new Blob(['case-ics']), fileName: 'case-calendar.ics' });
     apiMock.downloadTaskPlanningReport.mockResolvedValue({ blob: new Blob(['report']), fileName: 'task-planning-report.docx' });
     apiMock.getCaseCalendarEvents.mockResolvedValue([]);
-    apiMock.getCaseCalendarSummary.mockResolvedValue({
-      from: todayAt(0),
-      to: todayAt(23),
-      totalEventCount: 0,
-      overdueCount: 0,
-      warningCount: 0,
-      courtEventCount: 0,
-      proceduralDeadlineCount: 0,
-      caseDeadlineCount: 0,
-      taskCount: 0,
-      nearestEvent: null,
-    });
     apiMock.createTaskJournalItem.mockResolvedValue(createTask());
     apiMock.updateTaskJournalItem.mockImplementation(async (id, payload) => createTask({
       id, status: payload.status, result: payload.result,

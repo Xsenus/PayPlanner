@@ -2634,7 +2634,21 @@ describe('apiService case calendar', () => {
     expect(JSON.parse(String(options?.body))).toEqual(params);
   });
 
-  it('downloads case calendar ICS with filters', async () => {
+  it('requests a fresh list of case calendar events with the selected employees', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+    const { signal } = new AbortController();
+
+    await apiService.getCaseCalendarEvents({ responsibleUserIds: [7, 8], includeTasks: false }, { signal });
+
+    const [url, options] = fetchMock.mock.calls[0];
+    const query = new URL(String(url), 'http://local.invalid').searchParams;
+    expect(query.getAll('responsibleUserIds')).toEqual(['7', '8']);
+    expect(query.get('includeTasks')).toBe('false');
+    expect(options).toMatchObject({ cache: 'no-store', signal });
+  });
+
+  it('downloads a fresh case calendar ICS with filters', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response('case-calendar', {
       headers: {
         'content-disposition': 'attachment; filename="case-calendar.ics"',
@@ -2653,8 +2667,9 @@ describe('apiService case calendar', () => {
 
     expect(result.fileName).toBe('case-calendar.ics');
     expect(await result.blob.text()).toBe('case-calendar');
-    const [url] = fetchMock.mock.calls[0];
+    const [url, options] = fetchMock.mock.calls[0];
     expect(String(url)).toContain('/case-calendar/events.ics?');
+    expect(options?.cache).toBe('no-store');
     expect(String(url)).toContain('from=2026-06-01');
     expect(String(url)).toContain('to=2026-06-30');
     expect(String(url)).toContain('responsibleUserId=7');

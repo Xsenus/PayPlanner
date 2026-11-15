@@ -147,18 +147,6 @@ describe('TaskJournal', () => {
   });
 
   it('shows case deadlines and court events in calendar mode', async () => {
-    apiMock.getCaseCalendarSummary.mockResolvedValue({
-      from: todayAt(0),
-      to: todayAt(23),
-      totalEventCount: 2,
-      overdueCount: 0,
-      warningCount: 1,
-      courtEventCount: 1,
-      proceduralDeadlineCount: 1,
-      caseDeadlineCount: 0,
-      taskCount: 0,
-      nearestEvent: null,
-    });
     apiMock.getCaseCalendarEvents.mockResolvedValue([
       {
         id: 'procedural-deadline:appeal:100',
@@ -183,18 +171,35 @@ describe('TaskJournal', () => {
         courtName: 'Арбитражный суд',
         courtCaseNumber: 'А55-100/2026',
       },
+      {
+        id: 'court:hearing:100',
+        kind: 'court',
+        sourceType: 'hearing',
+        title: 'Заседание по делу',
+        startAt: todayAt(11),
+        endAt: todayAt(12),
+        allDay: false,
+        clientCaseId: 100,
+        caseTitle: 'БАНКРОТСТВО',
+        responsibleUserId: 7,
+        responsibleName: 'Администратор',
+        status: 'Open',
+        priority: 'normal',
+        isOverdue: false,
+        isWarning: false,
+      },
     ]);
 
     await renderJournal([createTask()], { initialView: 'calendar', waitForTitle: null });
 
     expect(await screen.findByText('Сроки и суд')).toBeTruthy();
     expect(await screen.findByText('Срок апелляции')).toBeTruthy();
+    expect(screen.getByText('Заседание по делу')).toBeTruthy();
     expect(screen.getByText('Процессуальный срок')).toBeTruthy();
     expect(screen.getByText('2 событий')).toBeTruthy();
     expect(screen.getByText('Сроков: 1')).toBeTruthy();
     expect(screen.getByText('Судов: 1')).toBeTruthy();
     expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledWith(expect.objectContaining({ includeTasks: false }), { signal: expect.any(AbortSignal) });
-    expect(apiMock.getCaseCalendarSummary).toHaveBeenCalledWith(expect.objectContaining({ includeTasks: false }), { signal: expect.any(AbortSignal) });
     const calendarParams = apiMock.getCaseCalendarEvents.mock.calls.at(-1)?.[0];
     expect(calendarParams?.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(calendarParams?.to).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -206,18 +211,6 @@ describe('TaskJournal', () => {
         ? { key, value: 'Europe/Samara' }
         : null
     ));
-    apiMock.getCaseCalendarSummary.mockResolvedValue({
-      from: '2026-06-05T00:00:00Z',
-      to: '2026-06-05T23:59:59Z',
-      totalEventCount: 1,
-      overdueCount: 0,
-      warningCount: 0,
-      courtEventCount: 1,
-      proceduralDeadlineCount: 0,
-      caseDeadlineCount: 0,
-      taskCount: 0,
-      nearestEvent: null,
-    });
     apiMock.getCaseCalendarEvents.mockResolvedValue([
       {
         id: 'court:hearing:100',
@@ -272,10 +265,6 @@ describe('TaskJournal', () => {
 
     await waitFor(() => {
       expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({
-        includeTasks: false,
-        responsibleUserId: 7,
-      }), { signal: expect.any(AbortSignal) });
-      expect(apiMock.getCaseCalendarSummary).toHaveBeenLastCalledWith(expect.objectContaining({
         includeTasks: false,
         responsibleUserId: 7,
       }), { signal: expect.any(AbortSignal) });

@@ -8444,7 +8444,7 @@ export class ApiService {
       minClaimAmount: params?.minClaimAmount,
       maxClaimAmount: params?.maxClaimAmount,
     });
-    return this.request<CaseCalendarEvent[]>(`/case-calendar/events${q}`, options);
+    return this.request<CaseCalendarEvent[]>(`/case-calendar/events${q}`, { ...options, cache: 'no-store' });
   }
 
   async getCaseCalendarSummary(params?: {
@@ -8501,6 +8501,7 @@ export class ApiService {
       method: 'GET',
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       signal: options?.signal,
+      cache: 'no-store',
     });
 
     if (!response.ok) {

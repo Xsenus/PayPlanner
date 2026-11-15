@@ -353,7 +353,6 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenCalled());
     expect(apiMock.getTaskJournalCaseAutomationCandidates).not.toHaveBeenCalled();
     expect(apiMock.getCaseCalendarEvents).not.toHaveBeenCalled();
-    expect(apiMock.getCaseCalendarSummary).not.toHaveBeenCalled();
   });
 
   it('filters active overdue tasks from the status selector', async () => {

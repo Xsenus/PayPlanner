@@ -111,7 +111,7 @@ import {
   taskPriorityStickerKey,
   type TaskStickerKey,
 } from '../../utils/taskStickerStyles';
-import type { CaseCalendarEvent, CaseCalendarSummary, Client, ClientCase, LegalEntitySummary } from '../../types';
+import type { CaseCalendarEvent, Client, ClientCase, LegalEntitySummary } from '../../types';
 import type { MenuSectionPermissions, TaskSectionPermissions } from '../../types/permissions';
 import { extractDisplayErrorMessage, isHttpErrorStatus, isUncertainSaveOutcome } from '../../utils/errorUtils';
 import { readTaskActivityRoute } from '../../utils/taskActivityRoute';
@@ -4744,13 +4744,13 @@ export function TaskJournal({
   [buildCaseCalendarParams, calendarLayout, canLoadCaseCalendar, caseReferenceScope, calendarDepartmentScope, caseCalendarRetry]);
   const [caseCalendarResult, setCaseCalendarResult] = useState<{
     request: NonNullable<typeof caseCalendarRequest>;
-    data: { events: CaseCalendarEvent[]; summary: CaseCalendarSummary | null } | null;
+    events: CaseCalendarEvent[] | null;
   } | null>(null);
   const currentCaseCalendar = caseCalendarResult?.request === caseCalendarRequest ? caseCalendarResult : null;
   const caseCalendarLoading = caseCalendarRequest !== null && currentCaseCalendar === null;
-  const caseCalendarFailed = currentCaseCalendar !== null && currentCaseCalendar.data === null;
-  const caseCalendarData = currentCaseCalendar?.data;
-  const canExportCaseCalendar = canExportCases && caseCalendarData != null;
+  const caseCalendarFailed = currentCaseCalendar !== null && currentCaseCalendar.events === null;
+  const caseCalendarEvents = currentCaseCalendar?.events;
+  const canExportCaseCalendar = canExportCases && caseCalendarEvents != null;
 
   useLayoutEffect(() => {
     return () => {
@@ -4767,17 +4767,15 @@ export function TaskJournal({
     if (!caseCalendarRequest) return;
     const controller = new AbortController();
     const { params } = caseCalendarRequest;
-    void Promise.all([
-      apiService.getCaseCalendarEvents(params, { signal: controller.signal }),
-      apiService.getCaseCalendarSummary(params, { signal: controller.signal }),
-    ]).then(([events, summary]) => {
+    void apiService.getCaseCalendarEvents(params, { signal: controller.signal }).then(events => {
       if (controller.signal.aborted) return;
-      setCaseCalendarResult({ request: caseCalendarRequest, data: { events: events.filter(event => event.kind !== 'task'), summary } });
+      const caseEvents = events.filter(event => event.kind !== 'task');
+      const responsibleIds = params.responsibleUserIds ?? (params.responsibleUserId != null ? [params.responsibleUserId] : null);
+      const allowed = responsibleIds ? new Set(responsibleIds) : null;
+      const matchesSelection = !allowed || caseEvents.every(event => event.responsibleUserId != null && allowed.has(event.responsibleUserId));
+      setCaseCalendarResult({ request: caseCalendarRequest, events: matchesSelection ? caseEvents : null });
     }).catch(() => {
-      if (!controller.signal.aborted) {
-        setCaseCalendarResult({ request: caseCalendarRequest, data: null });
-        controller.abort();
-      }
+      if (!controller.signal.aborted) setCaseCalendarResult({ request: caseCalendarRequest, events: null });
     });
     return () => controller.abort();
   }, [caseCalendarRequest]);
@@ -8299,8 +8297,7 @@ export function TaskJournal({
           <>
             {!embedded ? (
             <CaseCalendarEventsPanel
-              events={caseCalendarData?.events ?? []}
-              summary={caseCalendarData?.summary ?? null}
+              events={caseCalendarEvents ?? []}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
               failed={caseCalendarFailed}
@@ -8349,8 +8346,7 @@ export function TaskJournal({
           <>
             {!embedded ? (
             <CaseCalendarEventsPanel
-              events={caseCalendarData?.events ?? []}
-              summary={caseCalendarData?.summary ?? null}
+              events={caseCalendarEvents ?? []}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               loading={caseCalendarLoading}
               failed={caseCalendarFailed}
@@ -10562,7 +10558,6 @@ function TaskBoard({
 
 function CaseCalendarEventsPanel({
   events,
-  summary,
   timeZoneId,
   loading,
   failed,
@@ -10575,7 +10570,6 @@ function CaseCalendarEventsPanel({
   onExport,
 }: {
   events: CaseCalendarEvent[];
-  summary: CaseCalendarSummary | null;
   timeZoneId: string;
   loading: boolean;
   failed: boolean;
@@ -10594,11 +10588,11 @@ function CaseCalendarEventsPanel({
   const offset = (page - 1) * pageSize;
   const visibleEvents = events.slice(offset, offset + pageSize);
   const headingId = useId();
-  const totalEventCount = summary?.totalEventCount ?? events.length;
-  const overdueCount = summary?.overdueCount ?? events.filter((event) => event.isOverdue).length;
-  const warningCount = summary?.warningCount ?? events.filter((event) => event.isWarning).length;
-  const courtEventCount = summary?.courtEventCount ?? events.filter((event) => event.kind === 'court').length;
-  const proceduralDeadlineCount = summary?.proceduralDeadlineCount ?? events.filter((event) => event.kind === 'procedural-deadline').length;
+  const totalEventCount = events.length;
+  const overdueCount = events.filter((event) => event.isOverdue).length;
+  const warningCount = events.filter((event) => event.isWarning).length;
+  const courtEventCount = events.filter((event) => event.kind === 'court').length;
+  const proceduralDeadlineCount = events.filter((event) => event.kind === 'procedural-deadline').length;
 
   return (
     <section aria-labelledby={headingId} className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
