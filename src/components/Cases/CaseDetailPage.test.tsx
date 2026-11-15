@@ -5691,7 +5691,16 @@ describe('CaseDetailPage', () => {
     const upload = screen.getByRole('button', { name: /^Загрузить$/u });
     expect(upload).toHaveProperty('disabled', true);
 
-    fireEvent.change(picker.getByLabelText('Открыть папку по пути'), { target: { value: '../Чужое дело' } });
+    const chooseFolder = picker.getByRole('button', { name: 'Выбрать эту папку' });
+    const enteredPath = picker.getByLabelText('Открыть папку по пути');
+    fireEvent.change(enteredPath, { target: { value: 'Суд' } });
+    expect(chooseFolder).toHaveProperty('disabled', true);
+    fireEvent.click(chooseFolder);
+    expect(picker.getByText('Сначала откройте папку по введённому пути.')).toBeTruthy();
+    expect(upload).toHaveProperty('disabled', true);
+    expect(copy).not.toHaveBeenCalled();
+
+    fireEvent.change(enteredPath, { target: { value: '../Чужое дело' } });
     fireEvent.click(picker.getByRole('button', { name: 'Перейти к папке' }));
     expect(picker.getByRole('alert').textContent).toContain('Укажите путь внутри папки дела');
     expect(list.mock.calls.some(([, path]) => path.startsWith('..'))).toBe(false);

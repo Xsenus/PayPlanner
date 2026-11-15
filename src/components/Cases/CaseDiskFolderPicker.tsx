@@ -18,9 +18,16 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
   const [pathError, setPathError] = useState('');
   const parentOffsets = useRef(new Map<string, number[]>());
   const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<{ page: CaseDiskFolderChoices } | { error: string } | null>(null);
+  const [loaded, setLoaded] = useState<{
+    requestKey: string;
+    isCurrent: () => boolean;
+    value: { page: CaseDiskFolderChoices } | { error: string };
+  } | null>(null);
   const { path, offsets } = location;
   const offset = offsets[offsets.length - 1];
+  const requestKey = JSON.stringify([caseId, connectionId, version, path, offset, retry]);
+  const result = loaded?.requestKey === requestKey && loaded.isCurrent() ? loaded.value : null;
+  const enteredPathPending = trimFolderPath(pathInput) !== path;
   const boundToCase = version !== undefined;
   const rootLabel = boundToCase ? 'Папка дела' : 'Корень подключения';
   const pathExample = boundToCase ? 'Документы/Приложения' : 'Клиенты/Папка дела';
@@ -37,15 +44,15 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
       }))
       : apiService.listCaseDiskFolderChoices(caseId, connectionId, path, offset, controller.signal);
     void load.then(page => {
-      if (current()) setResult({ page });
+      if (current()) setLoaded({ requestKey, isCurrent: current, value: { page } });
     }).catch(error => {
-      if (current()) setResult({ error: extractDisplayErrorMessage(error, 'Не удалось загрузить папки.') });
+      if (current()) setLoaded({ requestKey, isCurrent: current,
+        value: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить папки.') } });
     });
     return () => controller.abort();
-  }, [capture, caseId, connectionId, version, path, offset, retry]);
+  }, [capture, caseId, connectionId, version, path, offset, requestKey]);
 
   function browse(nextPath: string, nextOffsets = [0]) {
-    setResult(null);
     setPathInput(nextPath);
     setPathError('');
     setLocation({ path: nextPath, offsets: nextOffsets });
@@ -95,8 +102,11 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
         </nav>
         {path && <button type="button" className="text-indigo-700 underline"
           onClick={() => returnToFolder(segments.slice(0, -1).join('/'))}>К родительской папке</button>}
-        {(boundToCase || path) && page && <button type="button" className="rounded-md border px-2 py-1"
-          onClick={() => onSelect(path)}>Выбрать эту папку</button>}
+        {(boundToCase || path) && page && <button type="button"
+          className="rounded-md border px-2 py-1 disabled:opacity-50" disabled={enteredPathPending}
+          onClick={() => {
+            if (!enteredPathPending && loaded?.isCurrent()) onSelect(path);
+          }}>Выбрать эту папку</button>}
       </div>
       <div className="flex flex-wrap items-end gap-2">
         <label className="grid min-w-0 flex-1 gap-1">
@@ -112,14 +122,13 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
         </label>
         <button type="button" className="rounded-md border px-2 py-1" onClick={openEnteredPath}>Перейти к папке</button>
       </div>
-      {pathError && <p role="alert" className="text-red-700">{pathError}</p>}
+      {pathError ? <p role="alert" className="text-red-700">{pathError}</p>
+        : enteredPathPending && <p className="text-sm text-slate-600">Сначала откройте папку по введённому пути.</p>}
       {!result && <p role="status">Загружаем папки…</p>}
       {result && 'error' in result && <div>
         <p role="alert" className="text-red-700">{result.error}</p>
-        <button type="button" className="text-indigo-700 underline" onClick={() => {
-          setResult(null);
-          setRetry(value => value + 1);
-        }}>Повторить загрузку папок</button>
+        <button type="button" className="text-indigo-700 underline"
+          onClick={() => setRetry(value => value + 1)}>Повторить загрузку папок</button>
       </div>}
       {page && (page.folders.length > 0 ? (
         <ul className="max-h-60 space-y-1 overflow-auto">

@@ -94,7 +94,12 @@ it('lets an administrator browse pages, select an existing folder and bind it ex
 
   expect((screen.getByLabelText('Путь внутри подключения') as HTMLInputElement).value).toBe('Клиент/Дело');
   fireEvent.click(screen.getByRole('button', { name: 'Выбрать папку' }));
-  await screen.findByRole('button', { name: 'Выбрать эту папку' });
+  const selectFolder = await screen.findByRole('button', { name: 'Выбрать эту папку' });
+  const enteredPath = screen.getByLabelText('Открыть папку по пути');
+  fireEvent.change(enteredPath, { target: { value: 'Клиент/Другое дело' } });
+  expect(selectFolder).toHaveProperty('disabled', true);
+  fireEvent.click(selectFolder);
+  expect(screen.getByRole('button', { name: 'Закрыть выбор папки' })).toBeTruthy();
   expect(choices).toHaveBeenLastCalledWith(42, 'work', 'Клиент/Дело', 0, expect.any(AbortSignal));
   fireEvent.click(screen.getByRole('button', { name: 'Закрыть выбор папки' }));
   expect(bind).not.toHaveBeenCalled();
