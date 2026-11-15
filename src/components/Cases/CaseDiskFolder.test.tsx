@@ -409,6 +409,50 @@ it.each([401, 403])('hides the folder after a download is denied (%s)', async st
   expect(downloadBlob).not.toHaveBeenCalled();
 });
 
+it.each(['download', 'copy'])('rechecks the binding before reading the old folder after a 404 during %s', async action => {
+  const read = vi.mocked(apiService.getCaseDiskFolder);
+  const bound = { linked: true, connectionId: null, path: null, version: '"bound"' };
+  const replacement = { ...bound, version: '"replacement"' };
+  read.mockResolvedValueOnce(bound);
+  if (action === 'download') read.mockRejectedValueOnce(new ApiHttpFailure(404, 'Дело недоступно.'));
+  else read.mockResolvedValueOnce(replacement);
+  read.mockResolvedValue(replacement);
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  const file = { name: 'Старый файл.pdf', isDirectory: false, size: 42, modified: null };
+  list.mockResolvedValueOnce({ items: [file], nextOffset: null, pageSize: 100 })
+    .mockResolvedValue({ items: [{ ...file, name: 'Новый файл.pdf' }], nextOffset: null, pageSize: 100 });
+  const unavailable = new ApiHttpFailure(404, 'Объект недоступен.');
+  const download = vi.mocked(apiService.downloadCaseDiskFile).mockRejectedValueOnce(unavailable);
+  const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder).mockRejectedValueOnce(unavailable);
+  const document: ClientCaseDocument = {
+    id: 17, clientCaseId: 42, documentKey: 'decision', version: 1, documentType: 'decision', status: 'ready',
+    originalFileName: 'Решение.pdf', contentType: 'application/pdf', sizeBytes: 42,
+    uploadedByName: 'Сотрудник', uploadedAt: '2026-11-13T08:00:00Z', isLatestVersion: true,
+  };
+  render(<StaffDiskFolder documents={[document]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  await screen.findByText(file.name);
+  if (action === 'download') fireEvent.click(screen.getByRole('button', { name: 'Скачать' }));
+  else {
+    fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить в папку дела' }));
+  }
+
+  const retry = await screen.findByRole('button', { name: 'Повторить проверку привязки' });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(list).toHaveBeenCalledOnce();
+  expect(screen.queryByText(file.name)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Скачать' })).toBeNull();
+  expect(downloadBlob).not.toHaveBeenCalled();
+
+  fireEvent.click(retry);
+  await screen.findByText('Новый файл.pdf');
+  expect(list).toHaveBeenLastCalledWith(42, '', 0, '"replacement"', expect.any(AbortSignal));
+  expect(screen.getByRole('button', { name: 'Сохранить в папку дела' })).toHaveProperty('disabled', true);
+  expect(download).toHaveBeenCalledTimes(action === 'download' ? 1 : 0);
+  expect(copy).toHaveBeenCalledTimes(action === 'copy' ? 1 : 0);
+});
+
 it.each([404, 409])('uses the confirmed subfolder when recovering from a rejected download (%s)', async status => {
   const binding = vi.mocked(apiService.getCaseDiskFolder);
   binding.mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
@@ -440,7 +484,7 @@ it.each([404, 409])('uses the confirmed subfolder when recovering from a rejecte
     expect(screen.getByRole('alert').textContent).toContain('Файл недоступен для скачивания.');
     expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'original-court');
   }
-  expect(binding).toHaveBeenCalledOnce();
+  expect(binding).toHaveBeenCalledTimes(status === 404 ? 2 : 1);
   expect(download).toHaveBeenCalledExactlyOnceWith(42, 'Суд/Перемещённый.pdf', '"bound"', undefined, 'original-court');
   expect(downloadBlob).not.toHaveBeenCalled();
   const newBlob = new Blob(['refreshed file']);

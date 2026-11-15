@@ -362,6 +362,14 @@ export function CaseDiskFolder({
     }
   }
 
+  async function verifyBindingAfterMissingFile(version: string, current: () => boolean) {
+    if (!current()) return false;
+    const confirmed = await confirmsCaseDiskBinding(caseId, version);
+    if (!current()) return false;
+    if (!confirmed) markBindingUnavailable(UNCONFIRMED_DISK_BINDING_MESSAGE);
+    return confirmed;
+  }
+
   function downloadFile(path: string) {
     const version = binding?.version;
     if (!version || (relativePath && !folderVersion)) return;
@@ -373,6 +381,7 @@ export function CaseDiskFolder({
         if (current()) downloadBlob(result.blob, result.fileName);
       } catch (failure) {
         if (!(failure instanceof ApiHttpFailure) || (failure.status !== 404 && failure.status !== 409)) throw failure;
+        if (failure.status === 404 && !await verifyBindingAfterMissingFile(version, current)) return;
         if (!current()) return;
         if (failure.status === 409) setCopySelection(null);
         if (failure.status === 409 || path === savedCopyPath) {
@@ -615,6 +624,8 @@ export function CaseDiskFolder({
                 } catch (failure) {
                   if (!current()) return;
                   if (failure instanceof ApiHttpFailure && (failure.status === 404 || failure.status === 409)) {
+                    if (failure.status === 404 && !await verifyBindingAfterMissingFile(version, current)) return;
+                    if (!current()) return;
                     setCopySelection(null);
                     setError(isChangedCaseDiskSubfolder(failure) ? CHANGED_DISK_SUBFOLDER_MESSAGE
                       : failure.status === 409
