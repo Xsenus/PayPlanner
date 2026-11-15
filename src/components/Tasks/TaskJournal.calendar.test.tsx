@@ -1501,6 +1501,46 @@ describe('TaskJournal', () => {
       expect.objectContaining({ responsibleUserId: undefined }), requestOptions);
   });
 
+  it('keeps the selected department through an invalid roster and reloads its changed membership', async () => {
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
+      { id: 9, name: 'Борис', email: 'boris@example.com', departmentId: 2, department: 'Юристы' },
+    ];
+    const rows = assignees.map(assignee => createTask({
+      id: 120 + assignee.id, title: 'Задача ' + assignee.name, assigneeUserId: assignee.id,
+      assigneeName: assignee.name, dueAt: todayAt(11), participants: [],
+    }));
+    await renderJournal(rows, { initialView: 'calendar', periodMode: 'day', waitForTitle: null, assignees });
+    const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(selector).findByText('Офис (отдел)');
+    fireEvent.change(selector, { target: { value: 'department:1' } });
+    await screen.findByTestId('task-calendar-task-128');
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserIds: [7, 8] }), expect.anything()));
+    const readCount = apiMock.getCaseCalendarEvents.mock.calls.length;
+
+    apiMock.getTaskJournalAssignees.mockResolvedValueOnce([
+      ...assignees, { ...assignees[1], departmentId: 2, department: 'Юристы' },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список календарей' }));
+    expect(await screen.findByText('Не удалось загрузить список календарей сотрудников и отделов.')).toBeTruthy();
+    expect(selector).toHaveProperty('value', 'department:1');
+    expect(screen.queryByTestId('task-calendar-task-128')).toBeNull();
+    expect(screen.getByRole('button', { name: 'CSV' })).toHaveProperty('disabled', true);
+    expect(apiMock.getCaseCalendarEvents).toHaveBeenCalledTimes(readCount);
+
+    apiMock.getTaskJournalAssignees.mockResolvedValueOnce([
+      assignees[0], { ...assignees[1], departmentId: 2, department: 'Юристы' }, { ...assignees[2], departmentId: 1, department: 'Офис' },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку календарей' }));
+    expect(await screen.findByTestId('task-calendar-task-129')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-128')).toBeNull();
+    expect(selector).toHaveProperty('value', 'department:1');
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserIds: [7, 9] }), expect.anything()));
+  });
+
   it('exports the selected task calendar and discards the file after switching employees', async () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },

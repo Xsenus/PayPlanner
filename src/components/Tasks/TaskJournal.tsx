@@ -70,7 +70,7 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useClients } from '../../hooks/useClients';
 import { useClientCases } from '../../hooks/useClientCases';
 import { useDocumentDeliveryOwner, type DocumentReadOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
-import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
+import { assertDictionaryRows, useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
 import { useLegalEntities } from '../../hooks/useLegalEntities';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
@@ -3660,8 +3660,18 @@ export function TaskJournal({
     }
   }, [listFilterKey, taskPageState.filterKey, viewMode]);
 
-  const loadTaskAssignees = useCallback((signal: AbortSignal) => apiService.getTaskJournalAssignees(
-    { calendarView: shouldUseCalendarVisibility }, { signal }), [shouldUseCalendarVisibility]);
+  const loadTaskAssignees = useCallback(async (signal: AbortSignal) => {
+    const roster = await apiService.getTaskJournalAssignees({ calendarView: shouldUseCalendarVisibility }, { signal });
+    if (shouldUseCalendarVisibility) {
+      assertDictionaryRows(roster);
+      if (roster.some(member => (member.departmentId != null && (!Number.isSafeInteger(member.departmentId) || member.departmentId <= 0))
+        || (member.department != null && typeof member.department !== 'string')
+        || (member.timeZoneId != null && typeof member.timeZoneId !== 'string'))) {
+        throw new Error('Не удалось подтвердить состав календарей.');
+      }
+    }
+    return roster;
+  }, [shouldUseCalendarVisibility]);
   const canReadTaskAssignees = Boolean(currentUserId) && (isAdminUser || (shouldUseCalendarVisibility ? permissions.calendar.canView : permissions.tasks.canView));
   const assigneeSnapshot = useDictionarySnapshot(loadTaskAssignees, EMPTY_TASK_ASSIGNEES, {
     enabled: canReadTaskAssignees,
