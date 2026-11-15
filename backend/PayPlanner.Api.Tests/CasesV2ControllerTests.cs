@@ -14437,6 +14437,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         await using var db = await CreateContextAsync();
         var owner = await CreateUserAsync(db, "case-chat-owner@example.test", "Владелец", DataVisibilityScope.All);
         var outsider = await CreateUserAsync(db, "case-chat-outsider@example.test", "Коллега", DataVisibilityScope.All);
+        var disabledUser = await CreateUserAsync(db, "case-chat-disabled@example.test", "Отключённый сотрудник", DataVisibilityScope.All);
+        disabledUser.IsActive = false;
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Tasks);
         await GrantSectionPermissionAsync(db, outsider, RolePermissionCatalog.Tasks);
         var original = new ClientCase { Title = "Исходное дело", Client = new Client { Name = "Клиент" } };
@@ -14456,7 +14458,11 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             new InternalChatMessage { ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = "Удалено", DeletedAt = DateTime.UtcNow });
         db.InternalChatMessages.AddRange(Enumerable.Range(1, 51).Select(index => new InternalChatMessage
         {
-            ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = $"Сообщение {index}",
+            ThreadId = thread.Id, CaseIdAtPublication = original.Id,
+            Text = index == 51 ? $"Сообщение {index} @[{owner.Id}] @[{disabledUser.Id}] @[{outsider.Id}]" : $"Сообщение {index}",
+            Mentions = index == 51
+                ? [new InternalChatMention { UserId = owner.Id }, new InternalChatMention { UserId = disabledUser.Id }]
+                : [],
             AuthorUserId = index == 1 ? owner.Id : null,
         }));
         await db.SaveChangesAsync();
@@ -14472,6 +14478,15 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(50, firstPage.Items.Count);
         Assert.All(firstPage.Items, item => Assert.Equal(task.Id, item.TaskId));
         Assert.NotNull(firstPage.NextBeforeId);
+        var namedMention = new CasesV2Controller.CaseTaskConversationMention(owner.Id, owner.FullName);
+        Assert.Equal(namedMention, Assert.Single(firstPage.Items[0].Mentions));
+        Assert.All(firstPage.Items.Skip(1), item => Assert.Empty(item.Mentions));
+        var searched = await Read(owner, search: "СООБЩЕНИЕ 51");
+        Assert.Equal(namedMention, Assert.Single(Assert.Single(searched.Items).Mentions));
+        var commonFeedResult = await CreateController(db, owner).GetConversationFeed(original.Id, null, null, default);
+        var commonFeed = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(commonFeedResult.Result).Value);
+        var commonMessage = Assert.Single(commonFeed.Items, item => item.TaskMessage?.Id == firstPage.Items[0].Id);
+        Assert.Equal(namedMention, Assert.Single(commonMessage.TaskMessage!.Mentions));
         var older = await Read(owner, beforeId: firstPage.NextBeforeId);
         Assert.Equal("Сообщение 1", Assert.Single(older.Items).Text);
         Assert.Null(older.NextBeforeId);

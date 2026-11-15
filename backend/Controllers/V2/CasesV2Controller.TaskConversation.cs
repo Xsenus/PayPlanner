@@ -91,6 +91,21 @@ public partial class CasesV2Controller
             var row = rows[index];
             rows[index] = row with { CreatedAt = DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc) };
         }
+        var mentionMessageIds = rows.Where(row => row.Text.Contains('@')).Select(row => row.Id).ToArray();
+        if (mentionMessageIds.Length == 0) return rows;
+        var mentions = await _db.InternalChatMentions.AsNoTracking()
+            .Where(mention => mentionMessageIds.Contains(mention.MessageId)
+                && mention.User.IsActive && mention.User.IsApproved && mention.User.FullName.Trim() != ""
+                && query.Any(message => message.Id == mention.MessageId))
+            .OrderBy(mention => mention.UserId)
+            .Select(mention => new { mention.MessageId, Person = new CaseTaskConversationMention(mention.UserId, mention.User.FullName.Trim()) })
+            .ToListAsync(ct);
+        var mentionsByMessage = mentions.ToLookup(mention => mention.MessageId, mention => mention.Person);
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (mentionsByMessage.Contains(row.Id)) rows[index] = row with { Mentions = mentionsByMessage[row.Id].ToArray() };
+        }
         return rows;
     }
 
@@ -140,6 +155,10 @@ public partial class CasesV2Controller
 
     public sealed record CaseTaskConversationPage(IReadOnlyList<CaseTaskConversationMessage> Items, int? NextBeforeId);
     public sealed record CaseTaskConversationMessage(int Id, int TaskId, string TaskTitle, DateTime CreatedAt,
-        string? AuthorName, string Text, IReadOnlyList<CaseTaskConversationFile> Attachments);
+        string? AuthorName, string Text, IReadOnlyList<CaseTaskConversationFile> Attachments)
+    {
+        public IReadOnlyList<CaseTaskConversationMention> Mentions { get; init; } = [];
+    }
+    public sealed record CaseTaskConversationMention(int UserId, string Name);
     public sealed record CaseTaskConversationFile(int Id, string FileName, string ContentType, long Size);
 }

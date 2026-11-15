@@ -1,5 +1,6 @@
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { restoredPhotoUrl } from '../../services/restoredRealtime';
+import { ChatMessageText } from './ChatMessageText';
 import {
   useCallback,
   useEffect,
@@ -8,7 +9,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type ReactNode,
 } from 'react';
 import {
   ArrowLeft,
@@ -137,71 +137,6 @@ function formatFileSize(value: number) {
   if (value < 1024) return `${value} Б`;
   if (value < 1024 * 1024) return `${Math.round(value / 1024)} КБ`;
   return `${(value / 1024 / 1024).toFixed(1)} МБ`;
-}
-
-function renderInlineFormattedText(text: string, peopleById: Map<number, InternalChatPerson>, onOpenTask?: (taskId: number) => void, onOpenPerson?: (person: InternalChatPerson) => void): ReactNode {
-  const mentions = text.split(/(@\[\d+\]|@\d+\b)/g);
-  return mentions.map((part, partIndex) => {
-    const mention = /^@(?:\[(\d+)\]|(\d+))$/.exec(part);
-    if (mention) {
-      const person = peopleById.get(Number(mention[1] || mention[2]));
-      return person
-        ? <button key={partIndex} type="button" onClick={() => onOpenPerson?.(person)} className="rounded bg-blue-100 px-1 font-semibold text-blue-800 underline-offset-2 hover:underline" title={`Открыть профиль: ${person.name}`}>@{person.name}</button>
-        : <span key={partIndex} className="rounded bg-slate-100 px-1 text-slate-600">@участник #{mention[1] || mention[2]}</span>;
-    }
-    return <span key={partIndex}>{renderPlainFormattedText(part, onOpenTask)}</span>;
-  });
-}
-
-function parseListItem(line: string) {
-  const bullet = /^ {0,3}[-*] +(.+)$/.exec(line);
-  if (bullet) return { kind: 'bullet' as const, text: bullet[1], start: 1 };
-  const numbered = /^ {0,3}(\d{1,6})[.)] +(.+)$/.exec(line);
-  if (numbered) return { kind: 'numbered' as const, text: numbered[2], start: Number(numbered[1]) };
-  return null;
-}
-
-function renderFormattedText(text: string, peopleById: Map<number, InternalChatPerson>, onOpenTask?: (taskId: number) => void, onOpenPerson?: (person: InternalChatPerson) => void): ReactNode {
-  const lines = text.split(/\r?\n/);
-  const blocks: ReactNode[] = [];
-  for (let index = 0; index < lines.length;) {
-    const firstItem = parseListItem(lines[index]);
-    if (firstItem) {
-      const startIndex = index;
-      const items: ReactNode[] = [];
-      while (index < lines.length) {
-        const item = parseListItem(lines[index]);
-        if (!item || item.kind !== firstItem.kind) break;
-        if (item.kind === 'numbered' && item.start !== firstItem.start + items.length) break;
-        items.push(<li key={index}>{renderInlineFormattedText(item.text, peopleById, onOpenTask, onOpenPerson)}</li>);
-        index += 1;
-      }
-      blocks.push(firstItem.kind === 'bullet'
-        ? <ul key={startIndex} className="my-1 list-disc space-y-0.5 pl-5">{items}</ul>
-        : <ol key={startIndex} start={firstItem.start} className="my-1 list-decimal space-y-0.5 pl-5">{items}</ol>);
-      continue;
-    }
-    const line = lines[index];
-    const hasNextPlainLine = index < lines.length - 1 && !parseListItem(lines[index + 1]);
-    blocks.push(<span key={index}>{renderInlineFormattedText(line, peopleById, onOpenTask, onOpenPerson)}{hasNextPlainLine || !line ? <br /> : null}</span>);
-    index += 1;
-  }
-  return blocks;
-}
-
-function renderPlainFormattedText(text: string, onOpenTask?: (taskId: number) => void): ReactNode {
-  const tokens = text.split(/(https?:\/\/[^\s]+|№\s*\d+\b|#\d+\b|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g);
-  return tokens.map((token, index) => {
-    if (/^https?:\/\//.test(token)) return <a key={index} href={token} target="_blank" rel="noreferrer" className="underline">{token}</a>;
-    if (onOpenTask && /^(?:№\s*|#)\d+$/.test(token)) {
-      const taskId = Number(token.match(/\d+/)?.[0]);
-      return <button key={index} type="button" onClick={() => onOpenTask(taskId)} className="font-semibold underline underline-offset-2" title={`Открыть задачу №${taskId}`}>{token}</button>;
-    }
-    if (token.startsWith('**') && token.endsWith('**')) return <strong key={index}>{token.slice(2, -2)}</strong>;
-    if (token.startsWith('`') && token.endsWith('`')) return <code key={index} className="rounded bg-slate-900/10 px-1 py-0.5">{token.slice(1, -1)}</code>;
-    if (token.startsWith('*') && token.endsWith('*')) return <em key={index}>{token.slice(1, -1)}</em>;
-    return token;
-  });
 }
 
 function threadIcon(kind: InternalChatThread['kind']) {
@@ -977,7 +912,9 @@ function ChatConversation({ thread, people, currentUserId, initialMessageId, com
                       {mine && message.noReplyReminderEnabled ? <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-blue-100" title="Первое напоминание через 24 часа, затем раз в сутки до ответа"><BellRing className="h-3 w-3" />Напомнить, если нет ответа</div> : null}
                       {!mine && !deleted ? <div className="mb-1 text-xs font-semibold text-slate-900">{message.authorName}</div> : null}
                       {message.replyToMessageId ? <div className={`mb-2 rounded-lg border-l-2 px-2 py-1 text-xs ${mine ? 'border-blue-200 bg-blue-500/40 text-blue-50' : 'border-slate-300 bg-slate-50 text-slate-500'}`} title="Ответ виден всем участникам этого чата"><strong>{message.replyAuthorName}</strong><div className="truncate">{message.replyPreview}</div></div> : null}
-                      {deleted ? <span>Сообщение удалено</span> : <div className="whitespace-pre-wrap break-words">{renderFormattedText(message.text, peopleById, onOpenTask, setProfilePerson)}</div>}
+                      {deleted ? <span>Сообщение удалено</span> : <div className="whitespace-pre-wrap break-words">
+                        <ChatMessageText text={message.text} peopleById={peopleById} onOpenTask={onOpenTask} onOpenPerson={setProfilePerson} />
+                      </div>}
                       {!deleted && message.attachments.length ? <div className="mt-2 space-y-1.5">{message.attachments.map((attachment) => attachment.contentType.startsWith('image/') ? <SecureImageAttachment key={attachment.id} attachment={attachment} onError={showError} /> : <button key={attachment.id} type="button" onClick={() => void internalChatApi.downloadAttachment(attachment).catch(showError)} className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs ${mine ? 'bg-blue-500/60 text-white' : 'bg-slate-100 text-slate-700'}`}><Paperclip className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{attachment.fileName}</span><span>{formatFileSize(attachment.size)}</span><Download className="h-3.5 w-3.5" /></button>)}</div> : null}
                       {message.createdTaskJournalItemId ? <button type="button" onClick={() => onOpenTask?.(message.createdTaskJournalItemId!)} className="mt-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white">Открыть задачу #{message.createdTaskJournalItemId}</button> : null}
                       {!deleted && message.reactions.length ? <div className="mt-2 flex flex-wrap gap-1">{message.reactions.map((reaction) => <button key={reaction.emoji} type="button" onClick={() => void internalChatApi.toggleReaction(message.id, reaction.emoji).then(refreshMessage).catch((error) => toast.error(errorMessage(error)))} className={`rounded-full px-2 py-0.5 text-xs ring-1 ${reaction.userIds.includes(currentUserId) ? 'bg-amber-100 text-amber-900 ring-amber-300' : 'bg-white text-slate-700 ring-slate-200'}`}>{reaction.emoji} {reaction.count}</button>)}</div> : null}

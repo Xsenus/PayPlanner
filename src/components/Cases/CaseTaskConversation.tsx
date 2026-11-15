@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import { internalChatApi } from '../../services/internalChatApi';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
+import { ChatMessageText } from '../Messenger/ChatMessageText';
 import type { CaseConversationFeedPage, CaseTaskConversationMessage, ClientCaseConversationAttachment } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { isCaseConversationRealtimeChange, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
@@ -392,7 +393,10 @@ export function CaseTaskConversation({
               {message.authorName || 'Сотрудник'} · {formatDateTimeInTimeZone(message.createdAt, timeZoneId)}
             </span>
           </div>
-          <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{message.text}</p>
+          <div data-conversation-body className="whitespace-pre-wrap break-words text-sm text-slate-700">
+            <ChatMessageText text={message.text} hideUnknownMentionId
+              peopleById={message.mentions?.length ? new Map(message.mentions.map(person => [person.userId, person])) : undefined} />
+          </div>
           {message.attachments.map((file) => <button key={file.id} type="button" disabled={busy}
             onClick={() => void download(file)} className="mr-3 break-all text-sm text-blue-700 hover:underline disabled:opacity-50">
             {file.fileName}
@@ -422,7 +426,7 @@ export function CaseTaskConversation({
               {caseMessage.occurredAt ? ` · ${formatDateTimeInTimeZone(caseMessage.occurredAt, timeZoneId)}` : ''}
             </span>
           </div>
-          <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{caseMessage.text}</p>
+          <p data-conversation-body className="whitespace-pre-wrap break-words text-sm text-slate-700">{caseMessage.text}</p>
           {onDownloadCaseFile ? caseMessage.attachments?.map((file) => <button key={file.documentId} type="button"
             onClick={() => onDownloadCaseFile(file)} className="mr-3 break-all text-sm text-blue-700 hover:underline">
             {file.fileName || `Вложение №${file.documentId}`}

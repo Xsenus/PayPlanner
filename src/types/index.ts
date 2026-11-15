@@ -1462,6 +1462,7 @@ export interface CaseTaskConversationMessage {
   createdAt: string;
   authorName?: string | null;
   text: string;
+  mentions?: { userId: number; name: string }[];
   attachments: { id: number; fileName: string; contentType: string; size: number }[];
 }
 

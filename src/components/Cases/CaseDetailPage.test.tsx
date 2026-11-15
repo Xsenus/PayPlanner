@@ -4524,7 +4524,7 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
     await screen.findByText(taskMessage.text);
     const feed = screen.getByRole('region', { name: 'Вся переписка' });
-    expect(Array.from(feed.querySelectorAll('article p')).map((row) => row.textContent)).toEqual([taskMessage.text, caseMessage.text]);
+    expect(Array.from(feed.querySelectorAll('[data-conversation-body]')).map((row) => row.textContent)).toEqual([taskMessage.text, caseMessage.text]);
     fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
     await screen.findByText('Раннее сообщение');
     expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'older' }));
@@ -4535,6 +4535,26 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
     await screen.findByText(caseMessage.text);
     expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
+  });
+
+  it.each(['Все сообщения', 'По задачам'])('renders mentions and message formatting in %s', async mode => {
+    const message = {
+      id: 17, taskId: 42, taskTitle: 'Проверить акт', text: '@[8] **проверьте акт** и @999\n- дата\n- сумма',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [], mentions: [{ userId: 8, name: 'Анна Иванова' }],
+    };
+    vi.mocked(apiService.getCaseConversationFeed).mockResolvedValue({ items: [{ id: 17, taskMessage: message }] });
+    vi.mocked(apiService.getCaseTaskConversation).mockResolvedValue({ items: [message] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: mode }));
+
+    const body = (await screen.findByText('@Анна Иванова')).closest('[data-conversation-body]')!;
+    expect(body.querySelector('strong')?.textContent).toBe('проверьте акт');
+    expect(Array.from(body.querySelectorAll('li'), item => item.textContent)).toEqual(['дата', 'сумма']);
+    expect(within(body as HTMLElement).getByText('@участник')).toBeTruthy();
+    expect(body.textContent).not.toContain('999');
+    expect(body.textContent).not.toContain('@[8]');
   });
 
   it('retries the same older page after a transient conversation error and clears the feed on denied access', async () => {
