@@ -1443,6 +1443,8 @@ function AppContent() {
                 overdueFilterSignal={overdueTaskFilterSignal}
                 routeTaskId={selectedTaskId}
                 openRouteTaskChat={selectedTaskId !== null && taskChatEntryId === selectedTaskId}
+                routeTaskChatMessageId={selectedTaskId !== null && taskChatEntryId === selectedTaskId
+                  ? caseConversationReturn.current?.position.messageId : undefined}
                 onRouteTaskChange={handleRouteTaskChange}
                 onOpenClient={handleOpenTaskClient}
                 onOpenCase={openRelatedCase}

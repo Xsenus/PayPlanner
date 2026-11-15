@@ -81,9 +81,11 @@ describe('TaskJournal', () => {
     const nextTask = createTask({ id: 102, title: 'Следующая задача' });
     apiMock.getTaskJournalItem.mockImplementation(async (id: number) => id === 102 ? nextTask : createTask());
     await renderJournal([createTask(), nextTask], {
-      settings: { taskCardWindowMode: mode }, withRoute: true, initialChatTaskId: 101, nextRouteTaskId: 102,
+      settings: { taskCardWindowMode: mode }, withRoute: true, initialChatTaskId: 101, initialChatMessageId: 55, nextRouteTaskId: 102,
     });
-    expect((await screen.findByTestId('task-chat-panel')).textContent).toBe('Чат задачи 101');
+    const chat = await screen.findByTestId('task-chat-panel');
+    expect(chat.textContent).toBe('Чат задачи 101');
+    expect(chat.getAttribute('data-message-id')).toBe('55');
     fireEvent.click(screen.getByRole('button', { name: 'Перейти в другую задачу' }));
     expect(await screen.findByDisplayValue('Следующая задача')).toBeTruthy();
     expect(screen.queryByTestId('task-chat-panel')).toBeNull();

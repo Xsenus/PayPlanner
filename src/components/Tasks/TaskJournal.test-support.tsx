@@ -137,7 +137,8 @@ vi.mock('../../services/api', async importOriginal => ({
 vi.mock('../../services/offlineCalendarStore', () => ({ ...offlineCalendarMock, OFFLINE_CALENDAR_DENIED_KEY_PREFIX: 'payplanner-offline-calendar-denied:', OFFLINE_CALENDAR_OWNER_KEY: 'payplanner-offline-calendar-owner' }));
 
 vi.mock('../Messenger/InternalMessenger', () => ({
-  TaskChatPanel: ({ taskId }: { taskId: number }) => <div data-testid="task-chat-panel">Чат задачи {taskId}</div>,
+  TaskChatPanel: ({ taskId, initialMessageId }: { taskId: number; initialMessageId?: number }) =>
+    <div data-testid="task-chat-panel" data-message-id={initialMessageId}>Чат задачи {taskId}</div>,
 }));
 
 vi.mock('../../hooks/useToast', () => ({
@@ -388,6 +389,7 @@ async function renderJournal(
     withRoute?: boolean;
     initialTaskId?: number;
     initialChatTaskId?: number;
+    initialChatMessageId?: number;
     withRoleRerender?: boolean;
     unmountOnTaskClose?: boolean;
     nextRouteTaskId?: number;
@@ -512,6 +514,7 @@ async function renderJournal(
         contextFilter={options.contextFilter}
         routeTaskId={routeTaskId}
         openRouteTaskChat={routeTaskId !== null && routeTaskId === options.initialChatTaskId}
+        routeTaskChatMessageId={options.initialChatMessageId}
         onRouteTaskChange={(id) => { setRouteTaskId(id); if (id === null && routeTaskId !== null && options.unmountOnTaskClose) setReturned(true); }}
         onOpenClient={options.onOpenClient}
         onOpenCase={options.onOpenCase}

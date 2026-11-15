@@ -232,6 +232,7 @@ type TaskJournalProps = {
   underControlOnly?: boolean;
   routeTaskId?: number | null;
   openRouteTaskChat?: boolean;
+  routeTaskChatMessageId?: number;
   onRouteTaskChange?: (taskId: number | null) => void;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
@@ -2612,6 +2613,7 @@ export function TaskJournal({
   underControlOnly = false,
   routeTaskId = null,
   openRouteTaskChat = false,
+  routeTaskChatMessageId,
   onRouteTaskChange,
   onOpenClient,
   onOpenCase,
@@ -6918,6 +6920,7 @@ export function TaskJournal({
             key={`page-${routeTaskState.task!.id}-${routeTaskState.mode}-${currentUserId}`}
             presentation="page"
             openChatInitially={openRouteTaskChat}
+            initialChatMessageId={openRouteTaskChat ? routeTaskChatMessageId : undefined}
             openActivityInitially={activityRoute !== null}
             activityReferenceTime={activityRoute?.time}
             state={routeTaskState}
@@ -12328,6 +12331,7 @@ function TaskBillingCreateWizard({
 type TaskModalProps = {
   presentation?: 'modal' | 'page';
   openChatInitially?: boolean;
+  initialChatMessageId?: number;
   openActivityInitially?: boolean;
   activityReferenceTime?: number;
   chrome?: TaskCardChrome;
@@ -12453,6 +12457,7 @@ function TaskAttachmentDiskDestination({ caseId, version, capture, onChange }: {
 function TaskModal({
   presentation = 'modal',
   openChatInitially = false,
+  initialChatMessageId,
   openActivityInitially = false,
   activityReferenceTime,
   chrome = 'legacy',
@@ -14784,7 +14789,8 @@ function TaskModal({
                 </div>
                 <div className="min-h-[220px] space-y-3 p-3" role="tabpanel">
                   {activeDetailsTab === 'chat' && taskId ? (
-                    <div ref={initialChatPanel}><TaskChatPanel taskId={taskId} onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div>
+                    <div ref={initialChatPanel}><TaskChatPanel taskId={taskId} initialMessageId={initialChatMessageId}
+                      onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div>
                   ) : null}
                   {activeDetailsTab === 'comments' && (taskId && commentsLoading ? (
                     <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">Загружаем комментарии...</div>
@@ -16156,7 +16162,8 @@ function TaskModal({
                 </span>
                 <ChevronDown className={`mt-1 h-5 w-5 shrink-0 text-slate-400 transition ${legacyChatOpen ? 'rotate-180' : ''}`} />
               </button>
-              {legacyChatOpen ? <div ref={initialChatPanel} className="mt-3"><TaskChatPanel taskId={taskId} onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div> : null}
+              {legacyChatOpen ? <div ref={initialChatPanel} className="mt-3"><TaskChatPanel taskId={taskId} initialMessageId={initialChatMessageId}
+                onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div> : null}
             </section>
           ) : null}
 

@@ -1089,6 +1089,62 @@ describe('InternalMessenger', () => {
     await waitFor(() => expect(chatApiMock.getMessages).toHaveBeenCalledWith(44, expect.objectContaining({ afterId: 21 })));
   });
 
+  it('opens and focuses the exact case message without marking newer messages as read', async () => {
+    chatApiMock.openTask.mockResolvedValue({
+      ...thread, id: 44, kind: 'task', taskJournalItemId: 101, firstUnreadMessageId: 99, lastReadMessageId: 21,
+    });
+    chatApiMock.getMessages.mockResolvedValueOnce({
+      items: [{ ...message, id: 22, threadId: 44, text: 'Сообщение из дела' },
+        { ...message, id: 23, threadId: 44, text: 'Следующее сообщение' }],
+      hasMore: true, hasNewer: true,
+    }).mockResolvedValueOnce({
+      items: [{ ...message, id: 99, threadId: 44, text: 'Последнее сообщение' }], hasMore: true,
+    });
+    render(<TaskChatPanel taskId={101} initialMessageId={22} />);
+
+    const located = await screen.findByRole('article', { name: 'Сообщение из переписки дела' });
+    expect(located.getAttribute('data-message-id')).toBe('22');
+    expect(document.activeElement).toBe(located);
+    expect(chatApiMock.getMessages).toHaveBeenCalledExactlyOnceWith(44, expect.objectContaining({ afterId: 21 }));
+    expect(chatApiMock.markRead).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Показать более ранние' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Показать более новые' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'К последним сообщениям' }));
+    expect(await screen.findByText('Последнее сообщение')).toBeTruthy();
+    expect(screen.queryByRole('article', { name: 'Сообщение из переписки дела' })).toBeNull();
+  });
+
+  it.each(['hidden', 'deleted'] as const)('uses normal task history when the selected message is %s', async state => {
+    chatApiMock.openTask.mockResolvedValue({ ...thread, id: 44, kind: 'task', taskJournalItemId: 101, unreadCount: 0 });
+    const available = { ...message, id: 23, threadId: 44, text: 'Доступное сообщение' };
+    chatApiMock.getMessages.mockResolvedValueOnce({
+      items: state === 'hidden' ? [available] : [
+        { ...message, threadId: 44, deletedAt: '2026-09-22T10:00:00Z', text: '' }, available,
+      ], hasMore: false,
+    }).mockResolvedValueOnce({ items: [available], hasMore: false });
+    render(<TaskChatPanel taskId={101} initialMessageId={22} />);
+
+    expect(await screen.findByText('Выбранное сообщение недоступно. Показана доступная переписка.')).toBeTruthy();
+    expect(screen.getByText('Доступное сообщение')).toBeTruthy();
+    expect(screen.queryByRole('article', { name: 'Сообщение из переписки дела' })).toBeNull();
+    expect(chatApiMock.markRead).not.toHaveBeenCalled();
+    expect(chatApiMock.getMessages).toHaveBeenNthCalledWith(1, 44, expect.objectContaining({ afterId: 21 }));
+    expect(chatApiMock.getMessages).toHaveBeenNthCalledWith(2, 44, expect.objectContaining({ afterId: undefined }));
+  });
+
+  it('can retry locating the same case message after a read error', async () => {
+    chatApiMock.openTask.mockResolvedValue({ ...thread, id: 44, kind: 'task', taskJournalItemId: 101 });
+    chatApiMock.getMessages.mockRejectedValueOnce(new TypeError('read failed')).mockResolvedValueOnce({
+      items: [{ ...message, threadId: 44 }], hasMore: false,
+    });
+    render(<TaskChatPanel taskId={101} initialMessageId={22} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку' }));
+    expect(await screen.findByRole('article', { name: 'Сообщение из переписки дела' })).toBeTruthy();
+    expect(chatApiMock.getMessages).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.getMessages).toHaveBeenLastCalledWith(44, expect.objectContaining({ afterId: 21 }));
+  });
+
   it('shows task chat participants and resolves stored mention IDs to names', async () => {
     chatApiMock.openTask.mockResolvedValue({ ...thread, id: 44, kind: 'task', taskJournalItemId: 101, name: 'Задача №101' });
     chatApiMock.getMessages.mockResolvedValue({
