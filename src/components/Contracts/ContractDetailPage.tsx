@@ -635,15 +635,15 @@ export function ContractDetailPage({
   const invoicePage = invoicePosition.scope === invoiceListScope ? invoicePosition.page : 1;
   const invoiceScope = invoicePosition.scope === invoiceListScope ? invoicePosition.relatedScope : 'contract';
   const outstandingInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.outstandingType : null;
-  const [settlementOrigin, setSettlementOrigin] = useState(() => invoiceReturn?.outstandingType && invoiceReturn.settlementOrigin
+  const settlementInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.settlementType : undefined;
+  const closedRemainderOnly = invoicePosition.scope === invoiceListScope && invoicePosition.closedRemainderOnly;
+  const [settlementOrigin, setSettlementOrigin] = useState(() => (invoiceReturn?.outstandingType || invoiceReturn?.closedRemainderOnly) && invoiceReturn.settlementOrigin
     ? { scope: invoiceListScope, tab: invoiceReturn.settlementOrigin } : null);
-  const returnToSettlement = activeTab === 'invoices' && canViewInvoices && outstandingInvoiceType
+  const returnToSettlement = activeTab === 'invoices' && canViewInvoices && (outstandingInvoiceType || closedRemainderOnly)
     && settlementOrigin?.scope === invoiceListScope ? settlementOrigin.tab : null;
   useEffect(() => {
     if (settlementOrigin && !returnToSettlement) setSettlementOrigin(null);
   }, [settlementOrigin, returnToSettlement]);
-  const settlementInvoiceType = invoicePosition.scope === invoiceListScope ? invoicePosition.settlementType : undefined;
-  const closedRemainderOnly = invoicePosition.scope === invoiceListScope && invoicePosition.closedRemainderOnly;
   const invoiceSearch = invoicePosition.scope === invoiceListScope ? invoicePosition.search : '';
   const setInvoicePage = (page: number) => setInvoicePosition({
     scope: invoiceListScope, page, relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
@@ -824,6 +824,14 @@ export function ContractDetailPage({
     if (!visibleTabs.includes(tab)) return;
     setAccountingDocumentOrigin({ tab, scope: tab === 'invoices' ? invoiceListScope : actListScope });
     openFinancialList(tab, type, Boolean(type));
+  };
+
+  const settlementTab = activeTab === 'overview' || activeTab === 'analytics' ? activeTab : null;
+  const openSettlementInvoices = (type: Invoice['type'], closedRemainder = false) => {
+    if (!settlementTab || !canViewInvoices) return;
+    setSettlementOrigin({ scope: invoiceListScope, tab: settlementTab });
+    focusOpenedSection.current = 'invoices';
+    showInvoices('contract', closedRemainder ? null : type, closedRemainder ? type : undefined, closedRemainder);
   };
 
   const openTerminationAgreement = () => {
@@ -1644,6 +1652,10 @@ export function ContractDetailPage({
                       <dl className="mt-1 space-y-1 text-sm">
                         <div className="flex justify-between gap-2"><dt>{paidLabel}</dt><dd>{formatAmount(totals.paid)} ₽</dd></div>
                         <div className="flex justify-between gap-2"><dt>{remainderLabel}</dt><dd>{formatAmount(totals.outstanding)} ₽</dd></div>
+                        {totals.cancelledOutstanding != null && totals.cancelledOutstanding > 0 && (
+                          <div className="flex justify-between gap-2"><dt>Закрыто неоплаченного остатка</dt>
+                            <dd>{formatAmount(totals.cancelledOutstanding)} ₽</dd></div>
+                        )}
                         {totals.outstandingInvoiceCount !== undefined && (
                           <div className="flex justify-between gap-2"><dt>Счетов с остатком</dt><dd>{totals.outstandingInvoiceCount}</dd></div>
                         )}
@@ -1654,16 +1666,20 @@ export function ContractDetailPage({
                           </div>
                         )}
                       </dl>
-                      {totals.outstanding > 0 && (
-                        <button type="button" onClick={() => {
-                          if (activeTab !== 'overview' && activeTab !== 'analytics') return;
-                          setSettlementOrigin({ scope: invoiceListScope, tab: activeTab });
-                          openFinancialList('invoices', type);
-                        }}
-                          className="mt-1 text-sm font-medium text-blue-700 hover:underline">
-                          {type === 'Income' ? 'Открыть доходные счета с остатком' : 'Открыть расходные счета с остатком'}
-                        </button>
-                      )}
+                      {settlementTab && <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 empty:hidden">
+                        {totals.outstanding > 0 && (
+                          <button type="button" onClick={() => openSettlementInvoices(type)}
+                            className="text-sm font-medium text-blue-700 hover:underline">
+                            {type === 'Income' ? 'Открыть доходные счета с остатком' : 'Открыть расходные счета с остатком'}
+                          </button>
+                        )}
+                        {(totals.cancelledOutstanding ?? 0) > 0 && (
+                          <button type="button" onClick={() => openSettlementInvoices(type, true)}
+                            className="text-sm font-medium text-blue-700 hover:underline">
+                            {type === 'Income' ? 'Открыть доходные счета с закрытым остатком' : 'Открыть расходные счета с закрытым остатком'}
+                          </button>
+                        )}
+                      </div>}
                     </div>
                   ))}
                 </div>}
@@ -2498,7 +2514,9 @@ export function ContractDetailPage({
                 {invoiceScope === 'contract' ? 'Счета в договоре' : 'Счета клиентов договора'}
               </h3>
               <p className="mt-1 text-sm text-slate-500">
-                {closedRemainderOnly ? 'Доходные счета договора, по которым закрыли неоплаченный остаток.'
+                {closedRemainderOnly ? settlementInvoiceType === 'Expense'
+                  ? 'Расходные счета договора, по которым закрыли неоплаченный остаток.'
+                  : 'Доходные счета договора, по которым закрыли неоплаченный остаток.'
                   : invoiceScope === 'contract'
                   ? outstandingInvoiceType === 'Income'
                     ? 'Доходные счета договора с остатком к получению.'

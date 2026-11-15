@@ -1577,6 +1577,53 @@ describe('ContractDetailPage integration', () => {
     expect(summaries).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
   });
 
+  it.each([
+    { type: 'Income', direction: 'доходные', tab: 'overview', paidLabel: 'Получено', remainderLabel: 'Осталось получить' },
+    { type: 'Expense', direction: 'расходные', tab: 'analytics', paidLabel: 'Оплачено', remainderLabel: 'Осталось оплатить' },
+  ] as const)('opens and restores closed $type balances separately from payments and debt', async ({
+    type, direction, tab, paidLabel, remainderLabel,
+  }) => {
+    const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
+    const summary = await apiService.getInvoicesSummary();
+    const summaries = vi.mocked(apiService.getInvoicesSummary);
+    const side = type === 'Income' ? 'incomeSettlement' : 'expenseSettlement';
+    summaries.mockResolvedValue({ ...summary, [side]: { paid: 60, outstanding: 0, cancelledOutstanding: 40, count: 1 } });
+    const invoices = vi.mocked(apiService.getInvoices);
+    invoices.mockResolvedValue({ items: [{
+      id: 407, number: 'З-407', date: '2026-11-12', createdAt: '2026-11-12',
+      type, amount: 100, paidAmount: 60, outstandingAmount: 0, closedRemainderAmount: 40, status: 'Completed', isPaid: true,
+    }], total: 1, page: 1, pageSize: 10 });
+
+    const first = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
+    if (tab === 'analytics') fireEvent.click(await screen.findByRole('button', { name: 'Аналитика' }));
+    const settlement = within(await screen.findByRole('region', { name: 'Оплаты и остатки по счетам' }));
+    const button = await settlement.findByRole('button', { name: `Открыть ${direction} счета с закрытым остатком` });
+    expect(settlement.getByText(paidLabel, { selector: 'dt' }).nextElementSibling?.textContent).toBe('60 ₽');
+    expect(settlement.getByText(remainderLabel).nextElementSibling?.textContent).toBe('0 ₽');
+    expect(settlement.getByText('Закрыто неоплаченного остатка').nextElementSibling?.textContent).toBe('40 ₽');
+    expect(settlement.queryByRole('button', { name: `Открыть ${direction} счета с остатком` })).toBeNull();
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole('button', { name: 'З-407' }));
+    expect(screen.getByText('Закрыто 40 ₽')).toBeTruthy();
+    const query = { contractId: 77, type, activeOnly: true, closedRemainderOnly: true };
+    expect(invoices).toHaveBeenLastCalledWith(expect.objectContaining(query));
+    const position = openInvoice.mock.calls[0][1];
+    expect(position).toMatchObject({ closedRemainderOnly: true, settlementType: type, settlementOrigin: tab, outstandingType: null });
+    first.unmount();
+
+    invoices.mockClear();
+    summaries.mockClear().mockResolvedValue({ ...summary, [side]: { paid: 65, outstanding: 0, cancelledOutstanding: 35, count: 1 } });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
+    await screen.findByRole('button', { name: 'З-407' });
+    expect(invoices).toHaveBeenLastCalledWith(expect.objectContaining(query));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к оплатам и остаткам' }));
+    const refreshed = within(await screen.findByRole('region', { name: 'Оплаты и остатки по счетам' }));
+    expect(document.activeElement).toBe(refreshed.getByRole('heading', { name: 'Оплаты и остатки по счетам' }));
+    expect((await refreshed.findByText('Закрыто неоплаченного остатка')).nextElementSibling?.textContent).toBe('35 ₽');
+    expect(refreshed.getByText(paidLabel, { selector: 'dt' }).nextElementSibling?.textContent).toBe('65 ₽');
+    expect(summaries).toHaveBeenCalledExactlyOnceWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
+  });
+
   it('keeps contract clients as plain text when clients section is hidden', async () => {
     Object.assign(rolePermissionsResult.clients, { canView: false });
     const onOpenClient = vi.fn();
