@@ -1434,6 +1434,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           setWriteError('Счёт изменился. Обновите задачи и счёт перед подтверждением привязки.');
           return;
         }
+      }
+      const recheckQuickSelections = async () => {
+        if (!quickTasks.length) return true;
         let candidates: Awaited<ReturnType<typeof readCandidateWork>> = null;
         try {
           const names = new Set(quickTasks.map(task => normalizeWorkName(task.title)));
@@ -1442,10 +1445,10 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             readCandidateWork(names, confirmation.signal),
           ]);
         } catch {
-          if (confirmation.signal.aborted) return;
+          if (confirmation.signal.aborted) return false;
           currentLinkedNames = null;
         }
-        if (confirmation.signal.aborted || !active.current) return;
+        if (confirmation.signal.aborted || !active.current) return false;
         setLinkedMatchNames(currentLinkedNames ? { invoice, names: currentLinkedNames } : null);
         const needsReview = quickTasks.flatMap(task => {
           const name = normalizeWorkName(task.title);
@@ -1468,9 +1471,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               </li>)}
             </ul>
           </>);
-          return;
+          return false;
         }
-      }
+        return true;
+      };
+      if (!await recheckQuickSelections()) return;
+
       const accepted = await confirm({
         signal: confirmation.signal,
         title: `Привязать выбранные задачи к счёту №${invoice.number} от ${toRuDate(invoice.date)}?`,
@@ -1511,8 +1517,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         </section>,
         confirmLabel: 'Привязать к счёту',
       });
-      pendingLinkConfirmation.current = null;
       if (!accepted || confirmation.signal.aborted || !active.current) return;
+      // Another work can become ambiguous while the confirmation is open, even if the selected rows did not change.
+      if (!await recheckQuickSelections() || confirmation.signal.aborted || !active.current) return;
       setRemovedQuickCount(0);
       setRefreshNotice('');
       setResult(null);
