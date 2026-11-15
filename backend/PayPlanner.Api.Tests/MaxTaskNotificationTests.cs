@@ -13,6 +13,8 @@ namespace PayPlanner.Api.Tests;
 
 public sealed partial class MaxOutboxServiceTests
 {
+    private const string UnknownDeliveryError = "delivery-outcome-unknown";
+
     private static IConfiguration TaskFrontend => new ConfigurationBuilder().AddInMemoryCollection(
         new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://crm.example.test/" }).Build();
 
@@ -95,13 +97,13 @@ public sealed partial class MaxOutboxServiceTests
 
     [Theory]
     [InlineData(MaxOutboxStatuses.Sent, null, "intact", true)]
-    [InlineData(MaxOutboxStatuses.Failed, MaxOutboxService.UnknownDeliveryError, "intact", true)]
+    [InlineData(MaxOutboxStatuses.Failed, UnknownDeliveryError, "intact", true)]
     [InlineData(MaxOutboxStatuses.Processing, null, "intact", true)]
-    [InlineData(MaxOutboxStatuses.Processing, MaxOutboxService.TaskDeliveryNotStarted, "intact", false)]
+    [InlineData(MaxOutboxStatuses.Processing, "task-delivery-not-started", "intact", false)]
     [InlineData(MaxOutboxStatuses.Queued, null, "intact", false)]
     [InlineData(MaxOutboxStatuses.Cancelled, "recipient-unlinked", "intact", false)]
     [InlineData(MaxOutboxStatuses.Sent, null, "unreadable", true)]
-    [InlineData(MaxOutboxStatuses.Failed, MaxOutboxService.UnknownDeliveryError, "unreadable", true)]
+    [InlineData(MaxOutboxStatuses.Failed, UnknownDeliveryError, "unreadable", true)]
     [InlineData(MaxOutboxStatuses.Queued, null, "unreadable", false)]
     [InlineData(MaxOutboxStatuses.Sent, null, "unreadable-without-task", false)]
     [InlineData(MaxOutboxStatuses.Sent, null, "other-task", false)]
@@ -122,7 +124,7 @@ public sealed partial class MaxOutboxServiceTests
         if (history == "unreadable-without-task") previous.TaskId = null;
         if (history == "other-task") previous.TaskId = task.Id + 1;
         if (history == "other-type")
-            fixture.SetPayload(previous, MaxMessageTemplateCatalog.CreateNotificationPayload(UserNotificationTypes.TaskAssigned));
+            fixture.SetPayload(previous, $"pp-max-notification:v1:{UserNotificationTypes.TaskAssigned}");
         previousLink.Status = MaxRecipientLinkStatuses.Blocked;
         var currentLink = new MaxRecipientLink
         {
@@ -234,7 +236,7 @@ public sealed partial class MaxOutboxServiceTests
         if (previousStatus == MaxOutboxStatuses.Sent) first.SentAt = fixture.Now;
         if (first.Status == MaxOutboxStatuses.Failed)
         {
-            first.LastErrorCode = knownFailure ? "rate-limited" : MaxOutboxService.UnknownDeliveryError;
+            first.LastErrorCode = knownFailure ? "rate-limited" : UnknownDeliveryError;
             first.AttemptCount = first.MaxAttempts;
         }
         // An old link or frontend address could give the same event a different queue key.
@@ -271,11 +273,11 @@ public sealed partial class MaxOutboxServiceTests
         {
             var expectedCode = notificationType switch
             {
-                UserNotificationTypes.TaskCompleted => MaxOutboxService.DuplicateTaskCompletion,
-                UserNotificationTypes.TaskAssigned => MaxOutboxService.DuplicateTaskAssignment,
-                UserNotificationTypes.TaskChanged => MaxOutboxService.DuplicateTaskDueAtChange,
-                UserNotificationTypes.TaskComment => MaxOutboxService.DuplicateTaskComment,
-                _ => MaxOutboxService.DuplicateTaskReminder,
+                UserNotificationTypes.TaskCompleted => "task-completion-duplicate",
+                UserNotificationTypes.TaskAssigned => "task-assignment-duplicate",
+                UserNotificationTypes.TaskChanged => "task-due-at-duplicate",
+                UserNotificationTypes.TaskComment => "task-comment-duplicate",
+                _ => "task-reminder-duplicate",
             };
             Assert.Equal(expectedCode, duplicate.LastErrorCode);
             Assert.Null(duplicate.SentAt);
@@ -341,7 +343,7 @@ public sealed partial class MaxOutboxServiceTests
                 _ => MaxOutboxStatuses.Cancelled,
             };
             if (original.Status == MaxOutboxStatuses.Sent) original.SentAt = fixture.Now;
-            if (original.Status == MaxOutboxStatuses.Failed) original.LastErrorCode = MaxOutboxService.UnknownDeliveryError;
+            if (original.Status == MaxOutboxStatuses.Failed) original.LastErrorCode = UnknownDeliveryError;
             await fixture.Db.SaveChangesAsync();
         }
 
@@ -688,8 +690,8 @@ public sealed partial class MaxOutboxServiceTests
         {
             if (!Triggered && TaskId > 0 && result == 1
                 && command.CommandText.StartsWith("UPDATE \"MaxOutboxMessages\"", StringComparison.Ordinal)
-                && (command.CommandText.Contains($"'{MaxOutboxService.UnknownDeliveryError}'", StringComparison.Ordinal)
-                    || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, MaxOutboxService.UnknownDeliveryError))))
+                && (command.CommandText.Contains($"'{UnknownDeliveryError}'", StringComparison.Ordinal)
+                    || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, UnknownDeliveryError))))
             {
                 Triggered = true;
                 using var update = command.Connection!.CreateCommand();
@@ -893,7 +895,7 @@ public sealed partial class MaxOutboxServiceTests
             },
         }, CancellationToken.None);
         if (change == "long-missing-key")
-            fixture.SetPayload(message, MaxMessageTemplateCatalog.CreateNotificationPayload(UserNotificationTypes.TaskCompleted));
+            fixture.SetPayload(message, $"pp-max-notification:v1:{UserNotificationTypes.TaskCompleted}");
 
         if (change is "reopened" or "completed-again" or "long-reopened")
         {

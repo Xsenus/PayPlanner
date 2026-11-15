@@ -16,6 +16,8 @@ namespace PayPlanner.Api.Tests;
 public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemplate databases)
     : IClassFixture<PostgreSqlMigratedTemplate>
 {
+    private const string UnknownDeliveryError = "delivery-outcome-unknown";
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -162,8 +164,8 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
     }
 
     [Theory]
-    [InlineData(UserNotificationTypes.TaskReminder, MaxOutboxService.DuplicateTaskReminder)]
-    [InlineData(UserNotificationTypes.TaskCompleted, MaxOutboxService.DuplicateTaskCompletion)]
+    [InlineData(UserNotificationTypes.TaskReminder, "task-reminder-duplicate")]
+    [InlineData(UserNotificationTypes.TaskCompleted, "task-completion-duplicate")]
     public async Task ConcurrentWorkersStartingDifferentRowsForTheSameTaskEventCallMaxOnce(string notificationType, string cancellationCode)
     {
         await using var lease = await databases.CreateDatabaseAsync("pp_max_task_duplicate_");
@@ -292,8 +294,8 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
             CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
             if (command.CommandText.StartsWith("UPDATE \"MaxOutboxMessages\"", StringComparison.Ordinal)
-                && (command.CommandText.Contains($"'{MaxOutboxService.UnknownDeliveryError}'", StringComparison.Ordinal)
-                    || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, MaxOutboxService.UnknownDeliveryError))))
+                && (command.CommandText.Contains($"'{UnknownDeliveryError}'", StringComparison.Ordinal)
+                    || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, UnknownDeliveryError))))
             {
                 if (Interlocked.Increment(ref _startWrites) == 1)
                 {
