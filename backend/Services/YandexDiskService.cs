@@ -813,7 +813,8 @@ public sealed class YandexDiskService : IYandexDiskService
         string? contentType,
         bool overwrite,
         CancellationToken cancellationToken,
-        bool createParents = true)
+        bool createParents = true,
+        Func<CancellationToken, Task>? validateDestination = null)
     {
         var relativePath = NormalizeRequiredRelativePath(path, "Укажите путь файла для загрузки.");
         var separatorIndex = relativePath.LastIndexOf('/');
@@ -828,6 +829,9 @@ public sealed class YandexDiskService : IYandexDiskService
             token,
             null,
             cancellationToken);
+
+        if (validateDestination is not null)
+            await validateDestination(cancellationToken);
 
         using var streamContent = new StreamContent(new BorrowedReadStream(content));
         if (!string.IsNullOrWhiteSpace(contentType))
@@ -906,32 +910,54 @@ public sealed class YandexDiskService : IYandexDiskService
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         var target = await ResolveBoundPathAsync(settings, folder, fileName, ct);
-        if (fileName.Contains('/'))
-            await ReadFolderIdentityAsync(settings, target[..target.LastIndexOf('/')], ct);
+        var parent = target[..target.LastIndexOf('/')];
+        var subfolder = BuildFullPath(settings.RootPath, parent) == folder.FullPath
+            ? null : await ReadFolderIdentityAsync(settings, parent, ct);
+
+        async Task ValidateDestinationAsync(CancellationToken token)
+        {
+            await ResolveBoundReadPathAsync(settings, folder, "", token);
+            if (subfolder is not null && await ReadFolderIdentityAsync(settings, parent, token) != subfolder)
+                throw new YandexDiskOperationException(409, "Подпапка дела изменилась. Выберите папку для записи заново.");
+        }
+
         var start = content.CanSeek ? content.Position : (long?)null;
+        YandexDiskOperationResultDto result;
         try
         {
-            return await UploadAsync(settings, target, content, contentType,
-                overwrite: false, ct, createParents: false);
+            result = await UploadAsync(settings, target, content, contentType,
+                overwrite: false, ct, createParents: false, validateDestination: ValidateDestinationAsync);
         }
         catch (YandexDiskOperationException ex) when (start.HasValue && (ex.StatusCode == 409 || ex.OutcomeUnknown))
         {
             content.Position = start.Value;
-            if (await HasIdenticalBoundFileAsync(settings, folder, fileName, content, ct))
+            if (await HasIdenticalBoundFileAsync(settings, target, content, ValidateDestinationAsync, ct))
                 return BuildResult(target);
             throw;
         }
+
+        try
+        {
+            await ValidateDestinationAsync(ct);
+        }
+        catch (Exception ex) when (IsBoundDestinationCheckFailure(ex, ct))
+        {
+            throw new YandexDiskOperationException(502,
+                "Яндекс.Диск принял файл, но папка назначения не подтверждена. Проверьте содержимое папки перед повтором.")
+            { OutcomeUnknown = true };
+        }
+        return result;
     }
 
-    private async Task<bool> HasIdenticalBoundFileAsync(YandexDiskSettingsState settings, YandexDiskFolderIdentity folder,
-        string fileName, Stream content, CancellationToken ct)
+    private async Task<bool> HasIdenticalBoundFileAsync(YandexDiskSettingsState settings, string target, Stream content,
+        Func<CancellationToken, Task> validateDestination, CancellationToken ct)
     {
         using var comparison = CancellationTokenSource.CreateLinkedTokenSource(ct);
         comparison.CancelAfter(_httpClient.Timeout);
         var token = comparison.Token;
         try
         {
-            var target = await ResolveBoundPathAsync(settings, folder, fileName, token);
+            await validateDestination(token);
             await using var existing = await OpenReadAsync(settings, target, token);
             var remaining = content.Length - content.Position;
             if (existing.SizeBytes != remaining) return false;
@@ -947,16 +973,21 @@ public sealed class YandexDiskService : IYandexDiskService
                 remaining -= count;
             }
 
-            return await existing.Content.ReadAsync(actual.AsMemory(0, 1), token) == 0
-                && await ResolveBoundPathAsync(settings, folder, fileName, token) == target;
+            if (await existing.Content.ReadAsync(actual.AsMemory(0, 1), token) != 0) return false;
+
+            await validateDestination(token);
+            return true;
         }
-        catch (Exception ex) when (ex is YandexDiskOperationException or IOException or HttpRequestException
-            || ex is OperationCanceledException && !ct.IsCancellationRequested)
+        catch (Exception ex) when (IsBoundDestinationCheckFailure(ex, ct))
         {
             ct.ThrowIfCancellationRequested();
             return false;
         }
     }
+
+    private static bool IsBoundDestinationCheckFailure(Exception error, CancellationToken ct)
+        => error is YandexDiskOperationException or IOException or HttpRequestException or JsonException
+            || error is OperationCanceledException && !ct.IsCancellationRequested;
 
     private async Task<string> ResolveBoundReadPathAsync(YandexDiskSettingsState settings, YandexDiskFolderIdentity folder,
         string relative, CancellationToken ct)

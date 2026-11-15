@@ -189,12 +189,80 @@ public sealed class YandexDiskServiceTests
     }
 
     [Theory]
+    [InlineData(false, "unchanged", 0, 1)]
+    [InlineData(true, "unchanged", 0, 1)]
+    [InlineData(false, "after-link", 412, 0)]
+    [InlineData(true, "after-link", 409, 0)]
+    [InlineData(false, "after-upload", 502, 1)]
+    [InlineData(true, "after-upload", 502, 1)]
+    [InlineData(true, "metadata-unavailable", 502, 1)]
+    public async Task BoundUploadChecksTheDestinationBeforeSendingBytesAndBeforeConfirming(bool useSubfolder,
+        string change, int expectedStatus, int expectedUploads)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var linkIssued = false;
+        var uploads = 0;
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            if (url.Contains("/resources/upload?", StringComparison.Ordinal))
+            {
+                linkIssued = true;
+                return JsonResponse("""{"href":"https://upload.local/bound-copy"}""");
+            }
+            if (url == "https://upload.local/bound-copy")
+            {
+                Assert.Equal(HttpMethod.Put, request.Method);
+                uploads++;
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
+
+            var isSubfolder = url.Contains("Case%2042%2FDecisions&", StringComparison.Ordinal);
+            var isDestination = isSubfolder == useSubfolder;
+            if (isDestination && uploads > 0 && change == "metadata-unavailable")
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+
+            var changed = isDestination && (linkIssued && change == "after-link" || uploads > 0 && change == "after-upload");
+            var resourceId = changed ? "replacement" : isSubfolder ? "subfolder" : "case";
+            var path = isSubfolder ? "disk:/Clients/Case 42/Decisions" : "disk:/Clients/Case 42";
+            return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path, resource_id = resourceId }));
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var connection = await service.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
+        { Name = "Clients", OAuthToken = "owned-test-token", RootPath = "/Clients", IsEnabled = true });
+        var ct = CancellationToken.None;
+        var folder = await service.GetExistingFolderIdentityAsync(connection.Id, "Case 42", ct);
+        using var content = new MemoryStream([1, 2, 3]);
+        var file = useSubfolder ? "Decisions/file.pdf" : "file.pdf";
+        var copy = () => service.UploadToExistingFolderAsync(connection.Id, folder, file, content, "application/pdf", ct);
+
+        if (expectedStatus == 0)
+        {
+            var result = await copy();
+            Assert.True(result.Success);
+            Assert.Equal("/Case 42/" + file, result.Path);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<YandexDiskOperationException>(copy);
+            Assert.Equal(expectedStatus, error.StatusCode);
+            Assert.Equal(expectedUploads > 0, error.OutcomeUnknown);
+        }
+        Assert.True(linkIssued);
+        Assert.Equal(expectedUploads, uploads);
+        Assert.True(content.CanRead);
+    }
+
+    [Theory]
     [InlineData(false, true, false)]
     [InlineData(false, false, false)]
     [InlineData(true, true, false)]
     [InlineData(true, false, false)]
     [InlineData(true, true, true)]
-    public async Task BoundUploadConfirmsIdenticalContentAfterConflictOrLostResponse(bool lostResponse, bool identical, bool replaceFolder)
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, true)]
+    public async Task BoundUploadConfirmsIdenticalContentAfterConflictOrLostResponse(bool lostResponse, bool identical,
+        bool replaceFolder, bool useSubfolder = false)
     {
         await using var scope = await CreateDbScopeAsync();
         var uploads = 0;
@@ -224,8 +292,11 @@ public sealed class YandexDiskServiceTests
                 body.Headers.ContentLength = bytes.Length;
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = body };
             }
-            var folderId = replaceFolder && downloads > 0 ? "replacement-folder" : "original-folder";
-            return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path = "disk:/Clients/Case 42", resource_id = folderId }));
+            var isSubfolder = url.Contains("Case%2042%2FDecisions&", StringComparison.Ordinal);
+            var folderId = replaceFolder && isSubfolder == useSubfolder && downloads > 0
+                ? "replacement-folder" : isSubfolder ? "subfolder" : "original-folder";
+            var path = isSubfolder ? "disk:/Clients/Case 42/Decisions" : "disk:/Clients/Case 42";
+            return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path, resource_id = folderId }));
         }));
         var service = new YandexDiskService(scope.Db, client);
         var connection = await service.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
@@ -235,7 +306,8 @@ public sealed class YandexDiskServiceTests
         using var content = new MemoryStream([99, 1, 2, 3]);
         content.Position = 1;
 
-        var copy = () => service.UploadToExistingFolderAsync(connection.Id, folder, "file.pdf", content, "application/pdf", ct);
+        var file = useSubfolder ? "Decisions/file.pdf" : "file.pdf";
+        var copy = () => service.UploadToExistingFolderAsync(connection.Id, folder, file, content, "application/pdf", ct);
         if (identical && !replaceFolder)
         {
             Assert.True((await copy()).Success);
