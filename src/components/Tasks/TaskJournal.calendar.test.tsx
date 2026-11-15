@@ -1463,6 +1463,39 @@ describe('TaskJournal', () => {
     }));
   });
 
+  it('counts daily workload by employee and shows only overlaps within the selected department', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-06-04T04:00:00.000Z'));
+    const assignees = [
+      { id: 7, name: 'Иван Иванов', email: 'first@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Иван Иванов', email: 'second@example.com', departmentId: 1, department: 'Офис' },
+      { id: 9, name: 'Анна', email: 'third@example.com', departmentId: 2, department: 'Юристы' },
+    ];
+    const coAssignee = { userId: 9, role: 'assignee' as const, displayName: 'Анна', approvalStatus: 'pending' as const };
+    await renderJournal([
+      createTask({ id: 101, title: 'Первая совместная задача', assigneeUserId: 7, assigneeName: 'Иван Иванов',
+        dueAt: todayAt(11), plannedDurationMinutes: 60, participants: [coAssignee, { ...coAssignee, userId: 7, displayName: 'Иван Иванов' }] }),
+      createTask({ id: 102, title: 'Вторая совместная задача', assigneeUserId: 8, assigneeName: 'Иван Иванов',
+        dueAt: todayAt(11, 30), plannedDurationMinutes: 60, participants: [coAssignee] }),
+    ], { initialView: 'calendar', periodMode: 'day', assignees, waitForTitle: null });
+
+    const picker = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(picker).findByText('Офис (отдел)');
+    fireEvent.change(picker, { target: { value: 'department:1' } });
+    expect(await screen.findByText(/Иван Иванов \(№7\): 1/)).toBeTruthy();
+    expect(screen.getByText(/Иван Иванов \(№8\): 1/)).toBeTruthy();
+    expect(screen.queryByText(/Анна: 2/)).toBeNull();
+    expect(screen.queryByText(/Есть риск конфликта/i)).toBeNull();
+    expect(screen.getByTestId('task-calendar-task-101').className).not.toContain('border-rose-200');
+    expect(screen.getByTestId('task-calendar-task-102')).toBeTruthy();
+
+    fireEvent.change(picker, { target: { value: '9' } });
+    expect(await screen.findByText(/Анна: 2/)).toBeTruthy();
+    expect(screen.queryByText(/Иван Иванов \(№[78]\):/)).toBeNull();
+    expect(screen.getByText(/Есть риск конфликта/i)).toBeTruthy();
+    expect(screen.getByTestId('task-calendar-task-101').className).toContain('border-rose-200');
+  });
+
   it('highlights overlapping tasks in the task calendar', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-06-04T04:00:00.000Z'));

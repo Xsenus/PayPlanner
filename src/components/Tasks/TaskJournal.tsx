@@ -2269,14 +2269,43 @@ function getTaskAssigneeConflictKeys(task: TaskJournalItem) {
   return Array.from(keys);
 }
 
-function buildTaskConflictTaskIds(tasks: TaskJournalItem[]) {
+function getCalendarWorkloadAssignees(task: TaskJournalItem, allowedIds: ReadonlySet<number> | null) {
+  const assignees = getTaskParticipants(task, 'assignee')
+    .map(participant => ({ userId: participant.userId || null, name: getParticipantDisplayName(participant).trim() }))
+    .filter(assignee => assignee.userId || assignee.name);
+  if (task.assigneeUserId || assignees.length === 0) {
+    assignees.push({ userId: task.assigneeUserId || null, name: task.assigneeName?.trim() || '' });
+  }
+  const uniqueAssignees = new Map<string, { key: string; userId: number | null; name: string }>();
+  for (const { userId, name } of assignees) {
+    if (allowedIds && (!userId || !allowedIds.has(userId))) continue;
+    const label = name || (userId ? `Сотрудник №${userId}` : 'Без исполнителя');
+    const key = userId ? `user:${userId}` : `name:${label.toLocaleLowerCase('ru')}`;
+    if (!uniqueAssignees.has(key)) uniqueAssignees.set(key, { key, userId, name: label });
+  }
+  return uniqueAssignees.values();
+}
+
+function markDuplicateCalendarAssigneeNames<T extends { name: string }>(items: T[]) {
+  const counts = new Map<string, number>();
+  for (const { name } of items) {
+    const key = name.toLocaleLowerCase('ru');
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return items.map(item => ({ ...item, duplicateName: (counts.get(item.name.toLocaleLowerCase('ru')) ?? 0) > 1 }));
+}
+
+function buildTaskConflictTaskIds(tasks: TaskJournalItem[], allowedIds: ReadonlySet<number> | null) {
   const conflictIds = new Set<number>();
   const byAssignee = new Map<string, TaskJournalItem[]>();
 
   tasks
     .filter((task) => isTaskJournalActive(task.status))
     .forEach((task) => {
-      getTaskAssigneeConflictKeys(task).forEach((key) => {
+      const keys = allowedIds
+        ? Array.from(getCalendarWorkloadAssignees(task, allowedIds), assignee => assignee.key)
+        : getTaskAssigneeConflictKeys(task);
+      keys.forEach((key) => {
         const items = byAssignee.get(key) ?? [];
         items.push(task);
         byAssignee.set(key, items);
@@ -8060,6 +8089,7 @@ export function TaskJournal({
             ) : null}
             {showCalendarTasks && <TaskCalendar
               tasks={calendarTasks}
+              workloadAssigneeIds={workloadAssigneeIds}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               mode={periodMode}
               colorMode={calendarColorMode}
@@ -10585,19 +10615,7 @@ function TaskTimelineCalendar({
     }
     const selectedMemberKeys = new Set(byAssignee.keys());
     weekTasks.forEach((task) => {
-      const participants = getTaskParticipants(task, 'assignee').filter((participant) => participant.userId || getParticipantDisplayName(participant).trim());
-      const assignees = participants.map((participant) => ({
-        userId: participant.userId || null, name: getParticipantDisplayName(participant).trim() || `Сотрудник №${participant.userId}`,
-      }));
-      if (task.assigneeUserId || assignees.length === 0) {
-        assignees.push({ userId: task.assigneeUserId || null, name: task.assigneeName?.trim() || 'Без исполнителя' });
-      }
-      const seen = new Set<string>();
-      assignees.forEach(({ userId, name }) => {
-        if (workloadAssigneeIds && (!userId || !workloadAssigneeIds.has(userId))) return;
-        const key = userId ? `user:${userId}` : `name:${name.toLocaleLowerCase('ru')}`;
-        if (seen.has(key)) return;
-        seen.add(key);
+      for (const { key, userId, name } of getCalendarWorkloadAssignees(task, workloadAssigneeIds)) {
         const item = byAssignee.get(key) ?? { key, userId, name, count: 0, duration: 0, done: 0 };
         if (isTaskJournalActive(task.status)) {
           item.count += 1;
@@ -10607,18 +10625,13 @@ function TaskTimelineCalendar({
           item.done += 1;
         }
         byAssignee.set(key, item);
-      });
+      }
     });
 
     const values = Array.from(byAssignee.values())
       .filter((item) => item.count > 0 || item.done > 0 || selectedMemberKeys.has(item.key))
       .sort((a, b) => b.duration - a.duration || b.count - a.count || a.name.localeCompare(b.name, 'ru'));
-    const nameCounts = new Map<string, number>();
-    values.forEach((item) => {
-      const name = item.name.toLocaleLowerCase('ru');
-      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-    });
-    return values.map((item) => ({ ...item, duplicateName: (nameCounts.get(item.name.toLocaleLowerCase('ru')) ?? 0) > 1 }));
+    return markDuplicateCalendarAssigneeNames(values);
   }, [weekTasks, workloadAssigneeIds, workloadCalendarMembers]);
 
   const timelineDayLayouts = useMemo(() => {
@@ -10962,6 +10975,7 @@ function CalendarTaskTooltip({ task }: { task: TaskJournalItem }) {
 
 function TaskCalendar({
   tasks,
+  workloadAssigneeIds,
   timeZoneId,
   mode,
   colorMode,
@@ -10990,6 +11004,7 @@ function TaskCalendar({
   readOnly,
 }: {
   tasks: TaskJournalItem[];
+  workloadAssigneeIds: ReadonlySet<number> | null;
   timeZoneId: string;
   mode: PeriodMode;
   colorMode: TaskCalendarColorMode;
@@ -11059,11 +11074,11 @@ function TaskCalendar({
   const conflictTaskIds = useMemo(() => {
     const ids = new Set<number>();
     tasksByDate.forEach((items) => {
-      buildTaskConflictTaskIds(items).forEach((id) => ids.add(id));
+      buildTaskConflictTaskIds(items, workloadAssigneeIds).forEach((id) => ids.add(id));
     });
 
     return ids;
-  }, [tasksByDate]);
+  }, [tasksByDate, workloadAssigneeIds]);
   const selectedTotalDuration = useMemo(
     () => selectedTasks.filter((task) => isTaskJournalActive(task.status))
       .reduce((sum, task) => sum + normalizeTaskDuration(task.plannedDurationMinutes), 0),
@@ -11071,6 +11086,8 @@ function TaskCalendar({
   );
   const selectedWorkload = useMemo(() => {
     const byAssignee = new Map<string, {
+      key: string;
+      userId: number | null;
       name: string;
       count: number;
       urgent: number;
@@ -11079,15 +11096,13 @@ function TaskCalendar({
     }>();
     selectedTasks.forEach((task) => {
       if (!isTaskJournalActive(task.status)) return;
-      const participantNames = getTaskParticipants(task, 'assignee').map(getParticipantDisplayName).filter(Boolean);
-      const names = unique(participantNames.length > 0 ? participantNames : [task.assigneeName || 'Без исполнителя']);
       const due = new Date(task.dueAt);
       const duration = normalizeTaskDuration(task.plannedDurationMinutes);
       const start = due.getTime();
       const end = Number.isNaN(start) ? Number.NaN : start + duration * 60 * 1000;
 
-      names.forEach((name) => {
-        const item = byAssignee.get(name) ?? { name, count: 0, urgent: 0, duration: 0, intervals: [] };
+      for (const assignee of getCalendarWorkloadAssignees(task, workloadAssigneeIds)) {
+        const item = byAssignee.get(assignee.key) ?? { ...assignee, count: 0, urgent: 0, duration: 0, intervals: [] };
         item.count += 1;
         item.duration += duration;
         if (task.priority === 'high' || task.priority === 'urgent') {
@@ -11096,11 +11111,11 @@ function TaskCalendar({
         if (!Number.isNaN(start) && !Number.isNaN(end)) {
           item.intervals.push({ start, end });
         }
-        byAssignee.set(name, item);
-      });
+        byAssignee.set(assignee.key, item);
+      }
     });
 
-    return Array.from(byAssignee.values())
+    const values = Array.from(byAssignee.values())
       .map((item) => {
         const sortedIntervals = item.intervals.slice().sort((a, b) => a.start - b.start || a.end - b.end);
         let overlaps = 0;
@@ -11116,6 +11131,8 @@ function TaskCalendar({
         }
 
         return {
+          key: item.key,
+          userId: item.userId,
           name: item.name,
           count: item.count,
           urgent: item.urgent,
@@ -11128,7 +11145,8 @@ function TaskCalendar({
         };
       })
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'));
-  }, [loadWarningThresholds, selectedTasks]);
+    return markDuplicateCalendarAssigneeNames(values);
+  }, [loadWarningThresholds, selectedTasks, workloadAssigneeIds]);
   const periodTaskCount = visibleDays.reduce((count, day) => count + (tasksByDate.get(toLocalDateKey(day))?.length ?? 0), 0);
   const calendarGridClass = mode === 'day' ? 'grid-cols-1' : 'grid-cols-7';
   const calendarMinWidthClass = mode === 'day' ? 'min-w-[320px]' : 'min-w-[860px]';
@@ -11419,7 +11437,7 @@ function TaskCalendar({
                 <div className="mt-2 flex flex-wrap gap-2">
                   {selectedWorkload.map((item) => (
                     <span
-                      key={item.name}
+                      key={item.key}
                       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
                         item.hasConflict
                           ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-100'
@@ -11429,7 +11447,7 @@ function TaskCalendar({
                       }`}
                       title={item.hasConflict ? 'Есть риск перегруза или пересечение по времени' : undefined}
                     >
-                      {item.name}: {item.count} · {formatTotalDuration(item.duration)}
+                      {item.name}{item.duplicateName ? ` (${item.userId ? `№${item.userId}` : 'без учётной записи'})` : ''}: {item.count} · {formatTotalDuration(item.duration)}
                       {item.urgent > 0 ? ` · срочных ${item.urgent}` : ''}
                       {item.overlaps > 0 ? ` · пересечений ${item.overlaps}` : ''}
                     </span>
