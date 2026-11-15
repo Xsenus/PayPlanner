@@ -1423,8 +1423,8 @@ export function ContractDetailPage({
     setContract(updated);
     setAmountInput(formatAmountInput(updated.billingMode === 'Fixed' ? updated.amount : null));
     setTerminationRequest(null);
+    openTerminationAgreement();
     if (statusRecovered) {
-      openTerminationAgreement();
       toast.info('Договор уже расторгнут. В карточке показаны сохранённые условия.', 'Статус договора обновлён');
     } else {
       toast.success('Договор расторгнут.', 'Статус договора обновлён');

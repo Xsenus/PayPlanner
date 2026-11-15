@@ -136,7 +136,7 @@ export function ContractTerminationDialog({
   debtClosureRecovery, recoveryKey, onDebtClosureRecovery, onClose, onOpenClosedContract, onSubmit,
 }: Props) {
   const headingId = useId();
-  const outstandingNoticeId = useId();
+  const settlementNoticeId = useId();
   const offsetHintId = useId();
   const container = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
@@ -376,6 +376,9 @@ export function ContractTerminationDialog({
     debtKeptOnInvoices,
     additionalDebt,
   };
+  const compensationNotice = settlementOutcome?.refund
+    ? settlementOutcome.offset ? 'Возврат и зачёт нужно оформить отдельными операциями.' : 'Возврат нужно оформить отдельной операцией.'
+    : settlementOutcome?.offset ? 'Зачёт нужно оформить отдельной операцией.' : null;
   const hasPendingDebtClosure = difference !== null && debtToCancel > 0;
   const agreementLimit = difference === null ? null : debtToCancel;
   const availableClosureCents = canCancelInstallments && hasPendingDebtClosure
@@ -552,7 +555,8 @@ export function ContractTerminationDialog({
                       )}
                     </>}
                     {additionalDebt > 0 && (
-                      <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}. Эта сумма попадёт в соглашение, а счёт на неё можно выставить отдельно.</p>
+                      <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}. Эта сумма попадёт в соглашение.
+                        Если нужен счёт по этому договору, выставьте его до расторжения и перепроверьте расчёт.</p>
                     )}
                   </div>
                 )}
@@ -1029,11 +1033,14 @@ export function ContractTerminationDialog({
           </fieldset>
           {submitError && <p role="alert" className="text-sm text-red-700">{submitError}</p>}
           {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}
-          {hasPendingDebtClosure && (
-            <p id={outstandingNoticeId} className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-              При оформлении расторжения {money(debtToCancel / 100)} будут указаны в соглашении как долг к отмене.
-              Пока остаток не закрыт отдельной операцией, по счетам числится {money(outstandingCents / 100)}.
-            </p>
+          {(hasPendingDebtClosure || compensationNotice) && (
+            <div id={settlementNoticeId} className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+              {hasPendingDebtClosure && <p>
+                При оформлении расторжения {money(debtToCancel / 100)} будут указаны в соглашении как долг к отмене.
+                Пока остаток не закрыт отдельной операцией, по счетам числится {money(outstandingCents / 100)}.
+              </p>}
+              {compensationNotice && <p>Суммы попадут в соглашение. {compensationNotice}</p>}
+            </div>
           )}
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" disabled={busy} onClick={close} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Отмена</button>
@@ -1043,7 +1050,7 @@ export function ContractTerminationDialog({
                 {busy ? 'Открываем договор…' : closedStatus === 'Terminated' ? 'Открыть сохранённое соглашение' : 'Обновить карточку договора'}
               </button>
             ) : (
-              <button type="submit" aria-describedby={hasPendingDebtClosure ? outstandingNoticeId : undefined}
+              <button type="submit" aria-describedby={hasPendingDebtClosure || compensationNotice ? settlementNoticeId : undefined}
                 disabled={busy || !check || settlementNeedsReview || invalidAgreedAmount || invalidOffset || cancellationInvoiceId !== null || !!unconfirmedCancellation} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
                 {busy && cancellationInvoiceId === null ? 'Оформляем расторжение…' : 'Оформить расторжение'}
               </button>

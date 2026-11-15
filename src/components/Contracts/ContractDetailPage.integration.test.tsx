@@ -2794,6 +2794,14 @@ describe('ContractDetailPage integration', () => {
     const amount = dialog.getByLabelText('Согласованная итоговая сумма по договору');
     fireEvent.change(amount, { target: { value: '9000,50' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К возврату.*999,50/);
+    const terminate = dialog.getByRole('button', { name: 'Оформить расторжение' });
+    expect(dialog.getByRole('button', {
+      name: 'Оформить расторжение', description: /Возврат нужно оформить отдельной операцией/,
+    })).toBe(terminate);
+    fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'offset' } });
+    expect(dialog.getByRole('button', {
+      name: 'Оформить расторжение', description: /Зачёт нужно оформить отдельной операцией/,
+    })).toBe(terminate);
     fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'split' } });
     const offset = dialog.getByLabelText('Сумма к зачёту');
     fireEvent.change(offset, { target: { value: '999,50' } });
@@ -2801,16 +2809,18 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(offset, { target: { value: '300,25' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К возврату.*699,25/);
     expect(dialog.getByRole('status').textContent).toMatch(/К зачёту.*300,25/);
+    expect(dialog.getByRole('button', {
+      name: 'Оформить расторжение', description: /Возврат и зачёт нужно оформить отдельными операциями/,
+    })).toBe(terminate);
     expect(dialog.getByText(/подлежит отмене 23 000 ₽ текущего долга/)).toBeTruthy();
     fireEvent.change(amount, { target: { value: '11000' } });
     expect(dialog.getByRole('status').textContent).toMatch(/К доплате/);
     expect(dialog.getByText(/подлежит отмене 22 000 ₽ текущего долга/)).toBeTruthy();
-    const terminate = dialog.getByRole('button', { name: 'Оформить расторжение' });
     expect(terminate).toBe(dialog.getByRole('button', {
       name: 'Оформить расторжение', description: /22\s000\s₽ будут указаны в соглашении.*по счетам числится 23\s000\s₽/,
     }));
     fireEvent.change(amount, { target: { value: '34000' } });
-    expect(dialog.getByText(/Доплата сверх текущего долга по счетам 1 000 ₽/)).toBeTruthy();
+    expect(dialog.getByText(/Доплата сверх текущего долга по счетам 1 000 ₽.*выставьте его до расторжения/)).toBeTruthy();
     expect(terminate.getAttribute('aria-describedby')).toBeNull();
     fireEvent.change(amount, { target: { value: '' } });
     const date = dialog.getByLabelText('Дата расторжения') as HTMLInputElement;
@@ -2838,6 +2848,9 @@ describe('ContractDetailPage integration', () => {
     expect(dialogPromptMock).not.toHaveBeenCalled();
     expect(dialogConfirmMock).not.toHaveBeenCalled();
     expect(apiService.cancelInvoice).not.toHaveBeenCalled();
+    await expectSavedAgreementTerms('Расторжение по соглашению');
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
+    expect(screen.getByRole('button', { name: 'Соглашение PDF' })).toHaveProperty('disabled', false);
 
     vi.useRealTimers();
   });
