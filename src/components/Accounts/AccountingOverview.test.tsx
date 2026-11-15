@@ -255,7 +255,7 @@ describe('AccountingOverview', () => {
     expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
   });
 
-  it('keeps balances and account links within the selected company and restores the selection on return', async () => {
+  it.each(['available', 'removed', 'already focused'] as const)('restores the balance context on return (%s)', async scenario => {
     vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
       items: [], total: 0, page: 1, pageSize: 5,
@@ -275,7 +275,9 @@ describe('AccountingOverview', () => {
     summary.mockResolvedValue([first, second]);
     const open = vi.fn();
     function OverviewRoute() {
-      const [view, setView] = useState<AccountingOverviewView>();
+      const [view, setView] = useState<AccountingOverviewView>({
+        selection: { from: '2026-11-03', to: '2026-11-09' }, annualMovements: false, expandedInvoices: {},
+      });
       const [inJournal, setInJournal] = useState(false);
       return inJournal ? <button type="button" onClick={() => setInJournal(false)}>Вернуться в обзор</button>
         : <AccountingOverview {...props} canViewMoney view={view} onViewChange={setView}
@@ -296,16 +298,33 @@ describe('AccountingOverview', () => {
     expect(panel().queryByText('Первая компания', { selector: 'p' })).toBeNull();
     expect(panel().getByText('Вторая компания', { selector: 'p' })).toBeTruthy();
     fireEvent.click(panel().getByRole('button', { name: 'Банк-партнёр' }));
-    expect(open).toHaveBeenCalledExactlyOnceWith('moneyBank', { from: '2026-11-01', to: '2026-11-13', moneyAccountId: 22 });
+    expect(open).toHaveBeenCalledExactlyOnceWith('moneyBank', { from: '2026-11-03', to: '2026-11-09', moneyAccountId: 22 });
 
-    summary.mockResolvedValue([first]);
+    let finishReturn!: (rows: Array<typeof first | typeof second>) => void;
+    summary.mockImplementationOnce(() => new Promise(resolve => { finishReturn = resolve; }));
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    const periodStart = screen.getByLabelText('Начало периода');
+    if (scenario === 'already focused') periodStart.focus();
+    await waitFor(() => expect(finishReturn).toBeTypeOf('function'));
+    await act(async () => finishReturn(scenario === 'removed' ? [first] : [first, second]));
+
     expect(await panel().findByRole('combobox', { name: 'Компания по остаткам' })).toHaveProperty('value', '2');
-    expect(panel().getByText('Нет остатков с подтверждённой валютой.')).toBeTruthy();
-    expect(panel().queryByRole('list', { name: 'Итого по валютам' })).toBeNull();
-    fireEvent.change(panel().getByRole('combobox', { name: 'Компания по остаткам' }), { target: { value: '' } });
-    expect(within(panel().getByRole('list', { name: 'Итого по валютам' })).getByRole('listitem').textContent)
-      .toBe(formatCurrencySmart(300).full);
+    expect(periodStart).toHaveProperty('value', '2026-11-03');
+    expect(screen.getByLabelText('Конец периода')).toHaveProperty('value', '2026-11-09');
+    if (scenario === 'removed') {
+      expect(panel().getByText('Нет остатков с подтверждённой валютой.')).toBeTruthy();
+      expect(panel().queryByRole('list', { name: 'Итого по валютам' })).toBeNull();
+      expect(panel().getByRole('heading', { name: 'Остатки по источникам' })).toHaveFocus();
+      fireEvent.change(panel().getByRole('combobox', { name: 'Компания по остаткам' }), { target: { value: '' } });
+      expect(within(panel().getByRole('list', { name: 'Итого по валютам' })).getByRole('listitem').textContent)
+        .toBe(formatCurrencySmart(300).full);
+      return;
+    }
+
+    expect(panel().getByText('Счета · Банк (1)').closest('details')).toHaveProperty('open', true);
+    const account = panel().getByRole('button', { name: 'Банк-партнёр' });
+    expect(scenario === 'already focused' ? periodStart : account).toHaveFocus();
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it('shows confirmed balances by source and currency even when the journal totals are mixed', async () => {

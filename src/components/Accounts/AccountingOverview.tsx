@@ -37,6 +37,7 @@ const upcomingPeriods = {
 type UpcomingDays = keyof typeof upcomingPeriods;
 type TaxRegisterView = { companyId?: number; year?: string; expanded?: boolean; page?: number };
 type PlannedTaxView = { companyId?: number; page?: { from: string; number: number } };
+type BalanceReturn = { source: MoneyOperationSource; accountId?: number };
 export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
   annualMovements: boolean;
@@ -66,6 +67,8 @@ export type AccountingOverviewView = {
   taxRegister?: TaxRegisterView;
   plannedTax?: PlannedTaxView;
   balanceCompanyId?: number;
+  expandedBalanceSources?: MoneyOperationSource[];
+  returnToBalance?: BalanceReturn;
 };
 const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
 const internalTransferLabel = 'Внутренний перевод';
@@ -856,14 +859,20 @@ function balanceCompanyOptions(rows: MoneyOperationAccountSummary[]) {
   })).sort((left, right) => left.name.localeCompare(right.name, 'ru'));
 }
 
-function BalancesBySource({ rows, startDate, endDate, companyId, onCompanyChange, onNavigate, onOpenAccount }: {
+function BalancesBySource({
+  rows, startDate, endDate, companyId, expandedSources = [], returnTo, returnRef, onCompanyChange, onSourceToggle, onOpenSource, onOpenAccount,
+}: {
   rows: MoneyOperationAccountSummary[];
   startDate: string;
   endDate: string;
   companyId?: number;
+  expandedSources?: MoneyOperationSource[];
+  returnTo?: BalanceReturn;
+  returnRef: Ref<HTMLButtonElement>;
   onCompanyChange: (id?: number) => void;
-  onNavigate: (tab: AccountingMoneyTab) => void;
-  onOpenAccount?: (tab: AccountingMoneyTab, accountId: number) => void;
+  onSourceToggle: (source: MoneyOperationSource, expanded: boolean) => void;
+  onOpenSource: (source: MoneyOperationSource) => void;
+  onOpenAccount?: (source: MoneyOperationSource, accountId: number) => void;
 }) {
   const grouped = new Map<MoneyOperationSource, {
     amounts: Map<string, number>;
@@ -927,7 +936,8 @@ function BalancesBySource({ rows, startDate, endDate, companyId, onCompanyChange
             return (
               <li key={source} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                 {companyId === undefined
-                  ? <button type="button" className="font-medium text-indigo-700 hover:underline" onClick={() => onNavigate(sources[source].tab)}>
+                  ? <button type="button" ref={returnTo?.source === source && returnTo.accountId === undefined ? returnRef : undefined}
+                      className="font-medium text-indigo-700 hover:underline" onClick={() => onOpenSource(source)}>
                     {sources[source].label}
                   </button>
                   : <span className="font-medium text-slate-900">{sources[source].label}</span>}
@@ -936,7 +946,12 @@ function BalancesBySource({ rows, startDate, endDate, companyId, onCompanyChange
                     <li key={currency}>{money(amount, currency)}</li>
                   ))}
                 </ul>
-                <details className="w-full text-sm">
+                <details className="w-full text-sm" open={expandedSources.includes(source)}
+                  onToggle={event => {
+                    if (event.currentTarget.open !== expandedSources.includes(source)) {
+                      onSourceToggle(source, event.currentTarget.open);
+                    }
+                  }}>
                   <summary className="cursor-pointer text-slate-700">{`Счета · ${sources[source].label}`} ({accounts.length})</summary>
                   <ul className="mt-1 divide-y rounded border bg-slate-50 px-2">
                     {accounts.map(account => {
@@ -946,8 +961,10 @@ function BalancesBySource({ rows, startDate, endDate, companyId, onCompanyChange
                         className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2">
                         <div className="min-w-0">
                           {onOpenAccount
-                            ? <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
-                                onClick={() => onOpenAccount(sources[source].tab, account.id)}>{label}</button>
+                            ? <button type="button"
+                                ref={returnTo?.source === source && returnTo.accountId === account.id ? returnRef : undefined}
+                                className="break-words text-left font-medium text-indigo-700 hover:underline"
+                                onClick={() => onOpenAccount(source, account.id)}>{label}</button>
                             : <span className="break-words">{label}</span>}
                           <p className="break-words text-xs text-slate-600">{companyNames.get(account.companyId)}</p>
                         </div>
@@ -1593,6 +1610,9 @@ export default function AccountingOverview({
   const upcomingReturn = useRef(view?.returnToUpcomingPaymentId === undefined ? undefined : {
     id: view.returnToUpcomingPaymentId, document: view.returnToUpcomingDocument ?? 'payment',
   });
+  const balanceHeading = useRef<HTMLHeadingElement>(null);
+  const balanceReturnButton = useRef<HTMLButtonElement>(null);
+  const balanceReturn = useRef(view?.returnToBalance);
   const upcomingHeading = useRef<HTMLHeadingElement>(null);
   const upcomingDocumentButton = useRef<HTMLButtonElement>(null);
   const { selection, annualMovements, expandedInvoices, expandedDebtDocuments } = currentView;
@@ -1699,6 +1719,14 @@ export default function AccountingOverview({
   const movements = useOverviewData(canViewMoney && validPeriod, movementsSnapshot, loadMovements);
   const expenseCategories = useOverviewData(canViewMoney && validPeriod, expenseCategoriesSnapshot, loadExpenseCategories);
   const accountBalances = useOverviewData(canViewMoney && validPeriod, accountBalancesSnapshot, loadAccountBalances);
+  useEffect(() => {
+    if (!balanceReturn.current || !accountBalances) return;
+    balanceReturn.current = undefined;
+    setView({ returnToBalance: undefined });
+    if (document.activeElement === document.body) {
+      (balanceReturnButton.current ?? balanceHeading.current)?.focus();
+    }
+  }, [accountBalances, setView]);
   const invoiceDebtPeriod = useMemo(() => ({ ...period, debtAsOf: today }), [period, today]);
   const incomeInvoices = useOverviewData(canViewAccounts && validPeriod, invoiceDebtPeriod, loadIncomeInvoices);
   const expenseInvoices = useOverviewData(canViewAccounts && validPeriod, invoiceDebtPeriod, loadExpenseInvoices);
@@ -2150,11 +2178,28 @@ export default function AccountingOverview({
                 ? <p className="text-sm text-slate-600">На этой странице операций нет.</p>
                 : <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
             )}</Panel>
-            <Panel title="Остатки по источникам" result={accountBalances}
+            <Panel title="Остатки по источникам" headingRef={balanceHeading} result={accountBalances}
               retry={{ label: 'Повторить загрузку остатков', onClick: () => setAccountBalancesRetry(value => value + 1) }}>
-              {rows => <BalancesBySource rows={rows} startDate={from} endDate={to} onNavigate={openMoney}
+              {rows => <BalancesBySource rows={rows} startDate={from} endDate={to}
                 companyId={currentView.balanceCompanyId} onCompanyChange={balanceCompanyId => setView({ balanceCompanyId })}
-                onOpenAccount={onOpenMoneyJournal && ((tab, moneyAccountId) => onOpenMoneyJournal(tab, { from, to, moneyAccountId }))} />}
+                expandedSources={currentView.expandedBalanceSources}
+                returnTo={balanceReturn.current} returnRef={balanceReturnButton}
+                onSourceToggle={(source, expanded) => setView(previous => ({
+                  expandedBalanceSources: expanded
+                    ? [...new Set([...(previous.expandedBalanceSources ?? []), source])]
+                    : previous.expandedBalanceSources?.filter(item => item !== source),
+                }))}
+                onOpenSource={source => {
+                  if (onViewChange) setView({ returnToBalance: { source } });
+                  openMoney(sources[source].tab);
+                }}
+                onOpenAccount={onOpenMoneyJournal && ((source, moneyAccountId) => {
+                  if (onViewChange) setView(previous => ({
+                    returnToBalance: { source, accountId: moneyAccountId },
+                    expandedBalanceSources: [...new Set([...(previous.expandedBalanceSources ?? []), source])],
+                  }));
+                  onOpenMoneyJournal(sources[source].tab, { from, to, moneyAccountId });
+                })} />}
             </Panel>
           </>
         )}
