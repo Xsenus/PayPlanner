@@ -94,9 +94,11 @@ public interface IYandexDiskService
     Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
         string fileName, Stream content, string? contentType, CancellationToken ct)
         => throw new NotSupportedException();
-    Task<bool> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName, Stream content, CancellationToken ct)
+    Task<BoundDiskFileVerification> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName, Stream content, CancellationToken ct)
         => throw new NotSupportedException();
 }
+
+public enum BoundDiskFileVerification { Unconfirmed, Match, Different }
 
 public sealed record YandexDiskFolderIdentity(string ResourceId, string FullPath);
 
@@ -922,7 +924,7 @@ public sealed class YandexDiskService : IYandexDiskService
         catch (YandexDiskOperationException ex) when (start.HasValue && (ex.StatusCode == 409 || ex.OutcomeUnknown))
         {
             content.Position = start.Value;
-            if (await HasIdenticalBoundFileAsync(settings, target, content, validateDestination, ct))
+            if (await CompareBoundFileAsync(settings, target, content, validateDestination, ct) == BoundDiskFileVerification.Match)
                 return BuildResult(target);
             throw;
         }
@@ -940,12 +942,12 @@ public sealed class YandexDiskService : IYandexDiskService
         return result;
     }
 
-    public async Task<bool> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName,
+    public async Task<BoundDiskFileVerification> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName,
         Stream content, CancellationToken ct)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         var (target, validateDestination) = await PrepareBoundFileDestinationAsync(settings, folder, fileName, ct);
-        return await HasIdenticalBoundFileAsync(settings, target, content, validateDestination, ct);
+        return await CompareBoundFileAsync(settings, target, content, validateDestination, ct);
     }
 
     private async Task<(string Path, Func<CancellationToken, Task> Validate)> PrepareBoundFileDestinationAsync(
@@ -963,7 +965,7 @@ public sealed class YandexDiskService : IYandexDiskService
         });
     }
 
-    private async Task<bool> HasIdenticalBoundFileAsync(YandexDiskSettingsState settings, string target, Stream content,
+    private async Task<BoundDiskFileVerification> CompareBoundFileAsync(YandexDiskSettingsState settings, string target, Stream content,
         Func<CancellationToken, Task> validateDestination, CancellationToken ct)
     {
         using var comparison = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -973,31 +975,35 @@ public sealed class YandexDiskService : IYandexDiskService
         {
             await validateDestination(token);
             await using var existing = await OpenReadAsync(settings, target, token);
-            if (content.CanSeek && existing.SizeBytes != content.Length - content.Position) return false;
-
-            var expected = new byte[64 * 1024];
-            var actual = new byte[expected.Length];
-            long compared = 0;
-            while (true)
-            {
-                var count = await content.ReadAtLeastAsync(expected, expected.Length, false, token);
-                if (count == 0) break;
-                if (count > existing.SizeBytes - compared) return false;
-                await existing.Content.ReadExactlyAsync(actual.AsMemory(0, count), token);
-                if (!expected.AsSpan(0, count).SequenceEqual(actual.AsSpan(0, count))) return false;
-                compared += count;
-            }
-
-            if (compared != existing.SizeBytes || await existing.Content.ReadAsync(actual.AsMemory(0, 1), token) != 0) return false;
-
+            var sameContent = await HasSameContentsAsync(content, existing, token);
             await validateDestination(token);
-            return true;
+            return sameContent ? BoundDiskFileVerification.Match : BoundDiskFileVerification.Different;
         }
         catch (Exception ex) when (IsBoundDestinationCheckFailure(ex, ct))
         {
             ct.ThrowIfCancellationRequested();
-            return false;
+            return BoundDiskFileVerification.Unconfirmed;
         }
+    }
+
+    private static async Task<bool> HasSameContentsAsync(Stream content, YandexDiskStreamDownload existing, CancellationToken ct)
+    {
+        if (content.CanSeek && existing.SizeBytes != content.Length - content.Position) return false;
+        var expected = new byte[64 * 1024];
+        var actual = new byte[expected.Length];
+        long compared = 0;
+        while (true)
+        {
+            var count = await content.ReadAtLeastAsync(expected, expected.Length, false, ct);
+            if (count == 0) break;
+            if (count > existing.SizeBytes - compared) return false;
+
+            await existing.Content.ReadExactlyAsync(actual.AsMemory(0, count), ct);
+            if (!expected.AsSpan(0, count).SequenceEqual(actual.AsSpan(0, count))) return false;
+            compared += count;
+        }
+
+        return compared == existing.SizeBytes && await existing.Content.ReadAsync(actual.AsMemory(0, 1), ct) == 0;
     }
 
     private static bool IsBoundDestinationCheckFailure(Exception error, CancellationToken ct)

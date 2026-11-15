@@ -76,6 +76,7 @@ public sealed class YandexDiskOperationResultDto
 {
     public bool Success { get; set; }
     public string Path { get; set; } = "/";
+    public string? VerificationStatus { get; set; }
 }
 
 public sealed class YandexDiskConnectionTestDto

@@ -21,7 +21,7 @@ import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
 import { CaseDiskFolder, type CaseDiskBindingStatus, type CaseDiskFolderRequest } from './CaseDiskFolder';
 import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
-import { confirmedCaseDiskCopyPath } from './caseDiskCopy';
+import { confirmedCaseDiskCopyPath, DIFFERENT_DISK_FILE_MESSAGE, hasDifferentCaseDiskFile } from './caseDiskCopy';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
@@ -1583,6 +1583,7 @@ type PendingCaseDiskCopy = {
   version: string;
   folder: string;
   outcomeUnknown: boolean;
+  differentFile?: boolean;
 };
 
 function CaseDetailScreen({
@@ -3381,15 +3382,16 @@ function CaseDetailScreen({
     const operation = childCaseOwner.begin('document:verifyDiskCopy');
     if (!operation) return;
     const isCurrent = () => operation.isCurrent() && currentDiskCopyVersion.current === copy.version;
-    const recordError = (error: string) => setPendingDiskCopies(previous =>
-      previous.map(item => item === copy ? { ...item, error } : item));
+    const recordError = (error: string, differentFile = false) => setPendingDiskCopies(previous =>
+      previous.map(item => item === copy ? { ...item, error, differentFile } : item));
     setNotice(null);
     try {
       const result = await awaitOwnedUiResult(
         () => apiService.verifyCaseDocumentOnBoundDisk(caseItem.id, copy.id, copy.version, copy.folder), isCurrent);
       const path = confirmedCaseDiskCopyPath(result, copy.folder, copy.fileName);
       if (path === null) {
-        recordError('Не удалось подтвердить совпадение с исходным документом.');
+        const differentFile = hasDifferentCaseDiskFile(result);
+        recordError(differentFile ? DIFFERENT_DISK_FILE_MESSAGE : 'Не удалось подтвердить совпадение с исходным документом.', differentFile);
         return;
       }
       setDiskCopyReceipt({ scope: childCaseOwner.scope, version: copy.version, path, documentId: copy.id });
@@ -5876,7 +5878,7 @@ function CaseDetailScreen({
                 {pendingDiskCopies.map(copy => (
                   <div key={copy.id} className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
                     <p role="alert">Документ «{copy.fileName}» сохранён в CRM. Яндекс.Диск: {copy.error}</p>
-                    {copy.outcomeUnknown && <p>Копия могла сохраниться на Яндекс.Диске.</p>}
+                    {copy.outcomeUnknown && !copy.differentFile && <p>Копия могла сохраниться на Яндекс.Диске.</p>}
                     {diskCopyVersion === copy.version && <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <p className="break-all">Папка назначения: {copy.folder || 'Папка дела'}</p>
                       <button type="button" disabled={childCaseOwner.busy} className="font-semibold underline disabled:opacity-50"

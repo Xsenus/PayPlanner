@@ -708,6 +708,7 @@ export interface YandexDiskListResponseDto {
 export interface YandexDiskOperationResultDto {
   success: boolean;
   path: string;
+  verificationStatus?: 'different' | null;
 }
 
 export interface CaseDiskFolderState {

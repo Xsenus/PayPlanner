@@ -5674,6 +5674,7 @@ describe('CaseDetailPage', () => {
     const verify = vi.mocked(apiService.verifyCaseDocumentOnBoundDisk);
     verify.mockReset()
       .mockResolvedValueOnce({ success: true, path: 'other.pdf' })
+      .mockResolvedValueOnce({ success: false, path: '', verificationStatus: 'different' })
       .mockResolvedValueOnce({ success: true, path: 'claim.pdf' });
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
@@ -5689,8 +5690,12 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText(/Не удалось подтвердить совпадение с исходным документом/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Скачать копию с Яндекс.Диска' })).toBeNull();
     fireEvent.click(button);
+    expect(await screen.findByText(/одноимённый файл с другим содержимым/)).toBeTruthy();
+    expect(screen.queryByText('Копия могла сохраниться на Яндекс.Диске.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Скачать копию с Яндекс.Диска' })).toBeNull();
+    fireEvent.click(button);
     expect(await screen.findByText('Копия в папке дела: claim.pdf')).toBeTruthy();
-    expect(verify.mock.calls).toEqual([[15, 9, '"bound"', ''], [15, 9, '"bound"', '']]);
+    expect(verify.mock.calls).toEqual([[15, 9, '"bound"', ''], [15, 9, '"bound"', ''], [15, 9, '"bound"', '']]);
     expect(copy).toHaveBeenCalledTimes(1);
     expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
   });

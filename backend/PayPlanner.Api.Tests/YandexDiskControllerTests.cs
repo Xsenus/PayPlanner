@@ -574,6 +574,17 @@ public sealed class YandexDiskControllerTests
         Assert.Equal("Суд/Решения/report.pdf", verified.Value.Path);
         Assert.Equal(verified.Value.Path, service.BoundVerifiedPath);
         Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundVerifiedContent);
+        Assert.Null(verified.Value.VerificationStatus);
+        service.BoundVerification = BoundDiskFileVerification.Different;
+        var conflict = await controller.VerifyBoundCaseDocument(clientCase.Id, document.Id, bound.Version, "Суд/Решения", ct);
+        Assert.False(conflict.Value!.Success);
+        Assert.Empty(conflict.Value.Path);
+        Assert.Equal("different", conflict.Value.VerificationStatus);
+        service.BoundVerification = BoundDiskFileVerification.Unconfirmed;
+        var unconfirmed = await controller.VerifyBoundCaseDocument(clientCase.Id, document.Id, bound.Version, "Суд/Решения", ct);
+        Assert.False(unconfirmed.Value!.Success);
+        Assert.Empty(unconfirmed.Value.Path);
+        Assert.Null(unconfirmed.Value.VerificationStatus);
         Assert.Equal(2, service.BoundUploadCount);
         Assert.False(reader.Stream!.CanRead);
 
@@ -1192,15 +1203,16 @@ public sealed class YandexDiskControllerTests
         public string? BoundVerifiedPath { get; private set; }
         public byte[]? BoundVerifiedContent { get; private set; }
         public Func<Task>? BeforeBoundVerifyReturns { get; set; }
+        public BoundDiskFileVerification BoundVerification { get; set; } = BoundDiskFileVerification.Match;
 
-        public async Task<bool> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName, Stream content, CancellationToken ct)
+        public async Task<BoundDiskFileVerification> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName, Stream content, CancellationToken ct)
         {
             using var buffer = new MemoryStream();
             await content.CopyToAsync(buffer, ct);
             BoundVerifiedPath = fileName;
             BoundVerifiedContent = buffer.ToArray();
             if (BeforeBoundVerifyReturns is not null) await BeforeBoundVerifyReturns();
-            return true;
+            return BoundVerification;
         }
 
         public async Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,

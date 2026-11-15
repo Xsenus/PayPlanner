@@ -189,11 +189,13 @@ public sealed class YandexDiskServiceTests
     }
 
     [Theory]
-    [InlineData("same", true)]
-    [InlineData("different", false)]
-    [InlineData("missing", false)]
-    [InlineData("folder-replaced", false)]
-    public async Task VerifyBoundFileOnlyReadsAndChecksTheContentsAndDestination(string scenario, bool expected)
+    [InlineData("same", BoundDiskFileVerification.Match)]
+    [InlineData("different", BoundDiskFileVerification.Different)]
+    [InlineData("different-size", BoundDiskFileVerification.Different)]
+    [InlineData("missing", BoundDiskFileVerification.Unconfirmed)]
+    [InlineData("folder-replaced", BoundDiskFileVerification.Unconfirmed)]
+    [InlineData("different-folder-replaced", BoundDiskFileVerification.Unconfirmed)]
+    public async Task VerifyBoundFileOnlyReadsAndChecksTheContentsAndDestination(string scenario, BoundDiskFileVerification expected)
     {
         await using var scope = await CreateDbScopeAsync();
         var responseRead = false;
@@ -214,12 +216,18 @@ public sealed class YandexDiskServiceTests
                 responseRead = true;
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(scenario == "different" ? [1, 2, 4] : [1, 2, 3]),
+                    Content = new ByteArrayContent(scenario switch
+                    {
+                        "different" or "different-folder-replaced" => [1, 2, 4],
+                        "different-size" => [1, 2],
+                        _ => [1, 2, 3],
+                    }),
                 };
             }
             var child = url.Contains("Case%2042%2FDecisions&", StringComparison.Ordinal);
             var path = child ? "disk:/Clients/Case 42/Decisions" : "disk:/Clients/Case 42";
-            var resourceId = child ? responseRead && scenario == "folder-replaced" ? "replacement" : "child" : "case";
+            var replaced = responseRead && (scenario is "folder-replaced" or "different-folder-replaced");
+            var resourceId = child ? replaced ? "replacement" : "child" : "case";
             return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path, resource_id = resourceId }));
         }));
         var service = new YandexDiskService(scope.Db, client);

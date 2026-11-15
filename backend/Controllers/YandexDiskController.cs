@@ -1379,10 +1379,15 @@ public sealed class YandexDiskController : ControllerBase
         if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is { } unavailable) return unavailable;
         try
         {
-            var confirmed = await _service.VerifyBoundFileAsync(binding.ConnectionId, binding.Folder, destination, stream, ct);
+            var verification = await _service.VerifyBoundFileAsync(binding.ConnectionId, binding.Folder, destination, stream, ct);
             if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is { } changed) return changed;
             if (!await sourceIsCurrent(ct)) return NotFound();
-            return new YandexDiskOperationResultDto { Success = confirmed, Path = confirmed ? destination : string.Empty };
+            return new YandexDiskOperationResultDto
+            {
+                Success = verification == BoundDiskFileVerification.Match,
+                Path = verification == BoundDiskFileVerification.Match ? destination : string.Empty,
+                VerificationStatus = verification == BoundDiskFileVerification.Different ? "different" : null,
+            };
         }
         catch (YandexDiskOperationException ex)
         {

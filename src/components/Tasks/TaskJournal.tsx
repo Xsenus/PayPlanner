@@ -76,7 +76,7 @@ import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { CaseDiskFolderPicker } from '../Cases/CaseDiskFolderPicker';
-import { confirmedCaseDiskCopyPath } from '../Cases/caseDiskCopy';
+import { confirmedCaseDiskCopyPath, DIFFERENT_DISK_FILE_MESSAGE, hasDifferentCaseDiskFile } from '../Cases/caseDiskCopy';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import {
   apiService,
@@ -14055,7 +14055,7 @@ function TaskModal({
       );
       if (!isCurrent()) return;
       if (confirmedCaseDiskCopyPath(result, destination.path, file.originalFileName) === null) {
-        toast.error('Не удалось подтвердить совпадение с исходным вложением.', 'Я.Диск');
+        toast.error(hasDifferentCaseDiskFile(result) ? DIFFERENT_DISK_FILE_MESSAGE : 'Не удалось подтвердить совпадение с исходным вложением.', 'Я.Диск');
         return;
       }
       rememberCaseFileCopy(file.id, null);
