@@ -45,6 +45,7 @@ import { apiService } from '../../services/api';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMDInTimeZone } from '../../utils/dateUtils';
 import { createClientRequestId } from '../../utils/clientRequestId';
+import { CASH_ORDER_NUMBER_MAX_LENGTH, CASH_ORDER_NUMBER_SERIES_MESSAGE, matchesCashOrderSeries } from '../../utils/cashOrderNumbers';
 import { getDocumentCreationScope, readPendingDocumentCreations, setPendingDocumentCreation } from '../../utils/documentCreationRecovery';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -891,7 +892,8 @@ function CashOrderModal({
     if (!open || !order || order.id > 0 || !canCreate || !automaticNumber || !previewType || !previewDate) return;
     const controller = new AbortController();
     void apiService.getNextCashOrderNumber(previewType, previewDate, controller.signal).then(next => {
-      if (!controller.signal.aborted && next.type === previewType && next.date.slice(0, 10) === previewDate && next.number) {
+      if (!controller.signal.aborted && next.type === previewType && next.date.slice(0, 10) === previewDate && next.number
+        && matchesCashOrderSeries(next.number, previewType, previewDate)) {
         setNumberPreview({ order, type: previewType, date: previewDate, number: next.number });
       }
     }).catch(error => {
@@ -961,12 +963,8 @@ function CashOrderModal({
         setError('Укажите свободный номер кассового ордера вручную.');
         return;
       }
-      const series = /^(ПКО|РКО)-(\d{4})-(\d+)$/.exec(form.number.trim());
-      const sequence = series?.[3].replace(/^0+/, '');
-      if (series && sequence && sequence.padStart(4, '0') === series[3]
-        && (editedYear >= 2027 || Number(series[2]) >= 2027)
-        && (Number(series[2]) !== editedYear || series[1] !== (form.type === 'Incoming' ? 'ПКО' : 'РКО'))) {
-        setError('В номере кассового ордера должны совпадать вид и год с реквизитами ордера.');
+      if (!matchesCashOrderSeries(form.number, form.type, form.date)) {
+        setError(CASH_ORDER_NUMBER_SERIES_MESSAGE);
         return;
       }
     }
@@ -1059,7 +1057,7 @@ function CashOrderModal({
                 <input
                   value={form.number}
                   readOnly={isPersisted || isCancelled || !canSaveCurrentOrder}
-                  maxLength={64}
+                  maxLength={CASH_ORDER_NUMBER_MAX_LENGTH}
                   required={manualNumberRequired}
                   placeholder={isPersisted ? undefined : manualNumberRequired
                     ? 'Введите номер' : currentNumberPreview?.number ?? 'При сохранении'}

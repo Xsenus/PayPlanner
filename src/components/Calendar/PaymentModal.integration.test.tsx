@@ -2153,6 +2153,46 @@ describe('PaymentModal integration', () => {
     })));
   });
 
+  it('does not suggest a cash order number from another series even when the response echoes the chosen date', async () => {
+    const payment = doc04Payment({ paymentSourceId: 6, paymentOrderNumber: '', paymentDocumentDate: '2027-01-01' });
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const oldSeries = Promise.resolve({ number: 'ПКО-2026-0042', type: 'Incoming', date: '2027-01-01' });
+    getNextCashOrderNumberMock.mockReturnValue(oldSeries);
+    render(<PaymentModal isOpen onClose={vi.fn()} onSubmit={onSubmit} payment={payment} />);
+    const number = await screen.findByLabelText<HTMLInputElement>('№ приходного кассового ордера');
+    await waitFor(() => expect(getNextCashOrderNumberMock).toHaveBeenCalledWith('Incoming', '2027-01-01', expect.any(AbortSignal)));
+    await act(async () => { await oldSeries; });
+    expect(number.value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      paymentOrderNumber: undefined, paymentDocumentDate: '2027-01-01',
+    })));
+  });
+
+  it.each(['РКО-2027-0001', 'ПКО-2026-0001'])('checks the series of a manual cash order number before posting a payment (%s)', async wrongNumber => {
+    const payment = doc04Payment({ paymentSourceId: 6, paymentOrderNumber: '', paymentDocumentDate: '2027-01-01' });
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    getNextCashOrderNumberMock.mockResolvedValue({ number: 'ПКО-2027-0001', type: 'Incoming', date: '2027-01-01' });
+    render(<PaymentModal isOpen onClose={vi.fn()} onSubmit={onSubmit} payment={payment} />);
+    const number = await screen.findByLabelText<HTMLInputElement>('№ приходного кассового ордера');
+    await waitFor(() => expect(number.value).toBe('ПКО-2027-0001'));
+    doc04Field('status', 'Completed');
+    fireEvent.change(number, { target: { value: wrongNumber } });
+    const hint = await screen.findByText('В номере кассового ордера должны совпадать вид и год с реквизитами ордера.');
+    expect(number.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(number.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(number.value).toBe(wrongNumber);
+
+    fireEvent.change(number, { target: { value: 'ПКО-2027-0002' } });
+    expect(number.hasAttribute('aria-invalid')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      paymentOrderNumber: 'ПКО-2027-0002', paymentDocumentDate: '2027-01-01',
+    })));
+  });
+
   it('retains the new cash order day across a failed save and prints only after saving it', async () => {
     const payment = doc04Payment({
       date: '2098-12-29', plannedDate: '2099-12-20', paidDate: '2098-12-30',
