@@ -717,7 +717,7 @@ public partial class MoneyOperationsController : ControllerBase
     }
 
     [HttpGet("planned-tax-payments")]
-    public async Task<ActionResult<PagedResponse<PlannedTaxPaymentDto>>> GetPlannedTaxPayments(
+    public async Task<ActionResult<PlannedTaxPaymentsPageDto>> GetPlannedTaxPayments(
         [FromQuery] DateTime from, [FromQuery] DateTime to, [FromQuery] int page = 1,
         [FromQuery] int pageSize = 5, CancellationToken ct = default)
     {
@@ -737,13 +737,25 @@ public partial class MoneyOperationsController : ControllerBase
                     MoneyOperationDirection.Expense, MoneyOperationAccountingType.Plan, null, null, null, null), visibility)
                 .Where(item => item.Id > 0 && !item.IsInternalTransfer && item.Amount > 0m
                     && item.CategoryName != null && item.CategoryName.Trim() == TaxesAndFeesCategoryName);
-            var total = await query.CountAsync(token);
+            var byCurrency = await query
+                .GroupBy(item => item.Currency == null || item.Currency.Trim() == "" ? null : item.Currency.Trim().ToUpper())
+                .OrderBy(group => group.Key)
+                .Select(group => new PlannedTaxPaymentCurrencyTotalDto(group.Key, group.Count(),
+                    group.Key == null ? null : group.Sum(item => item.Amount)))
+                .ToListAsync(token);
             var rows = await query.OrderBy(item => item.Date).ThenBy(item => item.Id)
                 .Skip((page - 1) * pageSize).Take(pageSize)
                 .Select(item => new PlannedTaxPaymentDto(item.Id, item.Date, item.Purpose, item.Amount, item.Currency))
                 .ToListAsync(token);
             if (readTransaction is not null) await readTransaction.CommitAsync(token);
-            return new PagedResponse<PlannedTaxPaymentDto> { Items = rows, Total = total, Page = page, PageSize = pageSize };
+            return new PlannedTaxPaymentsPageDto
+            {
+                Items = rows,
+                Total = byCurrency.Sum(group => group.Count),
+                Page = page,
+                PageSize = pageSize,
+                ByCurrency = byCurrency,
+            };
         }, _logger, ct);
         Response.Headers.CacheControl = "no-store";
         return Ok(result);

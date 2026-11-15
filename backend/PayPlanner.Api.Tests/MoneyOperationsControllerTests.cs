@@ -1778,6 +1778,11 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             Date = date, CategoryName = category, Purpose = purpose, Amount = 120m, Currency = "RUB",
         };
         var plans = Enumerable.Range(0, 6).Select(day => Plan(today.AddDays(day), $"План {day}")).ToArray();
+        plans[2].Currency = " rub ";
+        plans[3].Currency = null;
+        plans[4].Currency = " ";
+        plans[5].Currency = "USD";
+        plans[5].Amount = 85.50m;
         var fact = Plan(today, "Уже списано");
         fact.AccountingType = MoneyOperationAccountingType.Fact;
         var receipt = Plan(today, "Поступление");
@@ -1789,13 +1794,20 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
 
         var controller = await CreateAuthorizedJournalControllerAsync(db);
         var first = await controller.GetPlannedTaxPayments(today, today.AddDays(30));
-        var firstPage = Assert.IsType<PagedResponse<PlannedTaxPaymentDto>>(Assert.IsType<OkObjectResult>(first.Result).Value);
+        var firstPage = Assert.IsType<PlannedTaxPaymentsPageDto>(Assert.IsType<OkObjectResult>(first.Result).Value);
         Assert.Equal(6, firstPage.Total);
         Assert.Equal(plans.Take(5).Select(item => item.Id), firstPage.Items.Select(item => item.Id));
         Assert.Equal(new PlannedTaxPaymentDto(plans[0].Id, today, "План 0", 120m, "RUB"), firstPage.Items[0]);
+        Assert.Equal(new[]
+        {
+            new PlannedTaxPaymentCurrencyTotalDto(null, 2, null),
+            new PlannedTaxPaymentCurrencyTotalDto("RUB", 3, 360m),
+            new PlannedTaxPaymentCurrencyTotalDto("USD", 1, 85.50m),
+        }, firstPage.ByCurrency.OrderBy(item => item.Currency, StringComparer.Ordinal).ToArray());
         var second = await controller.GetPlannedTaxPayments(today, today.AddDays(30), page: 2);
-        var secondPage = Assert.IsType<PagedResponse<PlannedTaxPaymentDto>>(Assert.IsType<OkObjectResult>(second.Result).Value);
+        var secondPage = Assert.IsType<PlannedTaxPaymentsPageDto>(Assert.IsType<OkObjectResult>(second.Result).Value);
         Assert.Equal(plans[5].Id, Assert.Single(secondPage.Items).Id);
+        Assert.Equal(firstPage.ByCurrency.ToArray(), secondPage.ByCurrency.ToArray());
         Assert.IsType<BadRequestObjectResult>((await controller.GetPlannedTaxPayments(today, today.AddDays(-1))).Result);
 
         var userWithoutAccess = await CreateUserAsync(db, "tax-no-access@fixture.local", "Сотрудник без доступа");

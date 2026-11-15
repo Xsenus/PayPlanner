@@ -443,10 +443,22 @@ function PlannedTaxPayments({ today, refreshCount, onOpen }: { today: string; re
     footer={<OverviewPagination label="Страницы плановых налоговых платежей" page={page} displayedPage={data?.page}
       total={data?.total ?? 0} pageSize={data?.pageSize ?? plannedTaxPageSize}
       onPageChange={next => setPageSelection({ from: today, page: next })} />}>
-    {({ items }) => <>
+    {({ items, byCurrency }) => <>
       <p className="mb-2 text-sm text-slate-600">
         С {toRuDate(today)} по {toRuDate(to)}. Суммы и даты взяты из расходных операций «План» с категорией «Налоги и сборы».
       </p>
+      {byCurrency && byCurrency.length > 0 && (
+        <div className="mb-2 rounded-lg bg-slate-50 p-3 text-sm">
+          <h3 className="font-semibold text-slate-900">Итого за весь период</h3>
+          <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
+            {byCurrency.map(({ currency, count, amount }) => (
+              <li key={currency ?? ''}>{currency && amount != null
+                ? <span className="font-medium tabular-nums">{money(amount, currency)}</span>
+                : <>Платежей без указанной валюты: {count}</>}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {items.length === 0 ? <p className="text-sm text-slate-600">На этот период налоговых платежей в плане нет.</p>
         : <ul className="divide-y divide-slate-100 text-sm">{items.map(item => (
           <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
@@ -455,7 +467,7 @@ function PlannedTaxPayments({ today, refreshCount, onOpen }: { today: string; re
                 onClick={() => onOpen(item.id)}>{item.purpose?.trim() || `Операция №${item.id}`}</button>
               <p className="text-slate-600">Плановая дата {toRuDate(item.date.slice(0, 10))}</p>
             </div>
-            <span className="font-medium tabular-nums">{money(item.amount, item.currency)}</span>
+            <span className="font-medium tabular-nums">{money(item.amount, item.currency?.trim().toUpperCase())}</span>
           </li>
         ))}</ul>}
     </>}

@@ -118,10 +118,15 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
     const first = { id: 91, date: '2026-11-24T09:00:00Z', purpose: 'Налоговый платёж', amount: 25_000, currency: 'RUB' };
     const second = { id: 92, date: '2026-12-02T09:00:00Z', purpose: 'Взносы', amount: 3_000, currency: 'RUB' };
+    const byCurrency = [
+      { currency: 'RUB', amount: 28_000, count: 3 },
+      { currency: 'USD', amount: 750, count: 1 },
+      { currency: null, amount: null, count: 2 },
+    ];
     vi.mocked(apiService.getPlannedTaxPayments)
-      .mockResolvedValueOnce({ items: [first], total: 6, page: 1, pageSize: 5 })
+      .mockResolvedValueOnce({ items: [first], total: 6, page: 1, pageSize: 5, byCurrency })
       .mockRejectedValueOnce(new Error('Планы временно недоступны'))
-      .mockResolvedValueOnce({ items: [second], total: 6, page: 2, pageSize: 5 });
+      .mockResolvedValueOnce({ items: [second], total: 6, page: 2, pageSize: 5, byCurrency });
     vi.mocked(apiService.getMoneyOperation).mockResolvedValue({
       ...second, source: 'Bank', direction: 'Expense', accountingType: 'Plan', isAdvancePayment: false,
       createdAt: '2026-11-14T11:00:00Z',
@@ -133,12 +138,20 @@ describe('AccountingOverview', () => {
     const panel = within(screen.getByRole('heading', { name: 'Плановые налоговые платежи' }).closest('section')!);
     expect(await panel.findByText('Плановая дата 24.11.2026')).toBeTruthy();
     expect(panel.getByText(formatCurrencySmart(first.amount).full, { normalizer: value => value })).toBeTruthy();
+    const totalRub = formatCurrencySmart(28_000, { currency: 'RUB' }).full;
+    const totalUsd = formatCurrencySmart(750, { currency: 'USD' }).full;
+    expect(panel.getByRole('heading', { name: 'Итого за весь период' })).toBeTruthy();
+    expect(panel.getByText(totalRub, { normalizer: value => value })).toBeTruthy();
+    expect(panel.getByText(totalUsd, { normalizer: value => value })).toBeTruthy();
+    expect(panel.getByText('Платежей без указанной валюты: 2')).toBeTruthy();
     const bounds = { from: '2026-11-15', to: '2026-12-15', pageSize: 5 };
     expect(apiService.getPlannedTaxPayments).toHaveBeenCalledExactlyOnceWith({ ...bounds, page: 1 }, { signal: expect.any(AbortSignal) });
     fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
     expect((await panel.findByRole('alert')).textContent).toContain('Планы временно недоступны');
     fireEvent.click(panel.getByRole('button', { name: 'Повторить загрузку налоговых платежей' }));
     expect(await panel.findByText('Плановая дата 02.12.2026')).toBeTruthy();
+    expect(panel.getByText(totalRub, { normalizer: value => value })).toBeTruthy();
+    expect(panel.getByText(totalUsd, { normalizer: value => value })).toBeTruthy();
     expect(apiService.getPlannedTaxPayments).toHaveBeenLastCalledWith({ ...bounds, page: 2 }, { signal: expect.any(AbortSignal) });
     expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledOnce();
 

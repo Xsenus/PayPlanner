@@ -215,6 +215,13 @@ public sealed record MoneyExpenseCategoryDto(string? Currency, string? Category,
 
 public sealed record PlannedTaxPaymentDto(int Id, DateTime Date, string? Purpose, decimal Amount, string? Currency);
 
+public sealed record PlannedTaxPaymentCurrencyTotalDto(string? Currency, int Count, decimal? Amount);
+
+public sealed class PlannedTaxPaymentsPageDto : PagedResponse<PlannedTaxPaymentDto>
+{
+    public IReadOnlyList<PlannedTaxPaymentCurrencyTotalDto> ByCurrency { get; init; } = [];
+}
+
 public sealed class MoneyOperationTransferResponse
 {
     public MoneyOperation SourceOperation { get; init; } = new();
