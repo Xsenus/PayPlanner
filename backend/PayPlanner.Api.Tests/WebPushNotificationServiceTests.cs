@@ -468,13 +468,93 @@ public class WebPushNotificationServiceTests
         var service = new SuccessfulWebPushNotificationService(db, notification.EventKey, new FixedTimeProvider(now));
 
         if (retry)
+        {
             await service.RetryDeliveryAsync(original.Id);
+            if (shouldSend)
+            {
+                Assert.Null(await service.RetryDeliveryAsync(original.Id));
+                await service.SendUserNotificationAsync(notification);
+            }
+        }
         else
+        {
             await service.SendUserNotificationAsync(notification);
+        }
 
         Assert.Equal(shouldSend ? NotificationDeliveryStatus.Sent : NotificationDeliveryStatus.Skipped,
             (await db.NotificationDeliveries.SingleAsync(delivery => delivery.Id != original.Id)).Status);
         Assert.Equal(shouldSend ? 1 : 0, service.TransportCalls);
+    }
+
+    [Fact]
+    public async Task TaskReminder_WebPushConcurrentRetryAndInitialSendUseTheSameReservation()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserWithSubscriptionAsync(db, "reminder-reservation@example.test");
+        var subscription = await db.UserPushSubscriptions.SingleAsync();
+        var dueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело",
+            Title = "Напоминание",
+            AssigneeUserId = user.Id,
+            DueAt = dueAt,
+            ChannelsJson = """["inApp"]""",
+            RemindersJson = """["before15m"]""",
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var notification = CreateNotification(user.Id, new UserNotification
+        {
+            EventKey = $"task:{task.Id}:reminder:before15m:20260604100000",
+            Type = UserNotificationTypes.TaskReminder,
+            Title = task.Title,
+            ObjectType = "task",
+            ObjectId = task.Id,
+            TaskJournalItemId = task.Id,
+            MetadataJson = JsonSerializer.Serialize(new { dueAt }),
+        });
+        var failed = new NotificationDelivery
+        {
+            EventKey = notification.EventKey,
+            Channel = NotificationChannels.WebPush,
+            RecipientUserId = user.Id,
+            RecipientAddress = subscription.Endpoint,
+            Status = NotificationDeliveryStatus.Failed,
+        };
+        db.UserNotifications.Add(notification);
+        db.NotificationDeliveries.Add(failed);
+        await db.SaveChangesAsync();
+
+        var options = new DbContextOptionsBuilder<PaymentContext>().UseSqlite(db.Database.GetDbConnection()).Options;
+        await using var retryDb = new PaymentContext(options);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new FixedTimeProvider(dueAt.AddMinutes(-5));
+        var first = new SuccessfulWebPushNotificationService(retryDb, notification.EventKey, clock, async ct =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(ct);
+        });
+        var competitor = new SuccessfulWebPushNotificationService(db, notification.EventKey, clock);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var retry = first.RetryDeliveryAsync(failed.Id, timeout.Token);
+        try
+        {
+            await started.Task.WaitAsync(timeout.Token);
+            Assert.Null(await competitor.RetryDeliveryAsync(failed.Id, timeout.Token));
+            await competitor.SendUserNotificationAsync(notification, timeout.Token);
+            Assert.Equal(0, competitor.TransportCalls);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await retry;
+        }
+
+        Assert.Equal(1, first.TransportCalls);
+        Assert.Equal(1, await db.NotificationDeliveries.CountAsync(item => item.Status == NotificationDeliveryStatus.Sent));
+        Assert.Equal(2, await db.NotificationDeliveries.CountAsync());
     }
 
     [Fact]
@@ -759,8 +839,10 @@ public class WebPushNotificationServiceTests
     {
         private readonly PaymentContext _db;
         private readonly string _eventKeyPrefix;
+        private readonly Func<CancellationToken, Task>? _waitForTransport;
 
-        public SuccessfulWebPushNotificationService(PaymentContext db, string eventKeyPrefix, TimeProvider? timeProvider = null)
+        public SuccessfulWebPushNotificationService(PaymentContext db, string eventKeyPrefix, TimeProvider? timeProvider = null,
+            Func<CancellationToken, Task>? waitForTransport = null)
             : base(
                 db,
                 new ConfigurationBuilder()
@@ -777,6 +859,7 @@ public class WebPushNotificationServiceTests
         {
             _db = db;
             _eventKeyPrefix = eventKeyPrefix;
+            _waitForTransport = waitForTransport;
         }
 
         public bool PendingRetryWasPersistedBeforeSend { get; private set; }
@@ -798,6 +881,7 @@ public class WebPushNotificationServiceTests
                     && item.Channel == NotificationChannels.WebPush
                     && item.Status == NotificationDeliveryStatus.Pending,
                     cancellationToken);
+            if (_waitForTransport is not null) await _waitForTransport(cancellationToken);
         }
     }
 

@@ -1509,7 +1509,7 @@ public partial class SystemJobsControllerTests
         };
         scope.Db.Users.Add(user);
         await scope.Db.SaveChangesAsync();
-        var eventKeys = new[] { "task:webpush-batch-a", "task:webpush-batch-b", "task:webpush-batch-c" };
+        var eventKeys = new[] { "task:webpush-batch-shared", "task:webpush-batch-shared", "task:webpush-batch-c" };
         for (var index = 0; index < eventKeys.Length; index++)
         {
             var endpoint = $"https://push.example/batch-{index}";
@@ -1541,19 +1541,22 @@ public partial class SystemJobsControllerTests
                 UpdatedAt = now.AddMinutes(-30),
                 LastSeenAt = now.AddMinutes(-30),
             });
-            scope.Db.UserNotifications.Add(new UserNotification
+            if (index != 1)
             {
-                RecipientUserId = user.Id,
-                EventKey = eventKeys[index],
-                Type = UserNotificationTypes.TaskChanged,
-                Title = $"Retry Web Push {index}",
-                BodyPreview = "Retry delivery",
-                Tone = "amber",
-                ObjectType = "task",
-                ObjectId = 100 + index,
-                MetadataJson = "{}",
-                CreatedAt = now.AddMinutes(-30),
-            });
+                scope.Db.UserNotifications.Add(new UserNotification
+                {
+                    RecipientUserId = user.Id,
+                    EventKey = eventKeys[index],
+                    Type = UserNotificationTypes.TaskChanged,
+                    Title = $"Retry Web Push {index}",
+                    BodyPreview = "Retry delivery",
+                    Tone = "amber",
+                    ObjectType = "task",
+                    ObjectId = 100 + index,
+                    MetadataJson = "{}",
+                    CreatedAt = now.AddMinutes(-30),
+                });
+            }
         }
 
         scope.Db.NotificationDeliveries.Add(new NotificationDelivery

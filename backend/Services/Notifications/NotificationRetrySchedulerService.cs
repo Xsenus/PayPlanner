@@ -229,16 +229,30 @@ public sealed class NotificationRetrySchedulerService : BackgroundService
         var eligibleByAttempt = failed
             .Where(delivery => CountRetryAttempts(delivery.EventKey) < settings.MaxAttempts)
             .ToList();
-        var childPrefixes = eligibleByAttempt
-            .Select(delivery => $"{delivery.EventKey}:retry:")
+        var pushRoots = eligibleByAttempt.Where(delivery => delivery.Channel == NotificationChannels.WebPush)
+            .Select(delivery => ResolveBaseEventKey(delivery.EventKey))
+            .ToHashSet(StringComparer.Ordinal);
+        var childPrefixes = pushRoots.Concat(eligibleByAttempt.Where(delivery => delivery.Channel != NotificationChannels.WebPush)
+                .Select(delivery => delivery.EventKey))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        var childEventKeys = await LoadChildEventKeysAsync(context, childPrefixes, cancellationToken);
-        var retriedEventKeys = childEventKeys
-            .Select(ResolveParentEventKey)
+        var attempts = await LoadRelatedAttemptsAsync(context, childPrefixes, pushRoots, cancellationToken);
+        var retriedEventKeys = attempts.Where(item => item.Channel != NotificationChannels.WebPush
+                && item.EventKey.Contains(":retry:", StringComparison.Ordinal))
+            .Select(item => ResolveParentEventKey(item.EventKey))
             .ToHashSet(StringComparer.Ordinal);
+        var pushAttempts = attempts.Where(item => item.Channel == NotificationChannels.WebPush).ToList();
+        var retriedPushes = pushAttempts.Where(item => item.EventKey.Contains(":retry:", StringComparison.Ordinal))
+            .Select(item => (EventKey: ResolveParentEventKey(item.EventKey), item.RecipientUserId, item.RecipientAddress))
+            .ToHashSet();
+        var reservedPushes = pushAttempts.Where(item => item.Status is NotificationDeliveryStatus.Sent or NotificationDeliveryStatus.Pending)
+            .Select(item => (EventKey: ResolveBaseEventKey(item.EventKey), item.RecipientUserId, item.RecipientAddress))
+            .ToHashSet();
         var candidatesWithoutRetries = eligibleByAttempt
-            .Where(delivery => !retriedEventKeys.Contains(delivery.EventKey))
+            .Where(delivery => delivery.Channel == NotificationChannels.WebPush
+                ? !retriedPushes.Contains((delivery.EventKey, delivery.RecipientUserId, delivery.RecipientAddress))
+                    && !reservedPushes.Contains((ResolveBaseEventKey(delivery.EventKey), delivery.RecipientUserId, delivery.RecipientAddress))
+                : !retriedEventKeys.Contains(delivery.EventKey))
             .ToList();
 
         var webPushCandidates = candidatesWithoutRetries
@@ -330,38 +344,39 @@ public sealed class NotificationRetrySchedulerService : BackgroundService
     }
 
     private static Expression<Func<NotificationDelivery, bool>> BuildEventKeyPrefixPredicate(
-        IReadOnlyCollection<string> prefixes)
+        IReadOnlyCollection<string> prefixes,
+        IReadOnlySet<string> pushRoots)
     {
         var delivery = Expression.Parameter(typeof(NotificationDelivery), "delivery");
         var eventKey = Expression.Property(delivery, nameof(NotificationDelivery.EventKey));
         var startsWith = typeof(string).GetMethod(nameof(string.StartsWith), [typeof(string)])!;
         Expression body = Expression.Constant(false);
-        foreach (var prefix in prefixes)
+        foreach (var key in prefixes)
         {
-            body = Expression.OrElse(body, Expression.Call(eventKey, startsWith, Expression.Constant(prefix)));
+            body = Expression.OrElse(body, Expression.Call(eventKey, startsWith, Expression.Constant(key + ":retry:")));
+            if (pushRoots.Contains(key))
+                body = Expression.OrElse(body, Expression.Equal(eventKey, Expression.Constant(key)));
         }
 
         return Expression.Lambda<Func<NotificationDelivery, bool>>(body, delivery);
     }
 
-    private static async Task<IReadOnlyList<string>> LoadChildEventKeysAsync(
+    private sealed record RetryAttempt(string EventKey, string Channel, int? RecipientUserId, string RecipientAddress, string Status);
+
+    private static async Task<IReadOnlyList<RetryAttempt>> LoadRelatedAttemptsAsync(
         PaymentContext context,
-        IReadOnlyList<string> prefixes,
+        IReadOnlyList<string> keys,
+        IReadOnlySet<string> pushRoots,
         CancellationToken cancellationToken)
     {
-        if (prefixes.Count == 0)
+        var result = new List<RetryAttempt>();
+        for (var offset = 0; offset < keys.Count; offset += PrefixQueryBatchSize)
         {
-            return [];
-        }
-
-        var result = new List<string>();
-        for (var offset = 0; offset < prefixes.Count; offset += PrefixQueryBatchSize)
-        {
-            var batch = prefixes.Skip(offset).Take(PrefixQueryBatchSize).ToArray();
+            var batch = keys.Skip(offset).Take(PrefixQueryBatchSize).ToArray();
             result.AddRange(await context.NotificationDeliveries
                 .AsNoTracking()
-                .Where(BuildEventKeyPrefixPredicate(batch))
-                .Select(item => item.EventKey)
+                .Where(BuildEventKeyPrefixPredicate(batch, pushRoots))
+                .Select(item => new RetryAttempt(item.EventKey, item.Channel, item.RecipientUserId, item.RecipientAddress, item.Status))
                 .ToListAsync(cancellationToken));
         }
 

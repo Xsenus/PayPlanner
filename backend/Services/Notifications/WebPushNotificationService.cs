@@ -1,3 +1,4 @@
+using System.Data;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -87,53 +88,25 @@ public class WebPushNotificationService : IWebPushNotificationService
         var pushTitle = ResolvePushTitle(notification);
         var pushBodyPreview = ResolvePushBodyPreview(notification);
         var payload = BuildPayload(notification, pushTitle, pushBodyPreview);
-        var subscriptionEndpoints = subscriptions
-            .Select(subscription => subscription.Endpoint)
-            .ToArray();
-        var completedEndpoints = (await _context.NotificationDeliveries
-                .AsNoTracking()
-                .Where(item =>
-                    item.EventKey == notification.EventKey
-                    && item.Channel == NotificationChannels.WebPush
-                    && item.RecipientAddress != null
-                    && subscriptionEndpoints.Contains(item.RecipientAddress)
-                    && item.Status != NotificationDeliveryStatus.Failed)
-                .Select(item => item.RecipientAddress!)
-                .ToListAsync(cancellationToken))
-            .ToHashSet(StringComparer.Ordinal);
-        var pendingDeliveries = new List<(NotificationDelivery Delivery, UserPushSubscription Subscription)>();
-        foreach (var subscription in subscriptions)
+        var candidates = subscriptions.Select(subscription => (Subscription: subscription, Delivery: new NotificationDelivery
         {
-            if (completedEndpoints.Contains(subscription.Endpoint))
-            {
-                continue;
-            }
+            EventKey = notification.EventKey,
+            Channel = NotificationChannels.WebPush,
+            SenderName = "Web Push",
+            RecipientUserId = notification.RecipientUserId,
+            RecipientAddress = subscription.Endpoint,
+            Subject = pushTitle,
+            BodyPreview = pushBodyPreview,
+            Status = NotificationDeliveryStatus.Pending,
+            CreatedAt = DateTime.UtcNow,
+        })).ToArray();
+        var reserved = await ReserveDeliveriesAsync(notification, candidates.Select(item => item.Delivery).ToArray(),
+            retry: false, cancellationToken);
+        if (reserved.Count == 0) return;
 
-            var delivery = new NotificationDelivery
-            {
-                EventKey = notification.EventKey,
-                Channel = NotificationChannels.WebPush,
-                SenderName = "Web Push",
-                RecipientUserId = notification.RecipientUserId,
-                RecipientAddress = subscription.Endpoint,
-                Subject = pushTitle,
-                BodyPreview = pushBodyPreview,
-                Status = NotificationDeliveryStatus.Pending,
-                CreatedAt = DateTime.UtcNow,
-            };
-            _context.NotificationDeliveries.Add(delivery);
-            pendingDeliveries.Add((delivery, subscription));
-        }
-
-        if (pendingDeliveries.Count == 0)
+        foreach (var (subscription, delivery) in candidates)
         {
-            return;
-        }
-
-        await _context.SaveChangesAsync(cancellationToken);
-
-        foreach (var (delivery, subscription) in pendingDeliveries)
-        {
+            if (!reserved.Contains(delivery)) continue;
             if (!await CaseCourtNotificationDeliveryGuard.CanSendAsync(_context, notification.EventKey, notification.RecipientUserId,
                 NotificationChannels.WebPush, cancellationToken))
             {
@@ -275,8 +248,8 @@ public class WebPushNotificationService : IWebPushNotificationService
             Status = NotificationDeliveryStatus.Pending,
             CreatedAt = DateTime.UtcNow,
         };
-        _context.NotificationDeliveries.Add(retry);
-        await _context.SaveChangesAsync(cancellationToken);
+        if ((await ReserveDeliveriesAsync(notification, [retry], retry: true, cancellationToken)).Count == 0)
+            return null;
 
         if (!await TaskReminderDeliveryGuard.CanSendWebPushAsync(_context, notification,
             _timeProvider.GetUtcNow().UtcDateTime, cancellationToken))
@@ -329,6 +302,53 @@ public class WebPushNotificationService : IWebPushNotificationService
 
         await _context.SaveChangesAsync(cancellationToken);
         return retry;
+    }
+
+    private async Task<HashSet<NotificationDelivery>> ReserveDeliveriesAsync(UserNotification notification,
+        IReadOnlyList<NotificationDelivery> candidates, bool retry, CancellationToken ct)
+    {
+        var taskReminder = notification.Type == UserNotificationTypes.TaskReminder;
+        var postgres = taskReminder && _context.Database.IsNpgsql();
+        await using var transaction = taskReminder ? await _context.Database.BeginTransactionAsync(
+            postgres ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable, ct) : null;
+        if (postgres)
+        {
+            // Reserve before calling the provider, using the same lock for an initial send and a retry.
+            var lockKey = FormattableString.Invariant($"{NotificationChannels.WebPush}|{notification.RecipientUserId}|{notification.EventKey}");
+            await _context.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831038, hashtext({lockKey}))", ct);
+        }
+
+        HashSet<string> unavailableEndpoints = new(StringComparer.Ordinal);
+        if (!retry || taskReminder)
+        {
+            var eventKey = notification.EventKey;
+            var retryPrefix = eventKey + ":retry:";
+            var endpoints = candidates.Select(item => item.RecipientAddress).ToArray();
+            unavailableEndpoints = (await _context.NotificationDeliveries.AsNoTracking()
+                .Where(item => item.Channel == NotificationChannels.WebPush
+                    && endpoints.Contains(item.RecipientAddress)
+                    && (!taskReminder || item.RecipientUserId == notification.RecipientUserId)
+                    && ((!retry && item.EventKey == eventKey && item.Status != NotificationDeliveryStatus.Failed)
+                        || (taskReminder && (item.EventKey == eventKey || item.EventKey.StartsWith(retryPrefix))
+                            && (item.Status == NotificationDeliveryStatus.Sent || item.Status == NotificationDeliveryStatus.Pending))))
+                .Select(item => item.RecipientAddress)
+                .ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+        }
+
+        var reserved = candidates.Where(candidate => !unavailableEndpoints.Contains(candidate.RecipientAddress)).ToHashSet();
+        if (reserved.Count == 0) return reserved;
+        _context.NotificationDeliveries.AddRange(reserved);
+        try
+        {
+            await _context.SaveChangesAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
+            return reserved;
+        }
+        catch
+        {
+            foreach (var delivery in reserved) _context.Entry(delivery).State = EntityState.Detached;
+            throw;
+        }
     }
 
     protected virtual async Task SendSubscriptionAsync(
