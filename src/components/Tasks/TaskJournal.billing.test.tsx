@@ -2842,7 +2842,7 @@ describe('TaskJournal', () => {
     const blockedSummary = dialog.getByText('Почему выбранные задачи не подходят (101)').closest('details')!;
     blockedSummary.open = true;
     expect(within(blockedSummary).getByText('101 — Дело задачи не входит в выбранный счёт.')).toBeTruthy();
-    expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
+    expect(dialog.getByRole('button', { name: 'Привязать первые 100 задач' })).toHaveProperty('disabled', true);
 
     fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
     fireEvent.click(await screen.findByRole('option', { name: /СВ-987.*ID 987/ }));
@@ -2850,13 +2850,13 @@ describe('TaskJournal', () => {
     expect(dialog.getByText(/В счёте не указано дело/)).toBeTruthy();
     expect(dialog.queryByText('Не подходят к счёту: 100')).toBeNull();
     expect(dialog.getByText('Для счёта №СВ-987 по делу и правам подходят 101 из 101 выбранных задач.')).toBeTruthy();
-    const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
-    expect(link).toHaveProperty('disabled', true);
+    expect(dialog.getByRole('button', { name: 'Привязать первые 100 задач' })).toHaveProperty('disabled', false);
     expect(dialog.getByText(/можно привязать до 100 задач/)).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: 'Предыдущие задачи' }));
     fireEvent.click(await dialog.findByRole('button', { name: /Снять отметки: БАНКРОТСТВО · Договор №А-101 на странице/ }));
     fireEvent.click(dialog.getByRole('checkbox', { name: /Работа на первой странице/ }));
     expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+    const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
     expect(link).toHaveProperty('disabled', false);
     fireEvent.click(link);
     const refresh = await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
@@ -2886,6 +2886,64 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenLastCalledWith(987, invoice.billingReconciliationUpdatedAt, {
       [first.id]: first.updatedAt, [last.id]: freshVersion,
     });
+  });
+
+  it('links 227 selected tasks through separately confirmed batches without losing the remaining marks', async () => {
+    const first = createTask({ id: 700, billingStatus: 'unbilled', billingContractId: 101, billingContractNumber: 'А-101' });
+    const tasks = Array.from({ length: 227 }, (_, index) => createTask({
+      ...first, id: first.id + index, title: 'Работа по сверке ' + (index + 1),
+    }));
+    let invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: first.clientId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z', description: 'Состав счёта' };
+    apiMock.getInvoices.mockImplementation(async () => ({ items: [invoice], total: 1 }));
+    apiMock.getInvoice.mockImplementation(async () => invoice);
+    await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Только договор №А-101' }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Отметить задачи на всех страницах (227)' }));
+    await dialog.findByText('Выбрано задач: 227');
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+
+    const getLink = (name: string) => dialog.getByRole<HTMLButtonElement>('button', { name });
+    const linkFirstHundred = 'Привязать первые 100 задач';
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    await waitFor(() => expect(getLink(linkFirstHundred).disabled).toBe(false));
+    fireEvent.click(getLink(linkFirstHundred));
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getLink(linkFirstHundred).disabled).toBe(false));
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    expect(dialog.getByText('Выбрано задач: 227')).toBeTruthy();
+
+    for (const [step, size] of [100, 100, 27].entries()) {
+      const batch = tasks.slice(step * 100, step * 100 + size);
+      const remaining = tasks.length - step * 100 - size;
+      const expectedVersion = invoice.billingReconciliationUpdatedAt;
+      apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
+        const linked = batch.map(task => ({ ...task, billingStatus: 'invoiced' as const, billingInvoiceId: invoice.id }));
+        tasks.splice(step * 100, size, ...linked);
+        invoice = { ...invoice, billingReconciliationUpdatedAt: '2026-11-01T08:0' + (step + 1) + ':00Z' };
+        return linked;
+      });
+      const buttonName = size === 100 ? linkFirstHundred : 'Привязать к счёту';
+      await waitFor(() => expect(getLink(buttonName).disabled).toBe(false));
+      fireEvent.click(getLink(buttonName));
+      await dialog.findByText('Выбрано задач: ' + remaining);
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(step + 1);
+      expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenLastCalledWith(invoice.id, expectedVersion,
+        Object.fromEntries(batch.map(task => [task.id, task.updatedAt ?? null])));
+      const confirmation = dialogMock.confirm.mock.lastCall?.[0];
+      expect(confirmation?.description).toContain('работы (' + size + ')');
+      if (remaining > 0) expect(confirmation?.description).toContain('останутся отмечены задачи: ' + remaining);
+      const review = render(confirmation?.content);
+      const reviewList = within(review.getByRole('region', { name: 'Задачи к привязке' }));
+      expect(reviewList.getAllByRole('listitem')).toHaveLength(size);
+      expect(reviewList.getByText('№' + batch[0].id + ' ' + batch[0].title)).toBeTruthy();
+      review.unmount();
+    }
   });
 
   it.each([101, 102])('refreshes the current queue page after linking from page two with %s tasks', async count => {

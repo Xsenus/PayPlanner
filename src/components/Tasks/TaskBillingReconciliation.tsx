@@ -834,7 +834,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   }, [removeQuickSelectionsForChangedInvoice]);
   const linkCheckIncomplete = pendingLinkCheck.current !== null || Boolean(linkCheckResult?.attempt);
   const canLinkSelection = invoiceReady && tasks !== null && !selectionToRefresh && selected.length > 0
-    && linkBlocks.size === 0 && !exceedsInvoiceLinkLimit && !linkCheckIncomplete;
+    && linkBlocks.size === 0 && !linkCheckIncomplete;
   const pageTasks = tasks?.items ?? [];
   const invoiceWorkPositions = indexInvoiceWork(invoiceReady ? invoice : null);
   const positionsByTask = new Map<number, { item: InvoiceLineItem; position: number }[]>();
@@ -1451,7 +1451,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setTasks(null);
     setTaskListRetry(value => value + 1);
   };
-  const readSelectedWork = (signal: AbortSignal) => readSelectedUnbilledTasks(selected, {
+  const readSelectedWork = (items: TaskJournalItem[], signal: AbortSignal) => readSelectedUnbilledTasks(items, {
     ...queueFilters, clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
     billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
   }, signal);
@@ -1465,7 +1465,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setDraftError('');
     setRefreshNotice('');
     try {
-      const current = await readSelectedWork(controller.signal);
+      const current = await readSelectedWork(selected, controller.signal);
       if (controller.signal.aborted || !active.current) return;
       const currentIds = new Set(current.map(task => task.id));
       const removedIds = selected.filter(task => !currentIds.has(task.id)).map(task => task.id);
@@ -1508,6 +1508,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const linkSelected = async () => {
     if (saving.current || bulk.busy || !canLink || !canLinkSelection || !invoice || invoice.id !== invoiceId || !hasOwner(invoice)
       || writeError || selectionRefreshError) return;
+    const batch = selected.slice(0, invoiceLinkTaskLimit);
+    const deferredCount = selected.length - batch.length;
     const confirmation = new AbortController();
     pendingLinkConfirmation.current = confirmation;
     saving.current = true;
@@ -1518,7 +1520,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       selectedNameCounts.set(name, (selectedNameCounts.get(name) ?? 0) + 1);
     }
     try {
-      const quickTasks = selected.filter(task => quickSelections.current.has(task.id));
+      const quickTasks = batch.filter(task => quickSelections.current.has(task.id));
       let freshInvoice: Invoice;
       try {
         freshInvoice = await apiService.getInvoice(invoice.id, { signal: confirmation.signal });
@@ -1543,7 +1545,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
       let freshTasks: TaskJournalItem[];
       try {
-        freshTasks = await readSelectedWork(confirmation.signal);
+        freshTasks = await readSelectedWork(batch, confirmation.signal);
       } catch (error) {
         if (!confirmation.signal.aborted && active.current) {
           setSelectionRefreshError(extractDisplayErrorMessage(error, 'Не удалось проверить выбранные задачи.'));
@@ -1552,11 +1554,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
       if (confirmation.signal.aborted || !active.current) return;
       const refreshed = new Map(freshTasks.map(task => [task.id, task]));
-      const missingIds = selected.filter(task => !refreshed.has(task.id)).map(task => task.id);
+      const missingIds = batch.filter(task => !refreshed.has(task.id)).map(task => task.id);
       const removedWork = await explainRemovedWork(missingIds, confirmation.signal, invoice.id);
       const review = new Map(removedWork.map(row => [row.id, row]));
       if (confirmation.signal.aborted || !active.current) return;
-      for (const task of selected) {
+      for (const task of batch) {
         const fresh = refreshed.get(task.id);
         if (!fresh) {
           quickSelections.current.delete(task.id);
@@ -1574,7 +1576,15 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         });
       }
       if (review.size > 0) {
-        setSelection(refreshed);
+        setSelection(previous => {
+          const next = new Map(previous);
+          for (const task of batch) {
+            const fresh = refreshed.get(task.id);
+            if (fresh) next.set(task.id, fresh);
+            else next.delete(task.id);
+          }
+          return next;
+        });
         setTasks(null);
         setTaskListRetry(value => value + 1);
         const rows = [...review.values()];
@@ -1644,11 +1654,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       const accepted = await confirm({
         signal: confirmation.signal,
         title: `Привязать выбранные задачи к счёту №${invoice.number} от ${toRuDate(invoice.date)}?`,
-        description: `Выбранный счёт: ${formatReconciliationInvoiceOption(invoice, true)}. Подтвердите, что все выбранные работы (${selected.length}) уже учтены в этом счёте.`,
+        description: `Выбранный счёт: ${formatReconciliationInvoiceOption(invoice, true)}. Подтвердите, что все выбранные работы (${batch.length}) уже учтены в этом счёте.`
+          + (deferredCount > 0 ? ` После этой привязки останутся отмечены задачи: ${deferredCount}.` : ''),
         content: <section aria-label="Задачи к привязке" tabIndex={0}
           className="max-h-52 overflow-y-auto rounded border px-2 text-sm text-slate-700">
           <ul className="divide-y">
-            {selected.map(task => {
+            {batch.map(task => {
               const name = normalizeWorkName(task.title);
               const positions = invoiceWorkPositions.get(name);
               const ambiguous = positions && (positions.length > 1 || (selectedNameCounts.get(name) ?? 0) > 1
@@ -1689,18 +1700,19 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       setLinkCheckResult(null);
       setLinkCheckDetailsCollapsed(false);
       previouslyConfirmedLinkIds.current = new Set();
-      pendingLinkCheck.current = { invoiceId: invoice.id, invoiceNumber: invoice.number, taskIds: selected.map(task => task.id) };
-      const versions = Object.fromEntries(selected.map(task => [task.id, task.updatedAt ?? null]));
+      const taskIds = batch.map(task => task.id);
+      pendingLinkCheck.current = { invoiceId: invoice.id, invoiceNumber: invoice.number, taskIds };
+      const versions = Object.fromEntries(batch.map(task => [task.id, task.updatedAt ?? null]));
       const linked = await apiService.bulkLinkTaskBillingInvoice(invoice.id, invoice.billingReconciliationUpdatedAt ?? null, versions);
       if (!active.current) return;
-      const ids = new Set(selected.map(task => task.id));
+      const ids = new Set(taskIds);
       if (linked.length !== ids.size || !linked.every(task => ids.delete(task.id) && task.billingInvoiceId === invoice.id)) {
         throw new Error('Результат привязки не подтверждён. Обновите данные перед повтором.');
       }
       setResult(null);
       pendingLinkCheck.current = null;
       setLinkCheckResult({
-        invoiceId: invoice.id, invoiceNumber: invoice.number, linkedIds: selected.map(task => task.id), confirmedAtSave: true,
+        invoiceId: invoice.id, invoiceNumber: invoice.number, linkedIds: taskIds, confirmedAtSave: true,
         remainingIds: [], otherInvoiceTasks: new Map(), outsideSelectionIds: [], changedBilling: [], unavailableIds: [], unconfirmedIds: [],
       });
       reloadRows(linked.map(task => task.id));
@@ -2110,7 +2122,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           </details>
         )}
         {canLink && exceedsInvoiceLinkLimit && (
-          <p className="text-sm text-amber-800">К существующему счёту можно привязать до {invoiceLinkTaskLimit} задач за один раз.</p>
+          <p className="text-sm text-slate-700">К существующему счёту можно привязать до {invoiceLinkTaskLimit} задач за один раз. Остальные отметки сохранятся для следующей привязки.</p>
         )}
         {selected.length > 0 && !hasCases ? <p className="text-sm text-amber-800">Для работы со счётом у каждой выбранной задачи должно быть указано дело.</p> : null}
         {(canCreate || canEdit) && quickSelectionCount > 0 && (
@@ -2293,7 +2305,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           {selected.length > 0 && <button type="button" disabled={taskActionsDisabled || bulk.busy} className="rounded border px-3 py-1.5"
             onClick={() => unselectTasks([...selection.keys()])}>Снять все отметки</button>}
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={billingActionsDisabled || bulk.busy || !canLinkSelection} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
+            disabled={billingActionsDisabled || bulk.busy || !canLinkSelection} onClick={() => void linkSelected()}>
+            {exceedsInvoiceLinkLimit ? `Привязать первые ${invoiceLinkTaskLimit} задач` : 'Привязать к счёту'}
+          </button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={billingActionsDisabled || bulk.busy || !tasks || !hasCases}
             onClick={() => void prepareDraft()}>{draftCheck.current ? 'Проверяем задачи для счёта…' : 'Подготовить новый счёт'}</button> : null}
