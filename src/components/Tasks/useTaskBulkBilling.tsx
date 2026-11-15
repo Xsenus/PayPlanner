@@ -4,7 +4,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { type TaskBillingBulkItemResult, type TaskBillingBulkResult, type TaskJournalItem } from '../../utils/taskJournalStore';
 import { TaskBulkBillingDialog } from './TaskBulkBillingDialog';
-import { BILLING_PREVIEW_GROUPS, billingPayload, checkedBillingResult, freezeBillingSelection, groupBillingPreview, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
+import { BILLING_PREVIEW_GROUPS, billingPayload, checkedBillingResult, freezeBillingSelection, getBillingPreviewReason, groupBillingPreview, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 type Params = {
   tasks: TaskJournalItem[];
@@ -298,8 +298,30 @@ export function useTaskBulkBilling(params: Params) {
       if (!isCurrent()) return;
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
-      setFreshRetry({ ids: [...fetched.keys()], revision }); setReadErrors(failures); setRefreshRequired(fetched.size === 0);
-      if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки; остальные сохранены в списке.`);
+      const desiredType = params.internalOnly ? 'internal' : target;
+      const contractMode = allowContracts ? freshPolicy.mode : 'retainContractTasks';
+      const alreadyMatched = new Map<number, TaskBillingBulkItemResult>();
+      if (attempted) {
+        for (const task of fetched.values()) {
+          if (task.clientBillingClassification === desiredType
+            && getBillingPreviewReason(task, desiredType, includeCompleted, contractMode) === null) {
+            alreadyMatched.set(task.id, { id: task.id, outcome: 'unchanged', reason: null, updatedAt: task.updatedAt ?? null });
+          }
+        }
+      }
+      const retryTaskIds = [...fetched.keys()].filter(id => !alreadyMatched.has(id));
+      setFreshRetry({ ids: retryTaskIds, revision });
+      setReadErrors(failures);
+      setRefreshRequired(retryTaskIds.length === 0 && alreadyMatched.size < ids.length);
+      if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки, для которых ещё нужна смена учёта. Остальные сохранены в списке.`);
+      if (alreadyMatched.size > 0) {
+        const confirmed = new Map(outcomes.map(item => [item.id, item]));
+        for (const item of alreadyMatched.values()) confirmed.set(item.id, item);
+        const items = [...alreadyMatched.values()];
+        setOutcomes([...confirmed.values()]);
+        live.current.onResult?.([...confirmed.values()]);
+        live.current.onApplied({ requested: items.length, updated: 0, unchanged: items.length, skipped: 0, conflicted: 0, items });
+      }
     } catch (reason) {
       if (isCurrent()) setError(`${extractDisplayErrorMessage(reason, 'Не удалось обновить выбранные задачи.')} Повтор не отправлен; набор сохранён.`);
     } finally { pendingRefresh.current = null; saving.current = false; if (mounted.current) setBusy(false); }

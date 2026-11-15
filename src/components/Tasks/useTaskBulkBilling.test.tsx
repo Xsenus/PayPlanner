@@ -574,6 +574,36 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.applied).not.toHaveBeenCalled(); expect(screen.queryByRole('status')).toBeNull();
     expect(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' })).toBeTruthy();
   });
+  it.each([false, true])('checks already saved classifications after a lost response (all matched: %s)', async allMatched => {
+    mocks.bulk.mockRejectedValueOnce(new Error('Ответ сервера не получен.'));
+    mocks.get.mockImplementation(async (id: number) => ({
+      ...rows[id - 1],
+      clientBillingClassification: id === 1 || allMatched ? 'internal' : 'billable',
+      updatedAt: '2026-10-24T03:04:05.1111111Z',
+    }));
+    render(<Harness />);
+    await open();
+    submit();
+    await screen.findByText(/Перед повтором обновите сведения/);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+
+    const unchanged = allMatched ? 2 : 1;
+    await screen.findByText(new RegExp(`Изменено: 0.*Уже установлен нужный учёт: ${unchanged}`));
+    expect(mocks.applied).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ updated: 0, unchanged }));
+    expect(screen.queryByRole('checkbox', { name: /Включить в повтор задачу №1/ })).toBeNull();
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    if (allMatched) {
+      expect(screen.queryByRole('button', { name: 'Подтвердить повтор оставшихся' })).toBeNull();
+    } else {
+      expect(screen.getByRole('checkbox', { name: /Включить в повтор задачу №2/ })).toHaveProperty('checked', true);
+      submit();
+      await screen.findByText(/Изменено: 1.*Уже установлен нужный учёт: 1/);
+      expect(mocks.bulk).toHaveBeenLastCalledWith(expect.objectContaining({
+        ids: [2], expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' },
+      }));
+    }
+  });
   it.each(['scope', 'permission', 'actor'])('rechecks %s after confirmation and never sends an outdated decision', async (change) => {
     let resolve!: (answer: boolean) => void;
     mocks.confirm.mockImplementation(() => new Promise((done) => { resolve = done; }));

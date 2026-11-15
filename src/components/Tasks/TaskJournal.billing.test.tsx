@@ -788,7 +788,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('keeps the open invoice and reports unresolved work after billing change (updated: %s)', async (hasUpdates) => {
+  it.each([[true, false], [false, false], [true, true]])('keeps the open invoice and reports unresolved work after billing change (updated: %s, recovered: %s)', async (hasUpdates, recovered) => {
     const task = createTask({ id: 340, title: 'Завершённая работа без счёта', billingStatus: 'unbilled', status: 'done' });
     const remaining = createTask({ ...task, id: 341, title: 'Работа для проверки', status: 'new' });
     const invoice = {
@@ -826,7 +826,7 @@ describe('TaskJournal', () => {
       ] });
     const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
     apiMock.getTaskJournalItems.mockImplementation(async (...args) => args[0]?.billingStatus === 'unbilled'
-      ? { items: [{ ...remaining, updatedAt }], total: 1, page: 1, pageSize: 50 } : readTasks(...args));
+      ? { items: [{ ...remaining, updatedAt }], total: 1, page: 1, pageSize: args[0].pageSize ?? 50 } : readTasks(...args));
     const submit = bulk.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' });
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
@@ -922,6 +922,21 @@ describe('TaskJournal', () => {
       expect(retry).toHaveProperty('disabled', true);
 
       const freshVersion = '2026-10-24T03:04:05.7654321Z';
+      if (recovered) {
+        apiMock.getTaskJournalItem.mockResolvedValueOnce({
+          ...remaining, clientBillingClassification: 'internal', billingStatus: 'internal', updatedAt: freshVersion,
+        });
+        apiMock.getTaskJournalItems.mockImplementation(async (...args) => args[0]?.billingStatus === 'unbilled'
+          ? { items: [], total: 0, page: 1, pageSize: args[0].pageSize ?? 50 } : readTasks(...args));
+        fireEvent.click(resumedAgain.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+        await resumedAgain.findByText(/Изменено: 1.*Уже установлен нужный учёт: 1/);
+        expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(1);
+        fireEvent.click(resumedAgain.getByRole('button', { name: 'Закрыть' }));
+        expect(reconciliation.getByText('Отмечено как внутренние: 1. Уже были внутренними: 1.')).toBeTruthy();
+        expect(reconciliation.queryByRole('button', { name: 'Продолжить смену учёта' })).toBeNull();
+        expect(reconciliation.getByText('Работа из открытого счёта', { selector: 'li span' })).toBeTruthy();
+        return;
+      }
       apiMock.getTaskJournalItem.mockResolvedValueOnce({ ...remaining, updatedAt: freshVersion });
       apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
         items: [{ id: remaining.id, outcome: 'updated', reason: null, updatedAt: freshVersion }] });

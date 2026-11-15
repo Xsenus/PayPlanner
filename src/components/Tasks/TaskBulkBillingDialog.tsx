@@ -259,7 +259,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
           </div>
         ) : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
-        {!refreshRequired && refreshedTaskIds && <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}.{Object.keys(readErrors).length > 0 ? ' Недоступные строки не включены.' : ''}</p>}
+        {remaining > 0 && !refreshRequired && refreshedTaskIds && <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}.{Object.keys(readErrors).length > 0 ? ' Недоступные строки не включены.' : ''}</p>}
         {retryIdsWithInvoice.length > 0 && (
           <button type="button" disabled={busy} onClick={() => onRetrySelection(retryIdsWithInvoice, false)}
             className="rounded border border-blue-200 px-2 py-1 text-sm font-medium text-blue-700 disabled:opacity-50">
@@ -349,7 +349,12 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         <button type="button" disabled={busy || !canReplace} onClick={onReplace} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Новый выбор с текущей страницы</button>
         {snapshot && !policyLoading && !policyReady ? <button type="button" disabled={busy || !scopeCurrent} onClick={onPolicyRetry} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Повторить проверку настройки</button> : null}
         {refreshRequired || Object.keys(readErrors).length ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Обновить оставшиеся задачи</button> : null}
-        <button type="button" disabled={busy || !scopeCurrent || refreshRequired || !readyCount || !policyReady || (allowContracts && contractMode !== 'allowFutureClassification')} onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? 'Ожидание операции…' : attempted ? 'Подтвердить повтор оставшихся' : internalOnly ? 'Отметить как внутренние' : 'Изменить учёт'}</button>
+        {(!attempted || remaining > 0) && (
+          <button type="button" disabled={busy || !scopeCurrent || refreshRequired || !readyCount || !policyReady || (allowContracts && contractMode !== 'allowFutureClassification')}
+            onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">
+            {busy ? 'Ожидание операции…' : attempted ? 'Подтвердить повтор оставшихся' : internalOnly ? 'Отметить как внутренние' : 'Изменить учёт'}
+          </button>
+        )}
       </div>
     </div>
   </div>;
