@@ -4711,7 +4711,8 @@ describe('MoneyOperations integration', () => {
     const cashAccount = fields.getByLabelText('Счёт / касса');
     await within(cashAccount).findByText('Основная касса');
     fireEvent.change(cashAccount, { target: { value: '103' } });
-    fireEvent.change(fields.getByLabelText('Основание'), { target: { value: 'Согласованная оплата' } });
+    const basis = within(screen.getByRole('group', { name: 'Основание и примечания' })).getByLabelText('Основание');
+    fireEvent.change(basis, { target: { value: 'Согласованная оплата' } });
     fireEvent.change(date, { target: { value: '2027-01-01' } });
     await fields.findByPlaceholderText('Введите номер');
     expect(number).toHaveProperty('required', true);
@@ -4910,7 +4911,8 @@ describe('MoneyOperations integration', () => {
     const post = getLastButton('Провести');
     expect(post).toHaveProperty('disabled', false);
     fireEvent.change(fields.getByLabelText('Дата'), { target: { value: '2026-04-30' } });
-    fireEvent.change(fields.getByLabelText('Основание'), { target: { value: 'Приём наличных по договору' } });
+    const basis = within(screen.getByRole('group', { name: 'Основание и примечания' })).getByLabelText('Основание');
+    fireEvent.change(basis, { target: { value: 'Приём наличных по договору' } });
     expect(post).toHaveProperty('disabled', true);
     expect(getLastButton('Печать')).toHaveProperty('disabled', true);
     expect(getLastButton('PDF')).toHaveProperty('disabled', true);
