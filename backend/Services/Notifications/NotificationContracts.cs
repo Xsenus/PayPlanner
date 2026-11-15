@@ -1035,7 +1035,10 @@ public sealed record NotificationMessage(
     string? HtmlBody = null,
     bool IsSensitive = false,
     string Purpose = NotificationPurposes.ManualTest,
-    bool IsApprovedSmsCriticalEvent = false);
+    bool IsApprovedSmsCriticalEvent = false)
+{
+    internal DateTime? TaskReminderDueAt { get; init; }
+}
 
 public sealed record NotificationRecipient(
     int? UserId,

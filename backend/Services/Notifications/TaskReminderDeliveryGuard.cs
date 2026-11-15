@@ -66,7 +66,7 @@ internal static class TaskReminderDeliveryGuard
             && TaskJournalReminderNotificationService.IsReminderDue(dueAt, reminder, nowUtc, zone);
     }
 
-    private static bool MatchesOriginalDueAt(string? metadataJson, DateTime currentDueAt)
+    internal static bool MatchesOriginalDueAt(string? metadataJson, DateTime currentDueAt)
     {
         if (string.IsNullOrWhiteSpace(metadataJson)) return true;
         try

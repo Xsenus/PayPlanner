@@ -10993,6 +10993,142 @@ public partial class NotificationServiceTests
     }
 
     [Theory]
+    [InlineData("inactive")]
+    [InlineData("unapproved")]
+    [InlineData("no task access")]
+    [InlineData("personal channel disabled")]
+    [InlineData("role channel disabled")]
+    public async Task RetryDeliveryAsync_SkipsReminderWhenRecipientNoLongerQualifies(string change)
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var user = await CreateUserAsync(db, "task-reminder-fresh-access@example.com");
+        var due = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело",
+            Title = "Напоминание",
+            AssigneeUserId = user.Id,
+            DueAt = due,
+            Status = "new",
+            RemindersJson = "[\"atDue\"]",
+            ChannelsJson = "[\"email\"]",
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+
+        var original = new NotificationDelivery
+        {
+            EventKey = $"task:{task.Id}:reminder:atDue:20260604100000",
+            Channel = NotificationChannels.Email,
+            RecipientUserId = user.Id,
+            RecipientAddress = user.Email,
+            Subject = "Напоминание",
+            Status = NotificationDeliveryStatus.Failed,
+        };
+        db.NotificationDeliveries.Add(original);
+        await db.SaveChangesAsync();
+
+        var preference = new UserNotificationPreferenceSnapshot([], new Dictionary<string, IReadOnlyList<string>>
+        {
+            [UserNotificationTypes.TaskReminder] = [NotificationChannels.Email],
+        });
+        switch (change)
+        {
+            case "inactive":
+                user.IsActive = false;
+                break;
+            case "unapproved":
+                user.IsApproved = false;
+                break;
+            case "no task access":
+                db.RolePermissions.Add(new RolePermission { RoleId = user.RoleId, Section = RolePermissionCatalog.Tasks, CanView = false });
+                break;
+            case "personal channel disabled":
+                db.UserSettings.Add(new UserSetting
+                {
+                    UserId = user.Id,
+                    Key = UserNotificationPreferenceSettings.SettingKey,
+                    Value = UserNotificationPreferenceSettings.Serialize(preference),
+                });
+                break;
+            case "role channel disabled":
+                db.SystemSettings.Add(new SystemSetting
+                {
+                    Key = RoleNotificationPreferenceSettings.SettingKey,
+                    Value = RoleNotificationPreferenceSettings.Serialize(new Dictionary<int, UserNotificationPreferenceSnapshot> { [user.RoleId] = preference }),
+                });
+                break;
+        }
+        await db.SaveChangesAsync();
+
+        var email = new RecordingEmailService();
+        var service = CreateService(db, email, new RecordingTelegramService(), timeProvider: new FixedTimeProvider(due));
+        var delivery = Assert.Single(await service.RetryDeliveryAsync(original.Id));
+        Assert.Equal(NotificationDeliveryStatus.Skipped, delivery.Status);
+        Assert.Equal(NotificationDeliveryStatus.Failed, original.Status);
+        Assert.Empty(email.Messages);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task TaskReminderExternalDelivery_UsesOriginalDailyDeadlineWhenAvailable(bool retry, bool moved)
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var user = await CreateUserAsync(db, "overdue-reminder-original-deadline@example.com");
+        db.UserSettings.Add(new UserSetting { UserId = user.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "UTC" });
+        var now = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
+        var originalDueAt = now.AddDays(-2);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело",
+            Title = "Просроченная задача",
+            AssigneeUserId = user.Id,
+            DueAt = moved ? originalDueAt.AddHours(1) : originalDueAt,
+            Status = "new",
+            RemindersJson = "[\"dailyOverdue\"]",
+            ChannelsJson = "[\"email\"]",
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var key = $"task:{task.Id}:reminder:dailyOverdue:20260604";
+        var email = new RecordingEmailService();
+        var service = CreateService(db, email, new RecordingTelegramService(), timeProvider: new FixedTimeProvider(now));
+
+        IReadOnlyList<NotificationDelivery> deliveries;
+        if (retry)
+        {
+            var original = new NotificationDelivery
+            {
+                EventKey = key, Channel = NotificationChannels.Email, RecipientUserId = user.Id,
+                RecipientAddress = user.Email, Subject = "Просроченная задача", Status = NotificationDeliveryStatus.Failed,
+            };
+            db.NotificationDeliveries.Add(original);
+            db.UserNotifications.Add(new UserNotification
+            {
+                EventKey = key, Type = UserNotificationTypes.TaskReminder, RecipientUserId = user.Id,
+                ObjectType = "task", ObjectId = task.Id, TaskJournalItemId = task.Id,
+                MetadataJson = JsonSerializer.Serialize(new { dueAt = originalDueAt }),
+            });
+            await db.SaveChangesAsync();
+            deliveries = await service.RetryDeliveryAsync(original.Id);
+        }
+        else
+        {
+            deliveries = await service.SendAsync(new NotificationRecipient(user.Id, user.FullName, user.Email, null),
+                new NotificationMessage("Просроченная задача", "Проверьте срок") { TaskReminderDueAt = originalDueAt },
+                [NotificationChannels.Email], key, CancellationToken.None);
+        }
+
+        Assert.Equal(moved ? NotificationDeliveryStatus.Skipped : NotificationDeliveryStatus.Sent, Assert.Single(deliveries).Status);
+        Assert.Equal(moved ? 0 : 1, email.Messages.Count);
+    }
+
+    [Theory]
     [InlineData(NotificationDeliveryStatus.Sent, false)]
     [InlineData(NotificationDeliveryStatus.Pending, false)]
     [InlineData(NotificationDeliveryStatus.Failed, true)]

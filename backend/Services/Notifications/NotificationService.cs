@@ -717,7 +717,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                         ["reminder.body"] = reminderBody,
                     }),
                 isSensitive: false,
-                purpose: NotificationPurposes.TaskReminder);
+                purpose: NotificationPurposes.TaskReminder) with { TaskReminderDueAt = dueAt };
 
             if (inAppEnabled)
             {
@@ -4643,7 +4643,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             return;
         }
 
-        if (!await CanSendTaskReminderDeliveryAsync(delivery, cancellationToken))
+        if (!await CanSendTaskReminderDeliveryAsync(delivery, message.TaskReminderDueAt, cancellationToken))
         {
             delivery.Status = NotificationDeliveryStatus.Skipped;
             delivery.Error = "Напоминание больше не актуально для получателя.";
@@ -4742,7 +4742,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         delivery.Error = $"Канал '{delivery.Channel}' не поддерживается.";
     }
 
-    private async Task<bool> CanSendTaskReminderDeliveryAsync(NotificationDelivery delivery, CancellationToken ct)
+    private async Task<bool> CanSendTaskReminderDeliveryAsync(NotificationDelivery delivery, DateTime? originalDueAt, CancellationToken ct)
     {
         if (!delivery.EventKey.StartsWith("task:", StringComparison.Ordinal)) return true;
         var parts = delivery.EventKey.Split(':', 6);
@@ -4752,16 +4752,39 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             || delivery.RecipientUserId is not > 0)
             return false;
 
-        var task = await _context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(delivery.RecipientUserId.Value)
+        var recipientId = delivery.RecipientUserId.Value;
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, recipientId.ToString(CultureInfo.InvariantCulture))], "TaskReminder"));
+        var access = await _context.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
+        if (access is null) return false;
+
+        var task = await _context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(recipientId)
             .Where(current => current.Id == taskId)
+            .ApplyTaskVisibility(access.Visibility, _context)
             .Select(current => new { current.DueAt, current.RemindersJson, current.ChannelsJson })
             .SingleOrDefaultAsync(ct);
         if (task is null || !DeserializeList(task.RemindersJson).Contains(parts[3], StringComparer.OrdinalIgnoreCase)
             || !DeserializeList(task.ChannelsJson).Contains(delivery.Channel, StringComparer.OrdinalIgnoreCase))
             return false;
 
-        return await TaskReminderDeliveryGuard.MatchesCurrentScheduleAsync(_context,
-            delivery.RecipientUserId.Value, task.DueAt, parts[3], parts[4], _timeProvider.GetUtcNow().UtcDateTime, ct);
+        if (originalDueAt is DateTime plannedDueAt
+            && CalendarTimeZoneHelper.NormalizeUtcInstant(plannedDueAt) != CalendarTimeZoneHelper.NormalizeUtcInstant(task.DueAt))
+            return false;
+        if (originalDueAt is null && parts[3] == "dailyOverdue")
+        {
+            var root = GetTaskReminderRootKey(delivery.EventKey);
+            var metadata = await _context.UserNotifications.AsNoTracking()
+                .Where(notification => notification.EventKey == root && notification.RecipientUserId == recipientId
+                    && notification.Type == UserNotificationTypes.TaskReminder)
+                .Select(notification => notification.MetadataJson)
+                .SingleOrDefaultAsync(ct);
+            if (!TaskReminderDeliveryGuard.MatchesOriginalDueAt(metadata, task.DueAt)) return false;
+        }
+
+        var channels = await ResolveUserNotificationChannelsAsync(recipientId, UserNotificationTypes.TaskReminder, [delivery.Channel], ct);
+        return channels.Contains(delivery.Channel, StringComparer.OrdinalIgnoreCase)
+            && await TaskReminderDeliveryGuard.MatchesCurrentScheduleAsync(_context,
+                recipientId, task.DueAt, parts[3], parts[4], _timeProvider.GetUtcNow().UtcDateTime, ct);
     }
 
     private static NotificationRecipient? BuildRetryRecipient(NotificationDelivery delivery, string channel)
