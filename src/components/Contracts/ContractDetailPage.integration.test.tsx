@@ -1213,6 +1213,7 @@ describe('ContractDetailPage integration', () => {
     ['act', 'replaced', 'chronology'], ['act', 'focus moved', 'chronology'],
     ['invoice', 'available', 'overview'], ['act', 'available', 'overview'], ['payment', 'available', 'overview'],
     ['act', 'replaced', 'overview'], ['act', 'focus moved', 'overview'],
+    ['act', 'retry', 'chronology'], ['act', 'retry with moved focus', 'overview'],
   ] as const)('returns from a linked %s with %s focus in %s', async (kind, outcome, source) => {
     const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
     const openAct = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
@@ -1258,7 +1259,11 @@ describe('ContractDetailPage integration', () => {
     view.unmount();
 
     let finishActRead!: (value: typeof acts) => void;
-    if (outcome !== 'available') {
+    const retry = outcome === 'retry' || outcome === 'retry with moved focus';
+    if (retry) {
+      vi.mocked(apiService.getActsSummary).mockRejectedValueOnce(new Error('Сводка актов временно недоступна.'));
+      vi.mocked(apiService.getActsSummary).mockImplementationOnce(() => new Promise(resolve => { finishActRead = resolve; }));
+    } else if (outcome !== 'available') {
       vi.mocked(apiService.getActsSummary).mockImplementationOnce(() => new Promise(resolve => { finishActRead = resolve; }));
     }
     const returned = render(<ContractDetailPage contractId={77} onBack={vi.fn()}
@@ -1268,6 +1273,18 @@ describe('ContractDetailPage integration', () => {
     if (outcome === 'available') {
       const button = await within(heading.closest('section')!).findByRole('button', { name: buttons[kind] });
       await waitFor(() => expect(document.activeElement).toBe(button));
+    } else if (retry) {
+      const section = within(heading.closest('section')!);
+      const repeat = await section.findByRole('button', { name: source === 'overview' ? 'Повторить загрузку этапов' : 'Повторить загрузку' });
+      expect(document.activeElement).toBe(heading);
+      repeat.focus();
+      fireEvent.click(repeat);
+      const tab = screen.getByRole('button', { name: tabName });
+      if (outcome === 'retry with moved focus') tab.focus();
+      await waitFor(() => expect(finishActRead).toBeTypeOf('function'));
+      await act(async () => finishActRead({ ...acts, lastSignedAt: '2026-11-06', lastSignedActId: 219, lastSignedActNumber: 'А-219' }));
+      const button = await section.findByRole('button', { name: buttons[kind] });
+      expect(document.activeElement).toBe(outcome === 'retry with moved focus' ? tab : button);
     } else {
       expect(document.activeElement).toBe(document.body);
       const tab = screen.getByRole('button', { name: tabName });

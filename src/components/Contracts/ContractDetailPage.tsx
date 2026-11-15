@@ -756,6 +756,7 @@ export function ContractDetailPage({
     && lifecycleDocument.current?.origin === activeTab ? lifecycleDocument.current : null;
   const partiesHeading = useRef<HTMLHeadingElement>(null);
   const focusReturnedSection = useRef(restoreParties || Boolean(returnPosition?.returnTab));
+  const returnedLifecycleErrorHeading = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
     if (focusDocumentId === undefined || loading || contract?.id !== contractId) return;
@@ -785,21 +786,32 @@ export function ContractDetailPage({
 
   useEffect(() => {
     if (!focusReturnedSection.current || loading || !canView || contract?.id !== contractId) return;
+    const heading = activeTab === 'overview' ? overviewStagesHeading.current : chronologyHeading.current;
     if (lifecycleDocumentToFocus) {
       const { tab } = lifecycleDocumentToFocus;
-      if ((tab === 'invoices' && onOpenInvoiceEditor && !settlementResult)
-        || (tab === 'acts' && onOpenActEditor && !actSummaryResult)
-        || (tab === 'money' && onOpenMoneyEditor && !standaloneResult)) return;
+      const summary = tab === 'invoices' && canViewInvoices && onOpenInvoiceEditor ? settlementResult
+        : tab === 'acts' && canViewActs && onOpenActEditor ? actSummaryResult
+          : tab === 'money' && canViewPayments && onOpenMoneyEditor ? standaloneResult : undefined;
+      if (summary === null) return;
+      if (summary && 'error' in summary) {
+        if (heading && document.activeElement === document.body) {
+          returnedLifecycleErrorHeading.current = heading;
+          heading.focus();
+        }
+        return;
+      }
     }
     focusReturnedSection.current = false;
     lifecycleDocument.current = null;
-    if (document.activeElement !== document.body) return;
+    const activeElement = document.activeElement;
+    const restoreFocus = activeElement === document.body || activeElement === returnedLifecycleErrorHeading.current;
+    returnedLifecycleErrorHeading.current = null;
+    if (!restoreFocus) return;
     if (activeTab === returnPosition?.returnTab) {
-      const heading = activeTab === 'overview' ? overviewStagesHeading : chronologyHeading;
-      (lifecycleDocumentButton.current ?? heading.current)?.focus();
+      (lifecycleDocumentButton.current ?? heading)?.focus();
     }
     if (activeTab === 'clients') partiesHeading.current?.focus();
-  }, [activeTab, actSummaryResult, canView, contract?.id, contractId, lifecycleDocumentToFocus, loading,
+  }, [activeTab, actSummaryResult, canView, canViewActs, canViewInvoices, canViewPayments, contract?.id, contractId, lifecycleDocumentToFocus, loading,
     onOpenActEditor, onOpenInvoiceEditor, onOpenMoneyEditor, returnPosition?.returnTab, settlementResult, standaloneResult]);
 
   const showContractActs = (signedWithDateOnly = false) => {
