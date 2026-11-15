@@ -1236,8 +1236,20 @@ public sealed class YandexDiskController : ControllerBase
     }
 
     [HttpPost("crm/cases/{caseId:int}/folder/tasks/{taskId:int}/files/{fileId:int}")]
-    public async Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundTaskFile(int caseId, int taskId, int fileId,
+    public Task<ActionResult<YandexDiskOperationResultDto>> UploadBoundTaskFile(int caseId, int taskId, int fileId,
         [FromHeader(Name = "If-Match")] string? version, CancellationToken ct, [FromQuery] string? path = null)
+        => UseBoundTaskFileAsync(caseId, taskId, fileId, version, path, ct);
+
+    [HttpGet("crm/cases/{caseId:int}/folder/tasks/{taskId:int}/files/{fileId:int}/verification")]
+    public Task<ActionResult<YandexDiskOperationResultDto>> VerifyBoundTaskFile(int caseId, int taskId, int fileId,
+        [FromHeader(Name = "If-Match")] string? version, [FromQuery] string? path, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return UseBoundTaskFileAsync(caseId, taskId, fileId, version, path, ct, verifyOnly: true);
+    }
+
+    private async Task<ActionResult<YandexDiskOperationResultDto>> UseBoundTaskFileAsync(int caseId, int taskId, int fileId,
+        string? version, string? path, CancellationToken ct, bool verifyOnly = false)
     {
         if (!TryCaseFolderPath(path, out var relative)) return BadRequest("Некорректный путь внутри папки дела.");
         var files = await QueryVisibleCaseTaskFilesAsync(caseId, taskId, ct);
@@ -1249,7 +1261,7 @@ public sealed class YandexDiskController : ControllerBase
             {
                 var current = await QueryVisibleCaseTaskFilesAsync(caseId, taskId, token);
                 return await current.AnyAsync(item => item.Id == fileId && item.ClientCaseDocumentId == documentId, token);
-            });
+            }, verifyOnly);
         }
 
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
@@ -1271,14 +1283,20 @@ public sealed class YandexDiskController : ControllerBase
         await using var localFile = read.Status == ProductStorageReadStatus.Legacy ? OpenLegacyTaskFileForDisk(attachment) : null;
         var stream = read.Status == ProductStorageReadStatus.Legacy ? localFile : verifiedFile?.Content;
         if (stream is null) return NotFound();
-        var currentFiles = await QueryVisibleCaseTaskFilesAsync(caseId, taskId, ct);
-        if (!await currentFiles.AnyAsync(item => item.Id == fileId && item.ClientCaseDocumentId == null
-            && item.StoragePath == attachment.StoragePath && item.OriginalFileName == attachment.OriginalFileName
-            && item.ContentType == attachment.ContentType && item.SizeBytes == attachment.SizeBytes
-            && item.DocumentKey == attachment.DocumentKey && item.Version == attachment.Version
-            && item.UploadedAt == attachment.UploadedAt, ct))
-            return NotFound();
+        async Task<bool> SourceIsCurrent(CancellationToken token)
+        {
+            var currentFiles = await QueryVisibleCaseTaskFilesAsync(caseId, taskId, token);
+            return await currentFiles.AnyAsync(item => item.Id == fileId && item.ClientCaseDocumentId == null
+                && item.StoragePath == attachment.StoragePath && item.OriginalFileName == attachment.OriginalFileName
+                && item.ContentType == attachment.ContentType && item.SizeBytes == attachment.SizeBytes
+                && item.DocumentKey == attachment.DocumentKey && item.Version == attachment.Version
+                && item.UploadedAt == attachment.UploadedAt, token);
+        }
+
+        if (!await SourceIsCurrent(ct)) return NotFound();
         var destination = relative.Length == 0 ? fileName : $"{relative}/{fileName}";
+        if (verifyOnly)
+            return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream, SourceIsCurrent, ct);
         return await WriteToBoundCaseFolderAsync(caseId, stored, binding, destination, stream, attachment.ContentType,
             "CrmTaskFileUploadedToCaseFolder", "Вложение задачи сохранено в папке дела на Яндекс.Диске.",
             new { CaseId = caseId, TaskId = taskId, FileId = fileId }, ct);
@@ -1345,21 +1363,25 @@ public sealed class YandexDiskController : ControllerBase
         if (!await IsCurrentCaseDocumentAsync(document, ct)) return NotFound();
         if (sourceIsCurrent is not null && !await sourceIsCurrent(ct)) return NotFound();
         var destination = relative.Length == 0 ? fileName : $"{relative}/{fileName}";
-        if (verifyOnly) return await VerifyBoundCaseDocumentAsync(document, stored, binding, destination, stream, ct);
+        if (verifyOnly)
+            return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream,
+                async token => await IsCurrentCaseDocumentAsync(document, token)
+                    && (sourceIsCurrent is null || await sourceIsCurrent(token)), ct);
         return await WriteToBoundCaseFolderAsync(caseId, stored, binding, destination, stream, document.ContentType,
             "CrmDocumentUploadedToCaseFolder", "Документ сохранён в папке дела на Яндекс.Диске.",
             new { CaseId = caseId, DocumentId = documentId }, ct);
     }
 
-    private async Task<ActionResult<YandexDiskOperationResultDto>> VerifyBoundCaseDocumentAsync(ClientCaseDocument document,
-        string? stored, CaseFolderBinding binding, string destination, Stream stream, CancellationToken ct)
+    private async Task<ActionResult<YandexDiskOperationResultDto>> VerifyBoundCopyAsync(int caseId, string? stored,
+        CaseFolderBinding binding, string destination, Stream stream, Func<CancellationToken, Task<bool>> sourceIsCurrent,
+        CancellationToken ct)
     {
-        if (await CheckCaseFolderReadAsync(document.ClientCaseId, stored, ct, forEdit: true) is { } unavailable) return unavailable;
+        if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is { } unavailable) return unavailable;
         try
         {
             var confirmed = await _service.VerifyBoundFileAsync(binding.ConnectionId, binding.Folder, destination, stream, ct);
-            if (await CheckCaseFolderReadAsync(document.ClientCaseId, stored, ct, forEdit: true) is { } changed) return changed;
-            if (!await IsCurrentCaseDocumentAsync(document, ct)) return NotFound();
+            if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is { } changed) return changed;
+            if (!await sourceIsCurrent(ct)) return NotFound();
             return new YandexDiskOperationResultDto { Success = confirmed, Path = confirmed ? destination : string.Empty };
         }
         catch (YandexDiskOperationException ex)

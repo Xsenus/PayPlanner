@@ -102,6 +102,19 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('Проверьте содержимое папки перед повтором.', 'Я.Диск'));
     await waitFor(() => expect(copy.hasAttribute('disabled')).toBe(false));
     expect(apiMock.getCaseDiskFolder).toHaveBeenCalledTimes(folderReads + 1);
+    const verifyAction = { name: 'Проверить копию: late-case.pdf, версия 2' };
+    apiMock.verifyTaskFileOnBoundCaseDisk
+      .mockResolvedValueOnce({ success: true, path: 'current-case.pdf' })
+      .mockResolvedValueOnce({ success: true, path: 'late-case.pdf' });
+    const verify = await within(card).findByRole('button', verifyAction);
+    fireEvent.click(verify);
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('Не удалось подтвердить совпадение с исходным вложением.', 'Я.Диск'));
+    await waitFor(() => expect(verify.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(verify);
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Копия на Яндекс.Диске совпадает с вложением задачи.', 'Я.Диск'));
+    expect(within(card).queryByRole('button', verifyAction)).toBeNull();
+    expect(apiMock.verifyTaskFileOnBoundCaseDisk).toHaveBeenCalledTimes(2);
+    expect(apiMock.verifyTaskFileOnBoundCaseDisk).toHaveBeenLastCalledWith(100, 101, 600, 'case-binding', '', expect.any(AbortSignal));
     expect(apiMock.uploadTaskFileToBoundCaseDiskFolder).toHaveBeenCalledTimes(1);
     apiMock.uploadTaskFileToBoundCaseDiskFolder.mockClear();
 

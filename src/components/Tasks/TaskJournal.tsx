@@ -112,7 +112,7 @@ import {
 } from '../../utils/taskStickerStyles';
 import type { CaseCalendarEvent, CaseCalendarSummary, Client, ClientCase, LegalEntitySummary } from '../../types';
 import type { MenuSectionPermissions, TaskSectionPermissions } from '../../types/permissions';
-import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus, isUncertainSaveOutcome } from '../../utils/errorUtils';
 import { readTaskActivityRoute } from '../../utils/taskActivityRoute';
 import { formatCurrencySmart } from '../../utils/formatters';
 import {
@@ -12695,7 +12695,13 @@ function TaskModal({
   const savedCaseTitle = state?.task?.clientCaseTitle || `Дело №${savedCaseId}`;
   const caseFileCopyOwner = useDocumentDeliveryOwner(JSON.stringify([caseReferenceScope, taskId, savedCaseId, canCopyFilesToCaseDisk]));
   const caseFileCopyRequest = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => caseFileCopyRequest.current?.abort(), [caseFileCopyOwner.scope]);
+  const [pendingCaseFileCopies, setPendingCaseFileCopies] = useState<ReadonlyMap<number, { version: string; path: string }>>(
+    () => new Map(),
+  );
+  useLayoutEffect(() => {
+    setPendingCaseFileCopies(previous => previous.size ? new Map() : previous);
+    return () => caseFileCopyRequest.current?.abort();
+  }, [caseFileCopyOwner.scope]);
   const requireCompletionResult = taskSettings.requireCompletionResult !== false;
   const titleInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const newFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -13944,6 +13950,16 @@ function TaskModal({
     }
   };
 
+  const rememberCaseFileCopy = (fileId: number, destination: { version: string; path: string } | null) => {
+    setPendingCaseFileCopies(previous => {
+      if (!destination && !previous.has(fileId)) return previous;
+      const copies = new Map(previous);
+      if (destination) copies.set(fileId, destination);
+      else copies.delete(fileId);
+      return copies;
+    });
+  };
+
   const handleCopyFileToCaseDisk = async (file: TaskJournalFile) => {
     if (!taskId || !savedCaseId || !canCopyFilesToCaseDisk) return;
     const operation = caseFileCopyOwner.begin(String(file.id));
@@ -13989,13 +14005,16 @@ function TaskModal({
             : await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version);
           if (!isCurrent()) return;
           if (confirmedCaseDiskCopyPath(result, path, file.originalFileName) === null) {
-            toast.error('Яндекс.Диск не подтвердил запись. Проверьте папку дела перед повтором.', 'Я.Диск');
+            rememberCaseFileCopy(file.id, { version: folder.version, path });
+            toast.error('Яндекс.Диск не подтвердил запись. Нажмите «Проверить копию».', 'Я.Диск');
           } else {
+            rememberCaseFileCopy(file.id, null);
             toast.success(path ? `Файл скопирован в подпапку «${path}».` : 'Файл скопирован в папку дела.', 'Я.Диск');
           }
           return;
         } catch (error) {
           if (!isCurrent()) return;
+          if (isUncertainSaveOutcome(error)) rememberCaseFileCopy(file.id, { version: folder.version, path });
           if (previousVersion || !isHttpErrorStatus(error, 412)) throw error;
           if (path) {
             toast.error('Папка дела изменилась. Откройте копирование и выберите подпапку заново.', 'Я.Диск');
@@ -14014,18 +14033,65 @@ function TaskModal({
     }
   };
 
+  const handleVerifyFileOnCaseDisk = async (file: TaskJournalFile) => {
+    const destination = pendingCaseFileCopies.get(file.id);
+    if (!taskId || !savedCaseId || !canCopyFilesToCaseDisk || !destination) return;
+    const operation = caseFileCopyOwner.begin(`verify:${file.id}`);
+    if (!operation) return;
+    const request = new AbortController();
+    caseFileCopyRequest.current = request;
+    const isCurrent = () => !request.signal.aborted && operation.isCurrent();
+    try {
+      const result = await apiService.verifyTaskFileOnBoundCaseDisk(
+        savedCaseId, taskId, file.id, destination.version, destination.path, request.signal,
+      );
+      if (!isCurrent()) return;
+      if (confirmedCaseDiskCopyPath(result, destination.path, file.originalFileName) === null) {
+        toast.error('Не удалось подтвердить совпадение с исходным вложением.', 'Я.Диск');
+        return;
+      }
+      rememberCaseFileCopy(file.id, null);
+      toast.success('Копия на Яндекс.Диске совпадает с вложением задачи.', 'Я.Диск');
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (isHttpErrorStatus(error, 412)) {
+        rememberCaseFileCopy(file.id, null);
+        toast.error('Привязка папки изменилась. Не удалось проверить копию в прежней папке.', 'Я.Диск');
+      } else {
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось проверить копию вложения.'), 'Я.Диск');
+      }
+    } finally {
+      if (caseFileCopyRequest.current === request) caseFileCopyRequest.current = null;
+      operation.finish();
+    }
+  };
+
   const renderCopyFileToCaseDisk = (file: TaskJournalFile) => (
     canCopyFilesToCaseDisk && savedCaseId ? (
-      <button
-        type="button"
-        onClick={() => void handleCopyFileToCaseDisk(file)}
-        disabled={caseFileCopyOwner.busy}
-        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-sky-200 text-sky-700 transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60"
-        title="Скопировать в папку дела на Яндекс.Диске"
-        aria-label={`Скопировать в папку дела на Яндекс.Диске: ${file.originalFileName}, версия ${file.version}`}
-      >
-        {caseFileCopyOwner.kind === String(file.id) ? <Loader2 className="h-4 w-4 animate-spin" /> : <Copy className="h-4 w-4" />}
-      </button>
+      <>
+        <button
+          type="button"
+          onClick={() => void handleCopyFileToCaseDisk(file)}
+          disabled={caseFileCopyOwner.busy}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-sky-200 text-sky-700 transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60"
+          title="Скопировать в папку дела на Яндекс.Диске"
+          aria-label={`Скопировать в папку дела на Яндекс.Диске: ${file.originalFileName}, версия ${file.version}`}
+        >
+          {caseFileCopyOwner.kind === String(file.id) ? <Loader2 className="h-4 w-4 animate-spin" /> : <Copy className="h-4 w-4" />}
+        </button>
+        {pendingCaseFileCopies.has(file.id) && (
+          <button
+            type="button"
+            onClick={() => void handleVerifyFileOnCaseDisk(file)}
+            disabled={caseFileCopyOwner.busy}
+            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-sky-200 px-2 text-xs font-medium text-sky-700 hover:bg-sky-50 disabled:opacity-60"
+            aria-label={`Проверить копию: ${file.originalFileName}, версия ${file.version}`}
+          >
+            {caseFileCopyOwner.kind === `verify:${file.id}` && <Loader2 className="h-4 w-4 animate-spin" />}
+            Проверить копию
+          </button>
+        )}
+      </>
     ) : null
   );
 

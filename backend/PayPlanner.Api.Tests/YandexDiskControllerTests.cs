@@ -679,6 +679,18 @@ public sealed class YandexDiskControllerTests
         Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
         Assert.Equal(1, service.BoundUploadCount);
 
+        var staleVerification = await employee.VerifyBoundTaskFile(clientCase.Id, task.Id, attachment.Id,
+            originalVersion, "Суд/Приложения", ct);
+        Assert.Equal(412, Assert.IsType<ObjectResult>(staleVerification.Result).StatusCode);
+        Assert.Null(service.BoundVerifiedPath);
+        var linkedVerification = (await employee.VerifyBoundTaskFile(clientCase.Id, task.Id, attachment.Id,
+            bound.Version, "Суд/Приложения", ct)).Value!;
+        Assert.True(linkedVerification.Success);
+        Assert.Equal("Суд/Приложения/report.pdf", linkedVerification.Path);
+        Assert.Equal(linkedVerification.Path, service.BoundVerifiedPath);
+        Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundVerifiedContent);
+        Assert.Equal(1, service.BoundUploadCount);
+
         attachment.ClientCaseDocument = null;
         attachment.ClientCaseDocumentId = null;
         await db.SaveChangesAsync(ct);
@@ -718,6 +730,25 @@ public sealed class YandexDiskControllerTests
             Assert.Equal("Суд/report.pdf", managedCopy.Path);
             Assert.Equal(managedCopy.Path, service.BoundUploadPath);
             Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
+
+            var verified = (await employee.VerifyBoundTaskFile(clientCase.Id, task.Id, attachment.Id,
+                bound.Version, "Суд", ct)).Value!;
+            Assert.True(verified.Success);
+            Assert.Equal("Суд/report.pdf", verified.Path);
+            Assert.Equal(verified.Path, service.BoundVerifiedPath);
+            Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundVerifiedContent);
+
+            service.BeforeBoundVerifyReturns = async () =>
+            {
+                task.ClientCaseId = null;
+                await db.SaveChangesAsync(ct);
+            };
+            Assert.IsType<NotFoundResult>((await employee.VerifyBoundTaskFile(
+                clientCase.Id, task.Id, attachment.Id, bound.Version, "Суд", ct)).Result);
+            Assert.Equal(2, service.BoundUploadCount);
+            task.ClientCaseId = clientCase.Id;
+            await db.SaveChangesAsync(ct);
+            service.BeforeBoundVerifyReturns = null;
 
             taskReader.Status = ProductStorageReadStatus.Legacy;
             Assert.True((await employee.UploadBoundTaskFile(clientCase.Id, task.Id, attachment.Id, bound.Version, ct)).Value!.Success);
@@ -1160,6 +1191,7 @@ public sealed class YandexDiskControllerTests
         public int BoundUploadCount { get; private set; }
         public string? BoundVerifiedPath { get; private set; }
         public byte[]? BoundVerifiedContent { get; private set; }
+        public Func<Task>? BeforeBoundVerifyReturns { get; set; }
 
         public async Task<bool> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName, Stream content, CancellationToken ct)
         {
@@ -1167,6 +1199,7 @@ public sealed class YandexDiskControllerTests
             await content.CopyToAsync(buffer, ct);
             BoundVerifiedPath = fileName;
             BoundVerifiedContent = buffer.ToArray();
+            if (BeforeBoundVerifyReturns is not null) await BeforeBoundVerifyReturns();
             return true;
         }
 

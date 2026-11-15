@@ -3472,6 +3472,15 @@ export class ApiService {
     });
   }
 
+  async verifyTaskFileOnBoundCaseDisk(caseId: number, taskId: number, fileId: number, version: string, path: string,
+    signal?: AbortSignal) {
+    const query = buildQuery({ path: path || undefined });
+    return this.request<YandexDiskOperationResultDto>(
+      `/yandex-disk/crm/cases/${caseId}/folder/tasks/${taskId}/files/${fileId}/verification${query}`,
+      { cache: 'no-store', signal, headers: { 'If-Match': version } },
+    );
+  }
+
   async downloadCaseDiskFile(caseId: number, path: string, version: string, signal?: AbortSignal) {
     const session = captureAuthSessionIdentity();
     const query = buildQuery({ path });

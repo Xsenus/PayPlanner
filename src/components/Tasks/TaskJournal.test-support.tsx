@@ -65,6 +65,7 @@ const apiMock = vi.hoisted(() => ({
   getCaseDiskFolder: vi.fn(),
   listCaseDiskFolder: vi.fn(),
   uploadTaskFileToBoundCaseDiskFolder: vi.fn(),
+  verifyTaskFileOnBoundCaseDisk: vi.fn(),
   deleteTaskJournalFile: vi.fn(),
   deleteTaskJournalItem: vi.fn(),
 }));
