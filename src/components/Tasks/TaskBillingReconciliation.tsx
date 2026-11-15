@@ -340,20 +340,20 @@ export async function readSelectedUnbilledTasks(
   });
 }
 
-function confirmWorkMatchPage(
+function confirmTaskJournalPage(
   response: Awaited<ReturnType<typeof apiService.getTaskJournalItems>>,
   page: number,
   pageSize: number,
   matchesScope: (task: TaskJournalItem) => boolean,
 ) {
   if (!Number.isSafeInteger(response.total) || response.total < 0 || response.page !== page || response.pageSize !== pageSize) {
-    throw new Error('Не удалось подтвердить количество и страницу связанных задач.');
+    throw new Error('Не удалось подтвердить количество и страницу задач.');
   }
   const expectedCount = Math.min(pageSize, Math.max(0, response.total - (page - 1) * pageSize));
   if (response.items.length !== expectedCount || new Set(response.items.map(task => task.id)).size !== response.items.length) {
-    throw new Error('Список связанных задач изменился при загрузке. Повторите запрос.');
+    throw new Error('Список задач изменился при загрузке. Повторите запрос.');
   }
-  if (!response.items.every(matchesScope)) {
+  if (!response.items.every(task => Number.isSafeInteger(task.id) && task.id > 0 && matchesScope(task))) {
     throw new Error('Полученный список задач не соответствует выбранному отбору. Обновите задачи и повторите запрос.');
   }
 }
@@ -372,7 +372,7 @@ async function readWorkMatchPages(
       ...filters, status: 'all', page, pageSize: workMatchPageSize,
     }, { signal, cache: 'no-store' });
     signal.throwIfAborted();
-    confirmWorkMatchPage(response, page, workMatchPageSize, matchesScope);
+    confirmTaskJournalPage(response, page, workMatchPageSize, matchesScope);
     total ??= response.total;
     if (response.total !== total) throw new Error('Список задач изменился при загрузке.');
     if (total > maxRows) return null;
@@ -493,7 +493,7 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, o
     }, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
-        confirmWorkMatchPage(data, page, invoicePageSize, task => task.billingInvoiceId === invoiceId);
+        confirmTaskJournalPage(data, page, invoicePageSize, task => task.billingInvoiceId === invoiceId);
         const lastPage = Math.max(1, Math.ceil(data.total / invoicePageSize));
         if (page > lastPage) {
           onPositionChange(previous => ({ ...previous, page: lastPage }));
@@ -1020,21 +1020,26 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   useEffect(() => {
     const controller = new AbortController();
     setTaskError('');
-    void apiService.getTaskJournalItems({ ...taskQueueParams, page: taskPage, pageSize: taskPageSize }, { signal: controller.signal })
+    void apiService.getTaskJournalItems({ ...taskQueueParams, page: taskPage, pageSize: taskPageSize },
+      { signal: controller.signal, cache: 'no-store' })
       .then(page => {
         if (controller.signal.aborted) return;
+        confirmTaskJournalPage(page, taskPage, taskPageSize, task => (task.clientId ?? null) === (clientId ?? null)
+          && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled'
+          && (contractId === undefined || task.billingContractId === contractId)
+          && (taskCaseId === undefined || task.clientCaseId === taskCaseId));
         const lastPage = Math.max(1, Math.ceil(page.total / taskPageSize));
         if (taskPage > lastPage) {
           setTaskPage(lastPage);
           return;
         }
-        const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
-          && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled'
-          && (contractId === undefined || task.billingContractId === contractId)
-          && (taskCaseId === undefined || task.clientCaseId === taskCaseId));
-        setTasks({ items, total: page.total });
+        setTasks({ items: page.items, total: page.total });
       })
-      .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        setTasks(null);
+        setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.'));
+      });
     return () => controller.abort();
   }, [clientId, legalEntityId, contractId, taskCaseId, taskPage, taskQueueParams, reload, taskListRetry]);
 
@@ -1273,8 +1278,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setTaskGroupSelectionError('');
     setRefreshNotice('');
     try {
-      const items = await readWorkMatchPages(taskQueueParams, task => Number.isSafeInteger(task.id) && task.id > 0
-        && hasOwner(task) && task.billingStatus === 'unbilled'
+      const items = await readWorkMatchPages(taskQueueParams, task => hasOwner(task) && task.billingStatus === 'unbilled'
         && (contractId === undefined || task.billingContractId === contractId)
         && (taskCaseId === undefined || task.clientCaseId === taskCaseId), controller.signal, TASK_BULK_BILLING_LIMIT);
       if (!operation.isCurrent() || controller.signal.aborted) return;

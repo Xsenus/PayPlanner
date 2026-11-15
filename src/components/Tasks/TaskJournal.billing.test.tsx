@@ -455,9 +455,14 @@ describe('TaskJournal', () => {
     await renderJournal([selected, firstPageTask], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа с другой страницы' }));
-    apiMock.getTaskJournalItems.mockImplementation(async params => params?.taskIds
+    const firstPage = [firstPageTask, ...Array.from({ length: 99 }, (_, index) =>
+      createTask({ ...firstPageTask, id: 342 + index, title: `Работа ${index + 2}` }))];
+    const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+    apiMock.getTaskJournalItems.mockImplementation(async (...args) => args[0]?.taskIds
       ? { items: [selected], total: 1, page: 1, pageSize: 1 }
-      : { items: [firstPageTask], total: 101, page: 1, pageSize: 100 });
+      : args[0]?.clientId === selected.clientId && args[0]?.billingStatus === 'unbilled'
+        ? { items: firstPage, total: 101, page: 1, pageSize: 100 }
+        : readTasks(...args));
     fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     expect(await dialog.findByText('Выбрано задач: 1')).toBeTruthy();
@@ -998,7 +1003,7 @@ describe('TaskJournal', () => {
       await waitFor(() => expect(retry).toHaveProperty('disabled', false));
       const nextGroupTask = createTask({ ...task, id: 342, title: 'Работа по следующему договору', status: 'new' });
       apiMock.getTaskJournalItems.mockImplementation(async (...args) => args[0]?.billingStatus === 'unbilled'
-        ? { items: [nextGroupTask], total: 1, page: 1, pageSize: 50 } : readTasks(...args));
+        ? { items: [nextGroupTask], total: 1, page: args[0].page ?? 1, pageSize: args[0].pageSize ?? 50 } : readTasks(...args));
       fireEvent.click(retry);
       await reopened.findByText(/Изменено: 1/);
       expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenLastCalledWith({
@@ -1306,7 +1311,7 @@ describe('TaskJournal', () => {
     expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
     apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [linkedTask, linkedTask], total: 2, page: 1, pageSize: 25 });
     fireEvent.click(retryLinkedTasks);
-    expect(await dialog.findByText('Список связанных задач изменился при загрузке. Повторите запрос.')).toBeTruthy();
+    expect(await dialog.findByText('Список задач изменился при загрузке. Повторите запрос.')).toBeTruthy();
     expect(dialog.queryByText('Доступно связанных задач: 2')).toBeNull();
     expect(dialog.queryByRole('link', { name: /Ранее привязанная работа/ })).toBeNull();
     fireEvent.click(dialog.getByRole('button', { name: 'Повторить загрузку связанных задач' }));
@@ -2771,6 +2776,43 @@ describe('TaskJournal', () => {
     }
     expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
+  it.each(['short', 'wrong owner', 'wrong page'] as const)('keeps marked tasks while retrying an invalid queue page (%s)', async response => {
+    const first = createTask({ id: 700, title: 'Работа для сверки', billingStatus: 'unbilled' });
+    const tasks = [first, ...Array.from({ length: 100 }, (_, index) =>
+      createTask({ ...first, id: 701 + index, title: `Следующая работа ${index + 1}` }))];
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
+    fireEvent.click(await screen.findByRole('button', { name: '101 задача без счёта у 1 клиента' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    await dialog.findByText('Платные задачи без счёта (101)');
+    const nextPage = dialog.getByRole('button', { name: 'Следующие задачи' });
+    await waitFor(() => expect(nextPage).toHaveProperty('disabled', false));
+    const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+    apiMock.getTaskJournalItems.mockImplementationOnce(async (...args) => {
+      const page = await readTasks(...args);
+      if (response === 'wrong page') return { ...page, page: 1 };
+      return { ...page, items: response === 'short' ? [] : [{ ...page.items[0], clientId: 11 }] };
+    });
+
+    fireEvent.click(nextPage);
+    const retry = await dialog.findByRole('button', { name: 'Повторить загрузку задач' });
+    expect(dialog.queryByText('Платные задачи без счёта (101)')).toBeNull();
+    expect(dialog.queryByRole('checkbox', { name: /Следующая работа/ })).toBeNull();
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(dialog.getByRole('button', { name: 'Подготовить новый счёт' })).toHaveProperty('disabled', true);
+    expect(dialog.getByRole('button', { name: 'Отметить как внутренние' })).toHaveProperty('disabled', true);
+
+    fireEvent.click(retry);
+    await dialog.findByText('Платные задачи без счёта (101)');
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(await dialog.findByRole('checkbox', { name: /Следующая работа 100/ })).toHaveProperty('checked', false);
+    expect(dialog.queryByRole('button', { name: 'Повторить загрузку задач' })).toBeNull();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
   });
 
   it('keeps selected work across pages of one contract and links only the reviewed versions', async () => {
