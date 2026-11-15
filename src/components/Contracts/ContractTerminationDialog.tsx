@@ -6,6 +6,7 @@ import type { ContractTerminationCheck } from '../../types';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { toRuDate } from '../../utils/dateUtils';
+import { validateContractTerminationCheck } from '../../utils/contracts';
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { clearDebtClosureRecovery, readDebtClosureRecovery, writeDebtClosureRecovery,
   type DebtClosureRecovery } from '../../utils/contractDebtClosureRecovery';
@@ -182,11 +183,12 @@ export function ContractTerminationDialog({
   useEffect(() => {
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && owner.isCurrent();
-    void apiService.getContractTerminationCheck(contractId, controller.signal).then(value => {
+    void apiService.getContractTerminationCheck(contractId, controller.signal).then(result => {
       if (!current()) return;
+      const value = validateContractTerminationCheck(result, contractId);
       const closure = closureToVerify.current;
       if (closure) {
-        const invoice = Array.isArray(value?.invoices) ? value.invoices.find(item => item?.id === closure.evidence.invoiceId) : undefined;
+        const invoice = value.invoices?.find(item => item.id === closure.evidence.invoiceId);
         if (invoice && confirmsDebtClosure(invoice, closure.evidence)) {
           setNotice(debtClosureNotice(invoice.number || `№ ${invoice.id}`, closure));
           setUnconfirmedCancellation(null);

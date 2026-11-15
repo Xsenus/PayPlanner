@@ -19,6 +19,7 @@ import {
   getContractEffectiveAmount,
   getContractInvoicingMetrics,
   getContractReconciliationWarnings,
+  validateContractTerminationCheck,
 } from '../../utils/contracts';
 import { fromInputToApiDate, todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
@@ -430,8 +431,9 @@ export function ContractDetailPage({
       return;
     }
     const controller = new AbortController();
-    void apiService.getContractTerminationCheck(contractId, controller.signal).then(check => {
+    void apiService.getContractTerminationCheck(contractId, controller.signal).then(result => {
       if (!controller.signal.aborted) {
+        const check = validateContractTerminationCheck(result, contractId);
         const payments = (check.standalonePayments ?? []).filter(payment => payment.outstanding > 0 || payment.requiresInvoiceLinkReview);
         setOutstandingPayments({ key: outstandingPaymentsKey,
           result: { payments, restricted: check.hasRestrictedStandalonePayments === true } });

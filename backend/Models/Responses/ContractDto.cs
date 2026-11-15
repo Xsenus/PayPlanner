@@ -74,6 +74,7 @@ public class ContractLegalEntityDto
 
 public sealed class ContractTerminationCheckDto
 {
+    public int ContractId { get; set; }
     public string? ContractStatus { get; set; }
     public bool HasUnpaidInvoices { get; set; }
     public int UnpaidInvoiceCount { get; set; }

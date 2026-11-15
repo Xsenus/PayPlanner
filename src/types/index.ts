@@ -4044,6 +4044,7 @@ export interface Contract {
 }
 
 export interface ContractTerminationCheck {
+  contractId?: number;
   contractStatus?: ContractStatus | null;
   hasUnpaidInvoices: boolean;
   unpaidInvoiceCount: number;

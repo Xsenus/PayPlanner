@@ -3372,6 +3372,24 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
+  it('blocks termination and keeps its draft when the financial review belongs to a different contract', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const check = { contractId: 77, contractStatus: 'Concluded' as const, financialReviewVersion: 'review-77',
+      hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, invoiceCount: 0, invoices: [], standalonePayments: [] };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce({ ...check, contractId: 78 }).mockResolvedValueOnce(check);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    expect((await dialog.findByRole('alert')).textContent).toContain('Не удалось подтвердить сведения о счетах и платежах договора.');
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });
+    expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Проверить счета ещё раз' }));
+    await dialog.findByText('По договору нет счетов с неоплаченным остатком.');
+    expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'По соглашению сторон');
+    expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', false);
+  });
+
   it('keeps the draft and checks balances again when termination is rejected', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce({

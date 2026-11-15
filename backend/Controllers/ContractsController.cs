@@ -2588,6 +2588,7 @@ public class ContractsController : ControllerBase
 
         return new ContractTerminationCheckDto
         {
+            ContractId = contract.Id,
             ContractStatus = contract.Status,
             HasUnpaidInvoices = unpaidInvoices.Count > 0,
             UnpaidInvoiceCount = unpaidInvoices.Count,

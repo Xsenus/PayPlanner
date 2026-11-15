@@ -1,4 +1,59 @@
-import type { Contract, ContractBillingMode, ContractCounterpartyRole, ContractStatus } from '../types';
+import type { Contract, ContractBillingMode, ContractCounterpartyRole, ContractStatus, ContractTerminationCheck } from '../types';
+
+const validReviewCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
+const validReviewId = (value: number) => Number.isSafeInteger(value) && value > 0;
+const validReviewMoney = (value: number) => typeof value === 'number' && Number.isSafeInteger(Math.round(value * 100));
+const validReviewAmount = (value: number) => validReviewMoney(value) && value >= 0;
+const validReviewDirection = (value: string) => value === 'Income' || value === 'Expense';
+const validReviewVersion = (value: string | null | undefined) => value == null
+  || (typeof value === 'string' && value.trim().length > 0);
+
+function validReviewRows<T extends { id: number }>(rows: T[] | undefined, validate: (row: T) => boolean) {
+  return rows === undefined || (Array.isArray(rows)
+    && rows.every(row => row != null && validReviewId(row.id) && validate(row))
+    && new Set(rows.map(row => row.id)).size === rows.length);
+}
+
+export function validateContractTerminationCheck(check: ContractTerminationCheck, contractId: number) {
+  const readable = check != null && typeof check.hasUnpaidInvoices === 'boolean'
+    && validReviewCount(check.unpaidInvoiceCount) && validReviewAmount(check.unpaidInvoiceAmount)
+    && (check.hasUnpaidInvoices || (check.unpaidInvoiceCount === 0 && check.unpaidInvoiceAmount === 0))
+    && (check.invoiceCount === undefined || (validReviewCount(check.invoiceCount) && check.unpaidInvoiceCount <= check.invoiceCount))
+    && validReviewVersion(check.settlementVersion) && validReviewVersion(check.financialReviewVersion)
+    && [check.hasStandalonePayments, check.hasStandaloneOutstanding, check.hasRestrictedStandalonePayments,
+      check.requiresSettlementReconciliation].every(value => value === undefined || typeof value === 'boolean')
+    && validReviewRows(check.invoices, invoice => validReviewDirection(invoice.direction)
+      && (invoice.number == null || typeof invoice.number === 'string')
+      && typeof invoice.ownershipConfirmed === 'boolean' && validReviewAmount(invoice.paid) && validReviewAmount(invoice.outstanding)
+      && validReviewMoney(invoice.amount)
+      && [invoice.cancelledOutstanding, invoice.cancellableInstallmentAmount, invoice.closableDirectOutstanding,
+        invoice.closableInstallmentOutstanding].every(value => value === undefined || validReviewAmount(value))
+      && validReviewVersion(invoice.installmentCancellationVersion)
+      && validReviewRows(invoice.installments, installment => typeof installment.dueDate === 'string'
+        && validReviewMoney(installment.amount) && validReviewAmount(installment.paid)
+        && validReviewAmount(installment.outstanding) && validReviewAmount(installment.cancelledAmount)
+        && (installment.hasReceivedMoney === undefined || typeof installment.hasReceivedMoney === 'boolean')))
+    && validReviewRows(check.standalonePayments, payment => validReviewDirection(payment.direction)
+      && (payment.reference == null || typeof payment.reference === 'string')
+      && typeof payment.dueDate === 'string' && (payment.lastPaidDate == null || typeof payment.lastPaidDate === 'string')
+      && validReviewAmount(payment.paid) && validReviewAmount(payment.outstanding)
+      && (payment.requiresInvoiceLinkReview === undefined || typeof payment.requiresInvoiceLinkReview === 'boolean')
+      && (payment.referencedInvoice == null || (validReviewId(payment.referencedInvoice.id) && validReviewDirection(payment.referencedInvoice.direction))));
+
+  // Older endpoints omit the identity and some detail fields. Once identity is present,
+  // require the full review envelope returned by the current endpoint.
+  const invoices = check?.invoices;
+  const fullReview = readable && (check.contractId === undefined || (check.contractId === contractId
+    && check.financialReviewVersion != null && typeof check.contractStatus === 'string' && check.contractStatus.trim().length > 0
+    && check.invoiceCount !== undefined && Array.isArray(invoices) && invoices.length <= check.invoiceCount
+    && (invoices.length < check.invoiceCount || check.hasUnpaidInvoices === (check.unpaidInvoiceCount > 0))
+    && Array.isArray(check.standalonePayments)
+    && invoices.filter(invoice => invoice.outstanding > 0).length === check.unpaidInvoiceCount
+    && Math.round(invoices.reduce((total, invoice) => total + invoice.outstanding, 0) * 100)
+      === Math.round(check.unpaidInvoiceAmount * 100)));
+  if (!fullReview) throw new Error('Не удалось подтвердить сведения о счетах и платежах договора. Повторите проверку.');
+  return check;
+}
 
 export type ContractActivityDate = 'signed' | 'terminated';
 export type ContractCounterpartyFilter = ContractCounterpartyRole | 'Unspecified';

@@ -2175,6 +2175,7 @@ public class ContractsControllerTests
 
         var read = await CreateAdminController(db).GetTerminationCheck(contract.Id, CancellationToken.None);
         var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(read.Result).Value);
+        Assert.Equal(contract.Id, check.ContractId);
         Assert.Equal(status, check.ContractStatus);
         Assert.False(string.IsNullOrEmpty(check.FinancialReviewVersion));
     }
