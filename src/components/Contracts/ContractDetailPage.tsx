@@ -32,7 +32,7 @@ import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelect
 import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDeliveryModal';
 import { ElectronicSignatureModal } from '../Documents/ElectronicSignatureModal';
 import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog';
-import { ContractTerminationDialog, type ContractTerminationInput } from './ContractTerminationDialog';
+import { ContractTerminationDialog, type ClosedTerminationStatus, type ContractTerminationInput } from './ContractTerminationDialog';
 import { contractDebtClosureRecoveryKey, readDebtClosureRecovery, type DebtClosureRecovery } from '../../utils/contractDebtClosureRecovery';
 import { ContractTasksPanel, type ContractTaskListPosition } from './ContractTasksPanel';
 import { ContractCommentsPanel } from './ContractCommentsPanel';
@@ -755,7 +755,7 @@ export function ContractDetailPage({
       else financialListHeading.current?.focus();
     }
     focusOpenedSection.current = null;
-  }, [activeTab]);
+  }, [activeTab, canCreateTerminationAgreement]);
 
   const accountingTrigger = useRef<HTMLButtonElement>(null);
   const accountingMenuId = useId();
@@ -1305,6 +1305,25 @@ export function ContractDetailPage({
           })),
       };
     });
+  };
+
+  const openClosedTerminationContract = async (status: ClosedTerminationStatus, owner: DocumentDeliveryRead) => {
+    if (!contract || !owner.isCurrent()) return;
+    const id = contract.id;
+    const current = await apiService.getContract(id, { cache: 'no-store' });
+    if (!owner.isCurrent()) return;
+    if (current.id !== id || current.status !== status) {
+      throw new Error('Статус договора не подтвердился. Повторите попытку или откройте карточку заново.');
+    }
+
+    setContract(current);
+    setAmountInput(formatAmountInput(current.billingMode === 'Fixed' ? current.amount : null));
+    setTerminationRequest(null);
+    if (status === 'Terminated' && current.terminationDate && current.terminationTerms?.trim()) {
+      openTerminationAgreement();
+    } else {
+      setActiveTab('overview');
+    }
   };
 
   const submitTermination = async (input: ContractTerminationInput, owner: DocumentDeliveryRead) => {
@@ -3632,6 +3651,7 @@ export function ContractDetailPage({
           initialDate={todayYMD()} requiresReason={requiresFinancialActionReason} owner={terminationRequest.owner}
           canCancelInstallments={canCancelInstallments} debtClosureRecovery={debtClosureRecovery} recoveryKey={terminationRequest.recoveryKey}
           onDebtClosureRecovery={setDebtClosureRecovery} onClose={() => setTerminationRequest(null)}
+          onOpenClosedContract={status => openClosedTerminationContract(status, terminationRequest.owner)}
           onSubmit={input => submitTermination(input, terminationRequest.owner)} />
       ) : null}
       {addendumRequest?.isCurrent() && canEditContract && canExport && !workflowDisabled && (

@@ -3313,6 +3313,47 @@ describe('ContractDetailPage integration', () => {
     expect(vi.mocked(apiService.getContractTerminationCheck)).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['Terminated', 'Cancelled'] as const)('stops termination when the refreshed contract is %s', async status => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0 };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({ ...check, contractStatus: 'Concluded' })
+      .mockResolvedValueOnce({ ...check, contractStatus: status });
+    const getContract = vi.mocked(apiService.getContract);
+    getContract.mockResolvedValueOnce(contractFixture)
+      .mockRejectedValueOnce(new Error('Карточка временно недоступна.'))
+      .mockResolvedValueOnce({
+        ...contractFixture, status,
+        ...(status === 'Terminated' ? { terminationDate: '2026-05-22', terminationTerms: 'Условия коллеги' } : {}),
+      });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    const draft = dialog.getByLabelText('Условия расторжения');
+    fireEvent.change(draft, { target: { value: 'Введённый черновик' } });
+    fireEvent.click(await dialog.findByRole('button', { name: 'Обновить счета и платежи' }));
+
+    const action = await dialog.findByRole('button', {
+      name: status === 'Terminated' ? 'Открыть сохранённое соглашение' : 'Обновить карточку договора',
+    });
+    expect(draft).toHaveProperty('value', 'Введённый черновик');
+    expect(dialog.queryByRole('button', { name: 'Оформить расторжение' })).toBeNull();
+    fireEvent.submit(draft.closest('form')!);
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+    expect(apiService.cancelInvoice).not.toHaveBeenCalled();
+    fireEvent.click(action);
+    expect(await dialog.findByText('Карточка временно недоступна.')).toBeTruthy();
+    expect(draft).toHaveProperty('value', 'Введённый черновик');
+
+    fireEvent.click(action);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Расторжение договора/ })).toBeNull());
+    expect(getContract).toHaveBeenLastCalledWith(77, { cache: 'no-store' });
+    if (status === 'Terminated') {
+      expect(await screen.findByText('Условия коллеги')).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Соглашение о расторжении' })).toHaveFocus();
+    }
+  });
+
   it('preserves the agreed amount and requires reviewed manual terms when automatic settlement becomes unavailable', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, paid: 1000, outstanding: 0, ownershipConfirmed: true };

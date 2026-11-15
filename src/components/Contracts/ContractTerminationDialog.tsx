@@ -20,6 +20,8 @@ export type ContractTerminationInput = {
   settlement?: { agreedAmount: number; settlementVersion: string; overpaymentToOffset?: number };
 };
 
+export type ClosedTerminationStatus = 'Terminated' | 'Cancelled';
+
 type Props = {
   contractId: number;
   number: string;
@@ -31,6 +33,7 @@ type Props = {
   recoveryKey: string | null;
   onDebtClosureRecovery: (recovery: DebtClosureRecovery | null) => void;
   onClose: () => void;
+  onOpenClosedContract: (status: ClosedTerminationStatus) => Promise<void>;
   onSubmit: (input: ContractTerminationInput) => Promise<void>;
 };
 
@@ -116,7 +119,7 @@ function previewInstallmentClosure(invoice: TerminationInvoice, amount: number, 
 
 export function ContractTerminationDialog({
   contractId, number, initialDate, requiresReason, canCancelInstallments, owner,
-  debtClosureRecovery, recoveryKey, onDebtClosureRecovery, onClose, onSubmit,
+  debtClosureRecovery, recoveryKey, onDebtClosureRecovery, onClose, onOpenClosedContract, onSubmit,
 }: Props) {
   const headingId = useId();
   const outstandingNoticeId = useId();
@@ -137,7 +140,10 @@ export function ContractTerminationDialog({
     outcome: SettlementOutcome | null;
     invoices: Map<number, SettlementInvoice>;
   } | null>(null);
-  const [check, setCheck] = useState<ContractTerminationCheck | null>(null);
+  const [checkResult, setCheck] = useState<ContractTerminationCheck | null>(null);
+  const closedStatus = checkResult?.contractStatus === 'Terminated' || checkResult?.contractStatus === 'Cancelled'
+    ? checkResult.contractStatus : null;
+  const check = closedStatus ? null : checkResult;
   const [reviewedFinancialVersion, setReviewedFinancialVersion] = useState<string | null>(null);
   const [checkError, setCheckError] = useState('');
   const [submitError, setSubmitError] = useState('');
@@ -185,6 +191,21 @@ export function ContractTerminationDialog({
     });
     return () => controller.abort();
   }, [attempt, contractId, owner, onDebtClosureRecovery, recoveryKey]);
+
+  async function openClosedContract() {
+    if (!closedStatus || submitting.current || !owner.isCurrent()) return;
+    submitting.current = true;
+    setBusy(true);
+    setSubmitError('');
+    try {
+      await onOpenClosedContract(closedStatus);
+    } catch (error) {
+      if (owner.isCurrent()) setSubmitError(extractDisplayErrorMessage(error, 'Не удалось открыть актуальную карточку договора. Повторите попытку.'));
+    } finally {
+      submitting.current = false;
+      if (owner.isCurrent()) setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -284,7 +305,7 @@ export function ContractTerminationDialog({
   const invoices = check?.invoices ?? [];
   const hasRestrictedInvoices = check?.invoiceCount !== undefined && invoices.length < check.invoiceCount;
   const selectedInvoice = invoices.find(invoice => invoice.id === cancellationInvoiceId);
-  const invoiceToReview = invoices.find(invoice => invoice.id === unconfirmedCancellation?.invoiceId
+  const invoiceToReview = checkResult?.invoices?.find(invoice => invoice.id === unconfirmedCancellation?.invoiceId
     && invoice.direction === 'Income' && invoice.ownershipConfirmed);
   const direct = selectedInvoice?.closableDirectOutstanding ?? 0;
   const installment = selectedInvoice?.closableInstallmentOutstanding ?? 0;
@@ -418,7 +439,14 @@ export function ContractTerminationDialog({
         onKeyDown={trapFocus} className="max-h-full w-full max-w-2xl overflow-auto rounded-xl bg-white p-5 shadow-xl">
         <h2 id={headingId} className="text-lg font-semibold">Расторжение договора № {number}</h2>
         <form onSubmit={event => void submit(event)} className="mt-4 space-y-4">
-          <fieldset disabled={busy} className="space-y-3">
+          {closedStatus && (
+            <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+              {closedStatus === 'Terminated'
+                ? 'Договор уже расторгнут. В сохранённом соглашении можно посмотреть утверждённые условия.'
+                : 'Договор уже аннулирован. Откройте актуальную карточку договора.'}
+            </p>
+          )}
+          <fieldset disabled={busy || Boolean(closedStatus)} className="space-y-3">
             <label className="grid gap-1 text-sm">Дата расторжения
               <input type="date" required value={date} onChange={event => setDate(event.target.value)} className={inputClass} />
             </label>
@@ -428,7 +456,7 @@ export function ContractTerminationDialog({
             <label className="grid gap-1 text-sm">{requiresReason ? 'Причина расторжения' : 'Причина расторжения (необязательно)'}
               <textarea required={requiresReason} maxLength={1000} rows={2} value={reason} onChange={event => setReason(event.target.value)} className={inputClass} />
             </label>
-            {check ? (
+            {closedStatus ? null : check ? (
               <div className={`flex flex-wrap items-baseline justify-between gap-2 rounded-lg p-3 text-sm ${check.hasUnpaidInvoices ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-700'}`}>
                 <span>{hasRestrictedInvoices
                   ? 'Полный остаток по договору недоступен. Часть счетов скрыта по правам доступа.'
@@ -443,7 +471,7 @@ export function ContractTerminationDialog({
                 <button type="button" className="font-medium text-indigo-700 underline" onClick={refreshCheck}>Проверить счета ещё раз</button>
               </div>
             ) : <p role="status" className="text-sm text-slate-600">Проверяем счета договора…</p>}
-            {!check && debtClosureRecovery && (
+            {!closedStatus && !check && debtClosureRecovery && (
               <p role="status" className="text-sm text-slate-600">
                 Проверяем закрытие остатка. Если проверка прервалась, её можно повторить из этой вкладки без новой операции.
               </p>
@@ -453,10 +481,10 @@ export function ContractTerminationDialog({
                 <label className="grid gap-1">Согласованная итоговая сумма по договору
                   <input value={agreedAmount} readOnly className={inputClass} />
                 </label>
-                <p className="text-slate-600">Сумма сохранена в черновике. Расчёт появится после проверки счетов.</p>
+                {!closedStatus && <p className="text-slate-600">Сумма сохранена в черновике. Расчёт появится после проверки счетов.</p>}
               </div>
             )}
-            {!check && cancellationInvoiceId !== null && (
+            {!closedStatus && !check && cancellationInvoiceId !== null && (
               <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
                 <p className="font-medium">Черновик закрытия остатка</p>
                 <label className="grid gap-1">Сумма к закрытию
@@ -825,7 +853,8 @@ export function ContractTerminationDialog({
             )}
             {unconfirmedCancellation && (
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-                <p role="alert">Не удалось подтвердить закрытие остатка{invoiceToReview && ` по счёту ${invoiceToReview.number}`}. Сверьте счёт перед новой операцией.</p>
+                <p role="alert">Не удалось подтвердить закрытие остатка{invoiceToReview && ` по счёту ${invoiceToReview.number}`}.
+                  {closedStatus ? ' Откройте счёт для сверки.' : ' Сверьте счёт перед новой операцией.'}</p>
                 {invoiceToReview ? (
                   <>
                     <p>Запрошено к закрытию {money(unconfirmedCancellation.requested)}. Остаток до запроса {money(unconfirmedCancellation.outstandingBefore)}.</p>
@@ -846,7 +875,7 @@ export function ContractTerminationDialog({
                       </button>
                     </div>
                   </>
-                ) : check && <p>Счёт недоступен в расчёте. Проверьте его в журнале счетов.</p>}
+                ) : checkResult && <p>Счёт недоступен в расчёте. Проверьте его в журнале счетов.</p>}
               </div>
             )}
             {invoices.some(invoice => !invoice.ownershipConfirmed) && (
@@ -941,10 +970,17 @@ export function ContractTerminationDialog({
           )}
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" disabled={busy} onClick={close} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Отмена</button>
-            <button type="submit" aria-describedby={hasPendingDebtClosure ? outstandingNoticeId : undefined}
-              disabled={busy || !check || settlementNeedsReview || invalidAgreedAmount || invalidOffset || cancellationInvoiceId !== null || !!unconfirmedCancellation} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
-              {busy && cancellationInvoiceId === null ? 'Оформляем расторжение…' : 'Оформить расторжение'}
-            </button>
+            {closedStatus ? (
+              <button type="button" disabled={busy} onClick={() => void openClosedContract()}
+                className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                {busy ? 'Открываем договор…' : closedStatus === 'Terminated' ? 'Открыть сохранённое соглашение' : 'Обновить карточку договора'}
+              </button>
+            ) : (
+              <button type="submit" aria-describedby={hasPendingDebtClosure ? outstandingNoticeId : undefined}
+                disabled={busy || !check || settlementNeedsReview || invalidAgreedAmount || invalidOffset || cancellationInvoiceId !== null || !!unconfirmedCancellation} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                {busy && cancellationInvoiceId === null ? 'Оформляем расторжение…' : 'Оформить расторжение'}
+              </button>
+            )}
           </div>
         </form>
       </div>

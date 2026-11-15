@@ -2151,6 +2151,22 @@ public class ContractsControllerTests
         Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync(row => row.Id == contract.Id)).Status);
     }
 
+    [Theory]
+    [InlineData(ContractStatus.Terminated)]
+    [InlineData(ContractStatus.Cancelled)]
+    public async Task GetTerminationCheck_ReturnsCurrentClosedContractStatus(string status)
+    {
+        await using var db = await CreateContextAsync();
+        var contract = new Contract { Number = "TERMINATION-STATUS", Date = new DateTime(2026, 5, 1), Status = status };
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+
+        var read = await CreateAdminController(db).GetTerminationCheck(contract.Id, CancellationToken.None);
+        var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(read.Result).Value);
+        Assert.Equal(status, check.ContractStatus);
+        Assert.False(string.IsNullOrEmpty(check.FinancialReviewVersion));
+    }
+
     [Fact]
     public async Task Terminate_RequiresTermsForUnpaidStandalonePaymentAndPreservesPayment()
     {
