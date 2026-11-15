@@ -2659,6 +2659,49 @@ describe('TaskJournal', () => {
     },
   );
 
+  it.each([false, true])('prepares the selected contract across all pages without writing (repeated row: %s)', async repeated => {
+    const first = createTask({ id: 700, title: 'Первая работа', billingStatus: 'unbilled',
+      billingContractId: 101, billingContractNumber: 'А-101' });
+    const tasks = Array.from({ length: 227 }, (_, offset) => createTask({
+      ...first, id: first.id + offset, title: offset === 0 ? first.title : `Работа ${offset + 1}`,
+    }));
+    tasks.push(createTask({ ...first, id: 999, title: 'Чужой договор', billingContractId: 102 }));
+    await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
+    const ordinaryRead = apiMock.getTaskJournalItems.getMockImplementation()!;
+    if (repeated) apiMock.getTaskJournalItems.mockImplementation(async (params, options) => {
+      const page = await ordinaryRead(params, options);
+      if (params?.pageSize === 200 && params?.page === 2 && params?.billingContractId === 101) {
+        return { ...page, items: [first, ...page.items.slice(1)] };
+      }
+      return page;
+    });
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Только договор №А-101' }));
+    await dialog.findByText('Платные задачи без счёта (227)');
+    fireEvent.click(await dialog.findByRole('checkbox', { name: /Первая работа/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить задачи на всех страницах (227)' }));
+
+    for (const page of [1, 2]) {
+      await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+        clientId: first.clientId, billingContractId: 101, billingStatus: 'unbilled', pageSize: 200, page,
+      }), { signal: expect.any(AbortSignal), cache: 'no-store' }));
+    }
+    if (repeated) {
+      await dialog.findByText('Задача повторилась на нескольких страницах.');
+      expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    } else {
+      await dialog.findByText('Выбрано задач: 227');
+      expect(dialog.getByText('Добавлено задач со всех страниц: 226.')).toBeTruthy();
+      expect(dialog.getByRole('button', { name: 'Отметить как внутренние' })).toBeEnabled();
+    }
+    expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
   it('keeps selected work across pages of one contract and links only the reviewed versions', async () => {
     const first = createTask({ id: 700, title: 'Работа на первой странице', billingStatus: 'unbilled',
       billingContractId: 101, billingContractNumber: 'А-101' });

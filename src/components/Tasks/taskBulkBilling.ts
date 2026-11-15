@@ -3,6 +3,7 @@ import type { TaskBillingBulkItemResult, TaskBillingBulkReason, TaskBillingBulkR
 
 export type BillingTarget = 'billable' | 'internal';
 export type BillingSnapshot = { scopeKey: string; scopeLabel: string; tasks: TaskJournalItem[] };
+export const TASK_BULK_BILLING_LIMIT = 500;
 
 export const BILLING_PREVIEW_GROUPS = [
   ['eligible', 'Предварительно подходят'],
@@ -27,9 +28,9 @@ export const BILLING_REASONS: Record<TaskBillingBulkReason, string> = {
 };
 
 export function freezeBillingSelection(tasks: TaskJournalItem[], scopeKey: string, scopeLabel: string): BillingSnapshot {
-  if (!tasks.length || tasks.length > 500 || tasks.some((task) => !Number.isSafeInteger(task.id) || task.id <= 0
+  if (!tasks.length || tasks.length > TASK_BULK_BILLING_LIMIT || tasks.some((task) => !Number.isSafeInteger(task.id) || task.id <= 0
     || (task.updatedAt != null && typeof task.updatedAt !== 'string'))) {
-    throw new Error('Выберите от 1 до 500 задач на текущей странице.');
+    throw new Error(`Выберите от 1 до ${TASK_BULK_BILLING_LIMIT} задач.`);
   }
   const unique = new Map<number, TaskJournalItem>();
   for (const task of tasks) {

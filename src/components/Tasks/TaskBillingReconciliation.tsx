@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiHttpFailure, apiService, type TaskJournalListParams } from '../../services/api';
 import type { Invoice, InvoiceLineItem, PaymentStatus } from '../../types';
 import type { TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { toRuDate } from '../../utils/dateUtils';
 import { useDialog } from '../../hooks/useDialog';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { SystemSelect } from '../ui/SystemSelect';
 import { LookupSelect, type LookupSelectOption } from '../ui/LookupSelect';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
-import { BILLING_REASONS } from './taskBulkBilling';
+import { BILLING_REASONS, TASK_BULK_BILLING_LIMIT } from './taskBulkBilling';
 
 const taskPageSize = 100;
 const invoicePageSize = 25;
@@ -353,7 +354,7 @@ function confirmWorkMatchPage(
     throw new Error('Список связанных задач изменился при загрузке. Повторите запрос.');
   }
   if (!response.items.every(matchesScope)) {
-    throw new Error('Не удалось подтвердить связь задач со счётом.');
+    throw new Error('Полученный список задач не соответствует выбранному отбору. Обновите задачи и повторите запрос.');
   }
 }
 
@@ -361,6 +362,7 @@ async function readWorkMatchPages(
   filters: TaskJournalListParams,
   matchesScope: (task: TaskJournalItem) => boolean,
   signal: AbortSignal,
+  maxRows = workMatchMaxPages * workMatchPageSize,
 ) {
   const items = new Map<number, TaskJournalItem>();
   let total: number | undefined;
@@ -373,7 +375,7 @@ async function readWorkMatchPages(
     confirmWorkMatchPage(response, page, workMatchPageSize, matchesScope);
     total ??= response.total;
     if (response.total !== total) throw new Error('Список задач изменился при загрузке.');
-    if (total > workMatchMaxPages * workMatchPageSize) return null;
+    if (total > maxRows) return null;
     for (const task of response.items) {
       if (items.has(task.id)) throw new Error('Задача повторилась на нескольких страницах.');
       items.set(task.id, task);
@@ -676,6 +678,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [draftError, setDraftError] = useState('');
   const draftCheck = useRef<AbortController | null>(null);
   const namedMatchCheck = useRef<AbortController | null>(null);
+  const taskGroupSelectionRequest = useRef<AbortController | null>(null);
+  const [taskGroupSelectionError, setTaskGroupSelectionError] = useState('');
   const [linkedMatchNames, setLinkedMatchNames] = useState<{ invoice: Invoice; names: Set<string> } | null>(null);
   const [namedMatchError, setNamedMatchError] = useState<{ invoice: Invoice; message: string } | null>(null);
   const [namedMatchReview, setNamedMatchReview] = useState<{ invoice: Invoice; rows: SelectionReviewRow[] } | null>(null);
@@ -689,6 +693,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [linkCheckDetailsCollapsed, setLinkCheckDetailsCollapsed] = useState(false);
 
   const { clientId, legalEntityId } = owner;
+  const contractId = contractFilter?.id;
+  const taskQueueParams = useMemo<TaskJournalListParams>(() => ({
+    ...queueFilters, clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
+    billingStatus: 'unbilled', billingContractId: contractId, clientCaseId: taskCaseId, search: taskSearch || undefined,
+  }), [clientId, legalEntityId, queueFilters, contractId, taskCaseId, taskSearch]);
+  const taskGroupSelectionOwner = useDocumentDeliveryOwner(JSON.stringify([identityKey, taskQueueParams, canEdit]));
   const readVisibleTaskBatch = useCallback(async (taskIds: number[], signal: AbortSignal) => {
     const page = await apiService.getTaskJournalItems({
       clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
@@ -987,16 +997,14 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       pendingNavigationConfirmation.current?.abort();
       draftCheck.current?.abort();
       namedMatchCheck.current?.abort();
+      taskGroupSelectionRequest.current?.abort();
     };
   }, []);
   useEffect(() => { notifyChanged.current = onChanged; }, [onChanged]);
   useEffect(() => {
     const controller = new AbortController();
     setTaskError('');
-    void apiService.getTaskJournalItems({ ...queueFilters, clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
-      billingStatus: 'unbilled', billingContractId: contractFilter?.id, clientCaseId: taskCaseId,
-      page: taskPage, pageSize: taskPageSize,
-      search: taskSearch || undefined }, { signal: controller.signal })
+    void apiService.getTaskJournalItems({ ...taskQueueParams, page: taskPage, pageSize: taskPageSize }, { signal: controller.signal })
       .then(page => {
         if (controller.signal.aborted) return;
         const lastPage = Math.max(1, Math.ceil(page.total / taskPageSize));
@@ -1006,13 +1014,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         }
         const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
           && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled'
-          && (!contractFilter || task.billingContractId === contractFilter.id)
+          && (contractId === undefined || task.billingContractId === contractId)
           && (taskCaseId === undefined || task.clientCaseId === taskCaseId));
         setTasks({ items, total: page.total });
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter, taskCaseId, taskPage, taskSearch, queueFilters, reload, taskListRetry]);
+  }, [clientId, legalEntityId, contractId, taskCaseId, taskPage, taskQueueParams, reload, taskListRetry]);
 
   useEffect(() => {
     if (!selectionToRefresh) return;
@@ -1232,6 +1240,53 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     }
     return next;
   });
+  const taskGroupTotal = tasks?.total ?? 0;
+  const canSelectTaskGroup = canEdit && (contractId !== undefined || taskCaseId !== undefined)
+    && taskGroupTotal > taskPageSize && !onlyNamedMatches;
+  const taskGroupSelectionDisabled = billingActionsDisabled || bulk.busy || Boolean(taskError)
+    || taskSearchInput.trim() !== taskSearch || quickSelectionCount > 0;
+  const selectTaskGroup = async () => {
+    if (!canSelectTaskGroup || taskGroupSelectionDisabled || saving.current
+      || taskGroupTotal > TASK_BULK_BILLING_LIMIT) return;
+    const operation = taskGroupSelectionOwner.begin('read');
+    if (!operation) return;
+    const controller = new AbortController();
+    taskGroupSelectionRequest.current = controller;
+    saving.current = true;
+    setBusy(true);
+    setTaskGroupSelectionError('');
+    setRefreshNotice('');
+    try {
+      const items = await readWorkMatchPages(taskQueueParams, task => Number.isSafeInteger(task.id) && task.id > 0
+        && hasOwner(task) && task.billingStatus === 'unbilled'
+        && (contractId === undefined || task.billingContractId === contractId)
+        && (taskCaseId === undefined || task.clientCaseId === taskCaseId), controller.signal, TASK_BULK_BILLING_LIMIT);
+      if (!operation.isCurrent() || controller.signal.aborted) return;
+      if (!items || items.length !== taskGroupTotal) {
+        setTaskGroupSelectionError('Список задач изменился. Обновите задачи и повторите выбор.');
+        return;
+      }
+      const editable = items.filter(canEditTask);
+      const additions = editable.filter(task => !selection.has(task.id));
+      if (selection.size + additions.length > TASK_BULK_BILLING_LIMIT) {
+        setTaskGroupSelectionError(`Можно отметить до ${TASK_BULK_BILLING_LIMIT} задач. Снимите часть прежних отметок или сузьте отбор.`);
+        return;
+      }
+      selectTasks(additions);
+      const skipped = items.length - editable.length;
+      setRefreshNotice(`Добавлено задач со всех страниц: ${additions.length}.${skipped ? ` Без права редактирования: ${skipped}.` : ''}`);
+    } catch (error) {
+      if (operation.isCurrent() && !controller.signal.aborted) {
+        setTaskGroupSelectionError(extractDisplayErrorMessage(error, 'Не удалось прочитать все страницы задач. Повторите выбор.'));
+      }
+    } finally {
+      taskGroupSelectionRequest.current = null;
+      saving.current = false;
+      if (active.current) setBusy(false);
+      operation.finish();
+    }
+  };
+
   const selectMatchingTasks = async () => {
     if (saving.current || bulk.busy || !invoiceReady || !canAddMatchingPageTasks || !matchingPageTasks.length) return;
     setRemovedQuickCount(0);
@@ -1289,6 +1344,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   };
   const changeTaskPage = (page: number) => {
     setRefreshNotice('');
+    setTaskGroupSelectionError('');
     setTasks(null);
     setTaskPage(page);
   };
@@ -1352,6 +1408,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   };
   const refresh = () => {
     if (selectionToRefresh || saving.current || bulk.busy) return;
+    setTaskGroupSelectionError('');
     if (linkCheckResult?.attempt) {
       if (!pendingLinkCheck.current) {
         pendingLinkCheck.current = linkCheckResult.attempt;
@@ -1370,6 +1427,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   };
   const refreshTaskList = () => {
     if (taskActionsDisabled || saving.current || bulk.busy) return;
+    setTaskGroupSelectionError('');
     const ids = [...new Set([...initialSelection.current, ...selection.keys()])];
     setSelectionToRefresh(ids.length ? ids : null);
     if (!ids.length) setSelectionRefreshError('');
@@ -1717,6 +1775,18 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               <button type="button" className="underline" disabled={taskActionsDisabled || bulk.busy}
                 onClick={() => filterTasksByCase(null)}>Показать задачи всех дел</button>
             </div>}
+            {canSelectTaskGroup && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                {taskGroupTotal <= TASK_BULK_BILLING_LIMIT ? (
+                  <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
+                    disabled={taskGroupSelectionDisabled} onClick={() => void selectTaskGroup()}>
+                    Отметить задачи на всех страницах ({taskGroupTotal})
+                  </button>
+                ) : <p>В отборе больше {TASK_BULK_BILLING_LIMIT} задач. Уточните поиск или выберите отдельное дело или договор.</p>}
+                {taskGroupSelectionOwner.busy && <p role="status">Проверяем все страницы задач…</p>}
+                {taskGroupSelectionError && <p role="alert" className="text-rose-700">{taskGroupSelectionError}</p>}
+              </div>
+            )}
             {taskError ? <div role="alert" className="space-y-1 text-sm text-rose-700">
               <p>{taskError}</p>
               <button type="button" disabled={taskActionsDisabled || bulk.busy} className="font-medium underline"
