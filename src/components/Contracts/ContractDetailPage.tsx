@@ -32,7 +32,8 @@ import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelect
 import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDeliveryModal';
 import { ElectronicSignatureModal } from '../Documents/ElectronicSignatureModal';
 import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog';
-import { ContractTerminationDialog, type ContractTerminationInput, type DebtClosureRecovery } from './ContractTerminationDialog';
+import { ContractTerminationDialog, type ContractTerminationInput } from './ContractTerminationDialog';
+import { contractDebtClosureRecoveryKey, readDebtClosureRecovery, type DebtClosureRecovery } from '../../utils/contractDebtClosureRecovery';
 import { ContractTasksPanel, type ContractTaskListPosition } from './ContractTasksPanel';
 import { ContractCommentsPanel } from './ContractCommentsPanel';
 import { ContractDocumentCases, type ContractDocumentCasePosition } from './ContractDocumentCases';
@@ -466,7 +467,7 @@ export function ContractDetailPage({
   const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canCancelInstallments, canViewInvoices,
     rolePermissions.accounts.viewScope, canViewPayments, rolePermissions.payments.viewScope,
     requiresFinancialActionReason, contract?.status, contract?.updatedAt]));
-  const [terminationRequest, setTerminationRequest] = useState<{ scope: string; owner: DocumentDeliveryRead } | null>(null);
+  const [terminationRequest, setTerminationRequest] = useState<{ scope: string; owner: DocumentDeliveryRead; recoveryKey: string | null } | null>(null);
   const [debtClosureRecovery, setDebtClosureRecovery] = useState<DebtClosureRecovery | null>(null);
   useEffect(() => {
     setTerminationRequest(null);
@@ -1789,7 +1790,11 @@ export function ContractDetailPage({
               type="button"
               onClick={() => {
                 const owner = terminationOwner.capture();
-                if (owner) setTerminationRequest({ scope: terminationOwner.scope, owner });
+                if (!owner) return;
+                const recoveryKey = contractDebtClosureRecoveryKey(contractId);
+                const recovered = readDebtClosureRecovery(recoveryKey);
+                if (recovered) setDebtClosureRecovery(recovered);
+                setTerminationRequest({ scope: terminationOwner.scope, owner, recoveryKey });
               }}
               disabled={terminateDisabled}
               className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60"
@@ -3625,7 +3630,7 @@ export function ContractDetailPage({
       {terminationRequest?.scope === terminationOwner.scope && terminationRequest.owner.isCurrent() && !terminateDisabled ? (
         <ContractTerminationDialog contractId={contract.id} number={contract.number || String(contract.id)}
           initialDate={todayYMD()} requiresReason={requiresFinancialActionReason} owner={terminationRequest.owner}
-          canCancelInstallments={canCancelInstallments} debtClosureRecovery={debtClosureRecovery}
+          canCancelInstallments={canCancelInstallments} debtClosureRecovery={debtClosureRecovery} recoveryKey={terminationRequest.recoveryKey}
           onDebtClosureRecovery={setDebtClosureRecovery} onClose={() => setTerminationRequest(null)}
           onSubmit={input => submitTermination(input, terminationRequest.owner)} />
       ) : null}
