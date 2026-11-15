@@ -131,6 +131,13 @@ const invoicePaymentStatus: Record<Invoice['status'], string> = {
   Cancelled: 'Аннулирован',
 };
 
+function getContractInvoicePaymentStatus(invoice: Invoice) {
+  if (invoice.status !== 'Cancelled' && invoice.outstandingAmount === 0 && (invoice.closedRemainderAmount ?? 0) > 0) {
+    return 'Остаток закрыт';
+  }
+  return invoicePaymentStatus[invoice.status] ?? '—';
+}
+
 const ACT_TABLE_COLUMNS: DetailTableColumn<ActTableColumnKey>[] = [
   { key: 'number', label: 'Номер акта', defaultWidth: 180 },
   { key: 'client', label: 'Клиент', defaultWidth: 220 },
@@ -2716,7 +2723,7 @@ export function ContractDetailPage({
                               >
                                 {item.number}
                               </button>
-                              {closedRemainderOnly && item.closedRemainderAmount != null && (
+                              {(item.closedRemainderAmount ?? 0) > 0 && (
                                 <span className="block text-xs text-slate-600">Закрыто {formatAmount(item.closedRemainderAmount)} ₽</span>
                               )}
                             </>
@@ -2733,7 +2740,7 @@ export function ContractDetailPage({
                           ) : column.key === 'outstanding' ? (
                             formatAmount(item.outstandingAmount)
                           ) : (
-                            invoicePaymentStatus[item.status] ?? '—'
+                            getContractInvoicePaymentStatus(item)
                           )}
                         </td>
                       ))}

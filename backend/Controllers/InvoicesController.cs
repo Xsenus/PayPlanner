@@ -342,7 +342,7 @@ public class InvoicesController : ControllerBase
             var filteredItems = invoiceItems.Where(item =>
                 (!status.HasValue || item.Status == status.Value)
                 && (!activeOnly || IsActiveForSettlement(item))
-                && (!closedRemainderOnly || (item.SettlementCancelledOutstanding > 0m && IsActiveForSettlement(item)))
+                && (!closedRemainderOnly || item.ClosedRemainderAmount is > 0m)
                 && (!overdueOnly || item.OverdueOutstanding is > 0m)
                 && (!outstandingOnly || (contractId.HasValue
                     ? item.OutstandingAmount > 0m && IsActiveForSettlement(item)
@@ -362,14 +362,6 @@ public class InvoicesController : ControllerBase
             if (!requiresMetadataBeforePagination)
             {
                 await EnrichInvoiceMetadataAsync(filteredPageItems, ct);
-            }
-
-            if (closedRemainderOnly)
-            {
-                foreach (var item in filteredPageItems)
-                {
-                    item.ClosedRemainderAmount = item.SettlementCancelledOutstanding;
-                }
             }
 
             return Ok(new { items = filteredPageItems, total = filteredTotal, page, pageSize });
@@ -540,7 +532,7 @@ public class InvoicesController : ControllerBase
                         latest?.SettlementLastPaymentDate, latest?.Id, latest?.Number)
                     {
                         OutstandingInvoiceCount = group.Count(item => item.OutstandingAmount > 0m),
-                        CancelledOutstanding = group.Sum(item => item.SettlementCancelledOutstanding),
+                        CancelledOutstanding = group.Sum(item => item.ClosedRemainderAmount ?? 0m),
                     };
                 })
             : null;
@@ -5427,6 +5419,7 @@ public class InvoicesController : ControllerBase
         foreach (var item in items)
         {
             var relatedPayments = new List<Payment>();
+            var closedRemainderAmount = 0m;
 
             if (item.InvoiceEntityId.HasValue
                 && linkedPaymentsByInvoiceId.TryGetValue(item.InvoiceEntityId.Value, out var linkedPayments))
@@ -5436,7 +5429,7 @@ public class InvoicesController : ControllerBase
                     && linkedPayments.FirstOrDefault(payment => payment.Id == item.Id) is { } representative
                     && linkedPayments.All(payment => InvoiceManagedPaymentRules.BelongsToContractInvoice(payment, representative, contractId)))
                 {
-                    item.SettlementCancelledOutstanding = NormalizeMoneyAmount(linkedPayments
+                    closedRemainderAmount = NormalizeMoneyAmount(linkedPayments
                         .Where(payment => payment.Id != item.Id)
                         .Sum(payment => InvoiceManagedPaymentRules.IsDirectInvoiceRemainder(payment) ? payment.Amount
                             : InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment)
@@ -5492,6 +5485,7 @@ public class InvoicesController : ControllerBase
                 item.DueDate,
                 now);
             item.IsPaid = item.Status == PaymentStatus.Completed;
+            item.ClosedRemainderAmount = closedRemainderAmount > 0m && IsActiveForSettlement(item) ? closedRemainderAmount : null;
             if (statusSourcePayments.Count > 0)
             {
                 item.OutstandingAmount = InvoicePaymentStateService.ResolveEffectiveOutstandingAmount(

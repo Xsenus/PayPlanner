@@ -1609,11 +1609,18 @@ describe('ContractDetailPage integration', () => {
     const invoices = vi.mocked(apiService.getInvoices);
     invoices.mockResolvedValue({ items: [{
       id: 407, number: 'З-407', date: '2026-11-12', createdAt: '2026-11-12',
-      type, amount: 100, paidAmount: 60, outstandingAmount: 0, closedRemainderAmount: 40, status: 'Completed', isPaid: true,
+      type, amount: 100, paidAmount: 60, outstandingAmount: 0, closedRemainderAmount: 40, status: 'Processing', isPaid: false,
     }], total: 1, page: 1, pageSize: 10 });
 
     const first = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
-    if (tab === 'analytics') fireEvent.click(await screen.findByRole('button', { name: 'Аналитика' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Бух. документы' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Счета' }));
+    const invoice = await screen.findByRole('button', { name: 'З-407' });
+    const row = within(invoice.closest('tr')!);
+    expect(row.getByText('Закрыто 40 ₽')).toBeTruthy();
+    expect(row.getByText('Остаток закрыт')).toBeTruthy();
+    expect(invoices.mock.lastCall?.[0]).not.toHaveProperty('closedRemainderOnly');
+    fireEvent.click(screen.getByRole('button', { name: tab === 'analytics' ? 'Аналитика' : 'Обзор' }));
     const settlement = within(await screen.findByRole('region', { name: 'Оплаты и остатки по счетам' }));
     const button = await settlement.findByRole('button', { name: `Открыть ${direction} счета с закрытым остатком` });
     expect(settlement.getByText(paidLabel, { selector: 'dt' }).nextElementSibling?.textContent).toBe('60 ₽');

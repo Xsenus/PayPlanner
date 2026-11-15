@@ -594,6 +594,17 @@ public class InvoicesControllerCoverageTests
         var closedInvoice = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(closedResult.Value, "items"));
         Assert.Equal(directId, closedInvoice.Id);
         Assert.Equal(100m, closedInvoice.ClosedRemainderAmount);
+
+        var allInvoices = await CreateController(db, isAdmin: true, userId: null).Get(
+            from: null, to: null, status: null, clientId: null, clientIds: null, contractId: contract.Id,
+            caseId: null, responsibleId: null, search: null, type: PaymentType.Income,
+            sortBy: "date", sortDir: "desc");
+        var allItems = GetAnonymousProperty<List<InvoiceDto>>(Assert.IsType<OkObjectResult>(allInvoices).Value, "items");
+        var closedInGeneralList = Assert.Single(allItems, item => item.Id == directId);
+        Assert.Equal(200m, closedInGeneralList.PaidAmount);
+        Assert.Equal(0m, closedInGeneralList.OutstandingAmount);
+        Assert.Equal(100m, closedInGeneralList.ClosedRemainderAmount);
+        Assert.Null(Assert.Single(allItems, item => item.Id == dueId).ClosedRemainderAmount);
     }
 
     [Fact]

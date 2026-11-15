@@ -24,7 +24,6 @@ public class InvoiceDto
     public bool IsPaid { get; set; }
     public DateTime? PaidDate { get; set; }
     internal DateTime? SettlementLastPaymentDate { get; set; }
-    internal decimal SettlementCancelledOutstanding { get; set; }
     public decimal? ClosedRemainderAmount { get; set; }
     public int? ClientId { get; set; }
     public int? LegalEntityId { get; set; }
