@@ -132,11 +132,11 @@ describe('AccountingOverview', () => {
 
     const panel = within(screen.getByRole('heading', { name: 'Плановые налоговые платежи' }).closest('section')!);
     expect(await panel.findByText('Плановая дата 24.11.2026')).toBeTruthy();
-    expect(panel.getByText(formatCurrencySmart(first.amount).full)).toBeTruthy();
+    expect(panel.getByText(formatCurrencySmart(first.amount).full, { normalizer: value => value })).toBeTruthy();
     const bounds = { from: '2026-11-15', to: '2026-12-15', pageSize: 5 };
     expect(apiService.getPlannedTaxPayments).toHaveBeenCalledExactlyOnceWith({ ...bounds, page: 1 }, { signal: expect.any(AbortSignal) });
     fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
-    expect(await panel.findByRole('alert')).toHaveTextContent('Планы временно недоступны');
+    expect((await panel.findByRole('alert')).textContent).toContain('Планы временно недоступны');
     fireEvent.click(panel.getByRole('button', { name: 'Повторить загрузку налоговых платежей' }));
     expect(await panel.findByText('Плановая дата 02.12.2026')).toBeTruthy();
     expect(apiService.getPlannedTaxPayments).toHaveBeenLastCalledWith({ ...bounds, page: 2 }, { signal: expect.any(AbortSignal) });
@@ -170,16 +170,16 @@ describe('AccountingOverview', () => {
     const chartPanel = within(screen.getByRole('heading', { name: 'Динамика операций' }).closest('section')!);
     const expensePanel = within(screen.getByRole('heading', { name: 'Структура расходов' }).closest('section')!);
     const balancesPanel = within(screen.getByRole('heading', { name: 'Остатки по источникам' }).closest('section')!);
-    expect(await chartPanel.findByRole('alert')).toHaveTextContent('График временно недоступен');
-    expect(await expensePanel.findByRole('alert')).toHaveTextContent('Расходы временно недоступны');
-    expect(await balancesPanel.findByRole('alert')).toHaveTextContent('Остатки временно недоступны');
+    expect((await chartPanel.findByRole('alert')).textContent).toContain('График временно недоступен');
+    expect((await expensePanel.findByRole('alert')).textContent).toContain('Расходы временно недоступны');
+    expect((await balancesPanel.findByRole('alert')).textContent).toContain('Остатки временно недоступны');
 
     fireEvent.click(chartPanel.getByRole('button', { name: 'Повторить загрузку графика' }));
     await chartPanel.findByText('Нет операций для графика за выбранный период.');
     expect(chart).toHaveBeenCalledTimes(2);
     expect(chart).toHaveBeenLastCalledWith({ from: '2025-12-01', to: '2026-11-15', includeOpeningAccounts: true },
       { signal: expect.any(AbortSignal) });
-    expect(chartPanel.getByLabelText('Период графика')).toHaveValue('annual');
+    expect(chartPanel.getByLabelText('Период графика')).toHaveProperty('value', 'annual');
     expect(expense).toHaveBeenCalledOnce();
     expect(balances).toHaveBeenCalledOnce();
 
@@ -1583,8 +1583,10 @@ describe('AccountingOverview', () => {
     if (fullyPaid) {
       expect(await screen.findByText('Другой поставщик')).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Платежи поставщику' }).getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Мы должны' }));
     } else {
       expect(await screen.findByRole('button', { name: 'Платёж № 209' })).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByText('Поставщик', { exact: true }).closest('li'));
     }
     expect(within(screen.getByRole('navigation', { name: 'Страницы поставщиков' }))
       .getByText(fullyPaid ? 'Страница 1' : 'Страница 2')).toBeTruthy();
@@ -1653,7 +1655,7 @@ describe('AccountingOverview', () => {
       .toEqual(['false', 'true']);
   });
 
-  it('finds the open debtor on its new page after returning from a paid invoice', async () => {
+  it.each([false, true])('finds the open debtor on its new page after returning from a paid invoice (focus moved: %s)', async focusMoved => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
@@ -1664,11 +1666,14 @@ describe('AccountingOverview', () => {
       invoices: [{ id: 801, number: 'Д-801', date: '2026-11-01', outstandingAmount: 400 }] };
     const snapshot = { totalOutstanding: 5000, invoiceCount: 6, counterpartyCount: 6 };
     const receivables = vi.mocked(apiService.getInvoiceReceivables);
+    let finishDebtorPage!: () => void;
     receivables.mockResolvedValueOnce({ ...snapshot, debtorPage: 1, debtors: [client] })
       .mockResolvedValueOnce({ ...snapshot, debtorPage: 1, locatedDebtorPage: 2, debtors: [] })
-      .mockResolvedValueOnce({ ...snapshot, debtorPage: 2, debtors: [{ ...client,
-        invoices: [{ ...client.invoices[0], id: 802, number: 'Д-802' }],
-      }] });
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finishDebtorPage = () => resolve({ ...snapshot, debtorPage: 2, debtors: [{ ...client,
+          invoices: [{ ...client.invoices[0], id: 802, number: 'Д-802' }],
+        }] });
+      }));
     function OverviewRoute() {
       const [view, setView] = useState<AccountingOverviewView>();
       const [opened, setOpened] = useState(false);
@@ -1679,7 +1684,12 @@ describe('AccountingOverview', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Счета с остатком' }));
     fireEvent.click(screen.getByRole('button', { name: 'Счёт № Д-801' }));
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    await waitFor(() => expect(finishDebtorPage).toBeDefined());
+    const otherHeading = screen.getByRole('heading', { name: 'Мы должны' });
+    if (focusMoved) otherHeading.focus();
+    await act(async () => finishDebtorPage());
     expect(await screen.findByRole('button', { name: 'Счёт № Д-802' })).toBeTruthy();
+    expect(document.activeElement).toBe(focusMoved ? otherHeading : screen.getByText('Клиент с оплатой').closest('li'));
     expect(within(screen.getByRole('navigation', { name: 'Страницы должников' })).getByText('Страница 2')).toBeTruthy();
     expect(receivables.mock.calls.map(([options]) => [options?.locateDebtorGroup, options?.debtorPage]))
       .toEqual([[undefined, undefined], ['client:8', undefined], [undefined, 2]]);

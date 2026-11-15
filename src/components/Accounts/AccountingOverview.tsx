@@ -1084,6 +1084,20 @@ function OverviewPagination({ label, page, displayedPage, total, pageSize = debt
   </nav>;
 }
 
+function useDebtGroupReturnFocus(initialGroup: string | undefined, ready: boolean, heading: RefObject<HTMLHeadingElement>) {
+  const pending = useRef(initialGroup);
+  useEffect(() => {
+    if (!ready || !pending.current || !heading.current) return;
+    const groupKey = pending.current;
+    pending.current = undefined;
+    if (document.activeElement !== document.body) return;
+
+    const rows = heading.current.closest('section')?.querySelectorAll<HTMLElement>('[data-debt-group]');
+    const row = rows && Array.from(rows).find(item => item.dataset.debtGroup === groupKey);
+    (row ?? heading.current).focus();
+  }, [ready, heading]);
+}
+
 const supplierKey = (supplier: PayablesSupplierGroup) =>
   supplier.groupKey ?? JSON.stringify([supplier.supplierId ?? null, supplier.supplierName]);
 
@@ -1110,7 +1124,7 @@ function SupplierDebts({ suppliers, total, onOpenPayment, onOpenInvoice, onLeave
         {rows.map(supplier => {
           const groupKey = supplierKey(supplier);
           return (
-              <li key={groupKey}
+              <li key={groupKey} data-debt-group={groupKey} tabIndex={-1}
                 className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                 <div className="min-w-0">
                   <p className="break-words font-medium text-slate-900">{supplier.supplierName}</p>
@@ -1632,6 +1646,8 @@ export default function AccountingOverview({
   const debtorPageResult = useOverviewData(canViewAccounts && firstDebtorPage !== null && debtorPage > 1, debtorSnapshot, loadReceivables);
   const receivables = debtorPage === 1 || !firstDebtorPage ? receivablesOverview : debtorPageResult;
   const debtorSummary = receivables && 'data' in receivables ? receivables.data : null;
+  useDebtGroupReturnFocus(supplierToLocate, Boolean(firstSupplierPage && supplierSummary), payablesHeading);
+  useDebtGroupReturnFocus(debtorToLocate, Boolean(firstDebtorPage && debtorSummary), receivablesHeading);
   const debtorDocumentPages = currentView.debtorDocuments;
   useEffect(() => {
     const effectivePage = Math.min(debtorPage, debtorSummary?.debtorPage ?? debtorPage);
@@ -2107,7 +2123,8 @@ export default function AccountingOverview({
                     const groupKey = debtor.groupKey ?? `invoice:${debtor.invoices?.[0]?.id ?? index}`;
                     const overdue = debtor.overdueOutstanding ?? 0;
                     return (
-                        <li key={groupKey} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+                        <li key={groupKey} data-debt-group={groupKey} tabIndex={-1}
+                          className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                           <span className="min-w-0 break-words font-medium text-slate-900">{debtor.name}</span>
                           <div className="text-right tabular-nums">
                             <p className="whitespace-nowrap font-medium">{money(debtor.outstanding, 'RUB')}</p>
