@@ -1158,7 +1158,7 @@ describe('TaskJournal', () => {
     expect(select).toHaveProperty('value', 'department:1');
   });
 
-  it('restores the parent department and its expanded roster after reopening the calendar', async () => {
+  it.each(['roster', 'picker'] as const)('restores the parent department and its expanded roster after reopening the calendar from the %s', async entry => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
       { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
@@ -1170,7 +1170,8 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(within(select).getByText('Офис (отдел)')).toBeTruthy());
     fireEvent.change(select, { target: { value: 'department:1' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Сотрудники в календаре (2)' }));
-    fireEvent.click(within(screen.getByRole('list', { name: 'Состав отдела' }))
+    if (entry === 'picker') fireEvent.change(select, { target: { value: '8' } });
+    else fireEvent.click(within(screen.getByRole('list', { name: 'Состав отдела' }))
       .getByRole('button', { name: 'Открыть календарь: Анна' }));
     expect(select).toHaveProperty('value', '8');
     first.unmount();
@@ -1183,6 +1184,31 @@ describe('TaskJournal', () => {
     expect(reopened).toHaveProperty('value', 'department:1');
     expect(screen.getByRole('button', { name: 'Сотрудники в календаре (2)', expanded: true })).toBeTruthy();
     expect(within(screen.getByRole('list', { name: 'Состав отдела' })).getByText('Анна')).toBeTruthy();
+  });
+
+  it('keeps the return to the department while switching among its employees and clears it when leaving the department', async () => {
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.test', departmentId: 1, department: 'Офис' },
+      { id: 9, name: 'Мария', email: 'maria@example.test', departmentId: 2, department: 'Бухгалтерия' },
+    ];
+    await renderJournal([createTask()], { initialView: 'calendar', assignees, waitForTitle: null });
+    const select = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(select).findByText('Офис (отдел)');
+    fireEvent.change(select, { target: { value: 'department:1' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Сотрудники в календаре (2)' }));
+    fireEvent.click(within(screen.getByRole('list', { name: 'Состав отдела' }))
+      .getByRole('button', { name: 'Открыть календарь: Анна' }));
+    const back = 'Вернуться к отделу «Офис»';
+    expect(screen.getByRole('button', { name: back })).toBeTruthy();
+    fireEvent.change(select, { target: { value: '7' } });
+    expect(select).toHaveProperty('value', '7');
+    expect(screen.getByRole('button', { name: back })).toBeTruthy();
+    fireEvent.change(select, { target: { value: '9' } });
+    expect(select).toHaveProperty('value', '9');
+    expect(screen.queryByRole('button', { name: back })).toBeNull();
+    fireEvent.change(select, { target: { value: '8' } });
+    expect(screen.queryByRole('button', { name: back })).toBeNull();
   });
 
   it.each(['still-visible', 'lost-access', 'legacy-name'] as const)(

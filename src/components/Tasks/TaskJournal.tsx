@@ -4705,6 +4705,17 @@ export function TaskJournal({
     : null;
   const calendarPickerValue = calendarDepartmentNeedsReselection ? 'unconfirmed-department'
     : requestedCalendarDepartment ? 'department:' + requestedCalendarDepartment : effectiveAssigneeFilter;
+  const selectCalendar = (value: string) => {
+    const department = value.startsWith('department:') ? value.slice('department:'.length) : null;
+    const origin = selectedCalendarDepartment ?? returnDepartment;
+    const originKey = requestedCalendarDepartment ?? returnDepartmentKey;
+    const parent = originKey && origin?.ids.has(Number(value))
+      ? calendarDepartmentPreference(calendarDepartmentScope, originKey) : null;
+    setCalendarDepartment(department ? calendarDepartmentPreference(calendarDepartmentScope, department) : null);
+    setCalendarDepartmentReturn(parent);
+    if (!parent) setExpandedCalendarDepartment(null);
+    setCalendarEmployee(department ? 'all' : value);
+  };
   const selectedAssigneeTimeZoneId = useMemo(() => {
     if (!canViewEmployeeTaskCalendars || assigneeFilter === 'all' || !/^\d+$/.test(assigneeFilter)) {
       return null;
@@ -7448,14 +7459,7 @@ export function TaskJournal({
             <span>Показывать календари</span>
             <SystemSelect
               value={calendarPickerValue}
-              onChange={(event) => {
-                const value = event.target.value;
-                const department = value.startsWith('department:') ? value.slice('department:'.length) : null;
-                setCalendarDepartment(department ? calendarDepartmentPreference(calendarDepartmentScope, department) : null);
-                setCalendarDepartmentReturn(null);
-                setExpandedCalendarDepartment(null);
-                setCalendarEmployee(department ? 'all' : value);
-              }}
+              onChange={(event) => selectCalendar(event.target.value)}
               className="h-10 min-w-48 rounded-lg border border-slate-200 bg-white px-3 text-sm"
               aria-label="Календарь сотрудника или отдела"
               aria-describedby={calendarPickerStatus ? calendarPickerStatusId : undefined}
@@ -7544,9 +7548,7 @@ export function TaskJournal({
                       <button type="button" className="text-blue-700 underline" aria-label={`Открыть календарь: ${assignee.label}`}
                         onClick={() => {
                           calendarSelectorContainer.current?.querySelector<HTMLButtonElement>('button[role="combobox"]')?.focus();
-                          setCalendarDepartmentReturn(calendarDepartmentPreference(calendarDepartmentScope, requestedCalendarDepartment));
-                          setCalendarDepartment(null);
-                          setCalendarEmployee(String(assignee.id));
+                          selectCalendar(String(assignee.id));
                         }}>{assignee.label}</button>
                     </li>
                   ))}
