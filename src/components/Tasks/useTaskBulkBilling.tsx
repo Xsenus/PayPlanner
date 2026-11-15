@@ -18,7 +18,7 @@ type Params = {
   canRetryTask?: (task: TaskJournalItem) => boolean;
   onReconcileContract?: (task: TaskJournalItem) => boolean;
   onApplied: (result: TaskBillingBulkResult) => void;
-  onResult?: (items: TaskBillingBulkItemResult[]) => void;
+  onResult?: (items: TaskBillingBulkItemResult[], latestItems: TaskBillingBulkItemResult[]) => void;
 };
 
 type ActiveSnapshot = BillingSnapshot & {
@@ -242,7 +242,7 @@ export function useTaskBulkBilling(params: Params) {
       setRefreshRequired(unresolved.length > 0 && !onlyDeferredContracts);
       // Refresh only the originating visible scope. The frozen result remains available after navigation.
       if (currentOrigin() && revision === authorityRef.current.revision) {
-        live.current.onResult?.(confirmed);
+        live.current.onResult?.(confirmed, result.items);
         if (result.updated > 0 || result.unchanged > 0) live.current.onApplied(result);
       }
     } catch (reason) {
@@ -332,7 +332,7 @@ export function useTaskBulkBilling(params: Params) {
         for (const item of alreadyMatched.values()) confirmed.set(item.id, item);
         const items = [...alreadyMatched.values()];
         setOutcomes([...confirmed.values()]);
-        live.current.onResult?.([...confirmed.values()]);
+        live.current.onResult?.([...confirmed.values()], items);
         live.current.onApplied({ requested: items.length, updated: 0, unchanged: items.length, skipped: 0, conflicted: 0, items });
       }
     } catch (reason) {

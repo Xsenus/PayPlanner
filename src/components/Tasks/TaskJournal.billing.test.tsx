@@ -837,7 +837,7 @@ describe('TaskJournal', () => {
     });
     fireEvent.click(bulk.getByRole('button', { name: 'Закрыть' }));
     const expectedRemaining = hasUpdates ? 1 : 2;
-    expect(await reconciliation.findByRole('heading', { name: `Платные задачи без счёта (${expectedRemaining})` })).toBeTruthy();
+    expect(await reconciliation.findByRole('heading', { name: 'Платные задачи без счёта (1)' })).toBeTruthy();
     expect(reconciliation.getByText(hasUpdates ? 'Отмечено как внутренние: 1. Требуют проверки: 1.'
       : 'Учёт выбранных задач не изменился. Требуют проверки: 2.')).toBeTruthy();
     const reasons = reconciliation.getByText(`Причины пропуска и конфликтов (${expectedRemaining})`).closest('details')!;
@@ -851,8 +851,14 @@ describe('TaskJournal', () => {
     if (hasUpdates) expect(within(reasonList).queryByText(/Задача №340/)).toBeNull();
     else expect(within(reasonList).getByText('Задача №340. Задача недоступна.')).toBeTruthy();
     expect(within(reasonList).queryByRole('link', { name: 'Открыть задачу №340 в новой вкладке' })).toBeNull();
-    if (!hasUpdates) expect(reconciliation.getByRole('checkbox', { name: /Завершённая работа без счёта/ })).toHaveProperty('checked', true);
+    await waitFor(() => expect(reconciliation.getByText('Выбрано задач: 1')).toBeTruthy());
+    expect(reconciliation.queryByRole('checkbox', { name: /Завершённая работа без счёта/ })).toBeNull();
     expect(reconciliation.getByRole('checkbox', { name: /Работа для проверки/ })).toHaveProperty('checked', true);
+    if (!hasUpdates) {
+      expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+        taskIds: [task.id, remaining.id], billingStatus: 'unbilled',
+      }), expect.anything());
+    }
     expect(reconciliation.getByText('Работа из открытого счёта', { selector: 'li span' })).toBeTruthy();
     expect(apiMock.getInvoices).toHaveBeenCalledTimes(invoiceReads);
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceDetailReads);

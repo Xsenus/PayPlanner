@@ -789,7 +789,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
       reloadTasks(ids);
     },
-    onResult: (items) => {
+    onResult: (items, latestItems) => {
+      // onApplied already reloads the queue when any row was changed or confirmed.
+      const applied = latestItems.some(item => item.outcome === 'updated' || item.outcome === 'unchanged');
+      const queueMayHaveChanged = latestItems.some(item => item.reason === 'versionConflict' || item.reason === 'invoiced'
+        || item.reason === 'notAvailable' || item.reason === 'forbidden' || item.reason === 'cancelled');
+      if (!applied && queueMayHaveChanged) reloadTasks([]);
+
       const updated = items.filter(item => item.outcome === 'updated').length;
       const unchanged = items.filter(item => item.outcome === 'unchanged').length;
       const unresolved = items.flatMap(item => item.reason ? [{ id: item.id, reason: item.reason }] : []);
