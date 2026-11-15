@@ -45,6 +45,7 @@ export type ContractPartiesPosition = { scope: string };
 export type ContractPaymentListPosition = {
   scope: string; page: number; type: Payment['type'] | null; search?: string; returnTab?: 'chronology'; fromTerminationAgreement?: boolean;
   fromChronologyList?: boolean;
+  openedDocumentId?: number;
 };
 export type ContractDocumentListPosition = {
   scope: string;
@@ -691,15 +692,16 @@ export function ContractDetailPage({
   };
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
   const [actListRetry, setActListRetry] = useState(0);
+  const [paymentState, setPaymentState] = useState<TabListState<Payment>>(() => createTabListState());
   const financialListHeading = useRef<HTMLHeadingElement>(null);
   const financialDocumentButton = useRef<HTMLButtonElement>(null);
   const returnedDocument = useRef(
-    returnPosition?.returnTab === 'chronology' ? undefined : invoiceReturn ?? actReturn,
+    returnPosition?.returnTab === 'chronology' ? undefined
+      : paymentReturn ? { ...paymentReturn, tab: 'money' as const } : invoiceReturn ?? actReturn,
   );
   const pendingDocument = returnedDocument.current;
-  const focusDocumentId = pendingDocument?.tab === activeTab && pendingDocument.scope === (
-    activeTab === 'invoices' ? invoiceListScope : actListScope
-  ) ? pendingDocument.openedDocumentId : undefined;
+  const focusDocumentId = pendingDocument?.tab === activeTab && pendingDocument.scope === activeFinancialScope
+    ? pendingDocument.openedDocumentId : undefined;
   const focusOpenedSection = useRef<Tab | 'attachments' | 'accountingDocuments' | 'settlement' | null>(null);
   const settlementHeading = useRef<HTMLHeadingElement>(null);
   const accountingDocumentsHeading = useRef<HTMLHeadingElement>(null);
@@ -712,13 +714,13 @@ export function ContractDetailPage({
 
   useEffect(() => {
     if (focusDocumentId === undefined || loading || contract?.id !== contractId) return;
-    const list = activeTab === 'invoices' ? invoiceState : actState;
+    const list = activeTab === 'invoices' ? invoiceState : activeTab === 'acts' ? actState : paymentState;
     if (list.loading || (!list.loaded && !list.error)) return;
     returnedDocument.current = undefined;
     if (document.activeElement === document.body) {
       (financialDocumentButton.current ?? financialListHeading.current)?.focus();
     }
-  }, [activeTab, actState, contract?.id, contractId, focusDocumentId, invoiceState, loading]);
+  }, [activeTab, actState, contract?.id, contractId, focusDocumentId, invoiceState, loading, paymentState]);
 
   useEffect(() => {
     if (focusDocumentId === undefined) returnedDocument.current = undefined;
@@ -801,7 +803,6 @@ export function ContractDetailPage({
     }];
   });
 
-  const [paymentState, setPaymentState] = useState<TabListState<Payment>>(() => createTabListState());
   const [paymentListRetry, setPaymentListRetry] = useState(0);
   const [paymentPosition, setPaymentPosition] = useState<ContractPaymentListPosition>(() =>
     paymentReturn ?? { scope: paymentListScope, page: 1, type: null });
@@ -1102,6 +1103,7 @@ export function ContractDetailPage({
           items: response.items ?? [],
           total: response.total ?? 0,
           loading: false,
+          loaded: true,
           error: null,
         });
       } catch (error) {
@@ -3200,10 +3202,12 @@ export function ContractDetailPage({
                         >
                           {column.key === 'id' ? (
                             onOpenMoneyEditor ? <button
+                              ref={item.id === focusDocumentId ? financialDocumentButton : undefined}
                               type="button"
                               className="text-blue-700 hover:underline"
                               onClick={() => onOpenMoneyEditor(item.id, item.type, {
                                 scope: paymentListScope, page: paymentPage, type: standalonePaymentType,
+                                openedDocumentId: item.id,
                                 ...(paymentSearch && { search: paymentSearch }),
                                 ...(canReturnToAgreement && { fromTerminationAgreement: true }),
                                 ...(canReturnToChronology && { fromChronologyList: true }),

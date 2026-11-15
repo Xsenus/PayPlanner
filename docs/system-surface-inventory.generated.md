@@ -93,7 +93,7 @@
 | ContractAttachments | src/components/Contracts/ContractAttachments.tsx | 137 | да | нет |
 | ContractCommentsPanel | src/components/Contracts/ContractCommentsPanel.tsx | 93 | нет | нет |
 | ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx | 304 | да | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
-| ContractDetailPage | src/components/Contracts/ContractDetailPage.tsx | 198 | да | docs/full-project-audit-2026-06-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-access-security-roadmap-2026-10-14.md |
+| ContractDetailPage | src/components/Contracts/ContractDetailPage.tsx | 199 | да | docs/full-project-audit-2026-06-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-access-security-roadmap-2026-10-14.md |
 | ContractModal | src/components/Contracts/ContractModal.tsx | 377 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/full-project-audit-2026-06-10.md |
 | ContractTasksPanel | src/components/Contracts/ContractTasksPanel.tsx | 83 | да | нет |
 | ContractTerminationDialog | src/components/Contracts/ContractTerminationDialog.tsx | 441 | нет | нет |

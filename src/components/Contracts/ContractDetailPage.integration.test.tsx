@@ -1561,7 +1561,7 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
-  it('returns to the filtered payment page and moves back a page if the payment left the filter', async () => {
+  it.each(['found', 'removed', 'error', 'focus moved'] as const)('restores the filtered payment list and focus on return (%s)', async outcome => {
     const openPayment = vi.fn<(id: number, type: Payment['type'], position: ContractPaymentListPosition) => void>();
     const payment = { id: 146, type: 'Expense', date: '2026-11-05', amount: 500, paidAmount: 120 } as Payment;
     const summary = { income: 0, expense: 120, balance: -120, incomeCount: 0, expenseCount: 11, total: 11 };
@@ -1580,21 +1580,43 @@ describe('ContractDetailPage integration', () => {
     const paymentButton = await screen.findByRole('button', { name: '146' });
     fireEvent.click(paymentButton);
     const position = openPayment.mock.calls[0][2];
-    expect(position).toMatchObject({ type: 'Expense', page: 2, search: 'госпошлина' });
+    expect(position).toMatchObject({ type: 'Expense', page: 2, search: 'госпошлина', openedDocumentId: 146 });
     view.unmount();
 
-    payments.mockClear().mockRejectedValueOnce(new Error('Список платежей временно недоступен.'))
-      .mockResolvedValueOnce({ items: [], total: 10, page: 2, pageSize: 10, summary })
-      .mockResolvedValueOnce({ items: [payment], total: 10, page: 1, pageSize: 10, summary });
+    type PaymentPage = Awaited<ReturnType<typeof apiService.getPaymentsV2>>;
+    let finishReturn!: (page: PaymentPage) => void;
+    const correctedPage = { items: outcome === 'removed' ? [] : [payment], total: outcome === 'removed' ? 0 : 10,
+      page: 1, pageSize: 10, summary };
+    payments.mockClear();
+    if (outcome === 'error') {
+      payments.mockRejectedValueOnce(new Error('Список платежей временно недоступен.'));
+    }
+    payments.mockResolvedValueOnce({ items: [], total: 10, page: 2, pageSize: 10, summary })
+      .mockImplementationOnce(() => new Promise(resolve => { finishReturn = resolve; }));
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenMoneyEditor={openPayment}
       initialPaymentListPosition={position} />);
-    const retry = await screen.findByRole('button', { name: 'Повторить загрузку платежей' });
-    fireEvent.click(retry);
-    await screen.findByRole('button', { name: '146' });
+    const heading = await screen.findByRole('heading', { name: 'Платежи договора' });
+    if (outcome === 'error') {
+      const retry = await screen.findByRole('button', { name: 'Повторить загрузку платежей' });
+      expect(heading).toHaveFocus();
+      fireEvent.click(retry);
+    }
+    await waitFor(() => expect(finishReturn).toBeTypeOf('function'));
+    const search = screen.getByRole('searchbox', { name: 'Поиск платежей' });
+    if (outcome === 'focus moved') search.focus();
+    await act(async () => finishReturn(correctedPage));
+    if (outcome === 'removed') {
+      expect(await screen.findByText('Платежи не найдены')).toBeTruthy();
+      expect(heading).toHaveFocus();
+    } else {
+      const returned = await screen.findByRole('button', { name: '146' });
+      expect(outcome === 'error' ? heading : outcome === 'focus moved' ? search : returned).toHaveFocus();
+    }
     expect(payments).toHaveBeenNthCalledWith(1, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 2, search: 'госпошлина' }));
-    expect(payments).toHaveBeenNthCalledWith(2, payments.mock.calls[0][0]);
-    expect(payments).toHaveBeenNthCalledWith(3, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 1, search: 'госпошлина' }));
-    expect(screen.getByRole('searchbox', { name: 'Поиск платежей' })).toHaveProperty('value', 'госпошлина');
+    if (outcome === 'error') expect(payments).toHaveBeenNthCalledWith(2, payments.mock.calls[0][0]);
+    expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 1, search: 'госпошлина' }));
+    expect(search).toHaveProperty('value', 'госпошлина');
+    payments.mockResolvedValue({ ...correctedPage, items: [payment], total: 1 });
     fireEvent.click(screen.getByRole('button', { name: 'Сбросить поиск' }));
     expect(payments.mock.lastCall?.[0]).not.toHaveProperty('search');
     expect(payments.mock.lastCall?.[0]).toMatchObject({ contractId: 77, standalonePaidOnly: true, type: 'Expense', page: 1 });
