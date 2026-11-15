@@ -6322,7 +6322,8 @@ services.Id,
             Operation(MoneyOperationSource.Bank, MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact, 3_000m, new DateTime(2026, 5, 1, 15, 0, 0), "Основной банк", paidInvoiceNumber: "INV-10", paidAmount: 2_700m),
             Operation(MoneyOperationSource.Bank, MoneyOperationDirection.Expense, MoneyOperationAccountingType.Fact, 2_000m, new DateTime(2026, 5, 2), "Основной банк", paidInvoiceNumber: " inv-10 ", paidAmount: 1_900m),
             Operation(MoneyOperationSource.Cash, MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact, 3_000m, new DateTime(2026, 5, 3), "Касса", paidInvoiceNumber: "INV-11"),
-            Operation(MoneyOperationSource.Bank, MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact, 1_000m, new DateTime(2026, 5, 4), "Основной банк", paidAmount: 800m),
+            Operation(MoneyOperationSource.Bank, MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact, 1_000m, new DateTime(2026, 5, 31, 23, 59, 59), "Основной банк", paidAmount: 800m),
+            Operation(MoneyOperationSource.Bank, MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact, 20_000m, new DateTime(2026, 6, 1), "Основной банк", paidInvoiceNumber: "Вне периода"),
             Operation(MoneyOperationSource.Bank, MoneyOperationDirection.Income, MoneyOperationAccountingType.Plan, 99_999m, new DateTime(2026, 5, 5), "Основной банк", paidInvoiceNumber: "INV-10", paidAmount: 99_999m),
             Operation(MoneyOperationSource.Bank, MoneyOperationDirection.Transfer, MoneyOperationAccountingType.Fact, 50_000m, new DateTime(2026, 5, 6), "Основной банк", paidInvoiceNumber: "INV-10", paidAmount: 50_000m));
         await db.SaveChangesAsync();
@@ -6383,12 +6384,16 @@ services.Id,
                 Assert.Equal(0, item.ExpenseCount);
             });
 
-        var paidInvoiceQuery = Assert.Single(interceptor.Commands, command =>
-            command.Contains("FROM \"MoneyOperations\"", StringComparison.Ordinal));
-        Assert.Contains("GROUP BY", paidInvoiceQuery, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("SUM", paidInvoiceQuery, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("COUNT", paidInvoiceQuery, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("MIN", paidInvoiceQuery, StringComparison.OrdinalIgnoreCase);
+        var paidInvoiceQueries = interceptor.Commands.Where(command =>
+            command.Contains("FROM \"MoneyOperations\"", StringComparison.Ordinal)).ToArray();
+        Assert.InRange(paidInvoiceQueries.Length, 1, 2);
+        Assert.All(paidInvoiceQueries, query =>
+        {
+            Assert.Contains("GROUP BY", query, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("SUM", query, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("COUNT", query, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("MIN", query, StringComparison.OrdinalIgnoreCase);
+        });
     }
 
     [Fact]

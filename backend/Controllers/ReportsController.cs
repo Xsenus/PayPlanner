@@ -6193,10 +6193,10 @@ public class ReportsController : ControllerBase
             query = query.Where(item => item.Date >= fromDate);
         }
 
-        if (to.HasValue)
+        if (to.HasValue && to.Value.Date < DateTime.MaxValue.Date)
         {
-            var toDate = to.Value.Date;
-            query = query.Where(item => item.Date <= toDate);
+            var endExclusive = to.Value.Date.AddDays(1);
+            query = query.Where(item => item.Date < endExclusive);
         }
 
         if (source.HasValue)
@@ -7749,14 +7749,14 @@ public class ReportsController : ControllerBase
                         && payment.SellerCompanyId == allocation.CompanyId && (payment.ContractId == contractId
                             || _db.ContractPayments.Any(link => link.ContractId == contractId && link.PaymentId == payment.Id)
                             || _db.ContractInvoices.Any(link => link.ContractId == contractId && link.InvoiceId == payment.Id))))
-                group allocation by new { invoice.Number, operation.Direction } into group
+                group allocation by new { invoice.Number, operation.Direction } into invoiceShares
                 select new
                 {
-                    group.Key.Number,
-                    group.Key.Direction,
-                    Kopecks = group.Sum(row => row.AmountInKopecks),
-                    Count = group.Select(row => row.MoneyOperationId).Distinct().Count(),
-                    FirstOperationId = group.Min(row => row.MoneyOperationId),
+                    invoiceShares.Key.Number,
+                    invoiceShares.Key.Direction,
+                    Kopecks = invoiceShares.Sum(row => row.AmountInKopecks),
+                    Count = invoiceShares.Select(row => row.MoneyOperationId).Distinct().Count(),
+                    FirstOperationId = invoiceShares.Min(row => row.MoneyOperationId),
                 };
             var allocatedRows = await shares.ToListAsync(ct);
             rows.AddRange(allocatedRows.Select(row => new PaidInvoiceQueryRow
