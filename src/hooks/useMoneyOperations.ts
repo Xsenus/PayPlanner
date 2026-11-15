@@ -25,6 +25,8 @@ export interface MoneyOperationsFilters {
   pageSize?: number;
 }
 
+const EMPTY_OPERATIONS: MoneyOperation[] = [];
+
 const EMPTY_SUMMARY: MoneyOperationsSummary = {
   startBalance: 0,
   income: 0,
@@ -40,7 +42,6 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
   const [total, setTotal] = useState(0);
   const [summary, setSummary] = useState<MoneyOperationsSummary>(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const requestIdRef = useRef(0);
   const activeRequestControllerRef = useRef<AbortController | null>(null);
 
@@ -77,6 +78,7 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
     ],
   );
   const [confirmedFilters, setConfirmedFilters] = useState<typeof stableFilters | null>(null);
+  const [failedRead, setFailedRead] = useState<{ filters: typeof stableFilters; message: string } | null>(null);
 
   const load = useCallback(async () => {
     const requestId = requestIdRef.current + 1;
@@ -85,8 +87,8 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
     const controller = new AbortController();
     activeRequestControllerRef.current = controller;
     setLoading(true);
-    setError(null);
-    setConfirmedFilters(null);
+    setFailedRead(null);
+    setConfirmedFilters(previous => previous === stableFilters ? previous : null);
 
     try {
       const data = await apiService.getMoneyOperationsPaged(
@@ -107,7 +109,8 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
       }
 
       const message = err instanceof Error ? err.message : 'Не удалось загрузить операции.';
-      setError(message);
+      setFailedRead({ filters: stableFilters, message });
+      setConfirmedFilters(null);
       setItems([]);
       setTotal(0);
       setSummary(EMPTY_SUMMARY);
@@ -131,12 +134,14 @@ export function useMoneyOperations(filters: MoneyOperationsFilters) {
     requestIdRef.current += 1;
   }, []);
 
+  const matchesFilters = confirmedFilters === stableFilters;
+  const error = failedRead?.filters === stableFilters ? failedRead.message : null;
   return {
-    items,
-    total,
-    totalConfirmed: confirmedFilters === stableFilters,
-    summary,
-    loading,
+    items: matchesFilters ? items : EMPTY_OPERATIONS,
+    total: matchesFilters ? total : 0,
+    totalConfirmed: matchesFilters && !loading,
+    summary: matchesFilters ? summary : EMPTY_SUMMARY,
+    loading: loading || (!matchesFilters && error === null),
     error,
     reload: load,
     setItems,

@@ -78,13 +78,15 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function MoneyOperationsProbe({ search }: { search: string }) {
-  const { items, loading } = useMoneyOperations({ source: 'Bank', search, page: 1, pageSize: 25 });
+function MoneyOperationsProbe({ search, moneyAccountId, from }: { search: string; moneyAccountId?: number; from?: string }) {
+  const { items, loading, summary: result, totalConfirmed, error } = useMoneyOperations({ source: 'Bank', search, moneyAccountId, from, page: 1, pageSize: 25 });
 
   return (
     <div>
       <div data-testid="loading">{loading ? 'loading' : 'ready'}</div>
       <div data-testid="items">{items.map((item) => item.counterpartyName).join(', ')}</div>
+      <div data-testid="balance">{totalConfirmed ? result.endBalance : '—'}</div>
+      {error && <p role="alert">{error}</p>}
     </div>
   );
 }
@@ -137,6 +139,32 @@ describe('useMoneyOperations', () => {
     });
 
     expect(screen.getByTestId('items').textContent).toBe('Новый клиент');
+  });
+
+  it('shows only the confirmed account and period and retains an error for the current read', async () => {
+    type Result = { items: MoneyOperation[]; total: number; summary: MoneyOperationsSummary };
+    const next = deferred<Result>();
+    const retry = deferred<Result>();
+    getMoneyOperationsPagedMock
+      .mockResolvedValueOnce({ items: [createOperation(1, 'Старый счёт')], total: 1, summary: { ...summary, endBalance: 987 } })
+      .mockReturnValueOnce(next.promise)
+      .mockReturnValueOnce(retry.promise);
+    const { rerender } = render(<MoneyOperationsProbe search="" moneyAccountId={7} from="2026-11-01" />);
+    await waitFor(() => expect(screen.getByTestId('balance').textContent).toBe('987'));
+
+    rerender(<MoneyOperationsProbe search="" moneyAccountId={8} from="2026-11-02" />);
+    expect(screen.getByTestId('items').textContent).toBe('');
+    expect(screen.getByTestId('balance').textContent).toBe('—');
+    expect(screen.getByTestId('loading').textContent).toBe('loading');
+    await act(async () => next.reject(new Error('Журнал временно недоступен.')));
+    expect(screen.getByRole('alert').textContent).toBe('Журнал временно недоступен.');
+    expect(screen.getByTestId('loading').textContent).toBe('ready');
+
+    rerender(<MoneyOperationsProbe search="" moneyAccountId={8} from="2026-11-03" />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => retry.resolve({ items: [createOperation(2, 'Текущий счёт')], total: 1, summary: { ...summary, endBalance: 548 } }));
+    expect(screen.getByTestId('items').textContent).toBe('Текущий счёт');
+    expect(screen.getByTestId('balance').textContent).toBe('548');
   });
 
   it('aborts the active request when the hook unmounts', async () => {

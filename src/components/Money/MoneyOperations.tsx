@@ -3245,9 +3245,10 @@ export function MoneyOperations({
   const [accountName, setAccountName] = useState(initialPosition?.accountName ?? '');
   const [categoryName, setCategoryName] = useState(initialPosition?.categoryName ?? '');
   const [categoryDictionaryOptions, setCategoryDictionaryOptions] = useState<MoneyOperationCategoryOption[]>([]);
-  const [accountSummaries, setAccountSummaries] = useState<MoneyOperationAccountSummary[]>([]);
-  const [dailyBalances, setDailyBalances] = useState<MoneyOperationDailyBalance[]>([]);
-  const [balanceDataStatus, setBalanceDataStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [balanceRead, setBalanceRead] = useState<{
+    scope: string;
+    data: { summaries: MoneyOperationAccountSummary[]; daily: MoneyOperationDailyBalance[] } | null;
+  } | null>(null);
   const [balanceReconciliationResults, setBalanceReconciliationResults] = useState<MoneyBalanceReconciliationResult[]>([]);
   const [reconciliationLoadStatus, setReconciliationLoadStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [reconciliationReloadVersion, setReconciliationReloadVersion] = useState(0);
@@ -3370,6 +3371,12 @@ export function MoneyOperations({
   const currentYear = new Date().getFullYear();
   const [from, setFrom] = useState(initialPosition?.from ?? overviewPeriod?.from ?? `${currentYear}-01-01`);
   const [to, setTo] = useState(initialPosition?.to ?? overviewPeriod?.to ?? `${currentYear}-12-31`);
+  const balanceReadScope = JSON.stringify([user?.id, source, from, to, canViewFullMoneyBalance, permissions.payments]);
+  const currentBalanceRead = balanceRead?.scope === balanceReadScope ? balanceRead : null;
+  const accountSummaries = useMemo(() => currentBalanceRead?.data?.summaries ?? [], [currentBalanceRead]);
+  const dailyBalances = useMemo(() => currentBalanceRead?.data?.daily ?? [], [currentBalanceRead]);
+  const balanceDataStatus = source === 'Total' || currentBalanceRead?.data ? 'ready'
+    : currentBalanceRead ? 'error' : 'loading';
   const reconciliationScopeRef = useRef({ key: '' });
   const reconciliationScopeKey = JSON.stringify([user?.id, source, from, to, moneyAccountId, accountName, canViewFullMoneyBalance, canEditMoneyOperations]);
   if (reconciliationScopeRef.current.key !== reconciliationScopeKey) {
@@ -3929,9 +3936,7 @@ export function MoneyOperations({
       setMoneyAccountId('');
       setAccountName('');
       setMoneyAccounts([]);
-      setAccountSummaries([]);
-      setDailyBalances([]);
-      setBalanceDataStatus('ready');
+      setBalanceRead(null);
       return;
     }
 
@@ -3941,8 +3946,7 @@ export function MoneyOperations({
       setAccountName('');
     }
 
-    setBalanceDataStatus('loading');
-    setDailyBalances([]);
+    setBalanceRead(null);
     Promise.all([
       apiService.getMoneyOperationAccountSummaries({ from, to, source }),
       apiService.getMoneyOperationDailyBalances({ from, to, source }),
@@ -3950,25 +3954,21 @@ export function MoneyOperations({
     ])
       .then(([accounts, balances, moneyAccountItems]) => {
         if (!cancelled) {
-          setAccountSummaries(accounts);
-          setDailyBalances(balances);
+          setBalanceRead({ scope: balanceReadScope, data: { summaries: accounts, daily: balances } });
           setMoneyAccounts(moneyAccountItems);
-          setBalanceDataStatus('ready');
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setAccountSummaries([]);
-          setDailyBalances([]);
+          setBalanceRead({ scope: balanceReadScope, data: null });
           setMoneyAccounts([]);
-          setBalanceDataStatus('error');
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [canViewFullMoneyBalance, from, overviewPeriod, source, to]);
+  }, [balanceReadScope, from, overviewPeriod, source, to]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4465,12 +4465,12 @@ export function MoneyOperations({
   }, [summary.bySource]);
   const summaryCurrency = summary.currencyStatus === 'single' && summary.currency?.trim() ? moneyBalanceCurrencyLabel(summary.currency) : null;
   const validSummaryAmounts = (values: (number | null | undefined)[]) => values.every((value) => typeof value === 'number' && Number.isFinite(value));
-  const summaryAvailable = Boolean(summaryCurrency)
+  const summaryAvailable = totalConfirmed && Boolean(summaryCurrency)
     && validSummaryAmounts([summary.startBalance, summary.income, summary.expense, summary.endBalance])
     && summary.bySource.every((row) => validSummaryAmounts([row.startBalance, row.income, row.expense, row.endBalance]));
   const formatSummaryAmount = (amount: number | null) => summaryAvailable && amount !== null
     ? `${formatMoney(amount)} ${summaryCurrency}`
-    : summary.currencyStatus === 'empty' && amount === 0 ? '0,00' : '—';
+    : totalConfirmed && summary.currencyStatus === 'empty' && amount === 0 ? '0,00' : '—';
 
   const journalActionBusy =
     moneyOperationsExporting
@@ -5729,7 +5729,7 @@ export function MoneyOperations({
             </div>
           </div>
 
-          {!summaryAvailable && summary.currencyStatus !== 'empty' ? <p role="status" className="text-sm text-amber-800">Итоги недоступны: в выбранных операциях разные валюты или валюта не подтверждена.</p> : null}
+          {totalConfirmed && !summaryAvailable && summary.currencyStatus !== 'empty' ? <p role="status" className="text-sm text-amber-800">Итоги недоступны: в выбранных операциях разные валюты или валюта не подтверждена.</p> : null}
           <div className="rounded-xl border border-slate-200 bg-white">
             <div className="overflow-x-auto">
               <table className="w-full min-w-[900px] table-fixed text-sm">
@@ -6666,13 +6666,13 @@ export function MoneyOperations({
             <div className="text-sm text-slate-500">Приход Факт</div>
             <div className="text-lg font-semibold text-cyan-700">{formatSummaryAmount(summary.income)}</div>
             <div className="mt-3 h-0.5 w-full rounded-full bg-cyan-400"></div>
-            <div className="mt-2 text-xs text-slate-400">Всего поступлений: {summary.incomeCount}</div>
+            <div className="mt-2 text-xs text-slate-400">Всего поступлений: {totalConfirmed ? summary.incomeCount : '—'}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="text-sm text-slate-500">Расход Факт</div>
             <div className="text-lg font-semibold text-red-500">{formatSummaryAmount(summary.expense)}</div>
             <div className="mt-3 h-0.5 w-full rounded-full bg-red-400"></div>
-            <div className="mt-2 text-xs text-slate-400">Всего списаний: {summary.expenseCount}</div>
+            <div className="mt-2 text-xs text-slate-400">Всего списаний: {totalConfirmed ? summary.expenseCount : '—'}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="text-sm text-slate-500">Баланс на конец</div>
@@ -6682,7 +6682,7 @@ export function MoneyOperations({
           </div>
         </div>
 
-        {!summaryAvailable && summary.currencyStatus !== 'empty' ? <p role="status" className="text-sm text-amber-800">Итоги недоступны: в выбранных операциях разные валюты или валюта не подтверждена.</p> : null}
+        {totalConfirmed && !summaryAvailable && summary.currencyStatus !== 'empty' ? <p role="status" className="text-sm text-amber-800">Итоги недоступны: в выбранных операциях разные валюты или валюта не подтверждена.</p> : null}
         <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4">
           <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
             <div>
