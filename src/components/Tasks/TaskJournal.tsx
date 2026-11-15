@@ -1464,12 +1464,17 @@ function caseCalendarEventsMatchRequest(events: CaseCalendarEvent[], params: {
 }, timeZoneId: string) {
   const responsibleIds = params.responsibleUserIds ?? (params.responsibleUserId != null ? [params.responsibleUserId] : null);
   const allowed = responsibleIds ? new Set(responsibleIds) : null;
+  const eventIds = new Set<string>();
   const formatLocalDay = new Intl.DateTimeFormat('sv-SE', { timeZone: timeZoneId, year: 'numeric', month: '2-digit', day: '2-digit' });
   return events.every(event => {
+    if (typeof event.id !== 'string' || !event.id.trim() || eventIds.has(event.id)) return false;
+    eventIds.add(event.id);
     if (params.clientCaseId != null && event.clientCaseId !== params.clientCaseId) return false;
     if (allowed && (event.responsibleUserId == null || !allowed.has(event.responsibleUserId))) return false;
+    if (typeof event.startAt !== 'string' || typeof event.endAt !== 'string') return false;
     const startAt = parseInstant(event.startAt);
-    if (Number.isNaN(startAt.getTime())) return false;
+    const endAt = parseInstant(event.endAt);
+    if (!(endAt.getTime() > startAt.getTime())) return false;
     // sv-SE formats dates as YYYY-MM-DD, which matches the request's inclusive day bounds.
     const day = event.allDay ? readAllDayCaseCalendarDate(event.startAt) : formatLocalDay.format(startAt);
     return Boolean(day && (!params.from || day >= params.from) && (!params.to || day <= params.to));

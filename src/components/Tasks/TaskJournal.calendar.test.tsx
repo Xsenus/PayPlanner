@@ -1258,7 +1258,7 @@ describe('TaskJournal', () => {
     expect(events.queryByText('Заседание №19')).toBeNull();
   });
 
-  it.each(['other department', 'other period'] as const)('rejects an event outside the selected calendar and verifies the retry: %s', async mismatch => {
+  it.each(['other department', 'other period', 'duplicate', 'invalid interval'] as const)('rejects an inconsistent calendar response and verifies the retry: %s', async mismatch => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
       { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
@@ -1276,9 +1276,18 @@ describe('TaskJournal', () => {
     await within(selector).findByText('Офис (отдел)');
     await screen.findByText('На выбранный период сроков и судебных событий нет.');
     const read = apiMock.getCaseCalendarEvents;
-    const unexpected = mismatch === 'other department'
-      ? { ...deadline, responsibleUserId: 9, title: 'Срок другого отдела' }
-      : { ...deadline, startAt: '2000-01-01T00:00:00', allDay: true, title: 'Срок другого периода' };
+    const unexpected = {
+      'other department': { ...deadline, responsibleUserId: 9, title: 'Срок другого отдела' },
+      'other period': {
+        ...deadline,
+        startAt: '2000-01-01T00:00:00',
+        endAt: '2000-01-02T00:00:00',
+        allDay: true,
+        title: 'Срок другого периода',
+      },
+      duplicate: { ...deadline, id: court.id, title: 'Повтор события' },
+      'invalid interval': { ...deadline, endAt: todayAt(8), title: 'Событие с неверным временем' },
+    }[mismatch];
     read.mockResolvedValueOnce([court, unexpected])
       .mockResolvedValueOnce([court, deadline, { ...court, id: 'task:3', kind: 'task', title: 'Дублирующаяся задача' }]);
 
