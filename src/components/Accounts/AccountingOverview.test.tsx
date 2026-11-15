@@ -117,7 +117,7 @@ describe('AccountingOverview', () => {
     });
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
     const first = { id: 91, date: '2026-11-24T09:00:00Z', purpose: 'Налоговый платёж', amount: 25_000, currency: 'RUB' };
-    const second = { id: 92, date: '2026-12-02T09:00:00Z', purpose: 'Взносы', amount: 3_000, currency: 'RUB' };
+    const second = { id: 92, date: '2026-12-02T09:00:00Z', purpose: 'Взносы', amount: 3_000, currency: 'RUB', companyId: null };
     const byCurrency = [
       { currency: 'RUB', amount: 28_000, count: 3 },
       { currency: 'USD', amount: 750, count: 1 },
@@ -129,7 +129,7 @@ describe('AccountingOverview', () => {
       .mockResolvedValueOnce({ items: [second], total: 6, page: 2, pageSize: 5, byCurrency });
     vi.mocked(apiService.getMoneyOperation).mockResolvedValue({
       ...second, source: 'Bank', direction: 'Expense', accountingType: 'Plan', isAdvancePayment: false,
-      createdAt: '2026-11-14T11:00:00Z',
+      createdAt: '2026-11-14T11:00:00Z', categoryName: 'Старая категория', effectiveCategoryName: 'Налоги и сборы',
     });
     render(<AccountingOverview {...props} canViewMoney view={{
       selection: { from: '2026-10-01', to: '2026-10-31' }, annualMovements: false, expandedInvoices: {},
@@ -150,6 +150,7 @@ describe('AccountingOverview', () => {
     expect((await panel.findByRole('alert')).textContent).toContain('Планы временно недоступны');
     fireEvent.click(panel.getByRole('button', { name: 'Повторить загрузку налоговых платежей' }));
     expect(await panel.findByText('Плановая дата 02.12.2026')).toBeTruthy();
+    expect(panel.getByText('Компания не указана')).toBeTruthy();
     expect(panel.getByText(totalRub, { normalizer: value => value })).toBeTruthy();
     expect(panel.getByText(totalUsd, { normalizer: value => value })).toBeTruthy();
     expect(apiService.getPlannedTaxPayments).toHaveBeenLastCalledWith({ ...bounds, page: 2 }, { signal: expect.any(AbortSignal) });
@@ -161,6 +162,41 @@ describe('AccountingOverview', () => {
     expect(await detail.findByText('План', { exact: true })).toBeTruthy();
     expect(apiService.getMoneyOperation).toHaveBeenCalledExactlyOnceWith(92, expect.any(AbortSignal));
     expect(apiService.getTaxRegisterBook).not.toHaveBeenCalled();
+  });
+
+  it.each(['учёт', 'дата', 'категория', 'компания'])('keeps a changed tax payment out of its detail (%s)', async change => {
+    vi.setSystemTime(new Date('2026-11-15T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currency: 'RUB',
+        currencyStatus: 'single', incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const row = { id: 91, date: '2026-11-24', companyId: 12, purpose: 'Налоговый платёж', amount: 6_000, currency: 'RUB' };
+    vi.mocked(apiService.getPlannedTaxPayments)
+      .mockResolvedValueOnce({ items: [row], total: 1, page: 1, pageSize: 5 })
+      .mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 5 });
+    vi.mocked(apiService.getMoneyOperation).mockResolvedValue({
+      ...row, source: 'Bank', direction: 'Expense', accountingType: change === 'учёт' ? 'Fact' : 'Plan',
+      date: change === 'дата' ? '2026-11-25T09:00:00Z' : '2026-11-24T09:00:00Z',
+      categoryName: 'Налоги и сборы', effectiveCategoryName: change === 'категория' ? 'Аренда' : 'Налоги и сборы',
+      moneyAccount: {
+        id: 6, companyId: change === 'компания' ? 13 : 12, name: 'Расчётный счёт', source: 'Bank',
+        currency: 'RUB', isDefault: false, isActive: true, createdAt: '2026-11-14T11:00:00Z',
+      },
+      purpose: 'Текущее назначение', isAdvancePayment: false, createdAt: '2026-11-14T11:00:00Z',
+    });
+    render(<AccountingOverview {...props} canViewMoney />);
+
+    const panel = within(screen.getByRole('heading', { name: 'Плановые налоговые платежи' }).closest('section')!);
+    fireEvent.click(await panel.findByRole('button', { name: 'Налоговый платёж' }));
+    const detail = within(await screen.findByRole('dialog', { name: 'Денежная операция' }));
+    expect(await detail.findByRole('alert')).toHaveProperty('textContent',
+      'Налоговый платёж изменился. Закройте карточку и нажмите «Обновить» в обзоре.');
+    expect(detail.queryByText('Текущее назначение')).toBeNull();
+    fireEvent.click(detail.getByRole('button', { name: 'К обзору' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+    expect(await panel.findByText('На этот период налоговых платежей в плане нет.')).toBeTruthy();
   });
 
   it('filters planned tax rows and totals by company and rejects an unconfirmed selection', async () => {

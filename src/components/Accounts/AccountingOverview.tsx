@@ -441,6 +441,9 @@ function Metrics({ rows, wide = false }: { rows: Array<[string, ReactNode]>; wid
 }
 
 const plannedTaxPageSize = 5;
+type PlannedTaxOperation = { date: string; companyId?: number | null };
+type OperationSelection = { id: number; plannedTax?: PlannedTaxOperation };
+
 const loadPlannedTaxPayments = async ({ from, to, page, companyId }: Period & { page: number; companyId?: number },
   signal: AbortSignal) => {
   const result = await apiService.getPlannedTaxPayments({
@@ -454,7 +457,7 @@ const loadPlannedTaxPayments = async ({ from, to, page, companyId }: Period & { 
 };
 
 function PlannedTaxPayments({ today, refreshCount, onOpen, view, onViewChange }: {
-  today: string; refreshCount: number; onOpen: (id: number) => void;
+  today: string; refreshCount: number; onOpen: (selection: OperationSelection) => void;
   view?: PlannedTaxView; onViewChange: (view: PlannedTaxView) => void;
 }) {
   const [retry, setRetry] = useState(0);
@@ -517,7 +520,9 @@ function PlannedTaxPayments({ today, refreshCount, onOpen, view, onViewChange }:
           <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
             <div className="min-w-0">
               <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
-                onClick={() => onOpen(item.id)}>{item.purpose?.trim() || `Операция №${item.id}`}</button>
+                onClick={() => onOpen({ id: item.id, plannedTax: { date: item.date, companyId: item.companyId } })}>
+                {item.purpose?.trim() || `Операция №${item.id}`}
+              </button>
               <p className="text-slate-600">Плановая дата {toRuDate(item.date.slice(0, 10))}</p>
               {item.companyId !== undefined && (
                 <p className="text-slate-600">{item.companyId === null
@@ -1001,25 +1006,33 @@ function BalancesBySource({
   );
 }
 
-const loadRecentOperation = async (id: number, signal: AbortSignal) => {
+const loadRecentOperation = async ({ id, plannedTax }: OperationSelection, signal: AbortSignal) => {
   const operation = await apiService.getMoneyOperation(id, signal);
   if (operation?.id !== id) throw new Error('Сервер вернул другую денежную операцию.');
+  if (plannedTax && (operation.accountingType !== 'Plan' || operation.direction !== 'Expense'
+    || operation.isInternalTransfer || !(operation.amount > 0)
+    || (operation.effectiveCategoryName ?? operation.categoryName)?.trim() !== 'Налоги и сборы'
+    || operation.date?.slice(0, 10) !== plannedTax.date.slice(0, 10)
+    || (plannedTax.companyId !== undefined && (operation.moneyAccount?.companyId ?? null) !== plannedTax.companyId))) {
+    throw new Error('Налоговый платёж изменился. Закройте карточку и нажмите «Обновить» в обзоре.');
+  }
   return operation;
 };
 
 const loadConfirmedTransfer = (id: number, signal: AbortSignal) => apiService.getConfirmedMoneyTransferPair(id, signal);
 
-function RecentOperationDetail({ id, onClose, onOpenInvoice, onOpenOperation }: {
-  id: number;
+function RecentOperationDetail({ selection, onClose, onOpenInvoice, onOpenOperation }: {
+  selection: OperationSelection;
   onClose: () => void;
   onOpenInvoice?: OverviewProps['onOpenInvoice'];
   onOpenOperation: (id: number) => void;
 }) {
+  const { id } = selection;
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const timeZoneId = useUserTimeZone();
   const handleKeyDown = useModalFocusTrap(dialogRef, true, onClose, closeRef);
-  const result = useOverviewData(true, id, loadRecentOperation);
+  const result = useOverviewData(true, selection, loadRecentOperation);
   const operation = result && 'data' in result ? result.data : null;
   const confirmedTransfer = operation?.isInternalTransfer === true
     && (operation.direction === 'Expense' || operation.direction === 'Income');
@@ -1595,7 +1608,8 @@ export default function AccountingOverview({
   const today = useSyncExternalStore(subscribeToProfileDay, readToday);
   const monthStart = `${today.slice(0, 7)}-01`;
   const [localView, setLocalView] = useState(defaultView);
-  const [selectedOperationId, setSelectedOperationId] = useState<number | null>(null);
+  const [selectedOperation, setSelectedOperation] = useState<OperationSelection | null>(null);
+  const openOperation = (id: number) => setSelectedOperation({ id });
   const receivablesHeading = useRef<HTMLHeadingElement>(null);
   const payablesHeading = useRef<HTMLHeadingElement>(null);
   const currentDebtTitleId = useId();
@@ -2176,7 +2190,7 @@ export default function AccountingOverview({
             }>{({ items }) => (
               operationPage > 1 && items.length === 0
                 ? <p className="text-sm text-slate-600">На этой странице операций нет.</p>
-                : <RecentOperations rows={items} onOpenOperation={setSelectedOperationId} onOpenPayment={onOpenPayment} />
+                : <RecentOperations rows={items} onOpenOperation={openOperation} onOpenPayment={onOpenPayment} />
             )}</Panel>
             <Panel title="Остатки по источникам" headingRef={balanceHeading} result={accountBalances}
               retry={{ label: 'Повторить загрузку остатков', onClick: () => setAccountBalancesRetry(value => value + 1) }}>
@@ -2465,7 +2479,7 @@ export default function AccountingOverview({
             </>
           )}</Panel>
         )}
-        {canViewMoney && <PlannedTaxPayments today={today} refreshCount={refreshCount} onOpen={setSelectedOperationId}
+        {canViewMoney && <PlannedTaxPayments today={today} refreshCount={refreshCount} onOpen={setSelectedOperation}
           view={currentView.plannedTax} onViewChange={plannedTax => setView({ plannedTax })} />}
         {canViewTaxRegister && (
           <Panel title="Налоговый регистр" result={taxCompanies}>{companies => (
@@ -2474,9 +2488,9 @@ export default function AccountingOverview({
           )}</Panel>
         )}
       </div>
-      {canViewMoney && selectedOperationId !== null && (
-        <RecentOperationDetail key={selectedOperationId} id={selectedOperationId}
-          onClose={() => setSelectedOperationId(null)} onOpenOperation={setSelectedOperationId}
+      {canViewMoney && selectedOperation && (
+        <RecentOperationDetail key={selectedOperation.id} selection={selectedOperation}
+          onClose={() => setSelectedOperation(null)} onOpenOperation={openOperation}
           onOpenInvoice={canViewAccounts ? onOpenInvoice : undefined} />
       )}
     </div>

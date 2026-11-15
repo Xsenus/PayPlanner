@@ -2092,6 +2092,7 @@ export interface MoneyOperation {
   responsibleName?: string | null;
   incomeTypeId?: number | null;
   categoryName?: string | null;
+  effectiveCategoryName?: string | null;
   amount: number;
   vatRate?: number | null;
   vatAmount?: number | null;

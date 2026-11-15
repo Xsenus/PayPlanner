@@ -17,6 +17,8 @@ public class MoneyOperation
     public int? IncomeTypeId { get; set; }
     public IncomeType? IncomeType { get; set; }
     public string? CategoryName { get; set; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public string? EffectiveCategoryName { get; internal set; }
     public decimal Amount { get; set; }
     public decimal? VatRate { get; set; }
     public decimal? VatAmount { get; set; }

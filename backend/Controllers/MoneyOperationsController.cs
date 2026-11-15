@@ -1002,12 +1002,20 @@ public partial class MoneyOperationsController : ControllerBase
             return NotFound();
         }
 
-        var item = await _db.MoneyOperations
+        var result = await _db.MoneyOperations
             .AsNoTracking()
             .Include(operation => operation.MoneyAccount)
             .Include(operation => operation.ResponsibleUser)
-            .FirstOrDefaultAsync(operation => operation.Id == id, ct);
-        if (item is null) return NotFound();
+            .Where(operation => operation.Id == id)
+            .Select(operation => new
+            {
+                Item = operation,
+                CategoryName = operation.IncomeType != null ? operation.IncomeType.Name : operation.CategoryName,
+            })
+            .FirstOrDefaultAsync(ct);
+        if (result is null) return NotFound();
+        var item = result.Item;
+        item.EffectiveCategoryName = result.CategoryName;
         if (item.LinkedInvoiceId is int invoiceId && !await CanAccessMoneyInvoiceAsync(item, invoiceId, forWrite: false, ct))
         {
             item.IsInvoiceLinkProtected = true;

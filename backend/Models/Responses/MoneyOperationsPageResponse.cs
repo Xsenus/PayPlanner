@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Models.Responses;
@@ -214,7 +215,8 @@ public sealed class MoneyOperationsPageResponse : PagedResponse<MoneyOperationLi
 
 public sealed record MoneyExpenseCategoryDto(string? Currency, string? Category, decimal Amount);
 
-public sealed record PlannedTaxPaymentDto(int Id, DateTime Date, string? Purpose, decimal Amount, string? Currency, int? CompanyId = null);
+public sealed record PlannedTaxPaymentDto(int Id, DateTime Date, string? Purpose, decimal Amount, string? Currency,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] int? CompanyId = null);
 
 public sealed record PlannedTaxPaymentCompanyDto(int Id, string Name);
 

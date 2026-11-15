@@ -14,6 +14,8 @@ using PayPlanner.Api.Services.Invoices;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -1889,6 +1891,8 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             CategoryName = "Налоги и сборы", Amount = amount, Currency = currency,
         };
         var own = Enumerable.Range(0, 6).Select(day => Plan(seed.Own, day, 100m, "RUB")).ToArray();
+        own[0].IncomeType = new IncomeType { Name = "Налоги и сборы", PaymentType = PaymentType.Expense };
+        own[0].CategoryName = "Старая категория";
         var foreign = Plan(seed.Foreign, 0, 999m, "USD");
         var unassigned = Plan(null, 0, 50m, "RUB");
         db.MoneyOperations.AddRange(own);
@@ -1905,6 +1909,17 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(new PlannedTaxPaymentCompanyDto(seed.Company.Id, seed.Company.ShortName), Assert.Single(all.Companies));
         Assert.Equal(7, all.Total);
         Assert.Equal(new PlannedTaxPaymentCurrencyTotalDto("RUB", 7, 650m), Assert.Single(all.ByCurrency));
+        var unassignedRow = Assert.Single(all.Items.Where(item => item.Id == unassigned.Id));
+        var json = JsonSerializer.SerializeToElement(unassignedRow, new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        });
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("companyId").ValueKind);
+        var listed = Assert.Single(all.Items.Where(item => item.Id == own[0].Id));
+        var detail = Assert.IsType<MoneyOperation>(Assert.IsType<OkObjectResult>(await controller.GetById(listed.Id, default)).Value);
+        Assert.Equal(listed.CompanyId, detail.MoneyAccount?.CompanyId);
+        Assert.Equal("Старая категория", detail.CategoryName);
+        Assert.Equal("Налоги и сборы", detail.EffectiveCategoryName);
 
         var selected = await Read(seed.Company.Id, page: 2);
         Assert.Equal(seed.Company.Id, selected.CompanyId);
