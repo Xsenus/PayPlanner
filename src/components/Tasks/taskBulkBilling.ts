@@ -95,6 +95,16 @@ export function getBillingPreviewReason(task: TaskJournalItem, target: BillingTa
   return null;
 }
 
+export function canReconcileBulkBillingTask(task: TaskJournalItem, item: TaskBillingBulkItemResult | undefined,
+  refreshed: boolean, previewReason: TaskBillingBulkReason | null) {
+  if (task.billingStatus !== 'unbilled' || task.billingInvoiceId != null || task.billingMode !== 'Actual'
+    || !Number.isSafeInteger(task.billingContractId) || Number(task.billingContractId) <= 0
+    || Boolean(task.clientId) === Boolean(task.legalEntityId)
+    || getBillingPreviewReason(task, 'internal', true, 'allowFutureClassification') !== null) return false;
+  if (refreshed) return item?.reason === 'contractual' || previewReason === 'contractual';
+  return item?.reason === 'contractual' && item.updatedAt != null && item.updatedAt === task.updatedAt;
+}
+
 /** Fail closed: HTTP 200 is insufficient evidence of a complete, internally consistent outcome. */
 export function checkedBillingResult(value: unknown, ids: number[]): TaskBillingBulkResult {
   const result = value as TaskBillingBulkResult | null;

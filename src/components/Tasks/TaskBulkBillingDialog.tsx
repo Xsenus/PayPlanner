@@ -3,7 +3,7 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import type { ContractTaskBillingMode } from '../../services/api';
 import type { TaskBillingBulkItemResult, TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
-import { BILLING_PREVIEW_GROUPS, BILLING_REASONS, billingPreview, billingSummary, getBillingPreviewReason, groupBillingPreview, type BillingPreviewGroup, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
+import { BILLING_PREVIEW_GROUPS, BILLING_REASONS, billingPreview, billingSummary, canReconcileBulkBillingTask, getBillingPreviewReason, groupBillingPreview, type BillingPreviewGroup, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, internalOnly = false, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, candidateIds, refreshedTaskIds, retryableIds, excludedRetryIds, onRetrySelection, onNarrowRetry, readErrors, canReplace, deferredContracts, onContinueWithoutContracts, onTarget, onIncludeCompleted, onIncludeCompletedAndContractTasks, onReconcileContract, onApply, onRefresh, onReplace, onNarrowSelection, originalSelectionSize, onRestoreSelection, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
@@ -309,11 +309,10 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               && item.updatedAt != null && item.updatedAt === task.updatedAt));
             const showInvoiceLink = scopeCurrent && !readErrors[task.id]
               && (refreshed ? hasInvoiceId : item?.reason === 'invoiced');
-            const canReconcileContract = scopeCurrent && !readErrors[task.id] && item?.reason === 'contractual'
-              && (refreshed || (item.updatedAt ?? null) === (task.updatedAt ?? null))
-              && task.billingStatus === 'unbilled' && task.billingInvoiceId == null && task.billingMode === 'Actual'
-              && Number.isSafeInteger(task.billingContractId) && Number(task.billingContractId) > 0
-              && Boolean(task.clientId) !== Boolean(task.legalEntityId);
+            const freshReason = refreshed && policyReady ? getBillingPreviewReason(task, target, includeCompleted, previewContractMode) : null;
+            const canReconcileContract = attempted && scopeCurrent && !readErrors[task.id]
+              && item?.outcome !== 'updated' && item?.outcome !== 'unchanged'
+              && canReconcileBulkBillingTask(task, item, refreshed, freshReason);
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               {scopeCurrent && contractGroups.size > 1 && <div className="text-xs text-slate-600">{getContractGroup(task).label}</div>}
               {item && <div>{refreshed && 'Предыдущая попытка. '}{item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.'}</div>}
@@ -339,6 +338,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
                 </button>
               ) : null}
               {(!showInvoiceLink && scopeCurrent && !readErrors[task.id] && (protectedPreviewIds.has(task.id)
+                || freshReason === 'contractorPaymentProtected'
                 || item?.reason === 'paid' || item?.reason === 'contractorPaymentProtected'
                 || item?.reason === 'clientCaseRequired' || item?.reason === 'unknownClassification')) ? (
                 <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer"
