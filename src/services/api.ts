@@ -10428,8 +10428,8 @@ export class ApiService {
     return this.request<string>(`/cash-orders/${id}/print`);
   }
 
-  async getCashOrderPrintHtmlForPayment(paymentId: number) {
-    return this.request<string>(`/cash-orders/payment/${paymentId}/print`);
+  async getCashOrderPrintHtmlForPayment(paymentId: number, signal?: AbortSignal) {
+    return this.request<string>(`/cash-orders/payment/${paymentId}/print`, { signal, cache: 'no-store' });
   }
 
   async downloadCashOrderPdf(id: number) {

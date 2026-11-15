@@ -481,7 +481,6 @@ export function PaymentModal({
   const defaultDateRef = useRef(defaultDate);
 
   const [savingLoading, setLoading] = useState(false);
-  const [paymentPrinting, setPaymentPrinting] = useState(false);
   useEffect(() => {
     const ownerChanged = () => {
       const next = paymentCreateSessionVersion();
@@ -2648,6 +2647,18 @@ export function PaymentModal({
   const cashOrderPrintOptionLabel = formData.type === 'Expense'
     ? 'РКО (форма КО-2)'
     : 'ПКО (форма КО-1)';
+  const { begin: beginPaymentPrint, busy: paymentPrinting, scope: paymentPrintScope } = useDocumentDeliveryOwner(
+    JSON.stringify([confirmationOwner.scope, payment?.id, payment?.updatedAt, payment?.auditUpdatedAt,
+      cashOrderDate, paymentPrintTitle, sourceRefreshBlocked]),
+  );
+  const pendingPaymentPrint = useRef<{ scope: string; controller: AbortController; window: Window } | null>(null);
+  useEffect(() => () => {
+    const pending = pendingPaymentPrint.current;
+    if (pending?.scope !== paymentPrintScope) return;
+    pendingPaymentPrint.current = null;
+    pending.controller.abort();
+    pending.window.close();
+  }, [paymentPrintScope]);
 
   useEffect(() => {
     if (!isOpen || !hasCashOrderPrintChoice) {
@@ -2754,21 +2765,31 @@ export function PaymentModal({
   };
 
   const handlePrintPayment = async (format: 'legacy' | 'cashOrder' = 'legacy') => {
-    if (sourceRefreshBlocked || (format === 'cashOrder' && cashOrderDateNeedsSave)) return;
+    if (!isOpen || !payment || sourceRefreshBlocked || (format === 'cashOrder' && cashOrderDateNeedsSave)) return;
+    const operation = beginPaymentPrint('print');
+    if (!operation) return;
+    const controller = new AbortController();
     let printWindow: Window | null = null;
     try {
       setPrintMenuOpen(false);
       printWindow = createPaymentPrintWindow();
-      setPaymentPrinting(true);
-      const html = format === 'cashOrder' && payment
-        ? await apiService.getCashOrderPrintHtmlForPayment(payment.id)
+      pendingPaymentPrint.current = { scope: paymentPrintScope, controller, window: printWindow };
+      const html = format === 'cashOrder'
+        ? await apiService.getCashOrderPrintHtmlForPayment(payment.id, controller.signal)
         : buildPaymentPrintHtml();
+      if (!operation.isCurrent() || controller.signal.aborted) {
+        if (!controller.signal.aborted) printWindow.close();
+        return;
+      }
       renderPaymentPrintWindow(printWindow, html);
     } catch (error) {
-      printWindow?.close();
-      toast.error(error instanceof Error ? error.message : 'Не удалось открыть печать платежа.', 'Платежи');
+      if (!controller.signal.aborted) printWindow?.close();
+      if (operation.isCurrent() && !controller.signal.aborted) {
+        toast.error(error instanceof Error ? error.message : 'Не удалось открыть печать платежа.', 'Платежи');
+      }
     } finally {
-      setPaymentPrinting(false);
+      if (pendingPaymentPrint.current?.controller === controller) pendingPaymentPrint.current = null;
+      operation.finish();
     }
   };
 

@@ -2187,8 +2187,42 @@ describe('PaymentModal integration', () => {
     expect(print).toHaveProperty('disabled', false);
     getCashOrderPrintHtmlForPaymentMock.mockResolvedValueOnce('<html><body>ПКО от 02.01.2099</body></html>');
     fireEvent.click(print);
-    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledExactlyOnceWith(payment.id));
+    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledExactlyOnceWith(payment.id, expect.any(AbortSignal)));
     expect(await waitFor(() => getLastPrintHtml())).toContain('ПКО от 02.01.2099');
+  });
+
+  it.each(['another payment', 'edited date', 'closed'] as const)('discards a delayed cash print after %s', async change => {
+    const payment = doc04Payment({ paymentSourceId: 6, paymentOrderNumber: 'ПКО-2026-0002', paymentDocumentDate: '2026-04-10' });
+    const props = { payment, onClose: vi.fn(), onSubmit: vi.fn() };
+    let completeFirst!: (html: string) => void;
+    getCashOrderPrintHtmlForPaymentMock.mockImplementationOnce(() => new Promise<string>(resolve => { completeFirst = resolve; }))
+      .mockResolvedValueOnce('<html><body>Вторая печатная форма ПКО</body></html>');
+    const view = render(<PaymentModal {...props} isOpen />);
+    fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+    const signal = getCashOrderPrintHtmlForPaymentMock.mock.calls[0][1] as AbortSignal;
+    const printWindow = vi.mocked(window.open).mock.results.at(-1)?.value as Window;
+    expect(signal.aborted).toBe(false);
+
+    if (change === 'another payment') {
+      view.rerender(<PaymentModal {...props} payment={doc04Payment({ ...payment, id: payment.id + 1 })} isOpen />);
+    } else if (change === 'edited date') {
+      const date = document.querySelector<HTMLInputElement>('input[name="paymentDocumentDate"]')!;
+      fireEvent.change(date, { target: { value: '2026-04-11' } });
+    } else {
+      view.rerender(<PaymentModal {...props} isOpen={false} />);
+    }
+    expect(signal.aborted).toBe(true);
+    expect(printWindow.close).toHaveBeenCalledOnce();
+
+    if (change === 'another payment') {
+      fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+      await waitFor(() => expect(getLastPrintHtml()).toContain('Вторая печатная форма ПКО'));
+      expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenLastCalledWith(payment.id + 1, expect.any(AbortSignal));
+    }
+    await act(async () => completeFirst('<html><body>Прежняя печатная форма ПКО</body></html>'));
+    expect(printWindow.document.write).not.toHaveBeenCalled();
+    expect(printWindow.print).not.toHaveBeenCalled();
+    expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
   it('prints an incoming cash payment as a cash receipt order', async () => {
@@ -2238,7 +2272,7 @@ describe('PaymentModal integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
 
-    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledWith(993));
+    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledWith(993, expect.any(AbortSignal)));
     const html = await waitFor(() => getLastPrintHtml());
     expect(html).toContain('Унифицированная форма № КО-1');
     expect(html).toContain('Приходный кассовый ордер');
@@ -2279,7 +2313,7 @@ describe('PaymentModal integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
 
-    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledWith(2169));
+    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledWith(2169, expect.any(AbortSignal)));
     const html = await waitFor(() => getLastPrintHtml());
     expect(html).toContain('Унифицированная форма № КО-1');
     expect(html).toContain('Приходный кассовый ордер');
@@ -2358,7 +2392,7 @@ describe('PaymentModal integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
 
-    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledWith(2171));
+    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledWith(2171, expect.any(AbortSignal)));
     const html = await waitFor(() => getLastPrintHtml());
     expect(html).toContain('Унифицированная форма № КО-2');
     expect(html).toContain('Расходный кассовый ордер');
