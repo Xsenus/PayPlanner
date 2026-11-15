@@ -409,6 +409,42 @@ describe('TaskJournal', () => {
     }));
   });
 
+  it.each(['legacy', 'modern'] as const)('keeps the saved task status until completion is confirmed in the %s editor', async (taskCardWindowMode) => {
+    const task = createTask({ status: 'inProgress', result: 'Работа выполнена.' });
+    await renderJournal([task], { settings: { taskCardWindowMode } });
+    await openFirstTaskForEdit();
+
+    const status = screen.getByTestId('task-editor-status-select');
+    const description = screen.getByDisplayValue('Описание задачи');
+    fireEvent.change(description, { target: { value: 'Уточнённое описание' } });
+    let rejectSave!: (error: Error) => void;
+    apiMock.updateTaskJournalItem.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectSave = reject;
+    })).mockResolvedValueOnce({ ...task, status: 'done' });
+
+    const card = screen.getByTestId(`task-${taskCardWindowMode}-card-window`);
+    const complete = within(card).getAllByRole('button', { name: 'Завершить' }).at(-1)!;
+    fireEvent.click(complete);
+    expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(status).toHaveProperty('value', 'inProgress');
+    expect(complete).toHaveProperty('disabled', true);
+
+    await act(async () => rejectSave(new Error('HTTP 409: Задача изменилась')));
+    expect(toastMock.error).toHaveBeenCalled();
+    expect(status).toHaveProperty('value', 'inProgress');
+    expect(description).toHaveProperty('value', 'Уточнённое описание');
+    expect(complete).toHaveProperty('disabled', false);
+
+    fireEvent.click(complete);
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Редактировать задачу' })).toBeNull());
+    expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(2);
+    expect(apiMock.updateTaskJournalItem).toHaveBeenLastCalledWith(task.id, expect.objectContaining({
+      status: 'done',
+      result: 'Работа выполнена.',
+      description: 'Уточнённое описание',
+    }));
+  });
+
   it('opens executor task in view mode and saves result only after completion starts', async () => {
     authState.isAdmin = false;
     authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };

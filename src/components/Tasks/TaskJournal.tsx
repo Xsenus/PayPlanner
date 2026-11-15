@@ -13056,12 +13056,12 @@ function TaskModal({
     files: pendingFiles,
   };
 
-  const saveTask = async (nextForm: TaskForm, existingTaskId?: number) => {
+  const saveTask = async (nextForm: TaskForm, existingTaskId?: number, operation?: DocumentDeliveryRead) => {
     if (taskSavingRef.current) return;
     taskSavingRef.current = true;
     setTaskSaving(true);
     try {
-      await onSave(nextForm, existingTaskId, getCreationMaterials());
+      await onSave(nextForm, existingTaskId, getCreationMaterials(), operation);
     } finally {
       taskSavingRef.current = false;
       setTaskSaving(false);
@@ -13086,21 +13086,18 @@ function TaskModal({
       return;
     }
 
-    if (isReadOnly && task) {
-      const operation = resultOwner.begin();
-      if (!operation) return;
-      setResultError(null);
-      try {
-        await onResultSave(task, status, nextForm.result, operation);
-      } finally {
-        operation.finish();
-      }
-      return;
-    }
-
+    const operation = resultOwner.begin();
+    if (!operation) return;
     setResultError(null);
-    setForm(nextForm);
-    await saveTask(nextForm, task?.id);
+    try {
+      if (isReadOnly && task) {
+        await onResultSave(task, status, nextForm.result, operation);
+      } else {
+        await saveTask(nextForm, task?.id, operation);
+      }
+    } finally {
+      operation.finish();
+    }
   };
 
   const saveResultCorrection = async () => {
@@ -13410,6 +13407,7 @@ function TaskModal({
   );
   const approvalCompletionDisabled = isAwaitingApproval
     && (taskSettings.approvalQuickActionMode === 'separateButton' || !currentApprovalParticipant);
+  const completionActionDisabled = approvalCompletionDisabled || taskSaving || resultOwner.busy;
   const completionButtonLabel = isAwaitingApproval
     ? approvalCompletionDisabled
       ? 'Задача находится на согласовании'
@@ -13503,6 +13501,7 @@ function TaskModal({
             <button
               type="button"
               onClick={() => void saveWithStatus('onApproval')}
+              disabled={completionActionDisabled}
               className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-3 py-2.5 font-semibold text-white transition hover:bg-violet-700"
               title="Описать выполненный результат и передать его постановщику или выбранному согласующему"
             >
@@ -15036,7 +15035,7 @@ function TaskModal({
                   <button
                     type="button"
                     onClick={() => void handleCompletionAction()}
-                    disabled={approvalCompletionDisabled}
+                    disabled={completionActionDisabled}
                     className="inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-50 px-3 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
                     title={completionButtonLabel}
                     aria-label={completionButtonLabel}
@@ -15050,6 +15049,7 @@ function TaskModal({
                 <button
                   type="button"
                   onClick={() => void saveWithStatus('onApproval')}
+                  disabled={completionActionDisabled}
                   className="inline-flex w-full items-center justify-center rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-sm font-semibold text-violet-700 transition hover:border-violet-300 hover:bg-violet-100"
                 >
                   Отправить на согласование
@@ -15482,12 +15482,12 @@ function TaskModal({
                 </button>
               ) : null}
               {canChooseApprovalSubmission ? (
-                <button type="button" onClick={() => void saveWithStatus('onApproval')} className="rounded-lg border border-violet-200 bg-violet-50 px-4 py-2 text-sm font-semibold text-violet-700 transition hover:border-violet-300 hover:bg-violet-100">
+                <button type="button" onClick={() => void saveWithStatus('onApproval')} disabled={completionActionDisabled} className="rounded-lg border border-violet-200 bg-violet-50 px-4 py-2 text-sm font-semibold text-violet-700 transition hover:border-violet-300 hover:bg-violet-100">
                   Отправить на согласование
                 </button>
               ) : null}
               {canUseWorkflowAction || isAwaitingApproval ? (
-                <button type="button" onClick={() => void handleCompletionAction()} disabled={approvalCompletionDisabled} title={completionButtonLabel} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500">
+                <button type="button" onClick={() => void handleCompletionAction()} disabled={completionActionDisabled} title={completionButtonLabel} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500">
                   {completionButtonLabel}
                 </button>
               ) : null}
@@ -15550,6 +15550,7 @@ function TaskModal({
                   <button
                     type="button"
                     onClick={() => void saveWithStatus('onApproval')}
+                    disabled={completionActionDisabled}
                     className="inline-flex items-center justify-center rounded-xl border border-violet-200 bg-violet-50 px-4 py-2 text-sm font-semibold text-violet-700 transition hover:border-violet-300 hover:bg-violet-100"
                   >
                     Отправить на согласование
@@ -15559,7 +15560,7 @@ function TaskModal({
                   <button
                     type="button"
                     onClick={() => void handleCompletionAction()}
-                    disabled={approvalCompletionDisabled}
+                    disabled={completionActionDisabled}
                     title={completionButtonLabel}
                     className="inline-flex items-center justify-center rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
                   >
@@ -16591,12 +16592,12 @@ function TaskModal({
             </button>
           ) : null}
           {canChooseApprovalSubmission ? (
-            <button type="button" onClick={() => void saveWithStatus('onApproval')} className="rounded-xl border border-violet-200 bg-violet-50 px-5 py-2.5 text-sm font-semibold text-violet-700 transition hover:border-violet-300 hover:bg-violet-100">
+            <button type="button" onClick={() => void saveWithStatus('onApproval')} disabled={completionActionDisabled} className="rounded-xl border border-violet-200 bg-violet-50 px-5 py-2.5 text-sm font-semibold text-violet-700 transition hover:border-violet-300 hover:bg-violet-100">
               Отправить на согласование
             </button>
           ) : null}
           {canUseWorkflowAction || isAwaitingApproval ? (
-            <button type="button" onClick={() => void handleCompletionAction()} disabled={approvalCompletionDisabled} title={completionButtonLabel} className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500">
+            <button type="button" onClick={() => void handleCompletionAction()} disabled={completionActionDisabled} title={completionButtonLabel} className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500">
               {completionButtonLabel}
             </button>
           ) : null}
