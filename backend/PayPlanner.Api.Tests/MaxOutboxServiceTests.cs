@@ -376,7 +376,9 @@ public sealed partial class MaxOutboxServiceTests
                 delivery.PublicId, fixture.UserId, "Администратор", CancellationToken.None));
             fixture.Db.ChangeTracker.Clear();
             var api = new RecordingApiClient();
-            Assert.Equal(0, await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None));
+            var processor = fixture.Processor(api);
+            Assert.Equal(1, await processor.ProcessBatchAsync(CancellationToken.None));
+            Assert.Equal(0, await processor.ProcessBatchAsync(CancellationToken.None));
             Assert.Empty(api.Messages);
             Assert.Equal("delivery-outcome-unknown",
                 (await fixture.Db.MaxOutboxMessages.SingleAsync()).LastErrorCode);
@@ -729,17 +731,20 @@ public sealed partial class MaxOutboxServiceTests
     public async Task NotificationTypesUseNeutralTemplatesWithoutSourceDetails(string type, string label)
     {
         await using var fixture = await Fixture.CreateAsync();
-        var queued = await fixture.Outbox.QueueAsync(fixture.Request() with
+        var task = type == UserNotificationTypes.TaskAssigned ? await AddMaxTaskAsync(fixture) : null;
+        var request = task is null ? fixture.Request() : TaskRequest(fixture, task);
+        var queued = await fixture.QueueForFrontend(TaskFrontend).QueueAsync(request with
         {
             NotificationType = type,
             Text = "Секретное содержание дела №123 и платёж 500 ₽",
-            EventKey = $"event:{type}:123",
+            EventKey = task is null ? $"event:{type}:123" : $"task:{task.Id}:assigned",
         }, CancellationToken.None);
 
         var api = new RecordingApiClient();
-        await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None);
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
         var sentText = Assert.Single(api.Messages).Text;
         Assert.Contains(label, sentText, StringComparison.Ordinal);
+        if (task is not null) Assert.Contains(task.Title, sentText, StringComparison.Ordinal);
         Assert.DoesNotContain("№123", sentText, StringComparison.Ordinal);
         Assert.DoesNotContain("500", sentText, StringComparison.Ordinal);
         Assert.DoesNotContain("Секретное", queued.ProtectedText, StringComparison.Ordinal);

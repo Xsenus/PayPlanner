@@ -1136,8 +1136,9 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             if (approver is not null)
             {
                 var authorId = task.AuthorUserId.Value;
-                var channels = (await ResolveUserNotificationChannelsAsync(authorId, UserNotificationTypes.TaskCompleted,
-                    [NotificationChannels.InApp], cancellationToken, task)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var channels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskCompleted, NotificationChannels.InApp, cancellationToken))
+                    channels.Add(NotificationChannels.InApp);
                 if (await IsUserNotificationChannelEnabledAsync(authorId, UserNotificationTypes.TaskCompleted, NotificationChannels.Toast, cancellationToken))
                     channels.Add(NotificationChannels.Toast);
                 if (finalApproval!.ActorUserId != authorId

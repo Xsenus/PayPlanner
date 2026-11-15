@@ -21,8 +21,9 @@ public partial class NotificationServiceTests
     {
         await using var db = await CreateContextAsync();
         var (task, author, assignee, observer) = await CreateTaskWithObserverAsync(db, "final-approval");
-        var reviewer = await CreateUserAsync(db, "final-reviewer@fixture.local");
         (await db.Roles.SingleAsync(item => item.Id == author.RoleId)).Name = "admin";
+        await db.SaveChangesAsync();
+        var reviewer = await CreateUserAsync(db, "final-reviewer@fixture.local");
         if (preferences is not null)
         {
             db.UserSettings.Add(new UserSetting
@@ -43,6 +44,7 @@ public partial class NotificationServiceTests
         var completion = new TaskStatusNotificationOutbox
         {
             TaskJournalItemId = task.Id, EventKey = $"task:{task.Id}:status:{Guid.NewGuid():N}",
+            StatusTransitionToken = task.StatusTransitionToken,
             EventType = "completion", ApprovalParticipant = approver, ActorUserId = reviewer.Id,
             ActorName = reviewer.FullName, CreatedAt = DateTime.UtcNow,
         };

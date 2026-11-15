@@ -2367,7 +2367,7 @@ public partial class NotificationServiceTests
         await using var db = await CreateContextAsync();
         await SeedEmailSettingsAsync(db);
         var primary = await CreateUserAsync(db, "overdue-primary@example.com");
-        var additional = await CreateUserAsync(db, "overdue-additional@example.com");
+        var additional = await CreateUserAsync(db, "overdue-additional@example.com", roleId: primary.RoleId);
         db.UserSettings.AddRange(
             new UserSetting { UserId = primary.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "Pacific/Pago_Pago" },
             new UserSetting { UserId = additional.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "Asia/Novosibirsk" });
@@ -11079,7 +11079,8 @@ public partial class NotificationServiceTests
     [InlineData(true, true)]
     public async Task TaskReminderExternalDelivery_UsesOriginalDailyDeadlineWhenAvailable(bool retry, bool moved)
     {
-        await using var db = await CreateContextAsync();
+        var deadlineChange = !retry && moved ? new MoveDeadlineAfterDeliveryReservation() : null;
+        await using var db = await CreateContextAsync(deadlineChange);
         await SeedEmailSettingsAsync(db);
         var user = await CreateUserAsync(db, "overdue-reminder-original-deadline@example.com");
         db.UserSettings.Add(new UserSetting { UserId = user.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "UTC" });
@@ -11090,7 +11091,7 @@ public partial class NotificationServiceTests
             ObjectName = "Дело",
             Title = "Просроченная задача",
             AssigneeUserId = user.Id,
-            DueAt = moved ? originalDueAt.AddHours(1) : originalDueAt,
+            DueAt = retry && moved ? originalDueAt.AddHours(1) : originalDueAt,
             Status = "new",
             RemindersJson = "[\"dailyOverdue\"]",
             ChannelsJson = "[\"email\"]",
@@ -11121,9 +11122,13 @@ public partial class NotificationServiceTests
         }
         else
         {
-            deliveries = await service.SendAsync(new NotificationRecipient(user.Id, user.FullName, user.Email, null),
-                new NotificationMessage("Просроченная задача", "Проверьте срок") { TaskReminderDueAt = originalDueAt },
-                [NotificationChannels.Email], key, CancellationToken.None);
+            if (deadlineChange is not null)
+            {
+                deadlineChange.TaskId = task.Id;
+                deadlineChange.NewDueAt = originalDueAt.AddHours(1);
+            }
+            deliveries = await service.NotifyTaskReminderAsync(task, "dailyOverdue", now);
+            if (deadlineChange is not null) Assert.True(deadlineChange.Triggered);
         }
 
         Assert.Equal(moved ? NotificationDeliveryStatus.Skipped : NotificationDeliveryStatus.Sent, Assert.Single(deliveries).Status);
@@ -11901,7 +11906,7 @@ public partial class NotificationServiceTests
         return (task, author, assignee, observer);
     }
 
-    private static async Task<PaymentContext> CreateContextAsync(DbCommandInterceptor? interceptor = null)
+    private static async Task<PaymentContext> CreateContextAsync(IInterceptor? interceptor = null)
     {
         var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -11989,23 +11994,23 @@ public partial class NotificationServiceTests
         PaymentContext db,
         string email,
         long? chatId = null,
-        string? phoneNumber = null)
+        string? phoneNumber = null,
+        int? roleId = null)
     {
-        var role = new Role
+        if (roleId is null)
         {
-            Name = "user",
-            Description = "user",
-            CreatedAt = DateTime.UtcNow
-        };
-        db.Roles.Add(role);
-        await db.SaveChangesAsync();
+            var role = new Role { Name = "user", Description = "user", CreatedAt = DateTime.UtcNow };
+            db.Roles.Add(role);
+            await db.SaveChangesAsync();
+            roleId = role.Id;
+        }
 
         var user = new User
         {
             Email = email,
             FullName = email,
             PasswordHash = "hash",
-            RoleId = role.Id,
+            RoleId = roleId.Value,
             PhoneNumber = phoneNumber,
             IsActive = true,
             IsApproved = true,
@@ -12237,6 +12242,27 @@ public partial class NotificationServiceTests
         {
             ReaderCommands.Add(command.CommandText);
             return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class MoveDeadlineAfterDeliveryReservation : SaveChangesInterceptor
+    {
+        public int TaskId { get; set; }
+        public DateTime NewDueAt { get; set; }
+        public bool Triggered { get; private set; }
+
+        public override async ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (!Triggered && TaskId > 0 && eventData.Context is PaymentContext db
+                && db.ChangeTracker.Entries<NotificationDelivery>().Any(entry => entry.Entity.Id > 0
+                    && entry.Entity.Status == NotificationDeliveryStatus.Pending))
+            {
+                Triggered = true;
+                Assert.Equal(1, await db.TaskJournalItems.Where(item => item.Id == TaskId)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.DueAt, NewDueAt), cancellationToken));
+            }
+            return result;
         }
     }
 

@@ -600,7 +600,7 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("channel-disabled", "task-reminder-settings-changed")]
     [InlineData("expired-before-due", "task-reminder-outside-current-schedule")]
     [InlineData("old-overdue-day", "task-reminder-outside-current-schedule")]
-    [InlineData("different-task", "task-reminder-schedule-unconfirmed")]
+    [InlineData("different-task", "task-link-invalid")]
     [InlineData("missing-event", "task-reminder-schedule-unconfirmed")]
     [InlineData("closed", "task-reminder-task-closed")]
     [InlineData("cancelled", "task-reminder-task-closed")]

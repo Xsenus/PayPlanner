@@ -165,13 +165,14 @@ public sealed partial class MaxOutboxServiceTests
     public async Task ConflictingSourceTypeCannotReplaceProtectedType(bool legacy)
     {
         await using var fixture = await Fixture.CreateAsync();
+        var sourceKey = legacy ? "legacy-conflicting-source-type" : "task:47:" + new string('x', 200);
         var queued = await fixture.Outbox.QueueAsync(fixture.Request() with
         {
-            EventKey = new string('x', 200),
+            EventKey = sourceKey,
             NotificationType = UserNotificationTypes.TaskCompleted,
         }, CancellationToken.None);
         if (legacy) fixture.SetPayload(queued, MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.TaskCompleted));
-        AddSourceNotification(fixture, queued.EventKey, UserNotificationTypes.TaskAssigned);
+        AddSourceNotification(fixture, sourceKey, UserNotificationTypes.TaskAssigned);
         await fixture.Db.SaveChangesAsync();
         var api = new RecordingApiClient();
 
