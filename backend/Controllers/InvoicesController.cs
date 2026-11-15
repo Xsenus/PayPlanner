@@ -1213,23 +1213,45 @@ public class InvoicesController : ControllerBase
                 || !await BuildEditableInvoicePaymentsQuery(visibility).AnyAsync(item => item.Id == id, ct))
                 return Conflict(new { message = "Счёт изменился. Обновите расчёт." });
         }
-        var originalStatus = payment.Status;
-        var originalWorkflowStatus = payment.InvoiceWorkflowStatus;
-        if (request.ExpectedContractId is int expectedContractId
-            && !await _db.Payments.AsNoTracking().AnyAsync(item => item.Id == payment.Id
+        if (request.ExpectedContractId is int expectedContractId)
+        {
+            if (!await _db.HasUserSectionPermissionAsync(User, RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct))
+                return Forbid();
+            var contractVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
+            var openContract = _db.Contracts.AsNoTracking().ApplyContractVisibility(contractVisibility)
+                .Where(contract => contract.Id == expectedContractId
+                    && contract.Status != ContractStatus.Cancelled && contract.Status != ContractStatus.Terminated);
+            var contractOpen = await openContract.AnyAsync(ct);
+            if (contractOpen && _db.Database.IsNpgsql())
+            {
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT \"Id\" FROM \"Contracts\" WHERE \"Id\" = {expectedContractId} FOR UPDATE NOWAIT", ct);
+                contractOpen = await openContract.AnyAsync(ct);
+            }
+            if (!contractOpen)
+                return Conflict(new { message = "Договор уже закрыт или недоступен. Обновите расчёт." });
+
+            if (!await _db.Payments.AsNoTracking().AnyAsync(item => item.Id == payment.Id
                 && (item.ContractId == expectedContractId || item.ContractId == null
                     && _db.ContractInvoices.Any(link => link.InvoiceId == item.Id && link.ContractId == expectedContractId)), ct))
-            return Conflict(new { message = "Счёт больше не связан с этим договором. Обновите расчёт." });
+                return Conflict(new { message = "Счёт больше не связан с этим договором. Обновите расчёт." });
+        }
+        var originalStatus = payment.Status;
+        var originalWorkflowStatus = payment.InvoiceWorkflowStatus;
         if (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
         {
             if (hasExpectedSchedule)
                 return Conflict(new { message = "Счёт уже аннулирован. Обновите расчёт." });
             return Ok(await LoadInvoiceDtoAsync(payment.Id, ct));
         }
+        var relatedPayments = await LoadInvoiceCancellationPaymentsAsync(invoiceEntityId.Value, payment.Id, ct);
+        if (request.ExpectedContractId.HasValue && !visibility.SeesAll
+            && await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility)
+                .CountAsync(item => item.InvoiceId == invoiceEntityId && item.Id != payment.Id, ct) != relatedPayments.Count)
+            return Forbid();
         if (await HasInvoiceCancellationCompensationAsync(payment.Id, invoiceEntityId.Value, ct))
             return Conflict(new { message = ExistingCancellationCompensationMessage });
 
-        var relatedPayments = await LoadInvoiceCancellationPaymentsAsync(invoiceEntityId.Value, payment.Id, ct);
         var directClosures = relatedPayments.Where(InvoiceManagedPaymentRules.IsDirectInvoiceRemainder).ToList();
         if (!closeDirect && directClosures.Count > 0)
             return Conflict(new { message = "Неоплаченный остаток счёта уже закрыт. Обновите расчёт." });
@@ -1241,26 +1263,9 @@ public class InvoicesController : ControllerBase
             && !string.Equals(expectedVersion, InvoiceManagedPaymentRules.GetInstallmentCancellationVersion(payment,
                 generatedPayments.Concat(directClosures)), StringComparison.Ordinal))
             return Conflict(new { message = "График взносов изменился. Проверьте расчёт перед отменой." });
-        if (verifyAllInstallments && relatedPayments.Any(item => item.Status != PaymentStatus.Cancelled
+        if (request.ExpectedContractId.HasValue && !closeDirect && relatedPayments.Any(item => item.Status != PaymentStatus.Cancelled
             && (item.DocumentKind != DocumentKind.Payment || !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item))))
             return BadRequest("По счёту есть платежи вне графика. Перед закрытием остатков нужна сверка.");
-        if (verifyAllInstallments && !visibility.SeesAll
-            && await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility)
-                .CountAsync(item => item.InvoiceId == invoiceEntityId && item.Id != payment.Id, ct) != relatedPayments.Count)
-            return Forbid();
-        if (verifyAllInstallments || closeDirect)
-        {
-            if (!await _db.HasUserSectionPermissionAsync(User, RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct))
-                return Forbid();
-            var contractVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
-            if (contractVisibility is not null && _db.Database.IsNpgsql())
-                await _db.Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT \"Id\" FROM \"Contracts\" WHERE \"Id\" = {request.ExpectedContractId} FOR UPDATE NOWAIT", ct);
-            if (contractVisibility is null || !await _db.Contracts.AsNoTracking().ApplyContractVisibility(contractVisibility)
-                .AnyAsync(contract => contract.Id == request.ExpectedContractId
-                    && contract.Status != ContractStatus.Cancelled && contract.Status != ContractStatus.Terminated, ct))
-                return Conflict(new { message = "Договор уже закрыт или недоступен. Обновите расчёт." });
-        }
         if (relatedPayments.Any(item => item.Status != PaymentStatus.Cancelled
             && ((item.DocumentKind != DocumentKind.Payment && !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item))
                 || (InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item) && item.Type != payment.Type))))

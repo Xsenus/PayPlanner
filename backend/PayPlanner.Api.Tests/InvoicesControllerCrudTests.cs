@@ -1646,17 +1646,43 @@ public class InvoicesControllerCrudTests
         Assert.Equal(closePartialRemainder ? generatedPayments[1].Amount + partialRemainder : 0m,
             schedule.ClosableInstallmentOutstanding);
 
-        var cancelAction = await controller.Cancel(
-            createdDto.Id,
-            new CancelInvoiceRequest
-            {
-                Reason = "Оставить оплаченную часть",
-                CancellationScope = closePartialRemainder ? InvoiceCancellationScope.InstallmentRemainders : InvoiceCancellationScope.UnpaidInstallmentsOnly,
-                ExpectedUnpaidInstallmentAmount = generatedPayments[1].Amount + partialRemainder,
-                ExpectedContractId = contractId,
-                ExpectedInstallmentCancellationVersion = currentVersion,
-            },
-            CancellationToken.None);
+        var cancellation = new CancelInvoiceRequest
+        {
+            Reason = "Оставить оплаченную часть",
+            CancellationScope = closePartialRemainder ? InvoiceCancellationScope.InstallmentRemainders : InvoiceCancellationScope.UnpaidInstallmentsOnly,
+            ExpectedUnpaidInstallmentAmount = generatedPayments[1].Amount + partialRemainder,
+            ExpectedContractId = contractId,
+            ExpectedInstallmentCancellationVersion = currentVersion,
+        };
+        foreach (var status in new[] { ContractStatus.Terminated, ContractStatus.Cancelled })
+        {
+            var contract = await db.Contracts.SingleAsync(item => item.Id == contractId);
+            contract.Status = status;
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            var rejected = Assert.IsType<ConflictObjectResult>((await controller.Cancel(createdDto.Id, cancellation, default)).Result);
+            Assert.Contains("Договор уже закрыт", JsonSerializer.SerializeToElement(rejected.Value).GetProperty("message").GetString());
+            Assert.Equal(unpaid.Status, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == unpaid.Id)).Status);
+            Assert.Equal(amountPaid, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == paidInstallment.Id)).PaidAmount);
+        }
+        var reopened = await db.Contracts.SingleAsync(item => item.Id == contractId);
+        reopened.Status = ContractStatus.Draft;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var invoiceEditorId = await CreateUserAsync(db, "Редактор счетов");
+        var roleId = await db.Users.Where(user => user.Id == invoiceEditorId).Select(user => user.RoleId).SingleAsync();
+        db.RolePermissions.AddRange(
+            new RolePermission { RoleId = roleId, Section = RolePermissionCatalog.Accounts, CanView = true, CanEdit = true, ViewScope = DataVisibilityScope.All },
+            new RolePermission { RoleId = roleId, Section = RolePermissionCatalog.Contracts, CanView = true, ViewScope = DataVisibilityScope.All });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var invoiceEditor = CreateController(db, isAdmin: false, userId: invoiceEditorId);
+        Assert.IsType<ForbidResult>((await invoiceEditor.Cancel(createdDto.Id, cancellation, default)).Result);
+        Assert.Equal(unpaid.Status, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == unpaid.Id)).Status);
+
+        var cancelAction = await controller.Cancel(createdDto.Id, cancellation, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(cancelAction.Result);
         var dto = Assert.IsType<InvoiceDto>(ok.Value);
