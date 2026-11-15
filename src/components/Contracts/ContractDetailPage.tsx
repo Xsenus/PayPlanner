@@ -216,6 +216,22 @@ const formatAmount = (value?: number | null) =>
 
 const formatAmountInput = (value?: number | null) => (typeof value === 'number' ? String(value) : '');
 
+function hasSavedTermination(contract: Contract | null | undefined, id: number): contract is Contract {
+  return contract?.id === id && contract.status === 'Terminated'
+    && typeof contract.terminationDate === 'string' && Boolean(toDateInputValue(contract.terminationDate))
+    && typeof contract.terminationTerms === 'string' && Boolean(contract.terminationTerms.trim());
+}
+
+function matchesTerminationRequest(contract: Contract | null | undefined, id: number, input: ContractTerminationInput) {
+  if (!hasSavedTermination(contract, id) || toDateInputValue(contract.terminationDate) !== input.date
+    || contract.terminationTerms !== input.terms || (contract.terminationReason ?? null) !== input.reason) return false;
+
+  const financialTerms = contract.terminationFinancialTerms ?? null;
+  if (!input.settlement) return financialTerms === input.financialTerms;
+  return typeof financialTerms === 'string' && Boolean(financialTerms.trim())
+    && (!input.financialTerms || financialTerms.endsWith(`\n${input.financialTerms}`));
+}
+
 const cancellableContractStatuses: Array<NonNullable<Contract['status']>> = [
   'Draft',
   'NotSigned',
@@ -354,8 +370,7 @@ export function ContractDetailPage({
   const showFinancialSummaries = (activeTab === 'chronology' || activeTab === 'analytics' || (activeTab === 'overview' && !editMode))
     && contract?.id === contractId;
   const showAccountingSummaries = showFinancialSummaries || (contract?.id === contractId && activeTab === 'documents');
-  const canCreateTerminationAgreement = Boolean(contract?.status === 'Terminated'
-    && contract.terminationDate && contract.terminationTerms?.trim());
+  const canCreateTerminationAgreement = hasSavedTermination(contract, contractId);
   const showAgreementSettlement = contract?.id === contractId && activeTab === 'documents' && canCreateTerminationAgreement;
   const [agreementList, setAgreementList] = useState<{ tab: 'invoices' | 'money'; scope: string } | null>(() =>
     paymentReturn?.fromTerminationAgreement ? { tab: 'money', scope: paymentListScope }
@@ -1340,7 +1355,7 @@ export function ContractDetailPage({
     setContract(current);
     setAmountInput(formatAmountInput(current.billingMode === 'Fixed' ? current.amount : null));
     setTerminationRequest(null);
-    if (status === 'Terminated' && current.terminationDate && current.terminationTerms?.trim()) {
+    if (hasSavedTermination(current, id)) {
       openTerminationAgreement();
     } else {
       setActiveTab('overview');
@@ -1357,15 +1372,15 @@ export function ContractDetailPage({
         ? { ...input.settlement, financialReviewVersion: input.financialReviewVersion }
         : input.settlement;
       updated = await apiService.terminateContract(id, input.date, input.terms, input.reason, input.financialTerms, financialReview);
-      if (updated.id !== id || updated.status !== 'Terminated') {
-        throw new Error('CRM не подтвердила расторжение договора.');
+      if (!matchesTerminationRequest(updated, id, input)) {
+        throw new Error('CRM не подтвердила сохранение условий расторжения.');
       }
     } catch (error) {
       if (!owner.isCurrent()) return;
       if ([400, 401, 403, 404, 422].some(status => isHttpErrorStatus(error, status))) throw error;
       const current = await apiService.getContract(id, { cache: 'no-store' }).catch(() => null);
       if (!owner.isCurrent()) return;
-      if (current?.id !== id || current.status !== 'Terminated') throw error;
+      if (!hasSavedTermination(current, id)) throw error;
       updated = current;
       statusRecovered = true;
     }
@@ -1374,6 +1389,7 @@ export function ContractDetailPage({
     setAmountInput(formatAmountInput(updated.billingMode === 'Fixed' ? updated.amount : null));
     setTerminationRequest(null);
     if (statusRecovered) {
+      openTerminationAgreement();
       toast.info('Договор уже расторгнут. В карточке показаны сохранённые условия.', 'Статус договора обновлён');
     } else {
       toast.success('Договор расторгнут.', 'Статус договора обновлён');
