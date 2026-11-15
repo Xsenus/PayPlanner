@@ -1175,16 +1175,16 @@ public sealed class MaxOutboxProcessor(
         }
         else
         {
-            tasks = ForTaskParticipants(tasks, recipientId);
             var prefix = FormattableString.Invariant($"task:{taskId}:comment:");
-            if (eventKey.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                if (!int.TryParse(eventKey.AsSpan(prefix.Length), System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out var commentId) || commentId <= 0)
-                    return Task.FromResult<string?>(null);
-                tasks = tasks.Where(task => db.TaskJournalComments.Any(comment => comment.Id == commentId
-                    && comment.TaskJournalItemId == task.Id && comment.ExternalDeletedAt == null));
-            }
+            if (!eventKey.StartsWith(prefix, StringComparison.Ordinal)
+                || !int.TryParse(eventKey.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var commentId)
+                || commentId <= 0)
+                return Task.FromResult<string?>(null);
+
+            tasks = ForTaskParticipants(tasks, recipientId)
+                .Where(task => db.TaskJournalComments.Any(comment => comment.Id == commentId
+                    && comment.TaskJournalItemId == task.Id && comment.ExternalDeletedAt == null
+                    && (comment.AuthorUserId == null || comment.AuthorUserId != recipientId)));
         }
         return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
     }

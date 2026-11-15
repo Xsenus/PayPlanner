@@ -531,6 +531,13 @@ public sealed partial class MaxOutboxServiceTests
             await fixture.Db.SaveChangesAsync();
         }
         var eventKey = type == UserNotificationTypes.TaskCompleted ? $"task:{task.Id}:completed" : new string('я', 240);
+        if (type == UserNotificationTypes.TaskComment)
+        {
+            var comment = new TaskJournalComment { TaskJournalItemId = task.Id, AuthorName = "Автор", Text = "Синтетический комментарий" };
+            fixture.Db.TaskJournalComments.Add(comment);
+            await fixture.Db.SaveChangesAsync();
+            eventKey = $"task:{task.Id}:comment:{comment.Id}";
+        }
         if (type == UserNotificationTypes.TaskDeadlineChangeRejected)
         {
             var request = new TaskJournalDeadlineChangeRequest
@@ -1047,6 +1054,9 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("comment-current", true)]
     [InlineData("comment-on-closed-task", true)]
     [InlineData("comment-deleted", false)]
+    [InlineData("comment-missing", false)]
+    [InlineData("comment-without-reference", false)]
+    [InlineData("comment-by-recipient", false)]
     public async Task TaskDiscussionNotification_RechecksRecipientAndComment(string scenario, bool shouldSend)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -1061,7 +1071,8 @@ public sealed partial class MaxOutboxServiceTests
             comment = new TaskJournalComment { TaskJournalItemId = task.Id, AuthorName = "Автор", Text = "Синтетический комментарий" };
             fixture.Db.TaskJournalComments.Add(comment);
             await fixture.Db.SaveChangesAsync();
-            key = $"task:{task.Id}:comment:{comment.Id}";
+            key = scenario == "comment-without-reference" ? $"task:{task.Id}:comment"
+                : $"task:{task.Id}:comment:{comment.Id}";
         }
         var isRemoval = scenario.StartsWith("change-former-assignee", StringComparison.Ordinal);
         if (isRemoval)
@@ -1083,7 +1094,7 @@ public sealed partial class MaxOutboxServiceTests
             EventKey = key, TaskId = task.Id,
         }, CancellationToken.None);
 
-        if (scenario is not ("comment-current" or "comment-on-closed-task" or "comment-deleted" or "change-former-assignee-restored"))
+        if (scenario == "comment-removed-recipient" || (!isComment && scenario != "change-former-assignee-restored"))
             task.AssigneeUserId = null;
         if (scenario is "change-observer" or "change-former-assignee-co-assignee" or "change-former-assignee-wrong-recipient")
             task.Participants.Add(new TaskJournalParticipant
@@ -1094,6 +1105,8 @@ public sealed partial class MaxOutboxServiceTests
             });
         if (scenario is "change-former-assignee-closed" or "change-explicit-after-close" or "comment-on-closed-task") task.Status = "done";
         if (scenario == "comment-deleted") comment!.ExternalDeletedAt = fixture.Now;
+        if (scenario == "comment-missing") fixture.Db.TaskJournalComments.Remove(comment!);
+        if (scenario == "comment-by-recipient") comment!.AuthorUserId = fixture.UserId;
         await fixture.Db.SaveChangesAsync();
 
         var api = new RecordingApiClient();
