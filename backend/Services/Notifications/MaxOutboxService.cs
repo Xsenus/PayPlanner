@@ -589,6 +589,7 @@ public sealed class MaxOutboxProcessor(
                             && (!notification.TaskJournalItemId.HasValue || notification.TaskJournalItemId == notification.ObjectId)
                                 ? notification.ObjectId : null,
                         ChangeMetadata = notification.Type == UserNotificationTypes.TaskChanged
+                            || notification.Type == UserNotificationTypes.TaskAssigned
                             || notification.Type == UserNotificationTypes.TaskApprovalOverdue
                             || notification.Type == UserNotificationTypes.TaskApproved
                             || notification.Type == UserNotificationTypes.TaskRevisionRequested ? notification.MetadataJson : null,
@@ -1054,7 +1055,7 @@ public sealed class MaxOutboxProcessor(
         {
             UserNotificationTypes.TaskCompleted => await ReadCurrentCompletionTitleAsync(tasks, taskId, recipientId, eventKey, ct),
             UserNotificationTypes.TaskCancelled => await ReadCurrentCancellationTitleAsync(tasks, taskId, recipientId, eventKey, ct),
-            UserNotificationTypes.TaskAssigned => await ReadCurrentAssignmentTitleAsync(tasks, taskId, recipientId, eventKey, ct),
+            UserNotificationTypes.TaskAssigned => await ReadCurrentAssignmentTitleAsync(tasks, taskId, recipientId, eventKey, metadata, ct),
             UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment =>
                 await ReadCurrentDiscussionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata, ct),
             UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue =>
@@ -1173,7 +1174,7 @@ public sealed class MaxOutboxProcessor(
     }
 
     private static Task<string?> ReadCurrentAssignmentTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,
-        int recipientId, string eventKey, CancellationToken ct)
+        int recipientId, string eventKey, string? metadata, CancellationToken ct)
     {
         var tasks = visibleTasks.Where(task => task.Id == taskId);
         if (eventKey.StartsWith("task:", StringComparison.Ordinal)
@@ -1185,8 +1186,11 @@ public sealed class MaxOutboxProcessor(
         }
         else
         {
-            // Initial assignment also informs the author and participants.
-            tasks = ForTaskParticipants(tasks.WhereOpenForTaskNotification(), recipientId);
+            var (_, _, _, originalAssigneeId, recipientWasAssignee) = ReadTaskChangeContext(metadata);
+            // Initial creation also informs participants who were never assigned the task.
+            tasks = (recipientWasAssignee ?? (originalAssigneeId == recipientId))
+                ? tasks.ForCurrentAssignee(recipientId)
+                : ForTaskParticipants(tasks.WhereOpenForTaskNotification(), recipientId);
         }
         return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
     }
@@ -1197,7 +1201,7 @@ public sealed class MaxOutboxProcessor(
         var tasks = visibleTasks.Where(task => task.Id == taskId);
         if (notificationType == UserNotificationTypes.TaskChanged)
         {
-            var (explicitRecipient, transitionToken, assigneeRecorded, recordedAssigneeId) = ReadTaskChangeContext(changeMetadata);
+            var (explicitRecipient, transitionToken, assigneeRecorded, recordedAssigneeId, _) = ReadTaskChangeContext(changeMetadata);
             tasks = tasks.WhereOpenForTaskNotification();
             if (transitionToken is not null)
                 tasks = tasks.Where(task => task.StatusTransitionToken == transitionToken);
@@ -1399,7 +1403,7 @@ public sealed class MaxOutboxProcessor(
         return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
     }
 
-    private static (bool ExplicitRecipient, string? TransitionToken, bool AssigneeRecorded, int? AssigneeId)
+    private static (bool ExplicitRecipient, string? TransitionToken, bool AssigneeRecorded, int? AssigneeId, bool? RecipientWasAssignee)
         ReadTaskChangeContext(string? metadata)
     {
         if (metadata is null) return default;
@@ -1426,7 +1430,10 @@ public sealed class MaxOutboxProcessor(
                 }
             }
 
-            return (explicitRecipient, string.IsNullOrWhiteSpace(transitionToken) ? null : transitionToken, assigneeRecorded, assigneeId);
+            bool? recipientWasAssignee = root.TryGetProperty("recipientWasAssignee", out var recipientRole)
+                && recipientRole.ValueKind is JsonValueKind.True or JsonValueKind.False ? recipientRole.GetBoolean() : null;
+            return (explicitRecipient, string.IsNullOrWhiteSpace(transitionToken) ? null : transitionToken,
+                assigneeRecorded, assigneeId, recipientWasAssignee);
         }
         catch (JsonException)
         {

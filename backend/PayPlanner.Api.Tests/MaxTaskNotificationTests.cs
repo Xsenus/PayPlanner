@@ -1509,6 +1509,10 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("initial", "author", "new", true)]
     [InlineData("initial", "observer", "new", true)]
     [InlineData("initial", "unrelated", "new", false)]
+    [InlineData("initial-former-assignee", "observer", "new", false)]
+    [InlineData("initial-former-co-assignee", "author", "new", false)]
+    [InlineData("initial-former-co-assignee", "co-assignee", "new", true)]
+    [InlineData("initial-current-observer", "observer", "new", true)]
     [InlineData("reassigned", "author", "new", false)]
     [InlineData("reassigned", "observer", "new", false)]
     [InlineData("reassigned", "assignee", "new", true)]
@@ -1523,12 +1527,30 @@ public sealed partial class MaxOutboxServiceTests
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
         (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        var initial = assignment.StartsWith("initial", StringComparison.Ordinal);
         var stamp = assignment == "invalid-timestamp" ? "20261314043000000" : "20261114043000000";
         var request = TaskRequest(fixture, task) with
         {
-            EventKey = assignment == "initial" ? $"task:{task.Id}:assigned"
+            EventKey = initial ? $"task:{task.Id}:assigned"
                 : $"task:{task.Id}:reassigned-to:{(assignment == "wrong-recipient-key" ? fixture.UserId + 1 : fixture.UserId)}:{stamp}",
         };
+        var metadata = assignment switch
+        {
+            "initial-former-assignee" => JsonSerializer.Serialize(new { assigneeUserId = fixture.UserId }),
+            "initial-former-co-assignee" => JsonSerializer.Serialize(new { recipientWasAssignee = true }),
+            "initial-current-observer" => JsonSerializer.Serialize(new { recipientWasAssignee = false }),
+            _ => null,
+        };
+        if (metadata is not null)
+        {
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId, Type = UserNotificationTypes.TaskAssigned,
+                EventKey = request.EventKey!, ObjectType = "task", ObjectId = task.Id, TaskJournalItemId = task.Id,
+                MetadataJson = metadata,
+            });
+            await fixture.Db.SaveChangesAsync();
+        }
         var queued = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
         task.Status = status;
         task.AssigneeUserId = role == "assignee" ? fixture.UserId : null;
@@ -1550,7 +1572,7 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(shouldSend ? null : "task-assignment-no-longer-current", queued.LastErrorCode);
         if (shouldSend)
         {
-            var label = assignment == "initial" ? UserNotificationTypes.Find(UserNotificationTypes.TaskAssigned)!.Label
+            var label = initial ? UserNotificationTypes.Find(UserNotificationTypes.TaskAssigned)!.Label
                 : "Задача назначена вам";
             Assert.Equal($"Задача: {task.Title}\n{label}\nhttps://crm.example.test/tasks/{task.Id}", Assert.Single(api.Messages).Text);
         }

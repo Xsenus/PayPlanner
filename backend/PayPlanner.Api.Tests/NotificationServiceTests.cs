@@ -3470,6 +3470,8 @@ public partial class NotificationServiceTests
         Assert.Equal(assignee.Id, notification.RecipientUserId);
         Assert.Equal(UserNotificationTypes.TaskAssigned, notification.Type);
         Assert.Equal($"task:{task.Id}:assigned", notification.EventKey);
+        using var metadata = JsonDocument.Parse(notification.MetadataJson!);
+        Assert.True(metadata.RootElement.GetProperty("recipientWasAssignee").GetBoolean());
         Assert.Equal("blue", notification.Tone);
         Assert.Equal("Новая задача", notification.Title);
         Assert.StartsWith("Задача: Подготовить отзыв", notification.BodyPreview, StringComparison.Ordinal);

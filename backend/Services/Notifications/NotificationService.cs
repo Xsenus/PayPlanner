@@ -757,6 +757,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         }
 
         var eventKey = $"task:{task.Id}:assigned";
+        var assigneeUserIds = ResolveTaskAssigneeUserIds(task);
         var tone = ResolveTaskAssignedTone(task);
         var isUrgent = string.Equals(tone, "rose", StringComparison.OrdinalIgnoreCase);
         var recipientTimeZones = await CalendarTimeZoneHelper.ResolveUserTimeZonesAsync(
@@ -807,7 +808,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     message.Body,
                     tone,
                     task,
-                    new { actorUserId, actorName, task.AssigneeUserId, task.AssigneeName, isUrgent },
+                    new { actorUserId, actorName, task.AssigneeUserId, task.AssigneeName, isUrgent,
+                        recipientWasAssignee = assigneeUserIds.Contains(userId) },
                     cancellationToken,
                     recipientNotificationChannels[userId]);
             }
