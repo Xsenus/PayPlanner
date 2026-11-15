@@ -729,9 +729,10 @@ export function PaymentModal({
     && enteredPaymentDocumentNumber.length > CASH_ORDER_NUMBER_MAX_LENGTH
     && enteredPaymentDocumentNumber !== payment?.paymentOrderNumber?.trim();
   const savedCashOrderDate = toDateInputValue(payment?.paymentDocumentDate || payment?.lastPaymentDate || payment?.paidDate || payment?.date);
-  const keepsSavedCashOrderNumber = Boolean(payment && enteredPaymentDocumentNumber === payment.paymentOrderNumber?.trim()
-    && savedCashOrderDate.slice(0, 4) === cashOrderDate.slice(0, 4) && payment.type === formData.type
+  const preservesSavedCashOrderNumber = Boolean(payment && enteredPaymentDocumentNumber
+    && enteredPaymentDocumentNumber === payment.paymentOrderNumber?.trim() && payment.type === formData.type
     && String(payment.paymentSourceId ?? '') === cashOrderSourceId);
+  const keepsSavedCashOrderNumber = preservesSavedCashOrderNumber && savedCashOrderDate.slice(0, 4) === cashOrderDate.slice(0, 4);
   const cashOrderNumberWrongSeries = isCashPaymentSource && !obsoleteCashOrderNumber && !keepsSavedCashOrderNumber
     && !matchesCashOrderSeries(enteredPaymentDocumentNumber, cashOrderType, cashOrderDate);
   const cashOrderNumberError = cashOrderNumberTooLong ? CASH_ORDER_NUMBER_LENGTH_MESSAGE
@@ -961,7 +962,7 @@ export function PaymentModal({
     const paymentType = formData.type;
     const currentNumber = formData.paymentOrderNumber.trim();
     const currentDraft = autoCashOrderDraftRef.current;
-    if (currentNumber && manualCashOrderEdit.current === currentNumber) return;
+    if (preservesSavedCashOrderNumber || (currentNumber && manualCashOrderEdit.current === currentNumber)) return;
 
     if (
       currentNumber &&
@@ -1037,6 +1038,7 @@ export function PaymentModal({
     formData.type,
     isCashPaymentSource,
     isOpen,
+    preservesSavedCashOrderNumber,
   ]);
 
   useEffect(() => {

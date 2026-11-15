@@ -2231,6 +2231,49 @@ describe('PaymentModal integration', () => {
     expect(await waitFor(() => getLastPrintHtml())).toContain('ПКО от 02.01.2099');
   });
 
+  it.each(['2026', '2027'])('keeps a saved manual cash order number when correcting its day in %s', async year => {
+    const initialDate = `${year}-01-03`;
+    const correctedDate = `${year}-01-04`;
+    const savedNumber = `Касса ${year} / 15`;
+    const payment = doc04Payment({
+      date: initialDate, paidDate: initialDate, lastPaymentDate: initialDate, paymentDocumentDate: initialDate,
+      status: 'Completed', isPaid: true, paidAmount: 100, outstandingAmount: 0,
+      paymentSourceId: 6, paymentOrderNumber: savedNumber,
+    });
+    getNextCashOrderNumberMock.mockImplementation((type: string, date: string) =>
+      Promise.resolve({ number: `ПКО-${year}-0007`, type, date }));
+    const onSubmit = vi.fn().mockResolvedValue({ ...payment, paymentDocumentDate: correctedDate });
+    render(<PaymentModal isOpen onClose={vi.fn()} onSubmit={onSubmit} payment={payment} />);
+
+    const number = await screen.findByLabelText<HTMLInputElement>('№ приходного кассового ордера');
+    const date = document.querySelector<HTMLInputElement>('input[name="paymentDocumentDate"]')!;
+    expect(number.value).toBe(savedNumber);
+    fireEvent.change(date, { target: { value: correctedDate } });
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: payment.id, paymentOrderNumber: savedNumber, paymentDocumentDate: correctedDate,
+    })));
+    expect(await screen.findByText('Платёж сохранён.')).toBeTruthy();
+    expect(number.value).toBe(savedNumber);
+    expect(getNextCashOrderNumberMock).not.toHaveBeenCalled();
+  });
+
+  it('suggests a cash order number after changing a bank payment to cash', async () => {
+    const date = '2027-01-03';
+    const payment = doc04Payment({ paymentSourceId: 5, paymentOrderNumber: 'Банк 17', paymentDocumentDate: date });
+    getNextCashOrderNumberMock.mockResolvedValue({ number: 'ПКО-2027-0007', type: 'Incoming', date });
+    render(<PaymentModal isOpen onClose={vi.fn()} onSubmit={vi.fn()} payment={payment} />);
+
+    const source = document.querySelector<HTMLSelectElement>('select[name="paymentSourceId"]')!;
+    await waitFor(() => expect(source.value).toBe('5'));
+    fireEvent.change(source, { target: { value: '6' } });
+
+    const number = await screen.findByLabelText<HTMLInputElement>('№ приходного кассового ордера');
+    await waitFor(() => expect(number.value).toBe('ПКО-2027-0007'));
+    expect(getNextCashOrderNumberMock).toHaveBeenCalledExactlyOnceWith('Incoming', date, expect.any(AbortSignal));
+  });
+
   it.each(['another payment', 'edited date', 'closed'] as const)('discards a delayed cash print after %s', async change => {
     const payment = doc04Payment({ paymentSourceId: 6, paymentOrderNumber: 'ПКО-2026-0002', paymentDocumentDate: '2026-04-10' });
     const props = { payment, onClose: vi.fn(), onSubmit: vi.fn() };
