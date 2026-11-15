@@ -4905,6 +4905,42 @@ describe('CaseDetailPage', () => {
     }
   });
 
+  it.each(['manual', 'realtime'] as const)('keeps the visible message when one page of conversation refreshes via %s', async trigger => {
+    const previous = { id: 4, clientCaseId: 15, text: 'Сообщение, которое читают', kind: 'message' as const };
+    vi.mocked(apiService.getCaseConversationFeed)
+      .mockResolvedValueOnce({ items: [{ id: previous.id, caseMessage: previous }] })
+      .mockResolvedValueOnce({
+        items: [{ id: 6, caseMessage: { ...previous, id: 6, text: 'Новое сообщение' } }],
+        nextBefore: 'older-after-refresh',
+      })
+      .mockResolvedValueOnce({ items: [{ id: previous.id, caseMessage: previous }] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    const article = (await screen.findByText(previous.text)).closest('article')!;
+    vi.spyOn(article, 'getBoundingClientRect').mockReturnValue({ top: 20, bottom: 60 } as DOMRect);
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+    try {
+      if (trigger === 'manual') {
+        fireEvent.click(screen.getByRole('button', { name: 'Обновить переписку' }));
+      } else {
+        act(() => window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+          detail: { source: 'realtime', reason: 'created', notificationType: 'caseConversation', clientCaseId: 15 },
+        })));
+      }
+      await screen.findByText('Новое сообщение');
+      expect(apiService.getCaseConversationFeed).toHaveBeenCalledTimes(3);
+      expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'older-after-refresh' }));
+      expect(scroll.mock.contexts).toContain(screen.getByText(previous.text).closest('article'));
+    } finally {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
   it('refreshes the open case-only conversation for its case without discarding the search or draft', async () => {
     const latest = { id: 8, clientCaseId: 15, text: 'Акт подписали', kind: 'message' };
     const read = vi.mocked(apiService.getCaseConversation);

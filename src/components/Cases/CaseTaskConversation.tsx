@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import { internalChatApi } from '../../services/internalChatApi';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
@@ -224,6 +224,19 @@ export function CaseTaskConversation({
     element.scrollIntoView?.({ block: restoredMessage.focus ? 'nearest' : 'start' });
   }, [restoredMessage]);
 
+  const refreshConversation = useCallback(() => {
+    const visibleRow = Array.from(conversation.current?.querySelectorAll<HTMLElement>('[data-conversation-message]') ?? [])
+      .find(row => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return bottom > 0 && top < window.innerHeight;
+      });
+    const anchor = visibleRow && messages.find(item => messageKey(item) === visibleRow.dataset.conversationMessage);
+    refreshPosition.current = pageCount.current > 0 ? { pageCount: pageCount.current, anchor, publication } : undefined;
+    queuedRefresh.current = false;
+    setLoading(true);
+    setRequest({ ...request, before: undefined });
+  }, [messages, publication, request]);
+
   useEffect(() => {
     let pending: number | undefined;
     const refresh = () => {
@@ -234,7 +247,7 @@ export function CaseTaskConversation({
         if (!readError || readError.retrySameRequest) setRefreshAvailable(true);
         return;
       }
-      setRequest({ ...request, before: undefined });
+      refreshConversation();
     };
     const flushRefresh = () => {
       if (loading || pending !== undefined) return;
@@ -270,7 +283,7 @@ export function CaseTaskConversation({
       window.removeEventListener('online', schedule);
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [allSources, before, capture, caseId, loading, readError, request]);
+  }, [allSources, before, capture, caseId, loading, readError, refreshConversation, request]);
 
   const loadFirstPage = (filters: TaskConversationRequest, position?: CaseConversationPosition) => {
     if (taskFilterOrigin.current?.taskId !== filters.task?.taskId) taskFilterOrigin.current = undefined;
@@ -307,23 +320,6 @@ export function CaseTaskConversation({
     }
     updateSearchDraft({ taskNumber: '' });
     loadFirstPage({ ...request, task: undefined });
-  };
-
-  const refreshConversation = () => {
-    if (pageCount.current <= 1) {
-      loadFirstPage(request);
-      return;
-    }
-    const visibleRow = Array.from(conversation.current?.querySelectorAll<HTMLElement>('[data-conversation-message]') ?? [])
-      .find(row => {
-        const { top, bottom } = row.getBoundingClientRect();
-        return bottom > 0 && top < window.innerHeight;
-      });
-    const anchor = visibleRow && messages.find(item => messageKey(item) === visibleRow.dataset.conversationMessage);
-    refreshPosition.current = { pageCount: pageCount.current, anchor, publication };
-    queuedRefresh.current = false;
-    setLoading(true);
-    setRequest({ ...request, before: undefined });
   };
 
   const download = async (file: CaseTaskConversationMessage['attachments'][number]) => {
