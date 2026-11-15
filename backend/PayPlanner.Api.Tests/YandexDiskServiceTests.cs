@@ -189,6 +189,49 @@ public sealed class YandexDiskServiceTests
     }
 
     [Theory]
+    [InlineData("same", true)]
+    [InlineData("different", false)]
+    [InlineData("missing", false)]
+    [InlineData("folder-replaced", false)]
+    public async Task VerifyBoundFileOnlyReadsAndChecksTheContentsAndDestination(string scenario, bool expected)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var responseRead = false;
+        var downloadLinks = 0;
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var url = request.RequestUri!.AbsoluteUri;
+            Assert.DoesNotContain("/resources/upload?", url, StringComparison.Ordinal);
+            if (url.Contains("/resources/download?", StringComparison.Ordinal))
+            {
+                downloadLinks++;
+                return scenario == "missing" ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                    : JsonResponse("""{"href":"https://download.local/case-file"}""");
+            }
+            if (url == "https://download.local/case-file")
+            {
+                responseRead = true;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(scenario == "different" ? [1, 2, 4] : [1, 2, 3]),
+                };
+            }
+            var child = url.Contains("Case%2042%2FDecisions&", StringComparison.Ordinal);
+            var path = child ? "disk:/Clients/Case 42/Decisions" : "disk:/Clients/Case 42";
+            var resourceId = child ? responseRead && scenario == "folder-replaced" ? "replacement" : "child" : "case";
+            return JsonResponse(JsonSerializer.Serialize(new { type = "dir", path, resource_id = resourceId }));
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var connection = await service.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
+        { Name = "Clients", OAuthToken = "owned-test-token", RootPath = "/Clients", IsEnabled = true });
+        var folder = await service.GetExistingFolderIdentityAsync(connection.Id, "Case 42", default);
+        using var original = new MemoryStream([1, 2, 3]);
+        Assert.Equal(expected, await service.VerifyBoundFileAsync(connection.Id, folder, "Decisions/file.pdf", original, default));
+        Assert.Equal(1, downloadLinks);
+    }
+
+    [Theory]
     [InlineData(false, "unchanged", 0, 1)]
     [InlineData(true, "unchanged", 0, 1)]
     [InlineData(false, "after-link", 412, 0)]

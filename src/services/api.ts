@@ -3458,6 +3458,13 @@ export class ApiService {
     });
   }
 
+  async verifyCaseDocumentOnBoundDisk(caseId: number, documentId: number, version: string, path: string) {
+    const query = buildQuery({ path: path || undefined });
+    return this.request<YandexDiskOperationResultDto>(`/yandex-disk/crm/cases/${caseId}/folder/documents/${documentId}/verification${query}`, {
+      cache: 'no-store', headers: { 'If-Match': version },
+    });
+  }
+
   async uploadTaskFileToBoundCaseDiskFolder(caseId: number, taskId: number, fileId: number, version: string, path?: string) {
     const query = buildQuery({ path });
     return this.request<YandexDiskOperationResultDto>(`/yandex-disk/crm/cases/${caseId}/folder/tasks/${taskId}/files/${fileId}${query}`, {

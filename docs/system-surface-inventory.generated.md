@@ -7,8 +7,8 @@
 
 - Разделов frontend: 56.
 - Backend-контроллеров: 114.
-- HTTP endpoints: 1016; с прямой тестовой связью: 734.
-- HTTP endpoints с точной ссылкой из документации: 287; критичных без такой ссылки: 548.
+- HTTP endpoints: 1017; с прямой тестовой связью: 735.
+- HTTP endpoints с точной ссылкой из документации: 287; критичных без такой ссылки: 549.
 - Критичных endpoints без прямой тестовой связи: 239.
 - Реальных HTML-форм: 42; с найденной тестовой связью: 33.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -306,7 +306,7 @@
 | PaymentsV2Controller | backend/Controllers/V2/PaymentsV2Controller.cs | 8 | [Authorize] | да |
 | StatsV2Controller | backend/Controllers/V2/StatsV2Controller.cs | 2 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Payments)] | да |
 | YandexCalendarController | backend/Controllers/YandexCalendarController.cs | 7 | не задано | да |
-| YandexDiskController | backend/Controllers/YandexDiskController.cs | 43 | [Authorize] | да |
+| YandexDiskController | backend/Controllers/YandexDiskController.cs | 44 | [Authorize] | да |
 
 ## Исходящие HTTP-интеграции
 
@@ -1589,5 +1589,6 @@
 | GET | api/yandex-disk/crm/cases/{caseId:int}/folder/files | YandexDiskController | ListCaseFolder | backend/Controllers/YandexDiskController.cs:1163 | [Authorize] | да | нет |
 | GET | api/yandex-disk/crm/cases/{caseId:int}/folder/download | YandexDiskController | DownloadCaseFolderFile | backend/Controllers/YandexDiskController.cs:1193 | [Authorize] | да | нет |
 | POST | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int} | YandexDiskController | UploadBoundCaseDocument | backend/Controllers/YandexDiskController.cs:1225 | [Authorize] | да | нет |
-| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/tasks/{taskId:int}/files/{fileId:int} | YandexDiskController | UploadBoundTaskFile | backend/Controllers/YandexDiskController.cs:1230 | [Authorize] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
-| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int}/subfolder | YandexDiskController | UploadBoundCaseDocumentToSubfolder | backend/Controllers/YandexDiskController.cs:1305 | [Authorize] | да | нет |
+| GET | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int}/verification | YandexDiskController | VerifyBoundCaseDocument | backend/Controllers/YandexDiskController.cs:1230 | [Authorize] | да | нет |
+| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/tasks/{taskId:int}/files/{fileId:int} | YandexDiskController | UploadBoundTaskFile | backend/Controllers/YandexDiskController.cs:1238 | [Authorize] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
+| POST | api/yandex-disk/crm/cases/{caseId:int}/folder/documents/{documentId:int}/subfolder | YandexDiskController | UploadBoundCaseDocumentToSubfolder | backend/Controllers/YandexDiskController.cs:1313 | [Authorize] | да | нет |

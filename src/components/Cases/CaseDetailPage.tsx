@@ -3354,6 +3354,39 @@ function CaseDetailScreen({
     }
   };
 
+  const verifyPendingDiskCopy = async (id: number) => {
+    const copy = pendingDiskCopies.find(item => item.id === id);
+    if (!caseItem || !canManageDocuments || !copy?.outcomeUnknown || currentDiskCopyVersion.current !== copy.version) return;
+    const operation = childCaseOwner.begin('document:verifyDiskCopy');
+    if (!operation) return;
+    const isCurrent = () => operation.isCurrent() && currentDiskCopyVersion.current === copy.version;
+    const recordError = (error: string) => setPendingDiskCopies(previous =>
+      previous.map(item => item === copy ? { ...item, error } : item));
+    setNotice(null);
+    try {
+      const result = await awaitOwnedUiResult(
+        () => apiService.verifyCaseDocumentOnBoundDisk(caseItem.id, copy.id, copy.version, copy.folder), isCurrent);
+      const path = confirmedCaseDiskCopyPath(result, copy.folder, copy.fileName);
+      if (path === null) {
+        recordError('Не удалось подтвердить совпадение с исходным документом.');
+        return;
+      }
+      setDiskCopyReceipt({ scope: childCaseOwner.scope, version: copy.version, path, documentId: copy.id });
+      clearPendingDiskCopy(copy.id);
+      setDiskFolderRevision(value => value + 1);
+      setNotice(`Копия документа «${copy.fileName}» совпадает с исходником из CRM.`);
+    } catch (error) {
+      if (!isCurrent() || error instanceof StaleUiOperationError) return;
+      const message = extractDisplayErrorMessage(error, 'Не удалось проверить копию на Яндекс.Диске.');
+      recordError(message);
+      if (error instanceof ApiHttpFailure && error.status === 412) {
+        handleCaseDiskBindingStatus({ kind: 'unavailable', message });
+      }
+    } finally {
+      operation.finish();
+    }
+  };
+
   const downloadSavedDiskCopy = async () => {
     if (!caseItem || !savedDiskCopy) return;
     const operation = childCaseOwner.begin('document:downloadDiskCopy');
@@ -5792,6 +5825,11 @@ function CaseDetailScreen({
                           if (!childCaseOwner.capture() || currentDiskCopyVersion.current !== copy.version) return;
                           setRequestedDiskFolder({ caseId: caseItem.id, scope: childCaseOwner.scope, version: copy.version, path: copy.folder });
                         }}>Открыть папку копии на Яндекс.Диске</button>
+                      {copy.outcomeUnknown && (
+                        <button type="button" disabled={childCaseOwner.busy} onClick={() => void verifyPendingDiskCopy(copy.id)}
+                          aria-label={`Проверить копию на Яндекс.Диске: ${copy.fileName}`}
+                          className="font-semibold underline disabled:opacity-50">Проверить копию</button>
+                      )}
                     </div>}
                     {copy.folder && diskCopyVersion !== copy.version && caseDiskBindingStatus.kind === 'ready' && (
                       <p>Привязка папки изменилась. Выберите место для копии в текущей папке дела.</p>

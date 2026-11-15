@@ -566,6 +566,17 @@ public sealed class YandexDiskControllerTests
         Assert.Equal("Суд/Решения/report.pdf", nested.Value!.Path);
         Assert.Equal(nested.Value.Path, service.BoundUploadPath);
 
+        var staleVerification = await controller.VerifyBoundCaseDocument(clientCase.Id, document.Id, originalVersion, null, ct);
+        Assert.Equal(412, Assert.IsType<ObjectResult>(staleVerification.Result).StatusCode);
+        Assert.Null(service.BoundVerifiedPath);
+        var verified = await controller.VerifyBoundCaseDocument(clientCase.Id, document.Id, bound.Version, "Суд/Решения", ct);
+        Assert.True(verified.Value!.Success);
+        Assert.Equal("Суд/Решения/report.pdf", verified.Value.Path);
+        Assert.Equal(verified.Value.Path, service.BoundVerifiedPath);
+        Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundVerifiedContent);
+        Assert.Equal(2, service.BoundUploadCount);
+        Assert.False(reader.Stream!.CanRead);
+
         reader.BeforeReadReturns = async () =>
         {
             Assert.False((await controller.UnbindCaseFolder(clientCase.Id, bound.Version, ct)).Value!.Linked);
@@ -1147,6 +1158,17 @@ public sealed class YandexDiskControllerTests
         public byte[]? BoundUploadContent { get; private set; }
         public string? BoundUploadPath { get; private set; }
         public int BoundUploadCount { get; private set; }
+        public string? BoundVerifiedPath { get; private set; }
+        public byte[]? BoundVerifiedContent { get; private set; }
+
+        public async Task<bool> VerifyBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string fileName, Stream content, CancellationToken ct)
+        {
+            using var buffer = new MemoryStream();
+            await content.CopyToAsync(buffer, ct);
+            BoundVerifiedPath = fileName;
+            BoundVerifiedContent = buffer.ToArray();
+            return true;
+        }
 
         public async Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
             string fileName, Stream content, string? contentType, CancellationToken ct)
