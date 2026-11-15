@@ -7,9 +7,10 @@ import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFix
 import { documentCopyTestSession } from '../../test/documentCopySession';
 import { contractDebtClosureRecoveryKey, readDebtClosureRecovery } from '../../utils/contractDebtClosureRecovery';
 
-const { dialogConfirmMock, dialogPromptMock, rolePermissionsResult, authState, deliveryToastSuccess, deliveryToastError } = vi.hoisted(() => ({
+const { dialogConfirmMock, dialogPromptMock, rolePermissionsResult, authState, deliveryToastSuccess, deliveryToastError, deliveryToastInfo } = vi.hoisted(() => ({
   deliveryToastSuccess: vi.fn(),
   deliveryToastError: vi.fn(),
+  deliveryToastInfo: vi.fn(),
   dialogConfirmMock: vi.fn(),
   dialogPromptMock: vi.fn(),
   authState: { user: { id: 7, role: { id: 1 } } },
@@ -71,6 +72,7 @@ vi.mock('../../hooks/useToast', () => ({
   useToast: () => ({
     success: deliveryToastSuccess,
     error: deliveryToastError,
+    info: deliveryToastInfo,
   }),
 }));
 
@@ -188,11 +190,17 @@ const contractFixture = {
   auditDeletedByUserName: null,
 } as unknown as Contract;
 
-const savedTermination: typeof apiService.terminateContract = async (id, date, terms, reason, financialTerms, settlement) => ({
-  ...contractFixture, id, status: 'Terminated', terminationDate: date, terminationTerms: terms, terminationReason: reason,
-  terminationFinancialTerms: settlement?.agreedAmount === undefined ? financialTerms
-    : [`Согласованная сумма: ${settlement.agreedAmount}.`, financialTerms].filter(Boolean).join('\n'),
-});
+const savedTermination: typeof apiService.terminateContract = async (id, date, terms, reason, financialTerms, settlement) => {
+  const money = (amount: number) => `${amount.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`;
+  const offset = settlement?.overpaymentToOffset ?? 0;
+  const calculation = settlement?.agreedAmount === undefined ? null
+    : `Согласованная сумма: ${money(settlement.agreedAmount)}. Учтено оплат: ${money(settlement.agreedAmount + offset)}. ${
+      offset > 0 ? `К зачёту: ${money(offset)}.` : 'Доплата и возврат не требуются.'}`;
+  return {
+    ...contractFixture, id, status: 'Terminated', terminationDate: date, terminationTerms: terms, terminationReason: reason,
+    terminationFinancialTerms: [calculation, financialTerms].filter(Boolean).join('\n') || null,
+  };
+};
 
 async function expectSavedAgreementTerms(...terms: string[]) {
   const summary = await screen.findByText('Сохранённые условия соглашения', { selector: 'summary' });
@@ -204,7 +212,7 @@ async function expectSavedAgreementTerms(...terms: string[]) {
 describe('ContractDetailPage integration', () => {
   beforeEach(() => {
     configureDocumentDeliveryTestApi('contract', 0, 0, false);
-    deliveryToastSuccess.mockClear(); deliveryToastError.mockClear();
+    deliveryToastSuccess.mockClear(); deliveryToastError.mockClear(); deliveryToastInfo.mockClear();
     Object.assign(rolePermissionsResult.yandexDisk, { canView: true, canCreate: true, viewScope: 'all' });
     vi.useRealTimers();
     authState.user = { id: 7, role: { id: 1 } };
@@ -2906,6 +2914,8 @@ describe('ContractDetailPage integration', () => {
     await expectSavedAgreementTerms('Расторжение по соглашению');
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
     expect(screen.getByRole('button', { name: 'Соглашение PDF' })).toHaveProperty('disabled', false);
+    expect(apiService.getContract).toHaveBeenCalledOnce();
+    expect(deliveryToastSuccess).toHaveBeenCalledWith('Договор расторгнут.', 'Статус договора обновлён');
 
     vi.useRealTimers();
   });
@@ -3579,6 +3589,45 @@ describe('ContractDetailPage integration', () => {
     expect(deliveryToastSuccess).not.toHaveBeenCalled();
     expect(getContract).toHaveBeenLastCalledWith(77, { cache: 'no-store' });
     expect(terminate).toHaveBeenCalledOnce();
+  });
+
+  it.each(['agreed amount', 'offset'] as const)('verifies the stored agreement when the response changes the %s', async changed => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canView = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, invoiceCount: 1, hasStandalonePayments: false,
+      settlementVersion: 'reviewed-snapshot',
+      invoices: [{ id: 41, number: 'Д-41', direction: 'Income', amount: 1000, paid: 1000, outstanding: 0, ownershipConfirmed: true }],
+    });
+    const terms = 'Расторгнуть по соглашению сторон';
+    const notes = 'Зачёт будет оформлен отдельной операцией';
+    const calculation = changed === 'agreed amount'
+      ? 'Согласованная сумма: 901,50 ₽. Учтено оплат: 1 000,00 ₽. К возврату: 78,25 ₽. К зачёту: 20,25 ₽.'
+      : 'Согласованная сумма: 900,50 ₽. Учтено оплат: 1 000,00 ₽. К возврату: 69,25 ₽. К зачёту: 30,25 ₽.';
+    const stored: Contract = { ...contractFixture, status: 'Terminated', terminationDate: '2026-05-22',
+      terminationTerms: terms, terminationFinancialTerms: `${calculation}\n${notes}` };
+    const getContract = vi.mocked(apiService.getContract).mockResolvedValueOnce(contractFixture).mockResolvedValueOnce(stored);
+    const terminate = vi.mocked(apiService.terminateContract).mockResolvedValueOnce(stored);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.change(await dialog.findByLabelText('Согласованная итоговая сумма по договору'), { target: { value: '900,50' } });
+    fireEvent.change(dialog.getByLabelText('Что сделать с переплатой по соглашению'), { target: { value: 'split' } });
+    fireEvent.change(dialog.getByLabelText('Сумма к зачёту'), { target: { value: '20,25' } });
+    fireEvent.change(dialog.getByLabelText('Дата расторжения'), { target: { value: '2026-05-22' } });
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: terms } });
+    fireEvent.change(dialog.getByLabelText(/^Финансовые условия/), { target: { value: notes } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
+
+    await expectSavedAgreementTerms(terms);
+    expect(getContract).toHaveBeenLastCalledWith(77, { cache: 'no-store' });
+    const savedTerms = screen.getByText('Сохранённые условия соглашения').closest('details')!;
+    expect(savedTerms.textContent).toContain(`${calculation}\n${notes}`);
+    expect(terminate).toHaveBeenCalledExactlyOnceWith(77, '2026-05-22', terms, null, notes,
+      { agreedAmount: 900.5, settlementVersion: 'reviewed-snapshot', overpaymentToOffset: 20.25 });
+    expect(deliveryToastSuccess).not.toHaveBeenCalled();
+    expect(deliveryToastInfo).toHaveBeenCalledWith(expect.stringContaining('совпадение с отправленными условиями'), expect.any(String));
   });
 
   it.each(['Terminated', 'Cancelled'] as const)('stops termination when the refreshed contract is %s', async status => {

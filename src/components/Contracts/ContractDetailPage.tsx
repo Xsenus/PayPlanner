@@ -237,14 +237,27 @@ function hasSavedTermination(contract: Contract | null | undefined, id: number):
     && typeof contract.terminationTerms === 'string' && Boolean(contract.terminationTerms.trim());
 }
 
+const terminationMoney = new Intl.NumberFormat('ru-RU', { useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 function matchesTerminationRequest(contract: Contract | null | undefined, id: number, input: ContractTerminationInput) {
   if (!hasSavedTermination(contract, id) || toDateInputValue(contract.terminationDate) !== input.date
     || contract.terminationTerms !== input.terms || (contract.terminationReason ?? null) !== input.reason) return false;
 
   const financialTerms = contract.terminationFinancialTerms ?? null;
   if (!input.settlement) return financialTerms === input.financialTerms;
-  return typeof financialTerms === 'string' && Boolean(financialTerms.trim())
-    && (!input.financialTerms || financialTerms.endsWith(`\n${input.financialTerms}`));
+  if (typeof financialTerms !== 'string' || !financialTerms) return false;
+
+  // The server writes the calculated summary on the first line, followed by any user-entered notes.
+  const [calculation, ...notes] = financialTerms.split('\n');
+  if (notes.join('\n') !== (input.financialTerms ?? '')) return false;
+  const agreed = /^Согласованная сумма: ([\d\s]+,\d{2}) ₽\. Учтено оплат: /u.exec(calculation)?.[1];
+  if (agreed?.replace(/\s/gu, '') !== terminationMoney.format(input.settlement.agreedAmount)) return false;
+
+  const offsets = [...calculation.matchAll(/\. К зачёту: ([^.]+) ₽\./gu)];
+  const expectedOffset = input.settlement.overpaymentToOffset ?? 0;
+  return expectedOffset > 0
+    ? offsets.length === 1 && offsets[0][1].replace(/\s/gu, '') === terminationMoney.format(expectedOffset)
+    : offsets.length === 0;
 }
 
 const cancellableContractStatuses: Array<NonNullable<Contract['status']>> = [
@@ -1443,7 +1456,10 @@ export function ContractDetailPage({
     setTerminationRequest(null);
     openTerminationAgreement();
     if (statusRecovered) {
-      toast.info('Договор уже расторгнут. В карточке показаны сохранённые условия.', 'Статус договора обновлён');
+      toast.info(matchesTerminationRequest(updated, id, input)
+        ? 'Договор уже расторгнут. В карточке показаны сохранённые условия.'
+        : 'Договор уже расторгнут. CRM не подтвердила совпадение с отправленными условиями. Проверьте сохранённое соглашение.',
+        'Статус договора обновлён');
     } else {
       toast.success('Договор расторгнут.', 'Статус договора обновлён');
     }
