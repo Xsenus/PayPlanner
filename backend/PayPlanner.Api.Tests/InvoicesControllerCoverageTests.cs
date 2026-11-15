@@ -724,6 +724,69 @@ public class InvoicesControllerCoverageTests
         Assert.Equal(200m, summary.Paid.Amount);
     }
 
+    [Theory]
+    [InlineData(PaymentType.Income)]
+    [InlineData(PaymentType.Expense)]
+    public async Task AccountingOverviewAndRegistryExcludeWorkflowCancelledDebt(PaymentType type)
+    {
+        await using var db = await CreateContextAsync();
+        var today = new DateTime(2026, 11, 13);
+        var clock = new FixedReceivablesClock(new DateTimeOffset(2026, 11, 13, 12, 0, 0, TimeSpan.Zero));
+        var date = today.AddDays(-2);
+        var clientId = await CreateClientAsync(db, "Контрагент");
+        var open = await CreateInvoicePaymentAsync(db, "OPEN-DEBT", clientId, date, 100m, PaymentStatus.Overdue, type);
+        var cancelled = await CreateInvoicePaymentAsync(db, "CANCELLED-DEBT", clientId, date, 600m, PaymentStatus.Overdue, type, paidAmount: 200m);
+        var historical = await db.Payments.SingleAsync(item => item.Id == cancelled);
+        historical.InvoiceWorkflowStatus = InvoiceWorkflowStatus.Cancelled;
+        if (type == PaymentType.Expense)
+        {
+            db.Payments.Add(new Payment
+            {
+                InvoiceId = historical.InvoiceId, ClientId = clientId, Date = date, PlannedDate = date,
+                Amount = 600m, PaidAmount = 200m, PaidDate = date, Type = type, Status = PaymentStatus.Overdue,
+                DocumentKind = DocumentKind.Payment, SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+            });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var invoices = CreateController(db, isAdmin: true, userId: null, timeProvider: clock);
+        var response = await invoices.GetSummary(date, date, null, clientId, type: type);
+        var summary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal(1, summary.Total.Count);
+        Assert.Equal(100m, summary.Total.Amount);
+        Assert.Equal(100m, summary.Pending.Amount + summary.Overdue.Amount);
+        Assert.Equal(100m, summary.OverdueOutstanding);
+        Assert.Equal(100m, summary.OverdueAging.Total);
+        Assert.Equal(1, summary.OutstandingInvoiceCount);
+        Assert.Contains(summary.ByWorkflowStatus!, row => row.Status == InvoiceWorkflowStatus.Cancelled && row.Count == 1);
+
+        var debt = Assert.IsType<OkObjectResult>(await invoices.Get(date, date, null, clientId, null, null, null, null, null,
+            type, "date", "asc", page: 2, pageSize: 1, outstandingOnly: true));
+        Assert.Equal(1, GetAnonymousProperty<int>(debt.Value, "total"));
+        Assert.Equal(1, GetAnonymousProperty<int>(debt.Value, "page"));
+        Assert.Equal(open, Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(debt.Value, "items")).Id);
+
+        var accounts = new AccountsController(db) { ControllerContext = invoices.ControllerContext };
+        var registryResponse = await accounts.GetRegistry(date, date, "cancelled", null, type, null, null, clientId: clientId);
+        var registry = Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>(registryResponse.Result).Value);
+        var row = Assert.Single(registry.Items);
+        Assert.Equal("CANCELLED-DEBT", row.AccountNumber);
+        Assert.Equal("cancelled", row.Status);
+        Assert.Equal(0m, row.Invoice!.OutstandingAmount);
+        Assert.Equal(200m, row.Invoice.PaidAmount);
+        Assert.False(row.IsOverdue);
+        Assert.Equal(0m, registry.Summary.Pending.Amount);
+        Assert.Equal(0m, registry.Summary.Overdue.Amount);
+        Assert.Equal(600m, registry.Summary.Cancelled.Amount);
+        if (type == PaymentType.Expense)
+        {
+            var payablesResponse = await accounts.GetPayablesDashboard(null, null, null, clientId: clientId);
+            var payables = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(payablesResponse.Result).Value);
+            Assert.Equal(100m, payables.TotalOutstanding);
+        }
+    }
+
     [Fact]
     public async Task GetSummary_WhenFilteringCancelled_IncludesCancelledInvoicesInTotal()
     {

@@ -381,8 +381,14 @@ public class AccountsController : ControllerBase
             {
                 group.Status = "partial";
             }
-            group.IsOverdue = statusSourcePayments.Any(item => item.Status == PaymentStatus.Overdue)
-                || (statusSourcePayments.Count == 0 && group.Representative.Status == PaymentStatus.Overdue);
+            if (InvoiceWorkflowStatus.Normalize(group.Representative.WorkflowStatus) == InvoiceWorkflowStatus.Cancelled)
+            {
+                group.Status = "cancelled";
+                group.OutstandingAmount = 0m;
+            }
+            group.IsOverdue = group.Status != "cancelled"
+                && (statusSourcePayments.Any(item => item.Status == PaymentStatus.Overdue)
+                    || (statusSourcePayments.Count == 0 && group.Representative.Status == PaymentStatus.Overdue));
         }
 
         var filteredGroups = groups
@@ -714,6 +720,8 @@ public class AccountsController : ControllerBase
             .Select(group => new { InvoiceId = group.Key, Amount = group.Sum(payment => payment.Amount) })
             .ToDictionaryAsync(item => item.InvoiceId, item => item.Amount, ct);
         var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(openPayments)
+            .Where(payment => payment.DocumentKind != DocumentKind.Invoice
+                || InvoiceWorkflowStatus.Normalize(payment.InvoiceWorkflowStatus) != InvoiceWorkflowStatus.Cancelled)
             .Where(payment => payment.Amount > payment.PaidAmount)
             .Where(payment => payment.Status is not PaymentStatus.Completed and not PaymentStatus.Cancelled)
             .ToList();
@@ -916,6 +924,7 @@ public class AccountsController : ControllerBase
                 PaidAmount = payment.PaidAmount,
                 Status = payment.Status,
                 DocumentKind = payment.DocumentKind,
+                InvoiceWorkflowStatus = payment.InvoiceWorkflowStatus,
                 SystemNotes = payment.SystemNotes,
             }).ToListAsync(ct);
 
@@ -926,6 +935,11 @@ public class AccountsController : ControllerBase
             var invoiceRows = members.Where(payment => payment.DocumentKind == DocumentKind.Invoice).Take(2).ToArray();
             if (invoiceRows.Length != 1) continue;
             var invoice = invoiceRows[0];
+            if (InvoiceWorkflowStatus.Normalize(invoice.InvoiceWorkflowStatus) == InvoiceWorkflowStatus.Cancelled)
+            {
+                settled.Add(group.Key);
+                continue;
+            }
             var sources = InvoicePaymentStateService.SelectStatusSourcePayments(members, invoice.Id, invoice.Amount);
             var status = InvoicePaymentStateService.DeriveInvoiceStatus(sources, invoice.Amount, invoice.Status,
                 InvoicePaymentStateService.EffectivePlannedDate(invoice), today);
