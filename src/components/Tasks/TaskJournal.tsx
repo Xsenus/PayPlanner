@@ -14355,6 +14355,7 @@ function TaskModal({
     ? isModernChrome ? 'px-5 py-4' : 'px-6 py-5'
     : isModernChrome ? 'min-h-0 overflow-y-auto px-5 py-4' : 'min-h-0 overflow-y-auto px-6 py-5';
   const canEditResult = form.status === 'done' && (!isReadOnly || canSwitchToEdit);
+  const editBlockedByResult = taskSaving || resultOwner.busy;
   const conflictButtonClassName = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50';
   const resultCorrectionControls = isReadOnly && canEditResult ? (
     resultConflict ? (
@@ -15029,7 +15030,8 @@ function TaskModal({
                 <button
                   type="button"
                   onClick={onEnableEdit}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                  disabled={editBlockedByResult}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
                   title="Редактировать задачу"
                   aria-label="Редактировать задачу"
                 >
@@ -15955,7 +15957,7 @@ function TaskModal({
                 {isPage ? 'К журналу задач' : 'Отмена'}
               </button>
               {isLockedViewWithEditAccess ? (
-                <button type="button" onClick={onEnableEdit} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800">
+                <button type="button" onClick={onEnableEdit} disabled={editBlockedByResult} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50">
                   Редактировать задачу
                 </button>
               ) : null}
@@ -16024,7 +16026,8 @@ function TaskModal({
                   <button
                     type="button"
                     onClick={onEnableEdit}
-                    className="inline-flex items-center justify-center rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
+                    disabled={editBlockedByResult}
+                    className="inline-flex items-center justify-center rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
                   >
                     Редактировать задачу
                   </button>
@@ -17065,7 +17068,7 @@ function TaskModal({
             </button>
           ) : null}
           {isLockedViewWithEditAccess ? (
-            <button type="button" onClick={onEnableEdit} className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800">
+            <button type="button" onClick={onEnableEdit} disabled={editBlockedByResult} className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50">
               Редактировать задачу
             </button>
           ) : null}

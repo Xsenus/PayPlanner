@@ -374,8 +374,18 @@ describe('TaskJournal', () => {
     fireEvent.click(save);
     expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(1);
     expect(input.disabled).toBe(true);
+    const editButtons = within(card).getAllByRole('button', { name: 'Редактировать задачу' });
+    for (const button of editButtons) {
+      expect(button).toHaveProperty('disabled', true);
+      fireEvent.click(button);
+    }
+    expect(screen.queryByRole('heading', { name: 'Редактировать задачу' })).toBeNull();
     await act(async () => { complete({ ...task, result: 'Исправленный результат' }); await pending; });
     expect(input.disabled).toBe(false);
+    expect(editButtons[0]).toHaveProperty('disabled', false);
+    fireEvent.click(editButtons[0]);
+    await screen.findByRole('heading', { name: 'Редактировать задачу' });
+    expect(screen.getByTestId('task-result-field')).toHaveProperty('value', 'Исправленный результат');
   });
 
   it.each(['legacy', 'modern'] as const)('protects a completed result without edit permission in the %s card', async (taskCardWindowMode) => {
