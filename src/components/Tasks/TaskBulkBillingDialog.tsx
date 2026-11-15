@@ -41,6 +41,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     const outcome = byId.get(task.id)?.outcome;
     return outcome !== 'updated' && outcome !== 'unchanged';
   });
+  const unconfirmedCount = attempted ? tasks.length - byId.size : 0;
   const tasksWithReadErrors = scopeCurrent ? unresolved.filter(task => readErrors[task.id]) : [];
   const readErrorView = retryView === 'readErrors' && tasksWithReadErrors.length > 0;
   const isRefreshed = (id: number) =>
@@ -195,7 +196,10 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
           </section>
         ) : null}
         {!scopeCurrent ? <p role="alert" className="text-sm text-amber-800">Изменилась страница, компания или право редактирования. Отправка исходного набора заблокирована. Вернитесь к исходной области либо явно замените выбор.</p> : null}
-        {outcomes.length ? <p role="status" className="text-sm font-semibold">{billingSummary(outcomes)}</p> : null}
+        {(outcomes.length > 0 || unconfirmedCount > 0) && <div role="status" className="text-sm font-semibold">
+          {outcomes.length > 0 && <p>{billingSummary(outcomes)}</p>}
+          {unconfirmedCount > 0 && <p className="text-amber-800">Результат пока не подтверждён ({unconfirmedCount}).</p>}
+        </div>}
         {defaultResultView && outcomes.length > 0 && !activeResultFilter && unresolved.length < tasks.length && (unresolved.length > 0 || isFiltered) ? (
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={showOnlyUnresolved} onChange={(event) => setShowOnlyUnresolved(event.target.checked)} />
@@ -312,6 +316,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               {scopeCurrent && contractGroups.size > 1 && <div className="text-xs text-slate-600">{getContractGroup(task).label}</div>}
               {item && <div>{refreshed && 'Предыдущая попытка. '}{item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.'}</div>}
+              {attempted && !item && <div>Результат операции пока не подтверждён.</div>}
               {preview && <div>{refreshed && 'После обновления. '}{preview}</div>}
               {refreshed && task.billingInvoiceId != null && <div className="text-xs text-amber-800">Оставлена для сверки со счётом.</div>}
               {refreshed && task.billingInvoiceId == null && <label className="mt-1 flex items-center gap-2">

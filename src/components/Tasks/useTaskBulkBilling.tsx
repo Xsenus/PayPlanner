@@ -18,7 +18,7 @@ type Params = {
   canRetryTask?: (task: TaskJournalItem) => boolean;
   onReconcileContract?: (task: TaskJournalItem) => boolean;
   onApplied: (result: TaskBillingBulkResult) => void;
-  onResult?: (items: TaskBillingBulkItemResult[], latestItems: TaskBillingBulkItemResult[]) => void;
+  onResult?: (items: TaskBillingBulkItemResult[], latestItems: TaskBillingBulkItemResult[], taskIds: number[]) => void;
 };
 
 type ActiveSnapshot = BillingSnapshot & {
@@ -187,6 +187,7 @@ export function useTaskBulkBilling(params: Params) {
     const confirmation = new AbortController();
     pendingConfirmation.current = confirmation;
     const fixed = candidates.map((task) => ({ ...task }));
+    const fixedIds = fixed.map(task => task.id);
     const owner = snapshot; const revision = authorityRef.current.revision;
     const internalOnly = Boolean(params.internalOnly);
     const fixedTarget = internalOnly ? 'internal' : target;
@@ -207,6 +208,7 @@ export function useTaskBulkBilling(params: Params) {
       fixedAllowContracts || fixed.some(task => task.billingContractId != null || task.billingMode) ? contractNote : '',
       'Сервер проверит права, версии задач, счета и выплаты перед сохранением.',
     ].filter(Boolean).join(' ');
+    let awaitingResult = false;
     try {
       if (!await confirm({
         signal: confirmation.signal,
@@ -228,7 +230,10 @@ export function useTaskBulkBilling(params: Params) {
       }
       setAttempted(true);
       if (owner.originalTasks) setSnapshot({ ...owner, originalTasks: undefined });
-      const result = checkedBillingResult(await apiService.bulkUpdateTaskJournalItems(billingPayload(fixed, fixedTarget, fixedCompleted, fixedAllowContracts)), fixed.map((task) => task.id));
+      const payload = billingPayload(fixed, fixedTarget, fixedCompleted, fixedAllowContracts);
+      awaitingResult = true;
+      const result = checkedBillingResult(await apiService.bulkUpdateTaskJournalItems(payload), fixedIds);
+      awaitingResult = false;
       if (!mounted.current) return;
       const merged = new Map(outcomes.map((item) => [item.id, item]));
       result.items.forEach((item) => merged.set(item.id, item));
@@ -246,13 +251,24 @@ export function useTaskBulkBilling(params: Params) {
       setRefreshRequired(needsRetryRefresh);
       // Refresh only the originating visible scope. The frozen result remains available after navigation.
       if (currentOrigin() && revision === authorityRef.current.revision) {
-        live.current.onResult?.(confirmed, result.items);
+        live.current.onResult?.(confirmed, result.items, owner.tasks.map(task => task.id));
         if (result.updated > 0 || result.unchanged > 0) live.current.onApplied(result);
       }
     } catch (reason) {
       if (mounted.current) {
+        const rolledBack = isHttpErrorStatus(reason, 409);
+        if (awaitingResult && !rolledBack) {
+          // A missing response says nothing about submitted rows. Keep only the outcomes
+          // of tasks outside this request until a fresh read confirms their current state.
+          const sentIds = new Set(fixedIds);
+          const stillConfirmed = outcomes.filter(item => !sentIds.has(item.id));
+          setOutcomes(stillConfirmed);
+          if (currentOrigin() && revision === authorityRef.current.revision) {
+            live.current.onResult?.(stillConfirmed, [], owner.tasks.map(task => task.id));
+          }
+        }
         setRefreshRequired(true);
-        setError(isHttpErrorStatus(reason, 409)
+        setError(rolledBack
           ? `${extractDisplayErrorMessage(reason, 'Операция отменена из-за конфликта.')} Весь запрос отменён; обновите сведения и подтвердите заново.`
           : `${extractDisplayErrorMessage(reason, 'Не удалось подтвердить результат операции.')} Выбор и параметры сохранены. Перед повтором обновите сведения.`);
       }
@@ -336,7 +352,7 @@ export function useTaskBulkBilling(params: Params) {
         for (const item of alreadyMatched.values()) confirmed.set(item.id, item);
         const items = [...alreadyMatched.values()];
         setOutcomes([...confirmed.values()]);
-        live.current.onResult?.([...confirmed.values()], items);
+        live.current.onResult?.([...confirmed.values()], items, owner.tasks.map(task => task.id));
         live.current.onApplied({ requested: items.length, updated: 0, unchanged: items.length, skipped: 0, conflicted: 0, items });
       }
     } catch (reason) {

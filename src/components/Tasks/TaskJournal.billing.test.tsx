@@ -974,7 +974,7 @@ describe('TaskJournal', () => {
         await resumedAgain.findByText(/Изменено: 1.*Уже установлен нужный учёт: 1/);
         expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(1);
         fireEvent.click(resumedAgain.getByRole('button', { name: 'Закрыть' }));
-        expect(reconciliation.getByText('Отмечено как внутренние: 1. Уже были внутренними: 1.')).toBeTruthy();
+        expect(reconciliation.getByText('Отмечено как внутренние: 1. Внутренний учёт подтверждён: 1.')).toBeTruthy();
         expect(reconciliation.queryByRole('button', { name: 'Продолжить смену учёта' })).toBeNull();
         expect(reconciliation.getByText('Работа из открытого счёта', { selector: 'li span' })).toBeTruthy();
         return;
@@ -994,6 +994,55 @@ describe('TaskJournal', () => {
       expect(reconciliation.queryByRole('button', { name: 'Продолжить смену учёта' })).toBeNull();
       expect(reconciliation.getByText('Отмечено как внутренние: 2.')).toBeTruthy();
     }
+  });
+
+  it('keeps unconfirmed rows in the client summary when only part of a lost write can be verified', async () => {
+    const first = createTask({ id: 340, title: 'Работа с подтверждённым учётом', billingStatus: 'unbilled' });
+    const second = createTask({ ...first, id: 341, title: 'Работа без свежих данных' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([first, second], { billingAnalysisMode: true, waitForTitle: null });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверка по клиенту' }));
+    const reconciliation = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await reconciliation.findByRole('checkbox', { name: /Работа с подтверждённым учётом/ }));
+    fireEvent.click(reconciliation.getByRole('checkbox', { name: /Работа без свежих данных/ }));
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Отметить как внутренние' }));
+    const bulk = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
+
+    apiMock.bulkUpdateTaskJournalItems.mockRejectedValueOnce(new Error('Ответ сервера не получен.'));
+    const submit = bulk.getByRole('button', { name: 'Отметить как внутренние' });
+    await waitFor(() => expect(submit).toHaveProperty('disabled', false));
+    fireEvent.click(submit);
+    await bulk.findByText('Результат пока не подтверждён (2).');
+    fireEvent.click(bulk.getByRole('button', { name: 'Закрыть' }));
+    expect(reconciliation.getByText('Результат операции пока не подтверждён. Требуют проверки: 2.')).toBeTruthy();
+
+    const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+    const fresh: TaskJournalItem = { ...first, clientBillingClassification: 'internal', billingStatus: 'internal', updatedAt: '2026-10-24T03:04:05.7654321Z' };
+    apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
+      const query = args[0];
+      if (query?.status === 'all' && query.taskIds?.includes(second.id)) {
+        return { items: [fresh], total: 1, page: 1, pageSize: 2 };
+      }
+      if (query?.billingStatus === 'unbilled') {
+        return { items: [], total: 0, page: 1, pageSize: query.pageSize ?? 50 };
+      }
+      return readTasks(...args);
+    });
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Продолжить смену учёта' }));
+    const reopened = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
+    fireEvent.click(reopened.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await reopened.findByText('Результат пока не подтверждён (1).');
+    fireEvent.click(reopened.getByRole('button', { name: 'Закрыть' }));
+
+    expect(reconciliation.getByText('Внутренний учёт подтверждён: 1. Требуют проверки: 1.')).toBeTruthy();
+    const details = reconciliation.getByText('Задачи, которые требуют проверки (1)').closest('details')!;
+    details.open = true;
+    expect(within(details).getByText(/Задача №341\. Результат не подтверждён/)).toBeTruthy();
+    expect(within(details).queryByText(/Задача №340/)).toBeNull();
+    expect(within(details).queryByRole('link')).toBeNull();
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledOnce();
   });
 
   it('leaves repeated invoice and task names for manual selection during reconciliation', async () => {

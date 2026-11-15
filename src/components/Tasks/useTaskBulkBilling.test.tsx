@@ -612,14 +612,16 @@ describe('shared safe bulk billing dialog', () => {
   it.each([403, 409, 500])('preserves the operation on HTTP %i and never reports partial success', async (code) => {
     mocks.bulk.mockRejectedValueOnce(new Error(`HTTP ${code} - {"message":"Отказ операции"}`));
     render(<Harness />); await open(); submit(); await screen.findByText(/Выбор и параметры сохранены|Весь запрос отменён/);
-    expect(mocks.applied).not.toHaveBeenCalled(); expect(screen.queryByRole('status')).toBeNull();
+    expect(mocks.applied).not.toHaveBeenCalled();
+    expect(screen.getByRole('status').textContent).toContain('Результат пока не подтверждён (2).');
     expect(screen.getByLabelText('Построчный итог смены учёта').children).toHaveLength(2);
     expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('treats a malformed HTTP 200 as unknown, retaining IDs until a fresh read', async () => {
     mocks.bulk.mockResolvedValueOnce({ requested: 2, updated: 2, skipped: 0 });
     render(<Harness />); await open(); submit(); await screen.findByText(/неподтверждённый итог/);
-    expect(mocks.applied).not.toHaveBeenCalled(); expect(screen.queryByRole('status')).toBeNull();
+    expect(mocks.applied).not.toHaveBeenCalled();
+    expect(screen.getByRole('status').textContent).toContain('Результат пока не подтверждён (2).');
     expect(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' })).toBeTruthy();
   });
   it.each([false, true])('checks already saved classifications after a lost response (all matched: %s)', async allMatched => {
@@ -651,6 +653,25 @@ describe('shared safe bulk billing dialog', () => {
         ids: [2], expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' },
       }));
     }
+  });
+
+  it('replaces an old conflict with an unconfirmed outcome when the retry response is lost', async () => {
+    mocks.bulk.mockResolvedValueOnce({ requested: 2, updated: 1, unchanged: 0, skipped: 0, conflicted: 1,
+      items: [...result([1]).items, ...result([2], 'conflict').items] });
+    mocks.bulk.mockRejectedValueOnce(new Error('Ответ сервера не получен.'));
+    render(<Harness />);
+    await open();
+    submit();
+    await screen.findByText(/Изменено: 1.*Конфликтов: 1/);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', false));
+    submit();
+    await screen.findByText('Результат пока не подтверждён (1).');
+    expect(screen.getByRole('status').textContent).toMatch(/Изменено: 1.*Конфликтов: 0/);
+    const unresolved = within(screen.getByRole('list', { name: 'Построчный итог смены учёта' })).getByText(/Выбранная 2/).closest('li')!;
+    expect(unresolved.textContent).toContain('Результат операции пока не подтверждён.');
+    expect(unresolved.textContent).not.toContain('Задача изменилась');
+    expect(mocks.applied).toHaveBeenCalledOnce();
   });
   it.each(['scope', 'permission', 'actor'])('rechecks %s after confirmation and never sends an outdated decision', async (change) => {
     let resolve!: (answer: boolean) => void;

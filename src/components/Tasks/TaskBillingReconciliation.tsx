@@ -591,7 +591,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const [taskError, setTaskError] = useState('');
   const [invoiceError, setInvoiceError] = useState('');
   const [detailError, setDetailError] = useState('');
-  const [result, setResult] = useState<{ summary: string; unresolved?: { id: number; reason: TaskBillingBulkReason }[] } | null>(null);
+  const [result, setResult] = useState<{ summary: string; unresolved: { id: number; reason: TaskBillingBulkReason | null }[] } | null>(null);
   const [writeError, setWriteError] = useState('');
   const [selectionRefreshError, setSelectionRefreshError] = useState('');
   const [draftError, setDraftError] = useState('');
@@ -818,7 +818,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
       reloadTasks(ids);
     },
-    onResult: (items, latestItems) => {
+    onResult: (items, latestItems, taskIds) => {
       // onApplied already reloads the queue when any row was changed or confirmed.
       const applied = latestItems.some(item => item.outcome === 'updated' || item.outcome === 'unchanged');
       const queueMayHaveChanged = latestItems.some(item => item.reason === 'versionConflict' || item.reason === 'invoiced'
@@ -827,12 +827,17 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
 
       const updated = items.filter(item => item.outcome === 'updated').length;
       const unchanged = items.filter(item => item.outcome === 'unchanged').length;
-      const unresolved = items.flatMap(item => item.reason ? [{ id: item.id, reason: item.reason }] : []);
+      const byId = new Map(items.map(item => [item.id, item]));
+      const unresolved = taskIds.flatMap(id => {
+        const item = byId.get(id);
+        return !item || item.reason ? [{ id, reason: item?.reason ?? null }] : [];
+      });
       const message = [
         updated > 0 ? `Отмечено как внутренние: ${updated}.` : '',
-        unchanged > 0 ? `Уже были внутренними: ${unchanged}.` : '',
+        unchanged > 0 ? `Внутренний учёт подтверждён: ${unchanged}.` : '',
       ].filter(Boolean);
-      if (!message.length) message.push('Учёт выбранных задач не изменился.');
+      if (!message.length) message.push(items.length === taskIds.length
+        ? 'Учёт выбранных задач не изменился.' : 'Результат операции пока не подтверждён.');
       if (unresolved.length > 0) message.push(`Требуют проверки: ${unresolved.length}.`);
       setResult({ summary: message.join(' '), unresolved });
     },
@@ -2056,14 +2061,15 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         )}
         {selectionToRefresh && <p role="status" className="text-sm text-slate-700">Обновляем выбранные задачи…</p>}
         {result && <div className="space-y-1 text-sm">
-          <p role="status" className={result.unresolved?.length ? 'text-amber-800' : 'text-emerald-800'}>{result.summary}</p>
-          {result.unresolved && result.unresolved.length > 0 && <details className="rounded border px-2 py-1">
-            <summary className="cursor-pointer">Причины пропуска и конфликтов ({result.unresolved.length})</summary>
+          <p role="status" className={result.unresolved.length ? 'text-amber-800' : 'text-emerald-800'}>{result.summary}</p>
+          {result.unresolved.length > 0 && <details className="rounded border px-2 py-1">
+            <summary className="cursor-pointer">{result.unresolved.some(item => item.reason === null)
+              ? 'Задачи, которые требуют проверки' : 'Причины пропуска и конфликтов'} ({result.unresolved.length})</summary>
             <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto text-slate-700">
               {result.unresolved.map(({ id, reason }) => (
                 <li key={id}>
-                  Задача №{id}. {BILLING_REASONS[reason]}
-                  {reason !== 'notAvailable' && (
+                  Задача №{id}. {reason ? BILLING_REASONS[reason] : 'Результат не подтверждён. Обновите сведения перед повтором.'}
+                  {reason && reason !== 'notAvailable' && (
                     <a href={`/tasks/${id}`} target="_blank" rel="noopener noreferrer"
                       aria-label={`Открыть задачу №${id} в новой вкладке`}
                       className="ml-2 inline-block font-medium text-blue-700 underline">
