@@ -563,6 +563,27 @@ public sealed class YandexDiskControllerTests
         Assert.Null(service.BoundUploadContent);
 
         reader.Status = ProductStorageReadStatus.Available;
+        document.SizeBytes = 4;
+        await db.SaveChangesAsync();
+        var wrongSize = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(wrongSize.Result).StatusCode);
+        Assert.False(reader.Stream!.CanRead);
+        Assert.Null(service.BoundUploadContent);
+
+        document.SizeBytes = 3;
+        await db.SaveChangesAsync();
+        reader.BeforeReadReturns = async () =>
+        {
+            document.SizeBytes = 4;
+            await db.SaveChangesAsync();
+        };
+        Assert.IsType<NotFoundResult>((await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct)).Result);
+        Assert.False(reader.Stream!.CanRead);
+        Assert.Null(service.BoundUploadContent);
+
+        document.SizeBytes = 3;
+        await db.SaveChangesAsync();
+        reader.BeforeReadReturns = null;
         var copied = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct);
         Assert.True(copied.Value!.Success);
         Assert.Equal("report.pdf", copied.Value.Path);
@@ -847,10 +868,66 @@ public sealed class YandexDiskControllerTests
         Assert.False(reader.Stream!.CanRead);
 
         reader.BeforeReadReturns = null;
+        document.SizeBytes = 4;
+        await db.SaveChangesAsync();
+        var wrongSize = await controller.UploadCaseDocument(document.Id, false, default);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(wrongSize.Result).StatusCode);
+        Assert.False(reader.Stream!.CanRead);
+        Assert.False(service.UploadCrmDocumentCalled);
+
+        document.SizeBytes = 3;
+        await db.SaveChangesAsync();
         var uploaded = await controller.UploadCaseDocument(document.Id, false, default);
         Assert.True(uploaded.Value!.Success);
         Assert.Equal(new byte[] { 1, 2, 3 }, service.CrmUploadContent);
         Assert.False(reader.Stream!.CanRead);
+    }
+
+    [Fact]
+    public async Task CrmDiskUploadRejectsTruncatedLocalFile()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var db = scope.Db;
+        var admin = await SeedUserAsync(db, permission => permission);
+        (await db.Roles.FindAsync(admin.RoleId))!.Name = "admin";
+        admin.IsApproved = true;
+        var document = new ClientCaseDocument
+        {
+            ClientCase = new ClientCase
+            {
+                Title = "Дело", ResponsibleUserId = admin.Id,
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = admin.Id },
+            },
+            DocumentKey = "report", DocumentType = "Отчёт", Status = "Готов",
+            OriginalFileName = "report.pdf", StoredFileName = "report.pdf", StoragePath = "report.pdf",
+            ContentType = "application/pdf", SizeBytes = 3,
+        };
+        db.ClientCaseDocuments.Add(document);
+        await db.SaveChangesAsync();
+        var root = Directory.CreateTempSubdirectory("payplanner-disk-case-");
+        try
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [ApplicationFileStoragePaths.RootPathConfigurationKey] = root.FullName,
+            }).Build();
+            var path = new LocalCaseDocumentStorage(configuration: configuration).ResolvePath(document.StoragePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllBytesAsync(path, [1, 2]);
+
+            var service = new FakeYandexDiskService();
+            var controller = CreateController(db, service, CreateUserPrincipal(admin.Id), configuration: configuration);
+            Assert.IsType<NotFoundResult>((await controller.UploadCaseDocument(document.Id, false, default)).Result);
+            Assert.False(service.UploadCrmDocumentCalled);
+
+            await File.WriteAllBytesAsync(path, [1, 2, 3]);
+            Assert.True((await controller.UploadCaseDocument(document.Id, false, default)).Value!.Success);
+            Assert.Equal(new byte[] { 1, 2, 3 }, service.CrmUploadContent);
+
+            File.Delete(path);
+            Assert.IsType<NotFoundResult>((await controller.UploadCaseDocument(document.Id, false, default)).Result);
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     [Fact]

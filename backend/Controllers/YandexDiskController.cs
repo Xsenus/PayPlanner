@@ -701,22 +701,20 @@ public sealed class YandexDiskController : ControllerBase
         var read = await ReadCaseDocumentForDiskAsync(document, ct);
         await using var verifiedFile = read.File;
         if (read.Status == ProductStorageReadStatus.Deleted) return NotFound();
-        if (read.Status != ProductStorageReadStatus.Legacy)
-        {
-            if (read.Status != ProductStorageReadStatus.Available || verifiedFile is null)
-                return UnavailableCaseDocumentCopy();
-            if (await RequirePermissionAsync(permission => permission.CanCreate, ct) is { } diskDenied)
-                return diskDenied;
-            if (await RequireSectionPermissionAsync(RolePermissionCatalog.Cases, permission => permission.CanExport, ct) is { } exportDenied)
-                return exportDenied;
-            var currentCase = await FindVisibleDiskCaseAsync(document.ClientCaseId, ct);
-            if (currentCase is null || currentCase.ClientId != clientCase.ClientId || currentCase.LegalEntityId != clientCase.LegalEntityId
-                || !await IsCurrentCaseDocumentAsync(document, ct))
-                return NotFound();
-        }
+        if (read.Status != ProductStorageReadStatus.Legacy
+            && (read.Status != ProductStorageReadStatus.Available || verifiedFile?.SizeBytes != document.SizeBytes))
+            return UnavailableCaseDocumentCopy();
         await using var localFile = OpenLegacyCaseDocumentForDisk(document, read.Status);
-        var stream = verifiedFile?.Content ?? localFile;
+        var stream = read.Status == ProductStorageReadStatus.Legacy ? localFile : verifiedFile?.Content;
         if (stream is null) return NotFound();
+        if (await RequirePermissionAsync(permission => permission.CanCreate, ct) is { } diskDenied)
+            return diskDenied;
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Cases, permission => permission.CanExport, ct) is { } exportDenied)
+            return exportDenied;
+        var currentCase = await FindVisibleDiskCaseAsync(document.ClientCaseId, ct);
+        if (currentCase is null || currentCase.ClientId != clientCase.ClientId || currentCase.LegalEntityId != clientCase.LegalEntityId
+            || !await IsCurrentCaseDocumentAsync(document, ct))
+            return NotFound();
         return await ExecuteAndAuditAsync(
             () => _service.UploadCrmDocumentAsync(new YandexDiskCrmDocumentUpload(
                 stream,
@@ -1294,13 +1292,12 @@ public sealed class YandexDiskController : ControllerBase
                 && item.UploadedAt == attachment.UploadedAt, token);
         }
 
-        if (!await SourceIsCurrent(ct)) return NotFound();
         var destination = relative.Length == 0 ? fileName : $"{relative}/{fileName}";
         if (verifyOnly)
             return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream, SourceIsCurrent, ct, folderVersion);
         return await WriteToBoundCaseFolderAsync(caseId, stored, binding, destination, stream, attachment.ContentType,
             "CrmTaskFileUploadedToCaseFolder", "Вложение задачи сохранено в папке дела на Яндекс.Диске.",
-            new { CaseId = caseId, TaskId = taskId, FileId = fileId }, ct, folderVersion);
+            new { CaseId = caseId, TaskId = taskId, FileId = fileId }, SourceIsCurrent, ct, folderVersion);
     }
 
     private async Task<IQueryable<TaskJournalFile>> QueryVisibleCaseTaskFilesAsync(int caseId, int taskId, CancellationToken ct)
@@ -1314,19 +1311,25 @@ public sealed class YandexDiskController : ControllerBase
     }
 
     private FileStream? OpenLegacyTaskFileForDisk(TaskJournalFile attachment)
+        => OpenLegacyLocalFileForDisk(() => ResolveTaskFilePath(attachment.StoragePath), attachment.SizeBytes);
+
+    private static FileStream? OpenLegacyLocalFileForDisk(Func<string> resolvePath, long sizeBytes)
     {
+        FileStream? stream = null;
         try
         {
-            var stream = System.IO.File.OpenRead(ResolveTaskFilePath(attachment.StoragePath));
-            if (stream.Length == attachment.SizeBytes) return stream;
-            stream.Dispose();
+            stream = System.IO.File.OpenRead(resolvePath());
+            if (stream.Length != sizeBytes) return null;
+            var verified = stream;
+            stream = null;
+            return verified;
         }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             return null;
         }
-        return null;
+        finally { stream?.Dispose(); }
     }
 
     [HttpPost("crm/cases/{caseId:int}/folder/documents/{documentId:int}/subfolder")]
@@ -1356,21 +1359,22 @@ public sealed class YandexDiskController : ControllerBase
         var read = await ReadCaseDocumentForDiskAsync(document, ct);
         await using var verifiedFile = read.File;
         if (read.Status == ProductStorageReadStatus.Deleted) return NotFound();
-        if (read.Status != ProductStorageReadStatus.Legacy && (read.Status != ProductStorageReadStatus.Available || verifiedFile is null))
+        if (read.Status != ProductStorageReadStatus.Legacy
+            && (read.Status != ProductStorageReadStatus.Available || verifiedFile?.SizeBytes != document.SizeBytes))
             return UnavailableCaseDocumentCopy();
         await using var localFile = OpenLegacyCaseDocumentForDisk(document, read.Status);
         var stream = read.Status == ProductStorageReadStatus.Legacy ? localFile : verifiedFile?.Content;
         if (stream is null) return NotFound();
-        if (!await IsCurrentCaseDocumentAsync(document, ct)) return NotFound();
-        if (sourceIsCurrent is not null && !await sourceIsCurrent(ct)) return NotFound();
+        async Task<bool> SourceIsCurrent(CancellationToken token)
+            => await IsCurrentCaseDocumentAsync(document, token)
+                && (sourceIsCurrent is null || await sourceIsCurrent(token));
+
         var destination = relative.Length == 0 ? fileName : $"{relative}/{fileName}";
         if (verifyOnly)
-            return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream,
-                async token => await IsCurrentCaseDocumentAsync(document, token)
-                    && (sourceIsCurrent is null || await sourceIsCurrent(token)), ct, folderVersion);
+            return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream, SourceIsCurrent, ct, folderVersion);
         return await WriteToBoundCaseFolderAsync(caseId, stored, binding, destination, stream, document.ContentType,
             "CrmDocumentUploadedToCaseFolder", "Документ сохранён в папке дела на Яндекс.Диске.",
-            new { CaseId = caseId, DocumentId = documentId }, ct, folderVersion);
+            new { CaseId = caseId, DocumentId = documentId }, SourceIsCurrent, ct, folderVersion);
     }
 
     private async Task<ActionResult<YandexDiskOperationResultDto>> VerifyBoundCopyAsync(int caseId, string? stored,
@@ -1378,6 +1382,7 @@ public sealed class YandexDiskController : ControllerBase
         CancellationToken ct, string? folderVersion)
     {
         if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is { } unavailable) return unavailable;
+        if (!await sourceIsCurrent(ct)) return NotFound();
         try
         {
             var verification = await _service.VerifyBoundFileAsync(binding.ConnectionId, binding.Folder, destination, stream, ct, folderVersion);
@@ -1398,7 +1403,8 @@ public sealed class YandexDiskController : ControllerBase
 
     private async Task<ActionResult<YandexDiskOperationResultDto>> WriteToBoundCaseFolderAsync(
         int caseId, string? stored, CaseFolderBinding binding, string destination, Stream stream, string contentType,
-        string auditAction, string auditDescription, object auditMetadata, CancellationToken ct, string? folderVersion)
+        string auditAction, string auditDescription, object auditMetadata, Func<CancellationToken, Task<bool>> sourceIsCurrent,
+        CancellationToken ct, string? folderVersion)
     {
         // Access and destination may change while the document is prepared, including during a replica read.
         var currentCase = await FindVisibleDiskCaseAsync(caseId, ct, forEdit: true);
@@ -1406,6 +1412,7 @@ public sealed class YandexDiskController : ControllerBase
         var currentValue = await ReadCaseFolderValueAsync(caseId, ct);
         if (!string.Equals(stored, currentValue, StringComparison.Ordinal) || ReadBindingForCase(currentValue, currentCase) is null)
             return CaseFolderChanged();
+        if (!await sourceIsCurrent(ct)) return NotFound();
         try
         {
             var result = await _service.UploadToExistingFolderAsync(binding.ConnectionId, binding.Folder,
@@ -1426,14 +1433,14 @@ public sealed class YandexDiskController : ControllerBase
                 document.Id, document.OriginalFileName, document.ContentType, ct);
 
     private Stream? OpenLegacyCaseDocumentForDisk(ClientCaseDocument document, ProductStorageReadStatus status)
-        => status == ProductStorageReadStatus.Legacy && _caseDocumentStorage.Exists(document.StoragePath)
-            ? System.IO.File.OpenRead(_caseDocumentStorage.ResolvePath(document.StoragePath))
+        => status == ProductStorageReadStatus.Legacy
+            ? OpenLegacyLocalFileForDisk(() => _caseDocumentStorage.ResolvePath(document.StoragePath), document.SizeBytes)
             : null;
 
     private Task<bool> IsCurrentCaseDocumentAsync(ClientCaseDocument document, CancellationToken ct)
         => _db.ClientCaseDocuments.AsNoTracking().AnyAsync(item => item.Id == document.Id
             && item.ClientCaseId == document.ClientCaseId && item.OriginalFileName == document.OriginalFileName
-            && item.ContentType == document.ContentType && item.StoragePath == document.StoragePath
+            && item.ContentType == document.ContentType && item.StoragePath == document.StoragePath && item.SizeBytes == document.SizeBytes
             && item.DocumentKey == document.DocumentKey && item.Version == document.Version
             && item.DocumentType == document.DocumentType && item.UploadedAt == document.UploadedAt, ct);
 
