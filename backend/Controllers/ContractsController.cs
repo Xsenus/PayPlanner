@@ -1321,6 +1321,14 @@ public class ContractsController : ControllerBase
             check.Invoices = check.Invoices.Where(invoice => readable.Contains(invoice.Id)).ToList();
         }
 
+        if (check.Invoices.Count < check.InvoiceCount)
+        {
+            // Keep the contract-level requirement for financial terms without exposing unreadable balances.
+            var visibleUnpaid = check.Invoices.Where(invoice => invoice.Outstanding > 0m).ToList();
+            check.UnpaidInvoiceCount = visibleUnpaid.Count;
+            check.UnpaidInvoiceAmount = visibleUnpaid.Sum(invoice => invoice.Outstanding);
+        }
+
         var standalonePaymentCount = check.StandalonePayments.Count;
         if (standalonePaymentCount == 0) return;
         var paymentVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
@@ -1645,6 +1653,9 @@ public class ContractsController : ControllerBase
         }
         if (terminationCheck.HasUnpaidInvoices && financialTerms is null)
         {
+            if (terminationCheck.Invoices.Count < terminationCheck.InvoiceCount)
+                return BadRequest("Сверка счетов неполная. Уточните остаток у сотрудника с доступом и заполните финансовые условия расторжения.");
+
             return BadRequest($"По договору есть неоплаченные счета: {terminationCheck.UnpaidInvoiceCount} шт. на сумму {terminationCheck.UnpaidInvoiceAmount:N2}. Заполните финансовые условия расторжения.");
         }
         if (terminationCheck.HasStandaloneOutstanding && financialTerms is null)

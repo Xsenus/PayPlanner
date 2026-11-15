@@ -258,6 +258,7 @@ export function ContractTerminationDialog({
 
   const inputClass = 'rounded-lg border border-slate-300 px-3 py-2 text-slate-900';
   const invoices = check?.invoices ?? [];
+  const hasRestrictedInvoices = check?.invoiceCount !== undefined && invoices.length < check.invoiceCount;
   const selectedInvoice = invoices.find(invoice => invoice.id === cancellationInvoiceId);
   const invoiceToReview = invoices.find(invoice => invoice.id === unconfirmedCancellation?.invoiceId);
   const direct = selectedInvoice?.closableDirectOutstanding ?? 0;
@@ -396,9 +397,11 @@ export function ContractTerminationDialog({
             </label>
             {check ? (
               <div className={`flex flex-wrap items-baseline justify-between gap-2 rounded-lg p-3 text-sm ${check.hasUnpaidInvoices ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-700'}`}>
-                <span>{check.hasUnpaidInvoices
-                  ? `Счетов с неоплаченным остатком: ${check.unpaidInvoiceCount}. Остаток: ${formatCurrencySmart(check.unpaidInvoiceAmount).full}.`
-                  : 'По договору нет счетов с неоплаченным остатком.'}</span>
+                <span>{hasRestrictedInvoices
+                  ? 'Полный остаток по договору недоступен. Часть счетов скрыта по правам доступа.'
+                  : check.hasUnpaidInvoices
+                    ? `Счетов с неоплаченным остатком: ${check.unpaidInvoiceCount}. Остаток: ${money(check.unpaidInvoiceAmount)}.`
+                    : 'По договору нет счетов с неоплаченным остатком.'}</span>
                 <button type="button" className="font-medium underline" onClick={reviewCurrentCheck}>Обновить счета и платежи</button>
               </div>
             ) : checkError ? (
@@ -813,9 +816,6 @@ export function ContractTerminationDialog({
                   </>
                 ) : check && <p>Счёт недоступен в расчёте. Проверьте его в журнале счетов.</p>}
               </div>
-            )}
-            {check?.invoiceCount !== undefined && invoices.length < check.invoiceCount && (
-              <p className="text-sm text-slate-600">Часть счетов скрыта по правам доступа. Доступно {invoices.length} из {check.invoiceCount}.</p>
             )}
             {invoices.some(invoice => !invoice.ownershipConfirmed) && (
               <p className="text-sm text-amber-900">Есть счета, у которых нужно сверить привязку платежей.</p>

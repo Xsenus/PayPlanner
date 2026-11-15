@@ -2547,6 +2547,26 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
+  it('does not show a complete debt total when some contract invoices are hidden', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 15_420, invoiceCount: 2,
+      invoices: [
+        { id: 41, number: 'Д-41', direction: 'Income', amount: 620, paid: 200, outstanding: 420, ownershipConfirmed: true },
+      ],
+    });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    expect(await dialog.findByText('Полный остаток по договору недоступен. Часть счетов скрыта по правам доступа.')).toBeTruthy();
+    const invoiceRow = dialog.getByRole('rowheader', { name: 'Д-41' }).closest('tr')!;
+    expect(within(invoiceRow).getByText('420 ₽')).toBeTruthy();
+    expect(dialog.queryByText(/15\s*420|Счетов с неоплаченным остатком|нет счетов с неоплаченным остатком/)).toBeNull();
+    expect(dialog.queryByLabelText('Согласованная итоговая сумма по договору')).toBeNull();
+    expect(dialog.getByLabelText(/Финансовые условия/)).toHaveProperty('required', true);
+  });
+
   it('checks unpaid invoices before terminating a contract', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-06-04T12:00:00.000Z'));

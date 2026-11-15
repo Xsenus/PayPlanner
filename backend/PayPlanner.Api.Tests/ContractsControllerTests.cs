@@ -2101,6 +2101,56 @@ public class ContractsControllerTests
         Assert.Contains("неоплаченные счета", Assert.IsType<string>(badRequest.Value));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Terminate_ReportsOnlyVisibleInvoiceBalances(bool canSeeOneInvoice)
+    {
+        await using var db = await CreateContextAsync();
+        var viewer = await CreateContractUserAsync(db, "contracts-restricted-balances", canCreate: false, canEdit: true, canDelete: false);
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = viewer.RoleId,
+            Section = RolePermissionCatalog.Accounts,
+            CanView = true,
+            ViewScope = DataVisibilityScope.Own,
+        });
+        var date = new DateTime(2026, 5, 1);
+        var contract = new Contract { Number = "RESTRICTED-BALANCES", Date = date, Status = ContractStatus.Concluded };
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+
+        var ownInvoice = await CreateInvoicePaymentAsync(db, "VISIBLE-BALANCE", date, 420m);
+        var otherInvoice = await CreateInvoicePaymentAsync(db, "HIDDEN-BALANCE", date, 15_000m);
+        ownInvoice.ContractId = contract.Id;
+        otherInvoice.ContractId = contract.Id;
+        if (canSeeOneInvoice)
+        {
+            db.PaymentResponsibles.Add(new PaymentResponsible { PaymentId = ownInvoice.Id, UserId = viewer.Id });
+        }
+        await db.SaveChangesAsync();
+
+        var controller = CreateControllerForUser(db, viewer.Id);
+        var read = await controller.GetTerminationCheck(contract.Id, CancellationToken.None);
+        var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(read.Result).Value);
+        Assert.True(check.HasUnpaidInvoices);
+        Assert.Equal(2, check.InvoiceCount);
+        Assert.Equal(canSeeOneInvoice ? 1 : 0, check.UnpaidInvoiceCount);
+        Assert.Equal(canSeeOneInvoice ? 420m : 0m, check.UnpaidInvoiceAmount);
+        Assert.Equal(canSeeOneInvoice ? new[] { ownInvoice.Id } : Array.Empty<int>(), check.Invoices.Select(invoice => invoice.Id));
+        Assert.Null(check.SettlementVersion);
+
+        var result = await controller.Terminate(contract.Id, new TerminateContractRequest
+        {
+            TerminationDate = date.AddDays(12),
+            Terms = "По соглашению сторон",
+            Reason = "Соглашение сторон",
+        }, CancellationToken.None);
+        var error = Assert.IsType<BadRequestObjectResult>(result.Result);
+        Assert.Equal("Сверка счетов неполная. Уточните остаток у сотрудника с доступом и заполните финансовые условия расторжения.", error.Value);
+        Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync(row => row.Id == contract.Id)).Status);
+    }
+
     [Fact]
     public async Task Terminate_RequiresTermsForUnpaidStandalonePaymentAndPreservesPayment()
     {
