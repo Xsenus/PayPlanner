@@ -1992,6 +1992,7 @@ function MoneyOperationModal({
   open,
   onClose,
   onSave,
+  onReloadDistributionOperation,
   isSaving,
   preserveBankFact = false,
   reconcileImportedInvoices = false,
@@ -2003,7 +2004,8 @@ function MoneyOperationModal({
   responsibles?: ActResponsible[];
   categoryOptions?: MoneyOperationCategoryOption[];
   open: boolean;
-  onClose: (resultUnconfirmed: boolean) => void;
+  onClose: (refreshReason: 'unconfirmed' | 'changed' | null) => void;
+  onReloadDistributionOperation: (signal: AbortSignal) => Promise<void>;
   onSave: (payload: MoneyOperationDraft, verification?: UnconfirmedInvoiceReconciliation) => Promise<void>;
   isSaving: boolean;
   preserveBankFact?: boolean;
@@ -2018,6 +2020,13 @@ function MoneyOperationModal({
   const [invoiceCandidates, setInvoiceCandidates] = useState<MoneyOperationInvoiceCandidate[]>([]);
   const [selectedInvoiceCandidate, setSelectedInvoiceCandidate] = useState<MoneyOperationInvoiceCandidate | null>(null);
   const [distribution, setDistribution] = useState<InvoiceDistributionRow[] | null>(null);
+  const [distributionConflict, setDistributionConflict] = useState(false);
+  const [reloadingDistributionOperation, setReloadingDistributionOperation] = useState(false);
+  const distributionOperationRead = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    distributionOperationRead.current?.abort();
+    distributionOperationRead.current = null;
+  }, [open, source, initialData]);
   const distributionRefreshes = useRef(new Map<number, AbortController>());
   const [distributionRefreshing, setDistributionRefreshing] = useState<ReadonlySet<number>>(new Set());
   const [distributionRefreshErrors, setDistributionRefreshErrors] = useState<Record<number, string>>({});
@@ -2034,9 +2043,9 @@ function MoneyOperationModal({
   const operationCloseRef = useRef<HTMLButtonElement>(null);
   const invoiceReconciliationHeadingRef = useRef<HTMLHeadingElement>(null);
   const [reversalSaving, setReversalSaving] = useState(false);
-  const reconciliationSaving = reversalSaving || (isSaving && (distribution !== null || reconcileImportedInvoices));
+  const reconciliationSaving = reloadingDistributionOperation || reversalSaving || (isSaving && (distribution !== null || reconcileImportedInvoices));
   const closeOperation = () => {
-    if (!reconciliationSaving) onClose(unconfirmedReconciliation !== null);
+    if (!reconciliationSaving) onClose(distributionConflict ? 'changed' : unconfirmedReconciliation ? 'unconfirmed' : null);
   };
   const handleOperationKeyDown = useModalFocusTrap(operationDialogRef, open, closeOperation,
     reconcileImportedInvoices ? invoiceReconciliationHeadingRef : operationCloseRef);
@@ -2149,6 +2158,8 @@ function MoneyOperationModal({
       setInvoiceCandidates([]);
       setSelectedInvoiceCandidate(null);
       setDistribution(null);
+      setDistributionConflict(false);
+      setReloadingDistributionOperation(false);
       setInvoiceSelectionNeedsConfirmation(false);
       setInvoiceCandidatePageRequest(previous => previous.operation === initialData && previous.cursor === null && previous.previousCursors.length === 0
         ? previous : { operation: initialData ?? null, cursor: null, previousCursors: [] });
@@ -2349,8 +2360,35 @@ function MoneyOperationModal({
     });
   };
 
+  const draftCannotBeSaved = distributionActive ? !distributionValid
+    : requiresInvoiceSelection || needsInvoicePreview || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation);
+  const submitDisabled = isSaving || reloadingDistributionOperation
+    || (!distributionConflict && (historicalReadOnly || (!unconfirmedReconciliation && draftCannotBeSaved)));
+
   const handleSubmit = async () => {
-    if (isSaving) return;
+    if (isSaving || distributionOperationRead.current) return;
+    if (distributionConflict) {
+      const request = new AbortController();
+      distributionOperationRead.current = request;
+      const timeout = window.setTimeout(() => request.abort(), 8000);
+      setReloadingDistributionOperation(true);
+      setError(null);
+      try {
+        await onReloadDistributionOperation(request.signal);
+      } catch (err) {
+        if (distributionOperationRead.current === request) {
+          setError(request.signal.aborted ? 'Не удалось обновить операцию. Повторите попытку.'
+            : extractDisplayErrorMessage(err, 'Не удалось обновить операцию. Повторите попытку.'));
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        if (distributionOperationRead.current === request) {
+          distributionOperationRead.current = null;
+          setReloadingDistributionOperation(false);
+        }
+      }
+      return;
+    }
     if (unconfirmedReconciliation) {
       setError(null);
       try {
@@ -2371,6 +2409,7 @@ function MoneyOperationModal({
         })) });
       } catch (err) {
         if (err instanceof UnconfirmedInvoiceReconciliation) setUnconfirmedReconciliation(err);
+        if (isHttpErrorStatus(err, 409)) setDistributionConflict(true);
         if (isHttpErrorStatus(err, 412)) {
           setDistributionRefreshErrors({});
           setDistribution(rows => rows?.map(row => ({ ...row, needsReview: true })) ?? null);
@@ -2497,7 +2536,7 @@ function MoneyOperationModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-        <fieldset disabled={historicalReadOnly || reconciliationSaving || unconfirmedReconciliation !== null} className="m-0 min-w-0 space-y-3 border-0 p-3">
+        <fieldset disabled={historicalReadOnly || reconciliationSaving || distributionConflict || unconfirmedReconciliation !== null} className="m-0 min-w-0 space-y-3 border-0 p-3">
           {hasImportedBankFacts && <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
             Сумма, дата, направление и денежный счёт взяты из выписки. Дату признания можно указать отдельно.
           </p>}
@@ -3120,14 +3159,16 @@ function MoneyOperationModal({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 p-3">
-          {error ? <div className="text-sm text-red-500">{error}</div> : <span />}
+          {error && <div role="alert" className="text-sm text-red-500">{error}</div>}
+          {distributionConflict && <p className="text-sm text-slate-600">При обновлении черновик распределения будет сброшен.</p>}
+          {!error && !distributionConflict && <span />}
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isSaving || historicalReadOnly || (!unconfirmedReconciliation && (distributionActive ? !distributionValid
-              : requiresInvoiceSelection || needsInvoicePreview || Boolean(selectedInvoiceCandidate && invoiceSelectionNeedsConfirmation)))}
+            disabled={submitDisabled}
             className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
             {unconfirmedReconciliation ? (isSaving ? 'Проверяем результат…' : 'Проверить результат сверки')
+              : distributionConflict ? (reloadingDistributionOperation ? 'Обновляем операцию…' : 'Обновить операцию')
               : isSaving ? 'Сохранение...' : distributionActive ? 'Подтвердить распределение'
               : reconcileImportedInvoices ? 'Подтвердить сверку' : 'Сохранить'}
           </button>
@@ -3260,7 +3301,7 @@ export function MoneyOperations({
   const [bankImportRowSearch, setBankImportRowSearch] = useState('');
   const bankImportVisibleRowsTotal = selectedBankImport?.rowsMatched ?? selectedBankImport?.rowsTotal;
   const [bankImportDetailsLoading, setBankImportDetailsLoading] = useState(false);
-  const [bankImportRefreshReason, setBankImportRefreshReason] = useState<'saved' | 'unconfirmed' | null>(null);
+  const [bankImportRefreshReason, setBankImportRefreshReason] = useState<'saved' | 'unconfirmed' | 'changed' | null>(null);
   const [bankImportOpeningOperationId, setBankImportOpeningOperationId] = useState<number | null>(null);
   const [bankImportRollbackLoading, setBankImportRollbackLoading] = useState(false);
   const [bankImportReprocessLoading, setBankImportReprocessLoading] = useState(false);
@@ -5028,7 +5069,7 @@ export function MoneyOperations({
       view?.rowsPendingReconciliationOnly, view?.rowsNeedingAttentionOnly, Boolean(view));
   };
 
-  const refreshBankImportAfterReconciliation = (editor: BankImportOperationEditor, reason: 'saved' | 'unconfirmed') => {
+  const refreshBankImportAfterReconciliation = (editor: BankImportOperationEditor, reason: 'saved' | 'unconfirmed' | 'changed') => {
     if (editor.batchId == null || !isCurrentBankImportScope(editor.scope)) return;
     setBankImportRefreshReason(reason);
     return handleOpenBankImport(editor.batchId, editor.scope, editor.page, editor.search,
@@ -5283,6 +5324,30 @@ export function MoneyOperations({
       setPage(totalPages);
     }
   }, [page, totalConfirmed, totalPages]);
+
+  const reloadDistributionOperation = async (signal: AbortSignal) => {
+    if (!editingOperation || !canEditMoneyOperations) return;
+    const scope = bankImportScopeRef.current;
+    const importEditor = bankImportOperationEditorRef.current;
+    const operation = await apiService.getMoneyOperation(editingOperation.id, signal);
+    if (signal.aborted) throw new Error('Не удалось обновить операцию. Повторите попытку.');
+    if (!isCurrentBankImportScope(scope) || bankImportOperationEditorRef.current !== importEditor) return;
+    if (operation?.id !== editingOperation.id || operation.source !== 'Bank' || isProtectedMoneyOperation(operation)
+      || (importEditor && operation.moneyAccountId !== editingOperation.moneyAccountId)
+      || (importEditor?.reconcileInvoices && (operation.accountingType !== 'Fact'
+        || (operation.direction !== 'Income' && operation.direction !== 'Expense')))) {
+      throw new Error('Операция больше недоступна в этой форме. Закройте её и обновите список.');
+    }
+    if (importEditor?.reconcileInvoices && (isAppliedToInvoice(operation) || operation.isInvoiceLinkProtected)) {
+      bankImportOperationEditorRef.current = null;
+      setModalOpen(false);
+      setEditingOperation(null);
+      setImportReconciliationResult({ operation, scope, showReversals: false });
+      void refreshBankImportAfterReconciliation(importEditor, 'changed');
+      return;
+    }
+    setEditingOperation(operation);
+  };
 
   const savePreparedMoneyOperation = async (prepared: MoneyOperationDraft, verification?: UnconfirmedInvoiceReconciliation) => {
     const importEditor = bankImportOperationEditorRef.current;
@@ -7542,7 +7607,9 @@ export function MoneyOperations({
                   <div className="flex flex-wrap items-center gap-2 text-xs text-amber-800">
                     <p role="status">{bankImportRefreshReason === 'saved'
                       ? 'Изменения сохранены. Обновите выписку, чтобы увидеть результат.'
-                      : 'Результат сверки не подтверждён. Обновите выписку перед следующим действием со строкой.'}</p>
+                      : bankImportRefreshReason === 'changed'
+                        ? 'Операция изменилась. Обновите выписку перед следующим действием со строкой.'
+                        : 'Результат сверки не подтверждён. Обновите выписку перед следующим действием со строкой.'}</p>
                     <button type="button" ref={bankImportRefreshRef}
                       onClick={() => void handleOpenBankImport(selectedBankImport.id, bankImportScopeRef.current,
                         selectedBankImport.rowsPage ?? 1, selectedBankImport.rowsSearch ?? '',
@@ -7703,18 +7770,19 @@ export function MoneyOperations({
         responsibles={responsibles}
         categoryOptions={categoryDictionaryOptions}
         open={modalOpen}
-        onClose={resultUnconfirmed => {
+        onClose={refreshReason => {
           const importEditor = bankImportOperationEditorRef.current;
           if (importEditor) setPendingUnallocatedAdvanceOperation(null);
           bankImportOperationEditorRef.current = null;
           setModalOpen(false);
           setEditingOperation(null);
-          if (resultUnconfirmed) {
+          if (refreshReason) {
             void reload();
-            if (importEditor) void refreshBankImportAfterReconciliation(importEditor, 'unconfirmed');
+            if (importEditor) void refreshBankImportAfterReconciliation(importEditor, refreshReason);
           }
         }}
         onSave={handleSave}
+        onReloadDistributionOperation={reloadDistributionOperation}
         isSaving={saving}
         preserveBankFact={bankImportOperationEditorRef.current !== null}
         reconcileImportedInvoices={bankImportOperationEditorRef.current?.reconcileInvoices}

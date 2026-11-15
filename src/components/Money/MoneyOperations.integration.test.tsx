@@ -3334,6 +3334,54 @@ describe('MoneyOperations integration', () => {
     }
   }, 15000);
 
+  it('keeps a rejected distribution visible until the latest operation loads', async () => {
+    const user = userEvent.setup();
+    const opened = createOperation({ id: 8, moneyAccountId: 101, direction: 'Income', amount: 100,
+      isAdvancePayment: false, updatedAt: '2026-04-20T08:00:00Z' });
+    operations = [opened];
+    getMoneyOperationInvoiceCandidatesMock.mockResolvedValue([
+      { invoiceId: 33, paymentId: 330, invoiceNumber: 'А-33', amount: 60, paidAmount: 0, outstandingAmount: 60 },
+      { invoiceId: 34, paymentId: 340, invoiceNumber: 'А-34', amount: 90, paidAmount: 0, outstandingAmount: 90 },
+    ]);
+    distributeMoneyOperationInvoicesMock.mockRejectedValueOnce(new Error('HTTP 409 - Операция уже распределена.'));
+    getMoneyOperationMock.mockRejectedValueOnce(new Error('Сеть недоступна')).mockResolvedValueOnce({
+      ...opened, updatedAt: '2026-04-20T08:01:00Z', linkedInvoiceId: 53, matchStatus: 'Matched',
+    });
+    getMoneyOperationInvoiceAllocationsMock.mockResolvedValue({
+      invoiceId: 53, items: [
+        { invoiceId: 53, invoiceNumber: 'А-53', paymentId: 530, amount: 100, currency: 'RUB',
+          plannedDate: '2026-04-20', createdAtUtc: '2026-04-20T08:01:00Z' },
+      ],
+    });
+
+    render(<MoneyOperations source="Bank" />);
+    await user.click(await screen.findByRole('button', { name: 'Изменить' }));
+    await user.click(screen.getByRole('button', { name: 'Распределить по нескольким счетам' }));
+    await user.click(await screen.findByRole('button', { name: /Счёт А-33/ }));
+    await user.click(screen.getByRole('button', { name: /Счёт А-34/ }));
+    await user.click(screen.getByRole('button', { name: 'Заполнить сумму для счёта А-33' }));
+    await user.click(screen.getByRole('button', { name: 'Заполнить сумму для счёта А-34' }));
+    await user.click(screen.getByRole('button', { name: 'Подтвердить распределение' }));
+
+    const refresh = await screen.findByRole('button', { name: 'Обновить операцию' });
+    const amount = screen.getByLabelText('Сумма для счёта А-34');
+    expect(amount).toBeDisabled();
+    expect(amount).toHaveProperty('value', '40,00');
+    expect(getMoneyOperationMock).not.toHaveBeenCalled();
+    await user.click(refresh);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Сеть недоступна');
+    expect(amount).toHaveProperty('value', '40,00');
+    await user.click(refresh);
+
+    const totals = within(await screen.findByLabelText('Зачтено по счетам'));
+    expect(totals.getByText('Счёт А-53')).toBeTruthy();
+    expect(screen.queryByLabelText('Сумма для счёта А-34')).toBeNull();
+    expect(getMoneyOperationMock).toHaveBeenCalledTimes(2);
+    expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(1);
+    expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+  }, 15000);
+
   it('keeps a stale draft open and reloads the journal for the next edit', async () => {
     const user = userEvent.setup();
     const opened = createOperation({ id: 8, moneyAccountId: 101, amount: 100, updatedAt: '2026-04-20T08:00:00.1234567Z' });
@@ -5372,6 +5420,41 @@ describe('MoneyOperations integration', () => {
       expect(within(statement).getByText(/Страница 2 из 2/)).toBeTruthy();
       expect(within(statement).getByRole('searchbox')).toHaveProperty('value', 'ёжик');
     });
+
+    it('opens the actual distribution after a competing reconciliation of the statement row', async () => {
+      const user = userEvent.setup();
+      const operation = prepare();
+      getMoneyOperationInvoiceCandidatesMock.mockResolvedValue(candidates());
+      distributeMoneyOperationInvoicesMock.mockRejectedValueOnce(new Error('HTTP 409 - Операция уже распределена.'));
+      const { dialog } = await openBatch(user);
+      await filteredSecondPage(user, dialog);
+      await user.click(within(dialog).getByRole('button', { name: /Сверить со счётом.*51/ }));
+      await user.click(screen.getByRole('button', { name: 'Распределить по нескольким счетам' }));
+      await user.click(await screen.findByRole('button', { name: /Счёт 201/ }));
+      await user.click(screen.getByRole('button', { name: /Счёт 202/ }));
+      await user.type(screen.getByLabelText('Сумма для счёта 201'), '10000');
+      await user.type(screen.getByLabelText('Сумма для счёта 202'), '15000');
+      await user.click(screen.getByRole('button', { name: 'Подтвердить распределение' }));
+
+      rowReconciliation = { operationMatchStatus: 'Matched' };
+      getMoneyOperationMock.mockResolvedValue({ ...operation, matchStatus: 'Matched', linkedInvoiceId: 203 });
+      getMoneyOperationInvoiceAllocationsMock.mockResolvedValue({
+        invoiceId: 203, items: [{ invoiceId: 203, invoiceNumber: 'А-203', paymentId: 2030, amount: 25000,
+          currency: 'RUB', plannedDate: '2026-04-29', createdAtUtc: '2026-04-29' }],
+      });
+      await user.click(await screen.findByRole('button', { name: 'Обновить операцию' }));
+      const result = within(await screen.findByRole('dialog', { name: 'Результат сверки' }));
+      expect(await result.findByRole('link', { name: 'Открыть счёт А-203 в новой вкладке' })).toBeTruthy();
+      await user.click(result.getByRole('button', { name: 'К выписке' }));
+
+      const statement = within(await screen.findByRole('dialog', { name: 'statement.csv' }));
+      expect(await statement.findByRole('button', { name: 'Результат сверки строки 51' })).toBeTruthy();
+      expect(statement.getByText(/Страница 2 из 2/)).toBeTruthy();
+      expect(statement.getByRole('searchbox')).toHaveProperty('value', 'ёжик');
+      expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(1);
+      expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+    }, 15000);
 
     it('retries the allocation history from the statement without reopening the reconciliation result', async () => {
       const user = userEvent.setup();
