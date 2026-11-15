@@ -485,6 +485,9 @@ public sealed class YandexDiskControllerTests
         }
 
         var subfolder = (await employee.ListCaseFolder(visible.Id, "Court", 0, bound.Version, ct)).Value!;
+        var nextPage = await employee.ListCaseFolder(visible.Id, "Court", 100, bound.Version, ct, subfolder.FolderVersion);
+        Assert.Equal("chosen-folder", nextPage.Value!.FolderVersion);
+        Assert.Equal("chosen-folder", service.LastBoundListFolderVersion);
         var childFile = Assert.IsType<FileStreamResult>(await employee.DownloadCaseFolderFile(
             visible.Id, "Court/report.pdf", bound.Version, ct, subfolder.FolderVersion));
         await using (childFile.FileStream)
@@ -1276,9 +1279,12 @@ public sealed class YandexDiskControllerTests
                 Total = 102,
             });
 
+        public string? LastBoundListFolderVersion { get; private set; }
+
         public Task<YandexDiskBoundFolderListing> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
-            string relative, int offset, CancellationToken ct)
+            string relative, int offset, CancellationToken ct, string? folderVersion = null)
         {
+            LastBoundListFolderVersion = folderVersion;
             var path = relative.Length > 0 ? folder.FullPath + "/" + relative : folder.FullPath;
             return Task.FromResult(new YandexDiskBoundFolderListing(new YandexDiskListResponseDto
             {

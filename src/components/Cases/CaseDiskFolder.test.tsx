@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import { CaseDiskFolder, type CaseDiskBindingStatus } from './CaseDiskFolder';
+import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
 import type { ClientCaseDocument } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 
@@ -240,11 +241,11 @@ it('hides stale files during refresh and retries the same folder and page after 
   vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
   list.mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
-    .mockResolvedValueOnce({ items: [], nextOffset: 100, pageSize: 100 })
-    .mockResolvedValueOnce({ items: [{ name: 'Старый.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100 })
+    .mockResolvedValueOnce({ items: [], nextOffset: 100, pageSize: 100, folderVersion: 'court' })
+    .mockResolvedValueOnce({ items: [{ name: 'Старый.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100, folderVersion: 'court' })
     .mockRejectedValueOnce(new Error('Не удалось прочитать список'))
-    .mockResolvedValueOnce({ items: [], nextOffset: null, pageSize: 100 })
-    .mockResolvedValueOnce({ items: [{ name: 'Новый.pdf', isDirectory: false, size: 321, modified: null }], nextOffset: null, pageSize: 100 });
+    .mockResolvedValueOnce({ items: [], nextOffset: null, pageSize: 100, folderVersion: 'court' })
+    .mockResolvedValueOnce({ items: [{ name: 'Новый.pdf', isDirectory: false, size: 321, modified: null }], nextOffset: null, pageSize: 100, folderVersion: 'court' });
   const { rerender } = render(<StaffDiskFolder />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
@@ -260,7 +261,7 @@ it('hides stale files during refresh and retries the same folder and page after 
   expect(await screen.findByText('Новый.pdf')).toBeTruthy();
   expect(list.mock.calls.slice(-3).map(call => call.slice(0, 3))).toEqual([[42, 'Суд', 100], [42, 'Суд', 100], [42, 'Суд', 0]]);
   expect(screen.queryByRole('alert')).toBeNull();
-  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'court');
   expect(screen.queryByRole('button', { name: 'Первая страница' })).toBeNull();
 });
 
@@ -313,6 +314,41 @@ it.each([404, 409])('returns from an unavailable or replaced subfolder to the ve
   fireEvent.click(screen.getByRole('button', { name: 'Вернуться в папку дела' }));
   await screen.findByText('Новая папка');
   expect(list.mock.calls.map(call => call.slice(1, 4))).toEqual([['', 0, '"bound"'], ['Суд', 0, '"bound"'], ['', 0, '"bound"']]);
+});
+
+it.each([false, true])('requires the same subfolder on the next page and opens its replacement from page one (picker: %s)', async picker => {
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  const root = { items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 };
+  const original = { items: [{ name: 'Старые документы', isDirectory: true, size: null, modified: null }], nextOffset: 100, pageSize: 100, folderVersion: 'old-court' };
+  const replacement = { items: [{ name: 'Новые документы', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100, folderVersion: 'new-court' };
+  list.mockResolvedValueOnce(root).mockResolvedValueOnce(original)
+    .mockRejectedValueOnce(new ApiHttpFailure(409, 'Подпапка дела изменилась. Выберите папку заново.'))
+    .mockResolvedValueOnce(root).mockResolvedValueOnce(replacement);
+  const onSelect = vi.fn();
+  if (picker) {
+    render(<CaseDiskFolderPicker caseId={42} version={'"bound"'} initialPath="" capture={owner.capture} onSelect={onSelect} />);
+  } else {
+    render(<StaffDiskFolder />);
+    fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  }
+  const openFolder = () => screen.findByRole('button', { name: picker ? 'Суд' : 'Открыть' });
+  fireEvent.click(await openFolder());
+  await screen.findByText('Старые документы');
+  fireEvent.click(screen.getByRole('button', { name: picker ? 'Следующая страница папок' : 'Далее' }));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 100, '"bound"', expect.any(AbortSignal), 'old-court');
+  expect(screen.queryByText('Старые документы')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Выбрать эту папку' })).toBeNull();
+  expect(onSelect).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: picker ? 'Папка дела' : 'Вернуться в папку дела' }));
+  fireEvent.click(await openFolder());
+  await screen.findByText('Новые документы');
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  if (picker) {
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать эту папку' }));
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('Суд', 'new-court');
+  }
 });
 
 it('offers to recheck the binding when the root folder is unavailable', async () => {
@@ -448,9 +484,9 @@ it.each([true, false])('restores the open subfolder and page only for the same v
     .mockResolvedValueOnce(sameBinding ? original : { ...original, path: 'Новое дело', version: '"new"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
   list.mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
-    .mockResolvedValueOnce({ items: [], nextOffset: 100, pageSize: 100 })
-    .mockResolvedValueOnce({ items: [{ name: 'Старый.pdf', isDirectory: false, size: 100, modified: null }], nextOffset: null, pageSize: 100 })
-    .mockResolvedValueOnce({ items: [{ name: 'Проверенный.pdf', isDirectory: false, size: 100, modified: null }], nextOffset: null, pageSize: 100 });
+    .mockResolvedValueOnce({ items: [], nextOffset: 100, pageSize: 100, folderVersion: 'court' })
+    .mockResolvedValueOnce({ items: [{ name: 'Старый.pdf', isDirectory: false, size: 100, modified: null }], nextOffset: null, pageSize: 100, folderVersion: 'court' })
+    .mockResolvedValueOnce({ items: [{ name: 'Проверенный.pdf', isDirectory: false, size: 100, modified: null }], nextOffset: null, pageSize: 100, folderVersion: sameBinding ? 'court' : null });
   const { rerender } = render(<StaffDiskFolder />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
@@ -463,8 +499,8 @@ it.each([true, false])('restores the open subfolder and page only for the same v
   expect(list).toHaveBeenCalledTimes(3);
   fireEvent.click(retry);
   await screen.findByText('Проверенный.pdf');
-  expect(list).toHaveBeenLastCalledWith(42, sameBinding ? 'Суд' : '', sameBinding ? 100 : 0,
-    sameBinding ? '"bound"' : '"new"', expect.any(AbortSignal));
+  if (sameBinding) expect(list).toHaveBeenLastCalledWith(42, 'Суд', 100, '"bound"', expect.any(AbortSignal), 'court');
+  else expect(list).toHaveBeenLastCalledWith(42, '', 0, '"new"', expect.any(AbortSignal));
 });
 
 it('requires the employee to reselect a document before copying it to a changed folder', async () => {
@@ -573,7 +609,7 @@ it('returns directly to any parent folder and clears the selected copy when navi
   expect(selection).toHaveProperty('value', '17');
 
   fireEvent.click(path.getByRole('button', { name: 'Суд' }));
-  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 100, '"bound"', expect.any(AbortSignal));
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 100, '"bound"', expect.any(AbortSignal), 'folder-Суд');
   expect(selection).toHaveProperty('value', '');
   expect(path.getByText('Суд').getAttribute('aria-current')).toBe('location');
 

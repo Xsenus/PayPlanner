@@ -1162,7 +1162,7 @@ public sealed class YandexDiskController : ControllerBase
 
     [HttpGet("crm/cases/{caseId:int}/folder/files")]
     public async Task<ActionResult<CaseDiskFolderPage>> ListCaseFolder(int caseId, [FromQuery] string? path, [FromQuery] int offset,
-        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct)
+        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct, [FromQuery] string? folderVersion = null)
     {
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct);
         if (clientCase is null) return NotFound();
@@ -1173,7 +1173,7 @@ public sealed class YandexDiskController : ControllerBase
 
         try
         {
-            var (listing, folderVersion) = await _service.ListBoundFolderAsync(binding.ConnectionId, binding.Folder, relative, Math.Max(0, offset), ct);
+            var (listing, currentFolderVersion) = await _service.ListBoundFolderAsync(binding.ConnectionId, binding.Folder, relative, Math.Max(0, offset), ct, folderVersion);
             if (await CheckCaseFolderReadAsync(caseId, stored, ct) is { } changed) return changed;
             var prefix = listing.Current.FullPath.TrimEnd('/') + "/";
             var items = listing.Items.Where(item => item.Type is "file" or "dir"
@@ -1182,7 +1182,7 @@ public sealed class YandexDiskController : ControllerBase
                 .Select(item => new CaseDiskFolderItem(item.Name, item.Type == "dir", item.Size, item.Modified))
                 .ToList();
             var next = (long)listing.Offset + listing.Limit;
-            return new CaseDiskFolderPage(items, listing.Limit > 0 && next > offset && next < listing.Total ? (int)next : null, listing.Limit, folderVersion);
+            return new CaseDiskFolderPage(items, listing.Limit > 0 && next > offset && next < listing.Total ? (int)next : null, listing.Limit, currentFolderVersion);
         }
         catch (YandexDiskOperationException ex)
         {

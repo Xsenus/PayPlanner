@@ -55,7 +55,8 @@ export function CaseDiskFolder({
   const pathSegments = relativePath ? relativePath.split('/') : [];
   const [offset, setOffset] = useState(0);
   const [previousOffsets, setPreviousOffsets] = useState<number[]>([]);
-  const parentPages = useRef(new Map<string, { offset: number; previousOffsets: number[] }>());
+  const [listingFolderVersion, setListingFolderVersion] = useState<string>();
+  const parentPages = useRef(new Map<string, { offset: number; previousOffsets: number[]; folderVersion?: string }>());
   const [listingRevision, setListingRevision] = useState(0);
   const copyOptions = useMemo(() => {
     const labels = documents.map(document => {
@@ -114,8 +115,8 @@ export function CaseDiskFolder({
   const connectionState = connectionResult?.request === connectionRequest ? connectionResult.result : null;
   const connections = connectionState && 'items' in connectionState ? connectionState.items : null;
   const listingRequest = useMemo(
-    () => open && binding?.linked ? { caseId, relativePath, offset, previousOffsets, capture, binding, revision, listingRevision } : null,
-    [open, binding, caseId, relativePath, offset, previousOffsets, capture, revision, listingRevision],
+    () => open && binding?.linked ? { caseId, relativePath, offset, previousOffsets, capture, binding, revision, listingRevision, listingFolderVersion } : null,
+    [open, binding, caseId, relativePath, offset, previousOffsets, capture, revision, listingRevision, listingFolderVersion],
   );
   const [listingResult, setListingResult] = useState<{ request: NonNullable<typeof listingRequest>; listing: FolderListing } | null>(null);
   const listing = listingResult?.request === listingRequest ? listingResult.listing : null;
@@ -161,6 +162,7 @@ export function CaseDiskFolder({
         setRelativePath('');
         setOffset(0);
         setPreviousOffsets([]);
+        setListingFolderVersion(undefined);
         parentPages.current.clear();
       }
       verifiedBinding.current = { caseId, scope: ownerScope, version: value.version ?? null };
@@ -202,9 +204,12 @@ export function CaseDiskFolder({
     const controller = new AbortController();
     const bindingEpoch = captureBindingEpoch();
     const current = () => operation.isCurrent() && isCurrentBindingEpoch(bindingEpoch) && !controller.signal.aborted;
-    const { caseId, relativePath, offset, previousOffsets, binding } = listingRequest;
+    const { caseId, relativePath, offset, previousOffsets, binding, listingFolderVersion } = listingRequest;
     if (!binding.version) return;
-    void apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal).then(value => {
+    const load = listingFolderVersion
+      ? apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal, listingFolderVersion)
+      : apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal);
+    void load.then(value => {
       if (!current()) return;
       if (offset > 0 && value.items.length === 0 && value.nextOffset == null) {
         setOffset(previousOffsets.at(-1) ?? 0);
@@ -234,7 +239,7 @@ export function CaseDiskFolder({
     return () => controller.abort();
   }, [listingRequest, captureBindingEpoch, isCurrentBindingEpoch, markBindingUnavailable]);
 
-  const navigate = useCallback((path: string, nextOffset = 0) => {
+  const navigate = useCallback((path: string, nextOffset = 0, expectedFolderVersion?: string) => {
     setError('');
     if (nextOffset === 0) setPreviousOffsets([]);
     if (path !== relativePath) {
@@ -245,6 +250,7 @@ export function CaseDiskFolder({
     }
     setRelativePath(path);
     setOffset(nextOffset);
+    setListingFolderVersion(expectedFolderVersion);
     setListingRevision(value => value + 1);
   }, [relativePath]);
 
@@ -265,16 +271,17 @@ export function CaseDiskFolder({
     const previousOffset = previousOffsets.at(-1);
     if (previousOffset === undefined) return;
     setPreviousOffsets(history => history.slice(0, -1));
-    navigate(relativePath, previousOffset);
+    navigate(relativePath, previousOffset, listingFolderVersion);
   }
 
   function goToNextPage(nextOffset: number) {
+    if (!copyFolderReady) return;
     setPreviousOffsets(history => [...history, offset]);
-    navigate(relativePath, nextOffset);
+    navigate(relativePath, nextOffset, folderVersion);
   }
 
   function openSubfolder(path: string) {
-    parentPages.current.set(relativePath, { offset, previousOffsets });
+    parentPages.current.set(relativePath, { offset, previousOffsets, folderVersion });
     navigate(path);
   }
 
@@ -283,7 +290,7 @@ export function CaseDiskFolder({
     for (const folder of parentPages.current.keys()) {
       if (folder === path || !path || folder.startsWith(`${path}/`)) parentPages.current.delete(folder);
     }
-    navigate(path, position?.offset ?? 0);
+    navigate(path, position?.offset ?? 0, position?.folderVersion);
     setPreviousOffsets(position?.previousOffsets ?? []);
   }
 
@@ -479,7 +486,7 @@ export function CaseDiskFolder({
               </ol>
             </nav>
             {relativePath && <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => returnToParent(pathSegments.slice(0, -1).join('/'))}>На уровень выше</button>}
-            <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => navigate(relativePath, offset)}>
+            <button type="button" disabled={busy} className="font-medium text-indigo-700" onClick={() => navigate(relativePath, offset, listingFolderVersion)}>
               {listing?.kind === 'unavailable' ? 'Повторить загрузку списка' : 'Обновить список'}
             </button>
           </div>
@@ -525,10 +532,10 @@ export function CaseDiskFolder({
             })}
           </ul>}
           {(offset > 0 || page?.nextOffset != null) && <div className="flex flex-wrap gap-3">
-            {offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath)}>Первая страница</button>}
+            {offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={() => navigate(relativePath, 0, listingFolderVersion)}>Первая страница</button>}
             {previousOffsets.length > 0 && offset > 0 && <button type="button" disabled={busy} className="text-indigo-700" onClick={goToPreviousPage}>Назад</button>}
             {nextPageOffset != null && nextPageOffset > offset &&
-              <button type="button" disabled={busy} className="text-indigo-700" onClick={() => goToNextPage(nextPageOffset)}>Далее</button>}
+              <button type="button" disabled={busy || !copyFolderReady} className="text-indigo-700 disabled:opacity-50" onClick={() => goToNextPage(nextPageOffset)}>Далее</button>}
           </div>}
           {canEdit && binding.version && documents.length > 0 && <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
             {copyUnconfirmed && (
@@ -586,7 +593,7 @@ export function CaseDiskFolder({
                   }
                   if (failure instanceof ApiHttpFailure && failure.status < 500 && failure.status !== 408) throw failure;
                   setUnconfirmedCopies(previous => new Set(previous).add(copyKey));
-                  navigate(relativePath, offset);
+                  navigate(relativePath, offset, listingFolderVersion);
                   return;
                 }
                 if (!current()) return;
@@ -597,7 +604,7 @@ export function CaseDiskFolder({
                 });
                 setCopySelection(null);
                 onCopied?.(id);
-                navigate(relativePath, offset);
+                navigate(relativePath, offset, listingFolderVersion);
                 setCopyReceipt({ version, folder: relativePath, folderVersion, name: fileName });
                 setMessage('Документ сохранён в папке дела.');
               })}>{copyUnconfirmed ? 'Повторить сохранение копии'

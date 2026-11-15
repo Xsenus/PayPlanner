@@ -3459,11 +3459,15 @@ export class ApiService {
     });
   }
 
-  async listCaseDiskFolder(caseId: number, path: string, offset: number, version: string, signal?: AbortSignal) {
-    const query = buildQuery({ path, offset });
-    return this.request<CaseDiskFolderPage>(`/yandex-disk/crm/cases/${caseId}/folder/files${query}`, {
+  async listCaseDiskFolder(caseId: number, path: string, offset: number, version: string, signal?: AbortSignal, folderVersion?: string) {
+    const query = buildQuery({ path, offset, folderVersion });
+    const page = await this.request<CaseDiskFolderPage>(`/yandex-disk/crm/cases/${caseId}/folder/files${query}`, {
       signal, cache: 'no-store', headers: { 'If-Match': version },
     });
+    if (folderVersion && page.folderVersion !== folderVersion) {
+      throw new ApiHttpFailure(409, 'Подпапка дела изменилась. Выберите папку заново.');
+    }
+    return page;
   }
 
   async uploadCaseDocumentToBoundDiskFolder(caseId: number, documentId: number, version: string, signal?: AbortSignal, path?: string,

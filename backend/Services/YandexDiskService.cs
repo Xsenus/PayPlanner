@@ -87,7 +87,8 @@ public interface IYandexDiskService
         => throw new NotSupportedException();
     Task<YandexDiskListResponseDto> ListExistingFoldersPageAsync(string connectionId, string path, int offset, CancellationToken ct)
         => throw new NotSupportedException();
-    Task<YandexDiskBoundFolderListing> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, int offset, CancellationToken ct)
+    Task<YandexDiskBoundFolderListing> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, int offset,
+        CancellationToken ct, string? folderVersion = null)
         => throw new NotSupportedException();
     Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, CancellationToken ct,
         string? folderVersion = null)
@@ -885,11 +886,11 @@ public sealed class YandexDiskService : IYandexDiskService
     }
 
     public async Task<YandexDiskBoundFolderListing> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
-        string relative, int offset, CancellationToken ct)
+        string relative, int offset, CancellationToken ct, string? folderVersion = null)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
         var target = await ResolveBoundReadPathAsync(settings, folder, relative, ct);
-        var (version, validateFolder) = await CaptureBoundFolderCheckAsync(settings, folder, target, ct);
+        var (version, validateFolder) = await CaptureBoundFolderCheckAsync(settings, folder, target, ct, folderVersion);
         var listing = await ListAsync(settings, target, 100, offset, ct, createMissingRoot: false);
         await validateFolder(ct);
         if (listing.Current.Type != "dir" || listing.Current.FullPath != BuildFullPath(settings.RootPath, target))

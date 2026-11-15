@@ -11,21 +11,22 @@ type Props = {
 } & ({ connectionId: string; version?: never } | { version: string; connectionId?: never });
 
 const trimFolderPath = (value: string) => value.trim().replace(/^\/+|\/+$/g, '');
+type FolderLocation = { path: string; offsets: number[]; expectedFolderVersion?: string };
 
 export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPath, capture, onSelect }: Props) {
-  const [location, setLocation] = useState(() => ({ path: trimFolderPath(initialPath), offsets: [0] }));
+  const [location, setLocation] = useState<FolderLocation>(() => ({ path: trimFolderPath(initialPath), offsets: [0] }));
   const [pathInput, setPathInput] = useState(() => trimFolderPath(initialPath));
   const [pathError, setPathError] = useState('');
-  const parentOffsets = useRef(new Map<string, number[]>());
+  const parentLocations = useRef(new Map<string, FolderLocation>());
   const [retry, setRetry] = useState(0);
   const [loaded, setLoaded] = useState<{
     requestKey: string;
     isCurrent: () => boolean;
     value: { page: CaseDiskFolderChoices & { folderVersion?: string | null } } | { error: string };
   } | null>(null);
-  const { path, offsets } = location;
+  const { path, offsets, expectedFolderVersion } = location;
   const offset = offsets[offsets.length - 1];
-  const requestKey = JSON.stringify([caseId, connectionId, version, path, offset, retry]);
+  const requestKey = JSON.stringify([caseId, connectionId, version, path, offset, expectedFolderVersion, retry]);
   const result = loaded?.requestKey === requestKey && loaded.isCurrent() ? loaded.value : null;
   const enteredPathPending = trimFolderPath(pathInput) !== path;
   const boundToCase = version !== undefined;
@@ -38,7 +39,9 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
     const controller = new AbortController();
     const current = () => operation.isCurrent() && !controller.signal.aborted;
     const load = version !== undefined
-      ? apiService.listCaseDiskFolder(caseId, path, offset, version, controller.signal).then(page => ({
+      ? (expectedFolderVersion
+        ? apiService.listCaseDiskFolder(caseId, path, offset, version, controller.signal, expectedFolderVersion)
+        : apiService.listCaseDiskFolder(caseId, path, offset, version, controller.signal)).then(page => ({
         folders: page.items.filter(item => item.isDirectory).map(item => item.name),
         nextOffset: page.nextOffset,
         folderVersion: page.folderVersion,
@@ -51,12 +54,12 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
         value: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить папки.') } });
     });
     return () => controller.abort();
-  }, [capture, caseId, connectionId, version, path, offset, requestKey]);
+  }, [capture, caseId, connectionId, version, path, offset, expectedFolderVersion, requestKey]);
 
-  function browse(nextPath: string, nextOffsets = [0]) {
+  function browse(nextPath: string, nextOffsets = [0], folderVersion?: string) {
     setPathInput(nextPath);
     setPathError('');
-    setLocation({ path: nextPath, offsets: nextOffsets });
+    setLocation({ path: nextPath, offsets: nextOffsets, expectedFolderVersion: folderVersion });
     setRetry(value => value + 1);
   }
 
@@ -67,17 +70,17 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
       setPathError(`Укажите путь внутри ${boundToCase ? 'папки дела' : 'подключения'}, например ${pathExample}.`);
       return;
     }
-    if (nextPath !== path) parentOffsets.current.clear();
+    if (nextPath !== path) parentLocations.current.clear();
     browse(nextPath);
   }
 
   const segments = path ? path.split('/') : [];
   function returnToFolder(folder: string) {
-    const savedOffsets = parentOffsets.current.get(folder);
-    for (const visited of parentOffsets.current.keys()) {
-      if (visited === folder || !folder || visited.startsWith(`${folder}/`)) parentOffsets.current.delete(visited);
+    const saved = parentLocations.current.get(folder);
+    for (const visited of parentLocations.current.keys()) {
+      if (visited === folder || !folder || visited.startsWith(`${folder}/`)) parentLocations.current.delete(visited);
     }
-    browse(folder, savedOffsets);
+    browse(folder, saved?.offsets, saved?.expectedFolderVersion);
   }
 
   const page = result && 'page' in result ? result.page : null;
@@ -149,7 +152,7 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
           {page.folders.map(name => <li key={name}>
             <button type="button" className="break-all text-left text-indigo-700 underline"
               onClick={() => {
-                parentOffsets.current.set(path, offsets);
+                parentLocations.current.set(path, { ...location, expectedFolderVersion: folderVersion });
                 browse(path ? `${path}/${name}` : name);
               }}>{name}</button>
           </li>)}
@@ -157,9 +160,10 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
       ) : <p>На этой странице нет вложенных папок.</p>)}
       <div className="flex flex-wrap gap-3">
         {offsets.length > 1 && <button type="button" className="text-indigo-700 underline"
-          onClick={() => browse(path, offsets.slice(0, -1))}>Предыдущая страница папок</button>}
-        {nextOffset != null && nextOffset > offset && <button type="button" className="text-indigo-700 underline"
-          onClick={() => browse(path, [...offsets, nextOffset])}>Следующая страница папок</button>}
+          onClick={() => browse(path, offsets.slice(0, -1), expectedFolderVersion)}>Предыдущая страница папок</button>}
+        {nextOffset != null && nextOffset > offset && <button type="button" disabled={missingFolderVersion}
+          className="text-indigo-700 underline disabled:opacity-50"
+          onClick={() => browse(path, [...offsets, nextOffset], folderVersion)}>Следующая страница папок</button>}
       </div>
     </fieldset>
   );

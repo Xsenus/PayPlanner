@@ -218,15 +218,17 @@ public sealed class YandexDiskServiceTests
     [InlineData("removed")]
     [InlineData("different path")]
     [InlineData("root")]
-    public async Task BoundCopyAndDownloadCheckTheFolderSelectedInThePicker(string change)
+    public async Task BoundListingCopyAndDownloadCheckTheFolderSelectedInThePicker(string change)
     {
         await using var scope = await CreateDbScopeAsync();
         var resourceId = "original-subfolder";
         var folderMissing = false;
+        var continuedListings = 0;
         var transfers = new List<string>();
         using var client = new HttpClient(new FakeYandexDiskHandler(request =>
         {
             var url = request.RequestUri!.AbsoluteUri;
+            if (url.Contains("&offset=100", StringComparison.Ordinal)) continuedListings++;
             if (url.Contains("/resources/upload?", StringComparison.Ordinal))
             {
                 transfers.Add("upload link");
@@ -270,10 +272,20 @@ public sealed class YandexDiskServiceTests
         var listed = await service.ListBoundFolderAsync(connection.Id, folder, "Decisions", 0, ct);
         var version = Assert.IsType<string>(listed.FolderVersion);
         Assert.Matches("^[A-F0-9]{64}$", version);
-        Assert.Equal(version, (await service.ListBoundFolderAsync(connection.Id, folder, "Decisions", 100, ct)).FolderVersion);
+        Assert.Equal(version, (await service.ListBoundFolderAsync(connection.Id, folder, "Decisions", 100, ct, version)).FolderVersion);
+        Assert.Equal(1, continuedListings);
         if (change == "replaced") resourceId = "new-subfolder";
         if (change == "removed") folderMissing = true;
         var file = change == "different path" ? "Contracts/file.pdf" : change == "root" ? "file.pdf" : "Decisions/file.pdf";
+        if (change != "unchanged")
+        {
+            var pageFolder = change == "different path" ? "Contracts" : change == "root" ? "" : "Decisions";
+            var failedListing = await Assert.ThrowsAsync<YandexDiskOperationException>(
+                () => service.ListBoundFolderAsync(connection.Id, folder, pageFolder, 100, ct, version));
+            Assert.Equal(409, failedListing.StatusCode);
+            Assert.True(failedListing.FolderSelectionChanged);
+            Assert.Equal(1, continuedListings);
+        }
         using var content = new MemoryStream([1, 2, 3]);
         var copy = () => service.UploadToExistingFolderAsync(connection.Id, folder, file, content, "application/pdf", ct, version);
 
