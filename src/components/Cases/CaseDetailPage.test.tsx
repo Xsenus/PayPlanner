@@ -1357,20 +1357,20 @@ describe('CaseDetailPage', () => {
       isLatestVersion: true,
     });
     vi.mocked(apiService.uploadCaseDocument).mockReset();
-    vi.mocked(apiService.uploadCaseDocument).mockResolvedValue({
+    vi.mocked(apiService.uploadCaseDocument).mockImplementation(async (caseId, file) => ({
       id: 9,
-      clientCaseId: 15,
+      clientCaseId: caseId,
       documentKey: 'claim-upload',
       version: 1,
       documentType: 'Иск',
       status: 'Подготовлен',
-      originalFileName: 'claim.pdf',
+      originalFileName: file.name,
       contentType: 'application/pdf',
       sizeBytes: 512,
       uploadedByName: 'Администратор',
       uploadedAt: '2026-05-05T10:00:00Z',
       isLatestVersion: true,
-    });
+    }));
     vi.mocked(apiService.uploadCaseDocumentVersion).mockReset();
     vi.mocked(apiService.uploadCaseDocumentVersion).mockResolvedValue({
       id: 10,
@@ -5539,7 +5539,7 @@ describe('CaseDetailPage', () => {
     expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9, '"bound"');
   });
 
-  it.each(['success', 'error', 'unconfirmed', 'unexpected path', 'unknown server result', 'changed'] as const)('keeps the CRM upload when the bound folder copy returns %s', async outcome => {
+  it.each(['success', 'error', 'unconfirmed', 'unexpected path', 'wrong file name', 'unknown server result', 'changed'] as const)('keeps the CRM upload when the bound folder copy returns %s', async outcome => {
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockResolvedValueOnce({ linked: true, connectionId: null, path: null, version: '"original"' });
     const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
@@ -5548,8 +5548,8 @@ describe('CaseDetailPage', () => {
     else if (outcome === 'unknown server result') copy.mockRejectedValueOnce(new ApiHttpFailure(502, 'Результат записи неизвестен.'));
     else if (outcome === 'changed') copy.mockRejectedValueOnce(new ApiHttpFailure(412, 'Папка изменилась.'));
     else copy.mockResolvedValueOnce({
-      success: outcome === 'success' || outcome === 'unexpected path',
-      path: outcome === 'unexpected path' ? 'Другая папка/claim.pdf' : 'claim.pdf',
+      success: outcome !== 'unconfirmed',
+      path: outcome === 'unexpected path' ? 'Другая папка/claim.pdf' : outcome === 'wrong file name' ? 'other.pdf' : 'claim.pdf',
     });
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');

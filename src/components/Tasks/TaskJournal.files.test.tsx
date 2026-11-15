@@ -143,6 +143,7 @@ describe('TaskJournal', () => {
   it.each([
     ['legacy', 'saved'],
     ['modern', 'saved'],
+    ['modern', 'wrong file name'],
     ['modern', 'rebound'],
     ['legacy', 'choosing'],
   ] as const)('copies an attachment to a selected subfolder from the %s card: %s', async (taskCardWindowMode, outcome) => {
@@ -156,6 +157,10 @@ describe('TaskJournal', () => {
     }));
     if (outcome === 'rebound') {
       apiMock.uploadTaskFileToBoundCaseDiskFolder.mockRejectedValueOnce(new Error('HTTP 412 Precondition Failed'));
+    } else {
+      apiMock.uploadTaskFileToBoundCaseDiskFolder.mockResolvedValueOnce({
+        success: true, path: outcome === 'wrong file name' ? 'Суд/other.pdf' : 'Суд/report.pdf',
+      });
     }
     let accept!: (value: boolean) => void;
     dialogMock.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { accept = resolve; }));
@@ -184,6 +189,9 @@ describe('TaskJournal', () => {
       expect(apiMock.getCaseDiskFolder).toHaveBeenCalledTimes(1);
       if (outcome === 'rebound') {
         expect(toastMock.error).toHaveBeenCalledWith('Папка дела изменилась. Откройте копирование и выберите подпапку заново.', 'Я.Диск');
+      } else if (outcome === 'wrong file name') {
+        expect(toastMock.error).toHaveBeenCalledWith('Яндекс.Диск не подтвердил запись. Проверьте папку дела перед повтором.', 'Я.Диск');
+        expect(toastMock.success).not.toHaveBeenCalled();
       } else {
         expect(toastMock.success).toHaveBeenCalledWith('Файл скопирован в подпапку «Суд».', 'Я.Диск');
       }

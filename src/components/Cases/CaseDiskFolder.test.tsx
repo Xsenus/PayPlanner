@@ -631,7 +631,8 @@ it.each([
   expect(screen.queryByText('Документ сохранён в папке дела.')).toBeNull();
 });
 
-it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сервис недоступен'), null])(
+it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сервис недоступен'), null,
+  'Другая папка/Решение.pdf', 'Суд/Другой файл.pdf'])(
   'refreshes the same folder after an unconfirmed copy and waits for an explicit repeat (%s)', async failure => {
     vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
     const list = vi.mocked(apiService.listCaseDiskFolder);
@@ -643,7 +644,8 @@ it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сер
       .mockImplementationOnce(() => new Promise(resolve => { completeList = resolve; }))
       .mockResolvedValue({ ...empty, items: [file] });
     const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
-    if (failure) copy.mockRejectedValueOnce(failure);
+    if (failure instanceof Error) copy.mockRejectedValueOnce(failure);
+    else if (typeof failure === 'string') copy.mockResolvedValueOnce({ success: true, path: failure });
     else copy.mockResolvedValueOnce({ success: false, path: '' });
     copy.mockResolvedValueOnce({ success: true, path: 'Суд/Решение.pdf' });
     const document: ClientCaseDocument = {
@@ -658,6 +660,8 @@ it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сер
     fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить в открытую подпапку' }));
     expect((await screen.findByRole('alert')).textContent).toContain('Файл мог уже появиться в этой папке');
+    expect(screen.queryByText('Документ сохранён в папке дела.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Скачать сохранённую копию' })).toBeNull();
     const retry = screen.getByRole('button', { name: 'Повторить сохранение копии' });
     expect(retry).toHaveProperty('disabled', true);
     expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
@@ -672,11 +676,8 @@ it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сер
   },
 );
 
-it.each([
-  ['Суд/Решение.pdf', true],
-  ['Суд/Решение.pdf', false],
-  ['Другая папка/Решение.pdf', true],
-] as const)('keeps the subfolder open after a copy with receipt %s and visible file %s', async (savedPath, visible) => {
+it.each([true, false])('keeps the subfolder open after a confirmed copy when its file is visible: %s', async visible => {
+  const savedPath = 'Суд/Решение.pdf';
   vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
   let copied = false;
@@ -710,22 +711,16 @@ it.each([
   expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
   if (visible) await screen.findByRole('button', { name: 'Скачать' });
   else await screen.findByText('На этой странице нет файлов и папок.');
-  if (savedPath.startsWith('Суд/')) {
-    expect(screen.getByText('Путь внутри папки дела: Суд/Решение.pdf')).toBeTruthy();
-    if (visible) expect(screen.getByText('Сохранённая копия').closest('li')?.textContent).toContain('Решение.pdf');
-    else expect(screen.queryByText('Сохранённая копия')).toBeNull();
-    const blob = new Blob(['file']);
-    const download = vi.mocked(apiService.downloadCaseDiskFile);
-    download.mockResolvedValueOnce({ blob, fileName: file.name });
-    fireEvent.click(screen.getByRole('button', { name: 'Скачать сохранённую копию' }));
-    await waitFor(() => expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(blob, file.name));
-    expect(download).toHaveBeenCalledExactlyOnceWith(42, savedPath, '"bound"');
-    expect(screen.getByText('Документ сохранён в папке дела.')).toBeTruthy();
-  } else {
-    expect(screen.queryByText(/Путь внутри папки дела:/)).toBeNull();
-    expect(screen.queryByText('Сохранённая копия')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Скачать сохранённую копию' })).toBeNull();
-  }
+  expect(screen.getByText('Путь внутри папки дела: Суд/Решение.pdf')).toBeTruthy();
+  if (visible) expect(screen.getByText('Сохранённая копия').closest('li')?.textContent).toContain('Решение.pdf');
+  else expect(screen.queryByText('Сохранённая копия')).toBeNull();
+  const blob = new Blob(['file']);
+  const download = vi.mocked(apiService.downloadCaseDiskFile);
+  download.mockResolvedValueOnce({ blob, fileName: file.name });
+  fireEvent.click(screen.getByRole('button', { name: 'Скачать сохранённую копию' }));
+  await waitFor(() => expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(blob, file.name));
+  expect(download).toHaveBeenCalledExactlyOnceWith(42, savedPath, '"bound"');
+  expect(screen.getByText('Документ сохранён в папке дела.')).toBeTruthy();
   expect(copy).toHaveBeenCalledExactlyOnceWith(42, 17, '"bound"', undefined, 'Суд');
   expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
   fireEvent.click(screen.getByRole('button', { name: 'На уровень выше' }));

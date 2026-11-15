@@ -21,6 +21,7 @@ import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
 import { CaseDiskFolder, type CaseDiskBindingStatus, type CaseDiskFolderRequest } from './CaseDiskFolder';
 import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
+import { confirmedCaseDiskCopyPath } from './caseDiskCopy';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
@@ -3260,7 +3261,7 @@ function CaseDetailScreen({
       setActiveTab('documents');
       setDocumentReloadToken((value) => value + 1);
       if (selectedDiskCopy) {
-        await copyDocumentToBoundFolder(caseItem.id, uploaded.id, fileName, selectedDiskCopy, operation.isCurrent);
+        await copyDocumentToBoundFolder(caseItem.id, uploaded.id, uploaded.originalFileName || fileName, selectedDiskCopy, operation.isCurrent);
       } else {
         setNotice(`Документ «${fileName}» загружен.`);
       }
@@ -3293,17 +3294,15 @@ function CaseDetailScreen({
       const result = await awaitOwnedUiResult(() => folder
         ? apiService.uploadCaseDocumentToBoundDiskFolder(id, documentId, version, undefined, folder)
         : apiService.uploadCaseDocumentToBoundDiskFolder(id, documentId, version), isCurrent);
-      const prefix = folder ? `${folder}/` : '';
-      const path = result?.path;
-      const name = typeof path === 'string' && path.startsWith(prefix) ? path.slice(prefix.length) : '';
-      if (!result?.success || !name.trim() || name === '.' || name === '..' || /[/\\]/.test(name)) {
+      const path = confirmedCaseDiskCopyPath(result, folder, fileName);
+      if (path === null) {
         throw new Error('не удалось подтвердить выгрузку.');
       }
       if (currentDiskCopyVersion.current !== version) {
         recordPendingCopy('Копия сохранена по прежней привязке. Проверьте текущую папку перед повторной отправкой.', false);
         return;
       }
-      setDiskCopyReceipt({ scope: childCaseOwner.scope, version, path: prefix + name, documentId });
+      setDiskCopyReceipt({ scope: childCaseOwner.scope, version, path, documentId });
       setDiskFolderRevision(value => value + 1);
       clearPendingDiskCopy(documentId);
       setNotice(`Документ «${fileName}» сохранён в CRM и в папке дела на Яндекс.Диске.`);

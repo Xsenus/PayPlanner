@@ -76,6 +76,7 @@ import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { CaseDiskFolderPicker } from '../Cases/CaseDiskFolderPicker';
+import { confirmedCaseDiskCopyPath } from '../Cases/caseDiskCopy';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import {
   apiService,
@@ -13876,8 +13877,11 @@ function TaskModal({
             ? await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version, path)
             : await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version);
           if (!isCurrent()) return;
-          if (result.success) toast.success(path ? `Файл скопирован в подпапку «${path}».` : 'Файл скопирован в папку дела.', 'Я.Диск');
-          else toast.error('Яндекс.Диск не подтвердил запись. Проверьте папку дела перед повтором.', 'Я.Диск');
+          if (confirmedCaseDiskCopyPath(result, path, file.originalFileName) === null) {
+            toast.error('Яндекс.Диск не подтвердил запись. Проверьте папку дела перед повтором.', 'Я.Диск');
+          } else {
+            toast.success(path ? `Файл скопирован в подпапку «${path}».` : 'Файл скопирован в папку дела.', 'Я.Диск');
+          }
           return;
         } catch (error) {
           if (!isCurrent()) return;
