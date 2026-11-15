@@ -2666,6 +2666,9 @@ describe('TaskJournal', () => {
       ...first, id: first.id + offset, title: offset === 0 ? first.title : `Работа ${offset + 1}`,
     }));
     tasks.push(createTask({ ...first, id: 999, title: 'Чужой договор', billingContractId: 102 }));
+    apiMock.getInvoices.mockImplementation(async params => ({
+      items: [], total: 0, page: params.page, pageSize: params.pageSize,
+    }));
     await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
     const ordinaryRead = apiMock.getTaskJournalItems.getMockImplementation()!;
     if (repeated) apiMock.getTaskJournalItems.mockImplementation(async (params, options) => {

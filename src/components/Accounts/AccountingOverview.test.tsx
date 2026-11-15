@@ -1076,6 +1076,11 @@ describe('AccountingOverview', () => {
 
   it.each(['current', 'unavailable', 'permissions changed'] as const)('returns from an invoice to its operation in the overview (%s)', async outcome => {
     const period = { from: '2026-11-01', to: '2026-11-15' };
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
+    });
     const operation = { id: 15, source: 'Bank', direction: 'Expense', accountingType: 'Fact', amount: 900,
       currency: 'RUB', date: '2026-11-12', isAdvancePayment: false, createdAt: '2026-11-12',
       purpose: 'Оплата поставщику', linkedInvoiceId: 19 } as const;
