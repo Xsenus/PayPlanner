@@ -1106,7 +1106,32 @@ public sealed class MaxOutboxProcessor(
             && await HasNewerReassignmentNoticeAsync(taskId, recipientId, notificationType, eventKey, ct))
             return (null, null, "task-reassignment-replaced");
 
+        if (title is not null && cancellationCode == "task-due-at-no-longer-current"
+            && await HasNewerDueAtNoticeAsync(taskId, recipientId, eventKey, ct))
+            return (null, null, cancellationCode);
+
         return (title, null, title is null ? cancellationCode : null);
+    }
+
+    private async Task<bool> HasNewerDueAtNoticeAsync(int taskId, int recipientId, string eventKey, CancellationToken ct)
+    {
+        var prefix = MaxTaskNotificationPresentation.DueAtPrefix(taskId);
+        if (!MaxTaskNotificationPresentation.TryReadDueAtChange(eventKey, prefix, out _, out _, out var version))
+            return false;
+
+        var otherKeys = db.UserNotifications.AsNoTracking()
+            .Where(item => item.RecipientUserId == recipientId && item.Type == UserNotificationTypes.TaskChanged
+                && item.ObjectType == "task" && item.ObjectId == taskId
+                && (!item.TaskJournalItemId.HasValue || item.TaskJournalItemId == taskId)
+                && item.EventKey.StartsWith(prefix) && item.EventKey != eventKey)
+            .Select(item => item.EventKey);
+        await foreach (var other in otherKeys.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (MaxTaskNotificationPresentation.TryReadDueAtChange(other, prefix, out _, out _, out var otherVersion)
+                && otherVersion > version)
+                return true;
+        }
+        return false;
     }
 
     private async Task<bool> HasNewerReassignmentNoticeAsync(int taskId, int recipientId, string notificationType,
@@ -1247,17 +1272,14 @@ public sealed class MaxOutboxProcessor(
             var dueAtPrefix = MaxTaskNotificationPresentation.DueAtPrefix(taskId);
             if (eventKey.StartsWith(dueAtPrefix, StringComparison.Ordinal))
             {
-                var stampAndActor = eventKey.AsSpan(dueAtPrefix.Length);
-                var separator = stampAndActor.IndexOf(':');
-                if (separator != 12 || !DateTime.TryParseExact(stampAndActor[..separator], "yyyyMMddHHmm",
-                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dueAt))
+                if (!MaxTaskNotificationPresentation.TryReadDueAtChange(eventKey, dueAtPrefix, out var dueAt, out var precision, out _))
                     return Task.FromResult<string?>(null);
 
                 tasks = tasks.Where(task => task.DueAt >= dueAt);
-                if (dueAt < DateTime.MaxValue.AddMinutes(-1))
+                if (dueAt.Ticks <= DateTime.MaxValue.Ticks - precision)
                 {
-                    var nextMinute = dueAt.AddMinutes(1);
-                    tasks = tasks.Where(task => task.DueAt < nextMinute);
+                    var nextStamp = dueAt.AddTicks(precision);
+                    tasks = tasks.Where(task => task.DueAt < nextStamp);
                 }
             }
         }

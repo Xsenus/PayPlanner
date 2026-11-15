@@ -2944,7 +2944,7 @@ public partial class NotificationServiceTests
         Assert.Contains($"Автор изменения: {author.FullName}", notification.BodyPreview, StringComparison.Ordinal);
         Assert.Contains("Срок: 04.06.2026 16:00 -> 04.06.2026 17:00", notification.BodyPreview, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("04.06.2026 11:00", notification.BodyPreview, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains($":due-at:{DateTime.SpecifyKind(newDueAt, DateTimeKind.Utc):yyyyMMddHHmm}:", notification.EventKey, StringComparison.Ordinal);
+        Assert.Contains($":due-at:{newDueAt:yyyyMMddHHmmssffffff}:", notification.EventKey, StringComparison.Ordinal);
         Assert.Contains("\"hasDueAtChange\":true", notification.MetadataJson, StringComparison.OrdinalIgnoreCase);
     }
 

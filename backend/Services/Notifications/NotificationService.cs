@@ -4184,7 +4184,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             ? "Изменён срок задачи"
             : "Задача изменена";
         var eventKey = hasDueAtChange
-            ? FormattableString.Invariant($"task:{task.Id}:due-at:{DateTime.SpecifyKind(task.DueAt, DateTimeKind.Utc):yyyyMMddHHmm}:{actorUserId}:{(task.UpdatedAt ?? task.CreatedAt).Ticks}")
+            ? FormattableString.Invariant($"{MaxTaskNotificationPresentation.DueAtPrefix(task.Id)}{task.DueAt.ToString(MaxTaskNotificationPresentation.DueAtStampFormat, CultureInfo.InvariantCulture)}:{actorUserId}:{(task.UpdatedAt ?? task.CreatedAt).Ticks}")
             : $"task:{task.Id}:changed:{DateTime.UtcNow:yyyyMMddHHmmssfff}:{actorUserId}";
         var tone = hasDueAtChange ? ResolveDueAtChangeTone(task) : "blue";
         var recipientTimeZones = await CalendarTimeZoneHelper.ResolveUserTimeZonesAsync(

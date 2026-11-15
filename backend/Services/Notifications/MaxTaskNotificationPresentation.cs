@@ -7,6 +7,8 @@ namespace PayPlanner.Api.Services.Notifications;
 
 internal static class MaxTaskNotificationPresentation
 {
+    internal const string DueAtStampFormat = "yyyyMMddHHmmssffffff";
+
     internal static Uri? FrontendUri(IConfiguration? configuration)
     {
         var value = (configuration?["App:FrontendUrl"] ?? configuration?["Frontend:BaseUrl"]
@@ -39,6 +41,33 @@ internal static class MaxTaskNotificationPresentation
     }
 
     internal static string DueAtPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:due-at:");
+
+    internal static bool TryReadDueAtChange(string key, string prefix, out DateTime dueAt, out long precision, out long version)
+    {
+        const string legacyFormat = "yyyyMMddHHmm";
+        dueAt = default;
+        precision = version = 0;
+        if (!key.StartsWith(prefix, StringComparison.Ordinal)) return false;
+
+        var stampAndActor = key.AsSpan(prefix.Length);
+        var separator = stampAndActor.IndexOf(':');
+        var legacy = separator == legacyFormat.Length;
+        var format = legacy ? legacyFormat : DueAtStampFormat;
+        if (separator != format.Length || !DateTime.TryParseExact(stampAndActor[..separator], format,
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out dueAt))
+            return false;
+
+        var actorAndVersion = stampAndActor[(separator + 1)..];
+        separator = actorAndVersion.IndexOf(':');
+        if (separator <= 0 || !int.TryParse(actorAndVersion[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out _)
+            || !long.TryParse(actorAndVersion[(separator + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out version)
+            || version > DateTime.MaxValue.Ticks)
+            return false;
+
+        // Match PostgreSQL's timestamp precision on both database providers.
+        precision = legacy ? TimeSpan.TicksPerMinute : TimeSpan.TicksPerMicrosecond;
+        return true;
+    }
 
     internal static string ReassignedFromPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:reassigned-from:");
 

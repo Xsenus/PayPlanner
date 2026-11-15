@@ -1351,7 +1351,12 @@ public sealed partial class MaxOutboxServiceTests
 
     [Theory]
     [InlineData("current", true)]
+    [InlineData("current-different-tick", true)]
+    [InlineData("legacy-current", true)]
     [InlineData("rescheduled", false)]
+    [InlineData("rescheduled-same-minute", false)]
+    [InlineData("rescheduled-by-microsecond", false)]
+    [InlineData("legacy-rescheduled", false)]
     [InlineData("done", false)]
     [InlineData("cancelled", false)]
     [InlineData("malformed", false)]
@@ -1359,16 +1364,24 @@ public sealed partial class MaxOutboxServiceTests
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
-        task.DueAt = new DateTime(2026, 11, 15, 9, 10, 45, DateTimeKind.Utc);
+        task.DueAt = new DateTime(2026, 11, 15, 9, 10, 45, DateTimeKind.Utc).AddTicks(1234561);
         await fixture.Db.SaveChangesAsync();
-        var stamp = scenario == "malformed" ? "unknown" : task.DueAt.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture);
+        var format = scenario.StartsWith("legacy-", StringComparison.Ordinal) ? "yyyyMMddHHmm" : "yyyyMMddHHmmssffffff";
+        var stamp = scenario == "malformed" ? "unknown" : task.DueAt.ToString(format, CultureInfo.InvariantCulture);
         var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskChanged) with
         {
             EventKey = FormattableString.Invariant($"task:{task.Id}:due-at:{stamp}:1:{task.DueAt.Ticks}"),
             TaskId = task.Id,
         }, default);
 
-        if (scenario == "rescheduled") task.DueAt = task.DueAt.AddMinutes(1);
+        task.DueAt = scenario switch
+        {
+            "rescheduled" or "legacy-rescheduled" => task.DueAt.AddMinutes(1),
+            "rescheduled-same-minute" => task.DueAt.AddSeconds(1),
+            "rescheduled-by-microsecond" => task.DueAt.AddMicroseconds(1),
+            "current-different-tick" => task.DueAt.AddTicks(1),
+            _ => task.DueAt,
+        };
         if (scenario is "done" or "cancelled") task.Status = scenario;
         await fixture.Db.SaveChangesAsync();
 
@@ -1380,6 +1393,58 @@ public sealed partial class MaxOutboxServiceTests
         if (shouldSend)
             Assert.Equal($"Задача: {task.Title}\nИзменён срок задачи\nhttps://crm.example.test/tasks/{task.Id}",
                 Assert.Single(api.Messages).Text);
+    }
+
+    [Theory]
+    [InlineData("current", true)]
+    [InlineData("legacy-first", true)]
+    [InlineData("foreign-recipient", false)]
+    [InlineData("foreign-task", false)]
+    [InlineData("wrong-type", false)]
+    [InlineData("same-version", false)]
+    [InlineData("malformed", false)]
+    public async Task TaskDeadlineChange_SendsOnlyTheLatestNoticeWhenADeadlineReturns(string scenario, bool superseded)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var version = fixture.Now.Ticks;
+        var prefix = $"task:{task.Id}:due-at:";
+        var firstStamp = task.DueAt.ToString(scenario == "legacy-first" ? "yyyyMMddHHmm" : "yyyyMMddHHmmssffffff", CultureInfo.InvariantCulture);
+        var firstKey = $"{prefix}{firstStamp}:1:{version}";
+        var laterStamp = scenario == "malformed" ? "20991301091000000000" : task.DueAt.ToString("yyyyMMddHHmmssffffff", CultureInfo.InvariantCulture);
+        var laterVersion = scenario == "same-version" ? version : version + 1;
+        var laterKey = $"{prefix}{laterStamp}:2:{laterVersion}";
+        var recipientId = fixture.UserId;
+        if (scenario == "foreign-recipient")
+        {
+            var other = new User
+            {
+                Email = "other-deadline-recipient@example.test", FullName = "Другой сотрудник", PasswordHash = "hash",
+                RoleId = await fixture.Db.Roles.Select(role => role.Id).SingleAsync(),
+            };
+            fixture.Db.Users.Add(other);
+            await fixture.Db.SaveChangesAsync();
+            recipientId = other.Id;
+        }
+        fixture.Db.UserNotifications.Add(new UserNotification
+        {
+            RecipientUserId = recipientId,
+            Type = scenario == "wrong-type" ? UserNotificationTypes.TaskAssigned : UserNotificationTypes.TaskChanged,
+            EventKey = laterKey,
+            ObjectType = "task", ObjectId = scenario == "foreign-task" ? task.Id + 1 : task.Id, TaskJournalItemId = task.Id,
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskChanged) with { EventKey = firstKey, TaskId = task.Id };
+        var first = await fixture.Outbox.QueueAsync(request, default);
+        var latest = superseded ? await fixture.Outbox.QueueAsync(request with { EventKey = laterKey }, default) : null;
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        Assert.Single(api.Messages);
+        Assert.Equal(superseded ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Sent, first.Status);
+        Assert.Equal(superseded ? "task-due-at-no-longer-current" : null, first.LastErrorCode);
+        if (latest is not null) Assert.Equal(MaxOutboxStatuses.Sent, latest.Status);
     }
 
     [Theory]
