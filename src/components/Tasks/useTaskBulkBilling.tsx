@@ -116,7 +116,9 @@ export function useTaskBulkBilling(params: Params) {
   const retryAccessChanged = freshRetry !== null && freshRetry.revision !== authorityRef.current.revision;
   const refreshRequired = needsRefresh || retryAccessChanged;
   const retryIds = freshRetry && !retryAccessChanged ? new Set(freshRetry.ids) : null;
-  const candidates = retryIds === null ? remaining : remaining.filter((task) => retryIds.has(task.id) && !excludedRetryIds.has(task.id));
+  const retryable = retryIds === null ? remaining : remaining.filter(task => retryIds.has(task.id) && task.billingInvoiceId == null);
+  const retryableIds = new Set(retryable.map(task => task.id));
+  const candidates = retryable.filter(task => !excludedRetryIds.has(task.id));
   // A row may legitimately disappear from the filtered page during realtime. Its membership is not an authority check.
   const currentOrigin = () => Boolean(snapshot && mounted.current && live.current.identityKey === snapshot.identityKey
     && live.current.scopeKey === snapshot.scopeKey && live.current.canEdit);
@@ -237,9 +239,11 @@ export function useTaskBulkBilling(params: Params) {
       });
       const onlyDeferredContracts = onlyNonContractRetry && unresolved.length > 0
         && unresolved.every(task => hasBillingContract(task) && !readErrors[task.id]);
+      const confirmedInvoiceIds = unresolved.filter(task => retryIds?.has(task.id) && task.billingInvoiceId != null).map(task => task.id);
+      const needsRetryRefresh = unresolved.length > 0 && !onlyDeferredContracts && confirmedInvoiceIds.length !== unresolved.length;
       setOutcomes(confirmed);
-      setFreshRetry(onlyDeferredContracts ? { ids: [], revision } : null);
-      setRefreshRequired(unresolved.length > 0 && !onlyDeferredContracts);
+      setFreshRetry(!needsRetryRefresh && unresolved.length > 0 ? { ids: confirmedInvoiceIds, revision } : null);
+      setRefreshRequired(needsRetryRefresh);
       // Refresh only the originating visible scope. The frozen result remains available after navigation.
       if (currentOrigin() && revision === authorityRef.current.revision) {
         live.current.onResult?.(confirmed, result.items);
@@ -322,7 +326,7 @@ export function useTaskBulkBilling(params: Params) {
         }
       }
       const retryTaskIds = [...fetched.values()].filter(task => !alreadyMatched.has(task.id)
-        && (!skipContractTasks || !hasBillingContract(task))).map(task => task.id);
+        && (!skipContractTasks || task.billingInvoiceId != null || !hasBillingContract(task))).map(task => task.id);
       setFreshRetry({ ids: retryTaskIds, revision });
       setReadErrors(failures);
       setRefreshRequired(retryTaskIds.length === 0 && Object.keys(failures).length > 0);
@@ -364,7 +368,7 @@ export function useTaskBulkBilling(params: Params) {
       } : undefined}
       excludedRetryIds={excludedRetryIds} onRetrySelection={(ids, selected) => {
         if (saving.current || !currentScope() || refreshRequired || !retryIds
-          || ids.some(id => !retryIds.has(id) || settled.has(id) || readErrors[id])) return;
+          || ids.some(id => !retryableIds.has(id) || readErrors[id])) return;
         setExcludedRetryIds(previous => {
           const next = new Set(previous);
           for (const id of ids) {
@@ -377,8 +381,8 @@ export function useTaskBulkBilling(params: Params) {
       onNarrowRetry={(ids) => {
         if (saving.current || !currentScope() || refreshRequired || !retryIds) return;
         const selected = new Set(ids);
-        if (!selected.size || selected.size >= candidates.length || ids.some(id => !retryIds.has(id)
-          || settled.has(id) || excludedRetryIds.has(id))) return;
+        if (!selected.size || selected.size >= candidates.length
+          || ids.some(id => !retryableIds.has(id) || excludedRetryIds.has(id))) return;
         setExcludedRetryIds(previous => {
           const next = new Set(previous);
           for (const task of candidates) {

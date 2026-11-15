@@ -27,7 +27,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const completedOption = useRef<HTMLInputElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
   const [showOnlyUnresolved, setShowOnlyUnresolved] = useState(false);
-  const [retryView, setRetryView] = useState<'candidates' | 'readErrors' | null>(null);
+  const [retryView, setRetryView] = useState<'candidates' | 'readErrors' | 'invoices' | null>(null);
   const [resultFilter, setResultFilter] = useState<TaskBillingBulkReason | ''>('');
   const [previewFilter, setPreviewFilter] = useState<{ snapshot: BillingSnapshot; group: BillingPreviewGroup } | null>(null);
   const [contractFilter, setContractFilter] = useState('');
@@ -43,7 +43,11 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   });
   const tasksWithReadErrors = scopeCurrent ? unresolved.filter(task => readErrors[task.id]) : [];
   const readErrorView = retryView === 'readErrors' && tasksWithReadErrors.length > 0;
-  const defaultResultView = !candidateView && !readErrorView;
+  const isRefreshed = (id: number) =>
+    scopeCurrent && !refreshRequired && !readErrors[id] && refreshedTaskIds?.has(id) === true;
+  const tasksWithInvoices = unresolved.filter(task => isRefreshed(task.id) && task.billingInvoiceId != null);
+  const invoiceView = retryView === 'invoices' && tasksWithInvoices.length > 0;
+  const defaultResultView = !candidateView && !readErrorView && !invoiceView;
   const reasonCounts = new Map<TaskBillingBulkReason, number>();
   for (const task of unresolved) {
     const reason = byId.get(task.id)?.reason;
@@ -77,8 +81,6 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     : activeResultFilter ? unresolved.filter(task => byId.get(task.id)?.reason === activeResultFilter)
     : isFiltered ? unresolved : tasks;
   const contractGroups = new Map<string, { label: string; count: number }>();
-  const isRefreshed = (id: number) =>
-    scopeCurrent && !refreshRequired && !readErrors[id] && refreshedTaskIds?.has(id) === true;
   const getContractGroup = (task: typeof tasks[number]) => {
     const reason = byId.get(task.id)?.reason;
     if (!isRefreshed(task.id)
@@ -104,18 +106,15 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const matchesSearch = (task: typeof tasks[number]) => !query || (taskNumber !== undefined
     ? task.id === Number(taskNumber) : task.title.toLocaleLowerCase('ru-RU').includes(query));
   const visibleTasks = (candidateView ? tasks.filter(task => candidateIds.has(task.id))
-    : readErrorView ? tasksWithReadErrors : filteredTasks).filter(matchesSearch);
+    : readErrorView ? tasksWithReadErrors : invoiceView ? tasksWithInvoices : filteredTasks).filter(matchesSearch);
   const eligibleIds = new Set(previewGroups.eligible.map(task => task.id));
   const visibleEligibleTasks = visibleTasks.filter(task => eligibleIds.has(task.id));
   const hiddenCandidateCount = readyCount - visibleTasks.filter(task => candidateIds.has(task.id)).length;
   const visibleRefreshedIds = activeContract && activeContract !== 'unconfirmed'
-    ? visibleTasks.filter(task => isRefreshed(task.id)).map(task => task.id)
+    ? visibleTasks.filter(task => isRefreshed(task.id) && task.billingInvoiceId == null).map(task => task.id)
     : [];
   const visibleRetryIds = visibleRefreshedIds.filter(id => !excludedRetryIds.has(id));
   const visibleExcludedIds = visibleRefreshedIds.filter(id => excludedRetryIds.has(id));
-  const retryIdsWithInvoice = attempted && canReviewCandidates
-    ? tasks.filter(task => candidateIds.has(task.id) && isRefreshed(task.id) && task.billingInvoiceId != null).map(task => task.id)
-    : [];
   const protectedPreviewIds = new Set(previewGroups.protected.map(task => task.id));
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
   return <div className="fixed inset-0 z-[2300] flex items-center justify-center bg-slate-950/50 p-3">
@@ -265,25 +264,24 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
         {remaining > 0 && !refreshRequired && refreshedTaskIds && <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}.{Object.keys(readErrors).length > 0 ? ' Недоступные строки не включены.' : ''}</p>}
         {deferredContracts > 0 && <p className="text-sm text-amber-900">Договорных задач оставлено для отдельной сверки: {deferredContracts}.</p>}
-        {retryIdsWithInvoice.length > 0 && (
-          <button type="button" disabled={busy} onClick={() => onRetrySelection(retryIdsWithInvoice, false)}
-            className="rounded border border-blue-200 px-2 py-1 text-sm font-medium text-blue-700 disabled:opacity-50">
-            Исключить из повтора задачи со счётом ({retryIdsWithInvoice.length})
-          </button>
-        )}
-        {((canReviewCandidates && (readyCount > 0 || candidateView)) || tasksWithReadErrors.length > 0) && (
+        {((canReviewCandidates && (readyCount > 0 || candidateView)) || tasksWithReadErrors.length > 0 || tasksWithInvoices.length > 0) && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
             {canReviewCandidates && (readyCount > 0 || candidateView) && <button type="button" aria-pressed={candidateView}
               onClick={() => setRetryView(candidateView ? null : 'candidates')}
               className="rounded border border-blue-200 px-2 py-1 font-medium text-blue-700 aria-pressed:bg-blue-100">
               Задачи к отправке ({readyCount})
             </button>}
+            {tasksWithInvoices.length > 0 && <button type="button" aria-pressed={invoiceView}
+              onClick={() => setRetryView(invoiceView ? null : 'invoices')}
+              className="rounded border border-amber-300 px-2 py-1 font-medium text-amber-900 aria-pressed:bg-amber-100">
+              Задачи со счётом вне повтора ({tasksWithInvoices.length})
+            </button>}
             {tasksWithReadErrors.length > 0 && <button type="button" aria-pressed={readErrorView}
               onClick={() => setRetryView(readErrorView ? null : 'readErrors')}
               className="rounded border border-amber-300 px-2 py-1 font-medium text-amber-900 aria-pressed:bg-amber-100">
               Не удалось обновить ({tasksWithReadErrors.length})
             </button>}
-            {canReviewCandidates && !readErrorView && hiddenCandidateCount > 0 && (
+            {canReviewCandidates && !readErrorView && !invoiceView && hiddenCandidateCount > 0 && (
               <span className="text-amber-800">Текущими фильтрами скрыто задач к отправке: {hiddenCandidateCount}.</span>
             )}
           </div>
@@ -315,7 +313,8 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               {scopeCurrent && contractGroups.size > 1 && <div className="text-xs text-slate-600">{getContractGroup(task).label}</div>}
               {item && <div>{refreshed && 'Предыдущая попытка. '}{item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.'}</div>}
               {preview && <div>{refreshed && 'После обновления. '}{preview}</div>}
-              {refreshed && <label className="mt-1 flex items-center gap-2">
+              {refreshed && task.billingInvoiceId != null && <div className="text-xs text-amber-800">Оставлена для сверки со счётом.</div>}
+              {refreshed && task.billingInvoiceId == null && <label className="mt-1 flex items-center gap-2">
                 <input type="checkbox" checked={!excludedRetryIds.has(task.id)} disabled={busy}
                   aria-label={`Включить в повтор задачу №${task.id}: ${task.title}`}
                   onChange={event => onRetrySelection([task.id], event.target.checked)} />
@@ -358,7 +357,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {snapshot && !policyLoading && !policyReady ? <button type="button" disabled={busy || !scopeCurrent} onClick={onPolicyRetry} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Повторить проверку настройки</button> : null}
         {onContinueWithoutContracts && <button type="button" disabled={busy || !scopeCurrent || !remaining}
           onClick={onContinueWithoutContracts} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Продолжить без договорных задач</button>}
-        {refreshRequired || Object.keys(readErrors).length ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Обновить оставшиеся задачи</button> : null}
+        {refreshRequired || Object.keys(readErrors).length > 0 || tasksWithInvoices.length > 0 ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Обновить оставшиеся задачи</button> : null}
         {(!attempted || remaining > 0) && (
           <button type="button" disabled={busy || !scopeCurrent || refreshRequired || !readyCount || !policyReady || (allowContracts && contractMode !== 'allowFutureClassification')}
             onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">
