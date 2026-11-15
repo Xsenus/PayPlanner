@@ -651,6 +651,7 @@ export function ContractDetailPage({
     search: invoiceSearch,
   });
   const [invoiceState, setInvoiceState] = useState<TabListState<Invoice>>(() => createTabListState());
+  const [invoiceListRetry, setInvoiceListRetry] = useState(0);
 
   const showInvoices = (scope: RelatedDocumentsScope, outstandingType: Invoice['type'] | null = null,
     settlementType?: Invoice['type'], closedRemainder = false) => {
@@ -679,6 +680,7 @@ export function ContractDetailPage({
     setActPosition({ scope: actListScope, page: 1, relatedScope, signedWithDateOnly: false, search: '' });
   };
   const [actState, setActState] = useState<TabListState<Act>>(() => createTabListState());
+  const [actListRetry, setActListRetry] = useState(0);
   const financialListHeading = useRef<HTMLHeadingElement>(null);
   const financialDocumentButton = useRef<HTMLButtonElement>(null);
   const returnedDocument = useRef(
@@ -790,6 +792,7 @@ export function ContractDetailPage({
   });
 
   const [paymentState, setPaymentState] = useState<TabListState<Payment>>(() => createTabListState());
+  const [paymentListRetry, setPaymentListRetry] = useState(0);
   const [paymentPosition, setPaymentPosition] = useState<ContractPaymentListPosition>(() =>
     paymentReturn ?? { scope: paymentListScope, page: 1, type: null });
   const paymentPage = paymentPosition.scope === paymentListScope ? paymentPosition.page : 1;
@@ -986,7 +989,7 @@ export function ContractDetailPage({
       cancel = true;
     };
   }, [activeTab, canViewInvoices, contract?.id, contractClientIdsQuery, invoiceListScope, invoicePage, invoicePageSize,
-    invoiceScope, outstandingInvoiceType, settlementInvoiceType, closedRemainderOnly, invoiceSearch]);
+    invoiceScope, outstandingInvoiceType, settlementInvoiceType, closedRemainderOnly, invoiceSearch, invoiceListRetry]);
 
   useEffect(() => {
     if (activeTab !== 'acts' || !canViewActs) {
@@ -1048,7 +1051,7 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, actListScope, actPage, actPageSize, actScope, signedActsOnly, actSearch, canViewActs, contract?.id, contractClientIdsQuery]);
+  }, [activeTab, actListScope, actPage, actPageSize, actScope, signedActsOnly, actSearch, canViewActs, contract?.id, contractClientIdsQuery, actListRetry]);
 
   useEffect(() => {
     if (activeTab !== 'money' || !canViewPayments) {
@@ -1107,7 +1110,7 @@ export function ContractDetailPage({
     return () => {
       cancel = true;
     };
-  }, [activeTab, canViewPayments, contract?.id, paymentListScope, paymentPage, paymentPageSize, standalonePaymentType, paymentSearch]);
+  }, [activeTab, canViewPayments, contract?.id, paymentListScope, paymentPage, paymentPageSize, standalonePaymentType, paymentSearch, paymentListRetry]);
 
   const selectedPickerValue = useMemo<CounterpartySelection[]>(
     () => [
@@ -2668,7 +2671,9 @@ export function ContractDetailPage({
                 ) : invoiceState.error ? (
                   <tr>
                     <td colSpan={visibleInvoiceColumns.length + 1} className="px-3 py-6 text-center text-rose-600">
-                      {invoiceState.error}
+                      <p role="alert">{invoiceState.error}</p>
+                      <button type="button" className="mt-2 font-medium text-indigo-700 underline"
+                        onClick={() => setInvoiceListRetry(value => value + 1)}>Повторить загрузку счетов</button>
                     </td>
                   </tr>
                 ) : invoiceState.items.length === 0 ? (
@@ -2901,7 +2906,9 @@ export function ContractDetailPage({
                 ) : actState.error ? (
                   <tr>
                     <td colSpan={visibleActColumns.length + 1} className="px-3 py-6 text-center text-rose-600">
-                      {actState.error}
+                      <p role="alert">{actState.error}</p>
+                      <button type="button" className="mt-2 font-medium text-indigo-700 underline"
+                        onClick={() => setActListRetry(value => value + 1)}>Повторить загрузку актов</button>
                     </td>
                   </tr>
                 ) : actState.items.length === 0 ? (
@@ -3110,7 +3117,9 @@ export function ContractDetailPage({
                 ) : paymentState.error ? (
                   <tr>
                     <td colSpan={visiblePaymentColumns.length + 1} className="px-3 py-6 text-center text-rose-600">
-                      {paymentState.error}
+                      <p role="alert">{paymentState.error}</p>
+                      <button type="button" className="mt-2 font-medium text-indigo-700 underline"
+                        onClick={() => setPaymentListRetry(value => value + 1)}>Повторить загрузку платежей</button>
                     </td>
                   </tr>
                 ) : paymentState.items.length === 0 ? (

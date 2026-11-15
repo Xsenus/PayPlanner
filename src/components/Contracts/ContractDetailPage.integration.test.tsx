@@ -464,9 +464,19 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Бух. документы' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Счета' }));
     fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск счетов' }), { target: { value: ' Д-87 ' } });
+    const list = vi.mocked(apiService.getInvoices);
+    list.mockRejectedValueOnce(new Error('Список счетов временно недоступен.'));
     fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
-    expect(apiService.getInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, search: 'Д-87', page: 1 }));
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, search: 'Д-87', page: 1 }));
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку счетов' });
+    const failedRequest = list.mock.lastCall?.[0];
+    expect(screen.getByText('Список счетов временно недоступен.').getAttribute('role')).toBe('alert');
+    const otherReads = [vi.mocked(apiService.getActs).mock.calls.length, vi.mocked(apiService.getPaymentsV2).mock.calls.length];
+    fireEvent.click(retry);
     const invoice = await screen.findByRole('button', { name: 'Д-87' });
+    expect(list).toHaveBeenLastCalledWith(failedRequest);
+    expect(vi.mocked(apiService.getActs)).toHaveBeenCalledTimes(otherReads[0]);
+    expect(vi.mocked(apiService.getPaymentsV2)).toHaveBeenCalledTimes(otherReads[1]);
     const row = within(invoice.closest('tr')!);
     expect(screen.getByRole('columnheader', { name: /^Оплачено/ })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: /^Остаток к оплате/ })).toBeTruthy();
@@ -504,12 +514,16 @@ describe('ContractDetailPage integration', () => {
     expect(position).toMatchObject({ tab: 'acts', relatedScope: 'clients', page: 2, search: 'А-201', openedDocumentId: 201 });
     view.unmount();
 
-    list.mockClear();
+    list.mockClear().mockRejectedValueOnce(new Error('Список актов временно недоступен.'));
     const restored = render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
     expect(await screen.findByRole('heading', { name: 'Акты клиентов договора' })).toBeTruthy();
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку актов' });
+    const failedRequest = list.mock.lastCall?.[0];
     expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientIds: '10,20', page: 2, search: 'А-201' }));
     expect(screen.getByRole('searchbox', { name: 'Поиск актов' })).toHaveProperty('value', 'А-201');
+    fireEvent.click(retry);
     const restoredAct = await screen.findByRole('button', { name: 'А-201' });
+    expect(list).toHaveBeenNthCalledWith(2, failedRequest);
     await waitFor(() => expect(document.activeElement).toBe(restoredAct));
     restored.unmount();
 
@@ -1504,13 +1518,17 @@ describe('ContractDetailPage integration', () => {
     expect(position).toMatchObject({ type: 'Expense', page: 2, search: 'госпошлина' });
     view.unmount();
 
-    payments.mockClear().mockResolvedValueOnce({ items: [], total: 10, page: 2, pageSize: 10, summary })
+    payments.mockClear().mockRejectedValueOnce(new Error('Список платежей временно недоступен.'))
+      .mockResolvedValueOnce({ items: [], total: 10, page: 2, pageSize: 10, summary })
       .mockResolvedValueOnce({ items: [payment], total: 10, page: 1, pageSize: 10, summary });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenMoneyEditor={openPayment}
       initialPaymentListPosition={position} />);
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку платежей' });
+    fireEvent.click(retry);
     await screen.findByRole('button', { name: '146' });
     expect(payments).toHaveBeenNthCalledWith(1, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 2, search: 'госпошлина' }));
-    expect(payments).toHaveBeenNthCalledWith(2, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 1, search: 'госпошлина' }));
+    expect(payments).toHaveBeenNthCalledWith(2, payments.mock.calls[0][0]);
+    expect(payments).toHaveBeenNthCalledWith(3, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 1, search: 'госпошлина' }));
     expect(screen.getByRole('searchbox', { name: 'Поиск платежей' })).toHaveProperty('value', 'госпошлина');
     fireEvent.click(screen.getByRole('button', { name: 'Сбросить поиск' }));
     expect(payments.mock.lastCall?.[0]).not.toHaveProperty('search');
