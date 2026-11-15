@@ -1122,7 +1122,7 @@ describe('TaskJournal', () => {
     expect((await within(group).findByRole('link', { name: 'Открыть счёт №СВ-989' })).getAttribute('href')).toBe('/invoices/989');
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(2);
 
-    fireEvent.click(reconciliation.getByRole('button', { name: 'Обновить', exact: true }));
+    fireEvent.click(reconciliation.getByRole('button', { name: /^Обновить$/ }));
     const receipt = within(reconciliation.getByRole('region', { name: 'Последняя смена учёта' }));
     expect(receipt.getByText('Учёт выбранных задач не изменился. Требуют проверки: 3.')).toBeTruthy();
     expect(receipt.queryByRole('link', { name: 'Открыть счёт №СВ-989' })).toBeNull();
