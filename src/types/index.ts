@@ -4430,6 +4430,7 @@ export interface InvoiceInput extends DocumentSellerCreateSelection {
   clientCaseId?: number | null;
   clientCaseIds?: number[];
   billingTaskIds?: number[];
+  expectedBillingTaskUpdatedAtById?: Record<number, string | null>;
   clientCaseReference?: string | null;
   description?: string | null;
   isNotForAccounting?: boolean | null;

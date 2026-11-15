@@ -5742,6 +5742,7 @@ export function TaskJournal({
       selectedActs: [],
       selectedClientCaseIds: caseIds,
       billingTaskIds: selection.map((task) => task.id),
+      expectedBillingTaskUpdatedAtById: Object.fromEntries(selection.map(task => [task.id, task.updatedAt ?? null])),
       installmentPlan: null,
     });
     return true;

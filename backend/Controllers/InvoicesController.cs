@@ -1779,6 +1779,12 @@ public class InvoicesController : ControllerBase
             .Where(id => id > 0)
             .Distinct()
             .ToList();
+        var expectedBillingTaskVersions = request.ExpectedBillingTaskUpdatedAtById;
+        if (expectedBillingTaskVersions is not null && (billingTaskIds.Count == 0
+            || expectedBillingTaskVersions.Count != billingTaskIds.Count
+            || billingTaskIds.Any(id => !expectedBillingTaskVersions.ContainsKey(id))))
+            return BadRequest(new { message = "Не удалось подтвердить состав задач в черновике. Подготовьте счёт заново из «Анализа оплаты задач»." });
+
         await using var createTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         if (requestId is { } lockedRequestId && actorId is { } lockedActorId && payloadIdentity is not null)
         {
@@ -1849,6 +1855,10 @@ public class InvoicesController : ControllerBase
         {
             return BadRequest(new { message = "Добавьте в счёт все дела, к которым относятся выбранные задачи." });
         }
+
+        if (expectedBillingTaskVersions is not null && billingTasks.Any(task =>
+            PaymentDomainService.NormalizeUtcInstant(task.UpdatedAt) != expectedBillingTaskVersions[task.Id]?.UtcDateTime))
+            return UnprocessableEntity(new { message = "После подготовки счёта выбранные задачи изменились. Обновите сверку и подготовьте новый черновик." });
 
         var actValidation = await ValidateInvoiceActsAsync(request.ClientId, request.LegalEntityId, request, null, null, ct);
         if (actValidation.Error is not null)

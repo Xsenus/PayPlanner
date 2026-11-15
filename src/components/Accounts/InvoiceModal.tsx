@@ -2915,6 +2915,7 @@ export function InvoiceModal({
       clientCaseId: clientCaseIds[0] ?? null,
       clientCaseIds,
       billingTaskIds: activeResumeDraft.current?.billingTaskIds,
+      expectedBillingTaskUpdatedAtById: activeResumeDraft.current?.expectedBillingTaskUpdatedAtById,
       clientCaseReference: form.clientCaseReference.trim() ? form.clientCaseReference.trim() : undefined,
       description: form.description.trim() ? form.description.trim() : undefined,
       isNotForAccounting: form.isNotForAccounting,
@@ -3004,6 +3005,7 @@ export function InvoiceModal({
     selectedActs,
     selectedClientCaseIds,
     billingTaskIds: activeResumeDraft.current?.billingTaskIds,
+    expectedBillingTaskUpdatedAtById: activeResumeDraft.current?.expectedBillingTaskUpdatedAtById,
     installmentPlan,
   }), [form, installmentPlan, invoice?.id, isPageMode, lineItems, mode, pageViewMode, selectedActs, selectedClientCaseIds, sellerSelection]);
 

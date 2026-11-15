@@ -79,6 +79,7 @@ export interface InvoiceEditorDraftState {
   selectedActs: InvoiceEditorActDraft[];
   selectedClientCaseIds: number[];
   billingTaskIds?: number[];
+  expectedBillingTaskUpdatedAtById?: Record<number, string | null>;
   installmentPlan?: InstallmentPlanInput | null;
 }
 
@@ -240,6 +241,11 @@ function normalizeInvoiceEditorDraft(raw: unknown): InvoiceEditorDraftState | nu
     selectedActs,
     selectedClientCaseIds: readNumberArray(raw.selectedClientCaseIds),
     billingTaskIds: readNumberArray(raw.billingTaskIds),
+    expectedBillingTaskUpdatedAtById: raw.expectedBillingTaskUpdatedAtById === undefined ? undefined : Object.fromEntries(
+      Object.entries(isRecord(raw.expectedBillingTaskUpdatedAtById) ? raw.expectedBillingTaskUpdatedAtById : {})
+        .filter((entry): entry is [string, string | null] => /^[1-9]\d*$/.test(entry[0])
+          && Number.isSafeInteger(Number(entry[0])) && (typeof entry[1] === 'string' || entry[1] === null)),
+    ),
     installmentPlan: readInstallmentPlan(raw.installmentPlan),
   };
 }

@@ -497,7 +497,8 @@ describe('TaskJournal', () => {
     expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('button', { name: 'Подготовить новый счёт' }));
     await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      billingTaskIds: [341], lineItems: [expect.objectContaining({ name: expect.stringContaining(fresh.title) })],
+      billingTaskIds: [341], expectedBillingTaskUpdatedAtById: { 341: fresh.updatedAt ?? null },
+      lineItems: [expect.objectContaining({ name: expect.stringContaining(fresh.title) })],
     })));
   });
 

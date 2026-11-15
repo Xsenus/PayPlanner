@@ -797,16 +797,21 @@ describe('InvoiceModal integration', () => {
         form: { number: 'ВОССТАНОВЛЕН-91', date: '2026-11-02', dueDate: '2026-11-05', amount: '1000', type: 'Expense', status: 'Pending', workflowStatus: 'Draft',
           clientId: '1', legalEntityId: '', expenseClientId: '', expenseLegalEntityId: '', contractId: '', clientCaseReference: '', description: 'Мои правки',
           isNotForAccounting: false, actReference: '', paidDate: '', responsibleIds: [] },
-        lineItems: [{ id: 'draft-row', name: 'Услуга', quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' }], selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [77] };
+        lineItems: [{ id: 'draft-row', name: 'Услуга', quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' }], selectedActs: [], selectedClientCaseIds: [],
+        billingTaskIds: [77], expectedBillingTaskUpdatedAtById: { 77: '2026-11-01T00:00:00.1234567Z' } };
       const view = render(<InvoiceModal {...current} resumeDraft={resumeDraft} />);
       expect(await screen.findByLabelText('Номер счёта')).toHaveProperty('value', 'ВОССТАНОВЛЕН-91');
       fireEvent.submit(document.getElementById('invoice-edit-form')!);
-      await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ billingTaskIds: [77] })));
+      await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        billingTaskIds: [77], expectedBillingTaskUpdatedAtById: resumeDraft.expectedBillingTaskUpdatedAtById,
+      })));
       current.onSubmit.mockClear();
       baseAuthSession.replace(); view.rerender(<InvoiceModal {...current} resumeDraft={resumeDraft} />);
       expect(screen.getByLabelText('Номер счёта')).toHaveProperty('value', 'СЧ-91');
       fireEvent.submit(document.getElementById('invoice-edit-form')!);
-      await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ billingTaskIds: undefined })));
+      await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        billingTaskIds: undefined, expectedBillingTaskUpdatedAtById: undefined,
+      })));
     });
     it('preserves draft under StrictMode replay and repeated equivalent responses without new financial reads', async () => {
       const current = props(); const view = render(<StrictMode><InvoiceModal {...current} /></StrictMode>);

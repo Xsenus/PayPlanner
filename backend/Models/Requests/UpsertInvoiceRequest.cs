@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Models.Requests;
@@ -50,6 +51,9 @@ public class UpsertInvoiceRequest
     public List<int>? ClientCaseIds { get; set; }
 
     public List<int>? BillingTaskIds { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<int, DateTimeOffset?>? ExpectedBillingTaskUpdatedAtById { get; set; }
 
     [MaxLength(300)]
     public string? ClientCaseReference { get; set; }

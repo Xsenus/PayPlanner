@@ -301,6 +301,7 @@ public class InvoicesControllerCrudTests
         request.ClientCaseId = caseId;
         request.ClientCaseIds = [caseId];
         request.BillingTaskIds = [task.Id];
+        request.ExpectedBillingTaskUpdatedAtById = new Dictionary<int, DateTimeOffset?> { [task.Id] = null };
         request.LineItems =
         [
             new InvoiceLineItemRequest
@@ -347,6 +348,51 @@ public class InvoicesControllerCrudTests
         var billingLinks = await db.TaskJournalItems.AsNoTracking().ToDictionaryAsync(item => item.Id, item => item.BillingInvoiceId);
         Assert.Equal(dto.Id, billingLinks[task.Id]);
         Assert.Null(billingLinks[remainingTask.Id]);
+        Assert.Equal(1, await db.Invoices.CountAsync());
+    }
+
+    [Fact]
+    public async Task Create_RejectsAStaleTaskDraftBeforeCreatingTheInvoice()
+    {
+        await using var db = await CreateContextAsync();
+        var actorId = await CreateUserAsync(db, "Billing Admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Billing Client");
+        var caseId = await CreateClientCaseAsync(db, clientId, "Billing Case");
+        var selectedAt = new DateTime(2026, 7, 15, 10, 10, 10, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            ClientId = clientId,
+            ClientCaseId = caseId,
+            ObjectName = "Billing Case",
+            Title = "Уточнённая работа",
+            AuthorUserId = actorId,
+            DueAt = selectedAt,
+            UpdatedAt = selectedAt.AddSeconds(1),
+            ClientBillingClassification = TaskClientBillingClassification.Billable,
+            BillingModeSnapshot = ContractBillingMode.Actual,
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var request = CreateRequest("INV-TASK-STALE", clientId, selectedAt, 100m);
+        request.CreateRequestId = Guid.NewGuid();
+        request.ClientCaseIds = [caseId];
+        request.BillingTaskIds = [task.Id];
+        request.ExpectedBillingTaskUpdatedAtById = new Dictionary<int, DateTimeOffset?> { [task.Id + 1] = selectedAt };
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+
+        request.ExpectedBillingTaskUpdatedAtById = new Dictionary<int, DateTimeOffset?> { [task.Id] = selectedAt };
+        Assert.IsType<UnprocessableEntityObjectResult>((await controller.Create(request, default)).Result);
+        Assert.Empty(await db.Invoices.ToListAsync());
+        Assert.Null((await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).BillingInvoiceId);
+
+        request.ExpectedBillingTaskUpdatedAtById[task.Id] = selectedAt.AddSeconds(1);
+        var saved = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal(saved.Id, (await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).BillingInvoiceId);
+        var replay = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal(saved.Id, replay.Id);
         Assert.Equal(1, await db.Invoices.CountAsync());
     }
 
