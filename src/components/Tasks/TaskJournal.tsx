@@ -6,7 +6,7 @@ import { calendarGridBounds, calendarVisibleRange } from './calendarVisibleRange
 import { subscribeOnPermissionsChange } from '../../services/permissionsService';
 import { taskStatusClass as statusClass } from '../../utils/taskStatusClass';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
-import { CALENDAR_TASK_VISIBILITY_SETTINGS_HREF } from '../../utils/calendarSettingsNavigation';
+import { CALENDAR_TASK_VISIBILITY_SETTINGS_HREF, TASK_CALENDAR_VISIBILITY_SETTINGS_CHANGED } from '../../utils/calendarSettingsNavigation';
 import { TaskUploadStatusPanel } from './TaskUploadStatusPanel';
 import { TaskTimerPanel } from './TaskTimerPanel';
 import { TASK_TYPE_OPTIONS as TYPE_OPTIONS } from './taskTypeOptions';
@@ -2253,6 +2253,13 @@ function taskCalendarStatusTone(status: TaskJournalStatus) {
   }
 }
 
+async function loadTaskCalendarCompletionAction(signal: AbortSignal): Promise<'color' | 'hide'> {
+  const settings = await apiService.getCalendarSyncSettings({ signal, cache: 'no-store' });
+  const action = settings?.completedTaskCalendarAction;
+  if (action === 'hide' || action === 'color') return action;
+  throw new Error('Не удалось подтвердить настройку показа закрытых задач.');
+}
+
 function getTaskCalendarCardTone(
   task: TaskJournalItem,
   colorMode: TaskCalendarColorMode,
@@ -2855,7 +2862,6 @@ export function TaskJournal({
   const [taskSettingsReady, setTaskSettingsReady] = useState(false);
   const [taskSettingsLoadError, setTaskSettingsLoadError] = useState(false);
   const requireCompletionResult = taskSettings.requireCompletionResult !== false;
-  const [completedTaskCalendarAction, setCompletedTaskCalendarAction] = useState<'color' | 'hide'>('color');
   const [taskNotificationDefaults, setTaskNotificationDefaults] = useState<TaskNotificationDefaults>(DEFAULT_TASK_NOTIFICATION_DEFAULTS);
   const [automationCandidates, setAutomationCandidates] = useState<TaskJournalCaseAutomationCandidate[]>([]);
   const [automationSummary, setAutomationSummary] = useState<TaskJournalCaseAutomationSummary>(EMPTY_AUTOMATION_SUMMARY);
@@ -2920,6 +2926,13 @@ export function TaskJournal({
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
   const shouldUseCalendarVisibility = calendarLayout;
   const canViewTaskCalendar = isAdminUser || permissions.calendar.canView;
+  const completionCalendarSettings = useDictionarySnapshot(loadTaskCalendarCompletionAction, 'hide', {
+    enabled: Boolean(currentUserId) && canViewTaskCalendar && !isRouteTaskPage,
+    ownerScope: JSON.stringify([currentUserId, user?.role?.id, isAdminUser, permissions.calendar]),
+  }, false);
+  const { refresh: refreshCompletionCalendarSettings } = completionCalendarSettings;
+  const completedTaskCalendarAction = completionCalendarSettings.loading || completionCalendarSettings.error
+    ? 'hide' : completionCalendarSettings.value;
   const keepsCompletedInCalendar = completedTaskCalendarAction === 'color'
     && (viewMode === 'calendar' || viewMode === 'timeline');
   const shouldUseOfflineCalendar = calendarLayout && canViewTaskCalendar;
@@ -3693,6 +3706,20 @@ export function TaskJournal({
     window.addEventListener(USER_NOTIFICATIONS_EVENT, refreshAfterCalendarAccessChange);
     return () => window.removeEventListener(USER_NOTIFICATIONS_EVENT, refreshAfterCalendarAccessChange);
   }, [shouldUseCalendarVisibility, canReadTaskAssignees, refreshCalendarRoster]);
+  useEffect(() => {
+    if (!canViewTaskCalendar || isRouteTaskPage) return;
+    const onSettingsChanged = () => { void refreshCompletionCalendarSettings(); };
+    const onReconnect = (event: Event) => {
+      const detail = event instanceof CustomEvent ? event.detail as UserNotificationsChangedDetail | null : null;
+      if (detail?.source === 'realtime' && detail.reason === 'reconnected') onSettingsChanged();
+    };
+    window.addEventListener(TASK_CALENDAR_VISIBILITY_SETTINGS_CHANGED, onSettingsChanged);
+    window.addEventListener(USER_NOTIFICATIONS_EVENT, onReconnect);
+    return () => {
+      window.removeEventListener(TASK_CALENDAR_VISIBILITY_SETTINGS_CHANGED, onSettingsChanged);
+      window.removeEventListener(USER_NOTIFICATIONS_EVENT, onReconnect);
+    };
+  }, [canViewTaskCalendar, isRouteTaskPage, refreshCompletionCalendarSettings]);
   const assignees = offlineCalendarSnapshot ? EMPTY_TASK_ASSIGNEES : assigneeSnapshot.value;
   const calendarUsesDepartmentPermissions = shouldUseCalendarVisibility && !isAdminUser && taskCalendarViewScope === 'department';
   const awaitingInitialDepartmentRoster = calendarUsesDepartmentPermissions
@@ -3733,11 +3760,10 @@ export function TaskJournal({
       const trustedDevicePromise = currentUserId
         ? getOfflineCalendarTrustedDevice(currentUserId).catch(() => false)
         : Promise.resolve(false);
-      const [, notificationDefaultsResponse, timeZoneResponse, calendarSyncSettingsResponse, featureFlagsResponse, trustedDevice] = await Promise.all([
+      const [, notificationDefaultsResponse, timeZoneResponse, featureFlagsResponse, trustedDevice] = await Promise.all([
         settingsPromise,
         apiService.getUserSetting(TASK_NOTIFICATION_DEFAULTS_SETTING_KEY).catch(() => null),
         apiService.getUserSetting(USER_TIME_ZONE_SETTING_KEY).catch(() => null),
-        apiService.getCalendarSyncSettings().catch(() => null),
         featureFlagsPromise,
         trustedDevicePromise,
       ]);
@@ -3751,7 +3777,6 @@ export function TaskJournal({
       if (!isCurrent()) return;
       setTaskNotificationDefaults(parseTaskNotificationDefaults(notificationDefaultsResponse?.value));
       setCurrentTimeZoneId(normalizeUserTimeZoneId(timeZoneResponse?.value));
-      setCompletedTaskCalendarAction(calendarSyncSettingsResponse?.completedTaskCalendarAction === 'hide' ? 'hide' : 'color');
     } catch {
       if (isCurrent()) toast.error('Не удалось загрузить настройки журнала задач.', 'Журнал задач');
     }
@@ -7542,6 +7567,15 @@ export function TaskJournal({
         ) : departmentCalendarRosterPending ? (
           <p role="status" className="mb-3 text-sm text-slate-700">Проверяем список сотрудников отдела…</p>
         ) : null}
+
+        {calendarLayout && canViewTaskCalendar && completionCalendarSettings.error && (
+          <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+            Не удалось проверить настройку показа закрытых задач. Временно показаны только активные.
+            <button type="button" className="font-semibold underline" onClick={() => void refreshCompletionCalendarSettings()}>
+              Проверить настройку показа задач
+            </button>
+          </div>
+        )}
 
         {viewMode === 'list' && taskListLoadError ? (
           <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">

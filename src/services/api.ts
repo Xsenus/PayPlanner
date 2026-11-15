@@ -3274,8 +3274,8 @@ export class ApiService {
     return this.request<CalendarSyncReadinessDto>('/calendar-sync/readiness');
   }
 
-  async getCalendarSyncSettings() {
-    return this.request<CalendarSyncSettingsDto>('/calendar-sync/settings');
+  async getCalendarSyncSettings(options?: Pick<RequestInit, 'signal' | 'cache'>) {
+    return this.request<CalendarSyncSettingsDto>('/calendar-sync/settings', options);
   }
 
   async updateCalendarSyncSettings(payload: UpdateCalendarSyncSettingsRequest) {

@@ -3,7 +3,7 @@ import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
 import { Activity, AlertTriangle, CalendarDays, CheckCircle2, ExternalLink, Filter, HelpCircle, Power, RefreshCw, Save, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { COMPLETED_TASK_CALENDAR_ANCHOR } from '../../utils/calendarSettingsNavigation';
+import { COMPLETED_TASK_CALENDAR_ANCHOR, TASK_CALENDAR_VISIBILITY_SETTINGS_CHANGED } from '../../utils/calendarSettingsNavigation';
 import { authService, type User } from '../../services/authService';
 import {
   apiService,
@@ -192,6 +192,7 @@ export function CalendarSyncProviderSettings() {
         dryRunConfirmed: draft.dryRunConfirmed,
         notes: draft.notes,
       });
+      window.dispatchEvent(new Event(TASK_CALENDAR_VISIBILITY_SETTINGS_CHANGED));
       const [loadedProviders, loadedReadiness] = await Promise.all([
         apiService.getCalendarSyncProviders(),
         apiService.getCalendarSyncReadiness(),

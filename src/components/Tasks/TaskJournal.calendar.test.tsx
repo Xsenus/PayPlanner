@@ -5,6 +5,7 @@ import { fromTimeZoneDateTimeInput, getZonedParts, toTimeZoneDateKey } from '../
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
 import { USER_NOTIFICATIONS_EVENT } from '../../utils/userNotifications';
+import { TASK_CALENDAR_VISIBILITY_SETTINGS_CHANGED } from '../../utils/calendarSettingsNavigation';
 import { TaskJournal } from './TaskJournal';
 import type { CaseCalendarEvent } from '../../types';
 
@@ -1743,6 +1744,41 @@ describe('TaskJournal', () => {
     authState.isAdmin = false;
     await renderJournal([], { initialView: 'calendar', waitForTitle: null });
     expect(screen.queryByRole('link', { name: 'Выполненные и отменённые задачи в календарях' })).toBeNull();
+  });
+
+  it('keeps closed tasks out until their calendar setting is verified independently of the journal settings', async () => {
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      quickFilter: 'all', viewMode: 'calendar', periodMode: 'week', statusFilter: 'all',
+    }));
+    let finishJournalSettings!: () => void;
+    const settingsDelay = new Promise<void>(resolve => { finishJournalSettings = resolve; });
+    apiMock.getCalendarSyncSettings
+      .mockRejectedValueOnce(new Error('Временный отказ'))
+      .mockResolvedValueOnce({ completedTaskCalendarAction: 'color' })
+      .mockRejectedValueOnce(new Error('Временный отказ после сохранения'))
+      .mockResolvedValueOnce({ completedTaskCalendarAction: 'hide' });
+
+    try {
+      await renderJournal([
+        createTask({ id: 102, status: 'cancelled', dueAt: todayAt(12) }),
+        createTask({ id: 103, status: 'new', dueAt: todayAt(13) }),
+      ], { initialView: 'calendar', waitForTitle: null, settingsDelay });
+
+      await screen.findByTestId('task-calendar-task-103');
+      const retry = await screen.findByRole('button', { name: 'Проверить настройку показа задач' });
+      expect(screen.queryByTestId('task-calendar-task-102')).toBeNull();
+      fireEvent.click(retry);
+      await screen.findByTestId('task-calendar-task-102');
+      expect(apiMock.getCalendarSyncSettings).toHaveBeenLastCalledWith({ signal: expect.any(AbortSignal), cache: 'no-store' });
+      fireEvent(window, new Event(TASK_CALENDAR_VISIBILITY_SETTINGS_CHANGED));
+      fireEvent.click(await screen.findByRole('button', { name: 'Проверить настройку показа задач' }));
+      await waitFor(() => expect(apiMock.getCalendarSyncSettings).toHaveBeenCalledTimes(4));
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Проверить настройку показа задач' })).toBeNull());
+      expect(screen.queryByTestId('task-calendar-task-102')).toBeNull();
+      expect(screen.getByTestId('task-calendar-task-103')).toBeTruthy();
+    } finally {
+      await act(async () => { finishJournalSettings(); });
+    }
   });
 
   it('hides completed and cancelled tasks without hiding active tasks when the calendar setting says to hide them', async () => {
