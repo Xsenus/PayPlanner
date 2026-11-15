@@ -5475,6 +5475,34 @@ describe('CaseDetailPage', () => {
       expect(pending.queryByRole('button', { name: /отправку|Отправить в текущую папку/ })).toBeNull();
       expect(pending.queryByRole('button', { name: 'Открыть папку копии на Яндекс.Диске: claim.pdf' })).toBeNull();
       expect(copy).toHaveBeenCalledTimes(1);
+
+      list.mockClear().mockImplementation(async (_caseId, path) => ({
+        items: path ? [] : [{ name: 'Процесс', isDirectory: true, size: null, modified: null }],
+        nextOffset: null, pageSize: 100,
+      }));
+      copy.mockResolvedValueOnce({ success: true, path: 'Процесс/claim.pdf' });
+      const choose = pending.getByRole('button', { name: 'Выбрать папку для копии: claim.pdf' });
+      const chooseReplacement = async () => {
+        fireEvent.click(choose);
+        const replacement = within(pending.getByRole('group', { name: 'Выбор папки на Яндекс.Диске' }));
+        fireEvent.click(await replacement.findByRole('button', { name: 'Процесс' }));
+        fireEvent.click(await replacement.findByRole('button', { name: 'Выбрать эту папку' }));
+      };
+      dialogMock.confirm.mockResolvedValueOnce(false);
+      await chooseReplacement();
+      expect(list.mock.calls.map(([, path, , version]) => [path, version]))
+        .toEqual([['', '"replacement"'], ['Процесс', '"replacement"']]);
+      expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+        title: 'Отправить в выбранную папку на Яндекс.Диске?',
+        description: expect.stringContaining('в подпапку «Процесс»'),
+      }));
+      expect(copy).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(choose).toHaveProperty('disabled', false));
+      dialogMock.confirm.mockResolvedValueOnce(true);
+      await chooseReplacement();
+      expect(await screen.findByText('Копия в папке дела: Процесс/claim.pdf')).toBeTruthy();
+      expect(copy).toHaveBeenCalledTimes(2);
+      expect(copy).toHaveBeenLastCalledWith(15, 9, '"replacement"', undefined, 'Процесс');
     } else {
       if (outcome === 'retry') {
         const folderButton = await screen.findByRole('button', { name: 'Открыть папку копии на Яндекс.Диске: claim.pdf' });

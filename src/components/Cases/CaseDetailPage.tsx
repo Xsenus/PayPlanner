@@ -1873,6 +1873,7 @@ function CaseDetailScreen({
   const [pendingDiskCopies, setPendingDiskCopies] = useState<{
     id: number; fileName: string; error: string; version: string; folder: string; outcomeUnknown: boolean;
   }[]>([]);
+  const [diskCopyRetryPicker, setDiskCopyRetryPicker] = useState<{ id: number; version: string } | null>(null);
   const [requestedDiskFolder, setRequestedDiskFolder] = useState<CaseDiskFolderRequest>();
   const acknowledgeDiskFolderOpen = useCallback((request: CaseDiskFolderRequest) => {
     setRequestedDiskFolder(previous => previous === request ? undefined : previous);
@@ -1883,6 +1884,7 @@ function CaseDetailScreen({
     setCaseDiskBindingStatus(status);
     setDiskCopySelection(null);
     setDiskCopyFolderPicker(null);
+    setDiskCopyRetryPicker(null);
     setDiskCopyReceipt(receipt => status.kind === 'ready' && status.folder.linked
       && receipt?.version === status.folder.version ? receipt : null);
   }, []);
@@ -1890,8 +1892,10 @@ function CaseDetailScreen({
     handleCaseDiskBindingStatus({ kind: 'loading' });
     setDiskBindingRevision(value => value + 1);
   };
-  const clearPendingDiskCopy = (documentId: number) =>
+  const clearPendingDiskCopy = (documentId: number) => {
     setPendingDiskCopies(copies => copies.filter(copy => copy.id !== documentId));
+    setDiskCopyRetryPicker(previous => previous?.id === documentId ? null : previous);
+  };
   const [documentSourceType, setDocumentSourceType] = useState<DocumentSourceType>('case');
   const [documentSourceId, setDocumentSourceId] = useState('');
   const documentSourceAccessRef = useRef(taskAccessKey);
@@ -2033,6 +2037,7 @@ function CaseDetailScreen({
     setDocumentFile(null);
     setDiskCopySelection(null);
     setDiskCopyFolderPicker(null);
+    setDiskCopyRetryPicker(null);
     setDocumentSourceType('case');
     setDocumentSourceId('');
     setDocumentSourceStage('');
@@ -3270,26 +3275,33 @@ function CaseDetailScreen({
     }
   };
 
-  const retryDiskCopy = async (id: number) => {
+  const retryDiskCopy = async (id: number, destination?: { version: string; folder: string }) => {
     const copy = pendingDiskCopies.find(item => item.id === id);
-    if (!caseItem || !canManageDocuments || !diskCopyVersion || !copy || (copy.folder && copy.version !== diskCopyVersion)) return;
+    if (!caseItem || !canManageDocuments || !diskCopyVersion || !copy) return;
+    if (destination ? destination.version !== diskCopyVersion : copy.folder && copy.version !== diskCopyVersion) return;
+    const target = destination ?? { version: diskCopyVersion, folder: copy.folder };
+    const targetFolderText = target.folder ? `в подпапку «${target.folder}»` : 'в папку дела';
     const operation = childCaseOwner.begin('document:retryDiskCopy');
     if (!operation) return;
     const controller = new AbortController();
     diskCopyRetryPrompt.current = controller;
     setNotice(null);
     try {
-      if (copy.outcomeUnknown) {
+      if (copy.outcomeUnknown || destination) {
         const approved = await confirm({
-          title: 'Повторить отправку на Яндекс.Диск?',
-          description: `Файл «${copy.fileName}» мог уже сохраниться. CRM повторит отправку ${copy.folder ? `в подпапку «${copy.folder}»` : 'в папку дела'}, проверит содержимое при совпадении имени и сохранит существующий файл при расхождении.`,
-          confirmLabel: 'Повторить отправку',
+          title: destination ? 'Отправить в выбранную папку на Яндекс.Диске?' : 'Повторить отправку на Яндекс.Диск?',
+          description: [
+            copy.outcomeUnknown ? `Файл «${copy.fileName}» мог уже сохраниться при предыдущей попытке.` : '',
+            `CRM отправит «${copy.fileName}» ${targetFolderText}, проверит содержимое при совпадении имени и сохранит существующий файл при расхождении.`,
+          ].filter(Boolean).join(' '),
+          confirmLabel: destination ? 'Отправить копию' : 'Повторить отправку',
           cancelLabel: 'Отмена',
           signal: controller.signal,
         });
-        if (!approved || controller.signal.aborted || !operation.isCurrent() || currentDiskCopyVersion.current !== diskCopyVersion) return;
+        if (!approved) return;
       }
-      await copyDocumentToBoundFolder(caseItem.id, copy.id, copy.fileName, { version: diskCopyVersion, folder: copy.folder }, operation.isCurrent);
+      if (controller.signal.aborted || !operation.isCurrent() || currentDiskCopyVersion.current !== target.version) return;
+      await copyDocumentToBoundFolder(caseItem.id, copy.id, copy.fileName, target, operation.isCurrent);
     } finally {
       if (diskCopyRetryPrompt.current === controller) diskCopyRetryPrompt.current = null;
       operation.finish();
@@ -5723,7 +5735,7 @@ function CaseDetailScreen({
                         }}>Открыть папку копии на Яндекс.Диске</button>
                     </div>}
                     {copy.folder && diskCopyVersion !== copy.version && caseDiskBindingStatus.kind === 'ready' && (
-                      <p>Привязка папки изменилась. Откройте нужную подпапку на Яндекс.Диске и выберите сохранённый документ для копирования.</p>
+                      <p>Привязка папки изменилась. Выберите место для копии в текущей папке дела.</p>
                     )}
                     {diskCopyVersion && (!copy.folder || diskCopyVersion === copy.version) ? (
                       <button type="button" disabled={childCaseOwner.busy} onClick={() => void retryDiskCopy(copy.id)}
@@ -5732,6 +5744,22 @@ function CaseDetailScreen({
                         {diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}
                       </button>
                     ) : null}
+                    {diskCopyVersion && (
+                      <button type="button" disabled={childCaseOwner.busy} className="block font-semibold underline disabled:opacity-50"
+                        aria-expanded={diskCopyRetryPicker?.id === copy.id && diskCopyRetryPicker.version === diskCopyVersion}
+                        aria-label={`Выбрать папку для копии: ${copy.fileName}`}
+                        onClick={() => setDiskCopyRetryPicker(previous => previous?.id === copy.id && previous.version === diskCopyVersion
+                          ? null : { id: copy.id, version: diskCopyVersion })}>Выбрать папку для копии</button>
+                    )}
+                    {diskCopyVersion && diskCopyRetryPicker?.id === copy.id && diskCopyRetryPicker.version === diskCopyVersion && (
+                      <CaseDiskFolderPicker caseId={caseItem.id} version={diskCopyVersion}
+                        initialPath={copy.version === diskCopyVersion ? copy.folder : ''} capture={childCaseOwner.capture}
+                        onSelect={folder => {
+                          if (!childCaseOwner.capture() || currentDiskCopyVersion.current !== diskCopyVersion) return;
+                          setDiskCopyRetryPicker(null);
+                          void retryDiskCopy(copy.id, { version: diskCopyVersion, folder });
+                        }} />
+                    )}
                   </div>
                 ))}
                 {caseDiskBindingStatus.kind === 'loading' && <p role="status" className="text-sm text-slate-700">Проверяем привязку папки перед повторной отправкой.</p>}
