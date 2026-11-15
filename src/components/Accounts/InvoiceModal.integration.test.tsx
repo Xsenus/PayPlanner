@@ -813,6 +813,27 @@ describe('InvoiceModal integration', () => {
         billingTaskIds: undefined, expectedBillingTaskUpdatedAtById: undefined,
       })));
     });
+    it('restores a billing-task draft as income and keeps its selected work', async () => {
+      const current = props();
+      const resumeDraft: InvoiceEditorDraftState = {
+        mode: 'create', presentation: 'modal', pageViewMode: false,
+        form: { number: 'СЧ-ЧЕРНОВИК', date: '2026-11-02', dueDate: '2026-11-05', amount: '1000',
+          type: 'Expense', status: 'Pending', workflowStatus: 'Draft',
+          clientId: '1', legalEntityId: '', expenseClientId: '2', expenseLegalEntityId: '', contractId: '',
+          clientCaseReference: '', description: 'Платная работа', isNotForAccounting: false,
+          actReference: '', paidDate: '', responsibleIds: [] },
+        lineItems: [{ id: 'billing-task-77', name: 'Работа', quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' }],
+        selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [77],
+        expectedBillingTaskUpdatedAtById: { 77: null },
+      };
+      render(<InvoiceModal {...current} invoice={null} mode="create" lockType={false} resumeDraft={resumeDraft} />);
+      expect(await screen.findByText('Платные задачи можно включить только в доходный счёт.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /^Расходные/ })).toBeNull();
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'Income', expenseClientId: null, billingTaskIds: [77], expectedBillingTaskUpdatedAtById: { 77: null },
+      })));
+    });
     it('preserves draft under StrictMode replay and repeated equivalent responses without new financial reads', async () => {
       const current = props(); const view = render(<StrictMode><InvoiceModal {...current} /></StrictMode>);
       fireEvent.change(await screen.findByLabelText('Номер счёта'), { target: { value: 'РУЧНОЙ-91' } });

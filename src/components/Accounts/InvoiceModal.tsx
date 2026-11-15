@@ -992,7 +992,6 @@ export function InvoiceModal({
     Income: 'bg-emerald-100 text-emerald-700 border border-emerald-200',
     Expense: 'bg-rose-100 text-rose-700 border border-rose-200',
   };
-  const isTypeLocked = lockType && mode === 'create';
   const [form, setForm] = useState<FormState>(() =>
     normalizeInvoiceToForm(invoice, defaultClientId, defaultLegalEntityId, defaultResponsibleId, defaultType, defaultExpenseClientId, defaultExpenseLegalEntityId, profileTimeZoneId),
   );
@@ -1596,6 +1595,8 @@ export function InvoiceModal({
   const createRequestId = useRef<string | undefined>(undefined);
   const copyRequestId = useRef<string | undefined>(undefined);
   const sameDraftOwner = hydratedEditor.current?.scope === editorDraftOwner.scope;
+  const isTaskBillingDraft = mode === 'create' && sameDraftOwner && Boolean(activeResumeDraft.current?.billingTaskIds?.length);
+  const isTypeLocked = mode === 'create' && (lockType || isTaskBillingDraft);
   const metadataConflict = sameDraftOwner && mode === 'edit' && hydratedEditor.current!.source !== editorSourceKey
     && editorContentKey !== hydratedEditor.current!.source && editorContentKey !== editorSourceKey;
   const planConflict = sameDraftOwner && mode === 'edit' && planConfirmed && installmentPlanTouched
@@ -2033,8 +2034,14 @@ export function InvoiceModal({
     activeResumeDraft.current = restoredDraft;
     createRequestId.current = mode === 'create' ? restoredDraft?.createRequestId : undefined;
     copyRequestId.current = undefined;
-    applyEditorContent(restoredDraft ? { ...restoredDraft,
-      form: { ...restoredDraft.form, workflowStatus: restoredDraft.form.workflowStatus ?? 'Draft' },
+    applyEditorContent(restoredDraft ? {
+      ...restoredDraft,
+      form: {
+        ...restoredDraft.form,
+        ...(mode === 'create' && restoredDraft.billingTaskIds?.length
+          ? { type: 'Income' as const, expenseClientId: '', expenseLegalEntityId: '' } : {}),
+        workflowStatus: restoredDraft.form.workflowStatus ?? 'Draft',
+      },
     } : editorSource);
     setActOptions(normalizeInvoiceActs(invoice));
     setClientCaseOptions(normalizeInvoiceClientCases(invoice));
@@ -4652,6 +4659,9 @@ export function InvoiceModal({
                             <div className="flex flex-col gap-2">
                               <div className="flex flex-wrap items-center justify-between gap-3">
                                 <span className="font-medium text-slate-700">{t('invoiceType') ?? 'Тип счёта'}</span>
+                                {isTaskBillingDraft && <span className="text-xs text-slate-500">
+                                  Платные задачи можно включить только в доходный счёт.
+                                </span>}
                                 {lockType && mode === 'edit' && (
                                   <span className="text-xs text-slate-500">
                                     {t('invoiceTypeEditHint') ?? 'Можно изменить тип, если счёт попал не в ту группу.'}

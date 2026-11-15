@@ -1783,6 +1783,9 @@ public class InvoicesController : ControllerBase
             .Where(id => id > 0)
             .Distinct()
             .ToList();
+        if (billingTaskIds.Count > 0 && request.Type != PaymentType.Income)
+            return BadRequest(new { message = "Платные задачи можно включить только в доходный счёт." });
+
         var expectedBillingTaskVersions = request.ExpectedBillingTaskUpdatedAtById;
         if (expectedBillingTaskVersions is not null && (billingTaskIds.Count == 0
             || expectedBillingTaskVersions.Count != billingTaskIds.Count
@@ -2148,12 +2151,20 @@ public class InvoicesController : ControllerBase
             .Where(task => task.BillingInvoiceId == payment.Id)
             .Select(task => new { task.ClientId, task.LegalEntityId, task.ClientCaseId })
             .ToListAsync(ct);
+        if (linkedTaskBindings.Count > 0 && request.Type != PaymentType.Income)
+        {
+            return BadRequest(new { message = "Счёт с привязанными платными задачами должен оставаться доходным." });
+        }
+
+        // Older income invoices can have task bindings without a recorded case.
+        var requiresMatchingCases = clientCaseValidation.ClientCaseIds.Count > 0
+            || (linkedTaskBindings.Count > 0 && await _db.Payments.AsNoTracking().AnyAsync(item => item.Id == id
+                && (item.ClientCaseId.HasValue || item.InvoiceClientCases.Any()), ct));
         if (linkedTaskBindings.Any(task =>
                 task.ClientId != request.ClientId
                 || task.LegalEntityId != request.LegalEntityId
-                || (clientCaseValidation.ClientCaseIds.Count > 0
-                    && (!task.ClientCaseId.HasValue
-                        || !clientCaseValidation.ClientCaseIds.Contains(task.ClientCaseId.Value)))))
+                || (requiresMatchingCases && (!task.ClientCaseId.HasValue
+                    || !clientCaseValidation.ClientCaseIds.Contains(task.ClientCaseId.Value)))))
         {
             return BadRequest("Сначала исправьте связи платных задач: новый контрагент или набор дел счёта не совпадает с ними.");
         }

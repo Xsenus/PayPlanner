@@ -313,6 +313,13 @@ public class InvoicesControllerCrudTests
             },
         ];
 
+        request.Type = PaymentType.Expense;
+        var expenseRejected = Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+        Assert.Contains("только в доходный счёт", JsonSerializer.SerializeToElement(expenseRejected.Value).GetProperty("message").GetString());
+        Assert.Empty(await db.Invoices.AsNoTracking().ToListAsync());
+        Assert.Null((await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).BillingInvoiceId);
+        request.Type = PaymentType.Income;
+
         var action = await controller.Create(request, CancellationToken.None);
         var created = Assert.IsType<CreatedResult>(action.Result);
         var dto = Assert.IsType<InvoiceDto>(created.Value);
@@ -448,7 +455,7 @@ public class InvoicesControllerCrudTests
     }
 
     [Fact]
-    public async Task Update_RejectsChangingInvoiceOwnerOrCaseWhileTaskIsLinked()
+    public async Task Update_RejectsChangingInvoiceTypeOwnerOrCasesWhileTaskIsLinked()
     {
         await using var db = await CreateContextAsync();
         var actorUserId = await CreateUserAsync(db, "Billing Admin", roleName: "admin");
@@ -490,9 +497,51 @@ public class InvoicesControllerCrudTests
         var otherClientRequest = CreateRequest("INV-TASK-OWNER", otherClientId, new DateTime(2026, 7, 15), 0m);
         Assert.IsType<BadRequestObjectResult>((await controller.Update(invoice.Id, otherClientRequest, CancellationToken.None)).Result);
 
+        var withoutCases = CreateRequest("INV-TASK-OWNER", clientId, new DateTime(2026, 7, 15), 0m);
+        withoutCases.ClientCaseIds = [];
+        Assert.IsType<BadRequestObjectResult>((await controller.Update(invoice.Id, withoutCases, default)).Result);
+
+        var expense = CreateRequest("INV-TASK-OWNER", clientId, new DateTime(2026, 7, 15), 0m);
+        expense.ClientCaseIds = [caseId];
+        expense.Type = PaymentType.Expense;
+        var typeRejected = Assert.IsType<BadRequestObjectResult>((await controller.Update(invoice.Id, expense, default)).Result);
+        Assert.Contains("должен оставаться доходным", JsonSerializer.SerializeToElement(typeRejected.Value).GetProperty("message").GetString());
+
         db.ChangeTracker.Clear();
         Assert.Equal(invoice.Id, (await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).BillingInvoiceId);
-        Assert.Equal(clientId, (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == invoice.Id)).ClientId);
+        var payment = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoice.Id);
+        Assert.Equal(clientId, payment.ClientId);
+        Assert.Equal(caseId, payment.ClientCaseId);
+        Assert.Equal(PaymentType.Income, payment.Type);
+    }
+
+    [Fact]
+    public async Task Update_PreservesOlderIncomeInvoiceWithTaskLinksButNoRecordedCases()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Billing Admin", roleName: "admin");
+        var client = await CreateClientAsync(db, "Billing Client");
+        var taskCase = await CreateClientCaseAsync(db, client, "Billing Case");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var request = CreateRequest("INV-HISTORICAL-NO-CASE", client, new DateTime(2026, 7, 15), 100m);
+        var invoice = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        var task = new TaskJournalItem
+        {
+            ClientId = client, ClientCaseId = taskCase, BillingInvoiceId = invoice.Id,
+            ObjectName = "Billing Case", Title = "Платная работа", DueAt = DateTime.UtcNow,
+            ClientBillingClassification = TaskClientBillingClassification.Billable,
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        request.Description = "Уточнённое описание";
+        Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>((await controller.Update(invoice.Id, request, default)).Result).Value);
+
+        var stored = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoice.Id);
+        Assert.Equal(request.Description, stored.Description);
+        Assert.Null(stored.ClientCaseId);
+        Assert.Equal(invoice.Id, (await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).BillingInvoiceId);
     }
 
     [Fact]
