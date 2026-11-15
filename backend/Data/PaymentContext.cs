@@ -1595,7 +1595,7 @@ public class PaymentContext : DbContext
             entity.HasOne<MoneyAccount>().WithMany().HasForeignKey(e => e.MoneyAccountId).OnDelete(DeleteBehavior.NoAction);
             entity.HasOne<LegalEntity>().WithMany().HasForeignKey(e => e.CompanyId).OnDelete(DeleteBehavior.NoAction);
             entity.HasIndex(e => new { e.CompanyId, e.MoneyAccountId, e.Date }).HasDatabaseName("IX_CashInventories_Company_Account_Date");
-            entity.Property(e => e.Number).HasMaxLength(64).IsRequired();
+            entity.Property(e => e.Number).HasMaxLength(CashInventory.NumberMaxLength).IsRequired();
             entity.Property(e => e.Date).HasColumnType("date");
             entity.Property(e => e.AccountName).HasMaxLength(120).IsRequired();
             entity.Property(e => e.AccountingBalance).HasColumnType("decimal(18,2)");

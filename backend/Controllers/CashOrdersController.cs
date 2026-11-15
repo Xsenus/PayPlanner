@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
@@ -532,10 +534,27 @@ public class CashOrdersController : ControllerBase
             _db.ChangeTracker.Clear();
             return Conflict(CashOrderNumbering.ConflictMessage);
         }
+        catch (Exception error) when (_db.Database.CurrentTransaction is null && !ct.IsCancellationRequested
+            && IsCashInventoryNumberConflict(error))
+        {
+            _db.ChangeTracker.Clear();
+            return Conflict("Номер акта инвентаризации уже выдан. Обновите данные и повторите сохранение.");
+        }
         catch (Exception error) when (_db.Database.CurrentTransaction is null && IsCashOrderConcurrencyConflict(error))
         {
             return Conflict("Касса или её остаток изменились одновременно с инвентаризацией. Обновите данные и повторите действие.");
         }
+    }
+
+    private static bool IsCashInventoryNumberConflict(Exception error)
+    {
+        for (Exception? current = error; current is not null; current = current.InnerException)
+            if (current is Npgsql.PostgresException
+                    { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_CashInventories_Number" }
+                || current is Microsoft.Data.Sqlite.SqliteException { SqliteExtendedErrorCode: 2067 } sqlite
+                && sqlite.Message.Contains("UNIQUE constraint failed: CashInventories.Number", StringComparison.Ordinal))
+                return true;
+        return false;
     }
 
     private static bool IsCashOrderConcurrencyConflict(Exception error)
@@ -641,6 +660,9 @@ public class CashOrdersController : ControllerBase
         var accountingBalance = await visibleOrders.SumAsync(
             order => order.Type == CashOrderType.Incoming ? order.Amount : -order.Amount, ct);
         var difference = request.ActualBalance - accountingBalance;
+        var inventoryNumber = await GenerateInventoryNumberAsync(date, ct);
+        if (inventoryNumber is null)
+            return Conflict($"В годовой серии актов инвентаризации за {date.Year} год больше нет свободного номера.");
 
         CashOrder? correctionOrder = null;
         if (request.CreateCorrection && difference != 0m)
@@ -670,7 +692,7 @@ public class CashOrdersController : ControllerBase
 
         var inventory = new CashInventory
         {
-            Number = await GenerateInventoryNumberAsync(date, ct),
+            Number = inventoryNumber,
             Date = date,
             AccountName = accountName,
             MoneyAccountId = matchingAccounts[0].Id,
@@ -1981,11 +2003,35 @@ public class CashOrdersController : ControllerBase
         }
     }
 
-    private async Task<string> GenerateInventoryNumberAsync(DateTime date, CancellationToken ct)
+    private async Task<string?> GenerateInventoryNumberAsync(DateTime date, CancellationToken ct)
     {
-        var yearPrefix = $"ИНВК-{date:yyyy}-";
-        var count = await _db.CashInventories.CountAsync(item => item.Number.StartsWith(yearPrefix), ct);
-        return $"{yearPrefix}{count + 1:0000}";
+        var yearPrefix = $"ИНВК-{date.ToString("yyyy", CultureInfo.InvariantCulture)}-";
+        if (date.Year < 2027)
+        {
+            var count = await _db.CashInventories.CountAsync(item => item.Number.StartsWith(yearPrefix), ct);
+            return yearPrefix + (count + 1).ToString("0000", CultureInfo.InvariantCulture);
+        }
+
+        var issuedNumbers = _db.CashInventories.IgnoreQueryFilters().AsNoTracking()
+            .Where(inventory => inventory.Number.StartsWith(yearPrefix))
+            .Select(inventory => inventory.Number);
+        var latest = BigInteger.Zero;
+        await foreach (var number in issuedNumbers.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            latest = BigInteger.Max(latest, ReadInventoryNumberSequence(number, yearPrefix));
+        }
+        var next = yearPrefix + (latest + 1).ToString("0000", CultureInfo.InvariantCulture);
+        return next.Length <= CashInventory.NumberMaxLength ? next : null;
+    }
+
+    private static BigInteger ReadInventoryNumberSequence(string number, string prefix)
+    {
+        if (!number.StartsWith(prefix, StringComparison.Ordinal) || number.Length > CashInventory.NumberMaxLength)
+            return BigInteger.Zero;
+        var suffix = number.AsSpan(prefix.Length);
+        return BigInteger.TryParse(suffix, NumberStyles.None, CultureInfo.InvariantCulture, out var sequence)
+            && sequence > 0 && suffix.SequenceEqual(sequence.ToString("0000", CultureInfo.InvariantCulture).AsSpan())
+            ? sequence : BigInteger.Zero;
     }
 
     private static string BuildBasis(Payment payment, CashOrderBasisDocuments.Basis? documents = null)

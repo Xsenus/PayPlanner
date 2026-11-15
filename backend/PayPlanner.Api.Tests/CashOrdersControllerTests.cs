@@ -1143,6 +1143,65 @@ public class CashOrdersControllerTests
     }
 
     [Theory]
+    [InlineData(2027, "ИНВК-2027-0004")]
+    [InlineData(2028, "ИНВК-2028-0001")]
+    public async Task CreateInventory_UsesAnnualSeriesEvenIfEarlierNumbersHaveGaps(int year, string expected)
+    {
+        await using var db = await CreateContextAsync();
+        var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canEdit: true);
+        await AddConfirmedCashAccountAsync(db, userId, "Касса");
+        db.CashInventories.AddRange(
+            new CashInventory { Number = "ИНВК-2026-1200", Date = new DateTime(2026, 12, 1), AccountName = "Старая касса" },
+            new CashInventory { Number = "ИНВК-2027-0001", Date = new DateTime(2027, 1, 1), AccountName = "Старая касса" },
+            new CashInventory { Number = "ИНВК-2027-0003", Date = new DateTime(2027, 1, 2), AccountName = "Старая касса" },
+            new CashInventory { Number = "ИНВК-2027-9000-импорт", Date = new DateTime(2027, 1, 3), AccountName = "Старая касса" });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, userId, isAdminClaim: false);
+
+        var result = await controller.CreateInventory(new CashInventoryCreateRequest
+        {
+            Date = new DateTime(year, 2, 1),
+            AccountName = "Касса",
+            ActualBalance = 0m,
+        }, CancellationToken.None);
+
+        var created = Assert.IsType<CashInventoryDto>(Assert.IsType<CreatedResult>(result).Value);
+        Assert.Equal(expected, created.Number);
+        Assert.Equal(5, await db.CashInventories.IgnoreQueryFilters().CountAsync());
+        Assert.Empty(await db.CashOrders.IgnoreQueryFilters().ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateInventory_ExhaustedAnnualSeriesDoesNotCreateCorrection()
+    {
+        await using var db = await CreateContextAsync();
+        var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canEdit: true);
+        await AddConfirmedCashAccountAsync(db, userId, "Касса");
+        const string prefix = "ИНВК-2027-";
+        db.CashInventories.Add(new CashInventory
+        {
+            Number = prefix + new string('9', CashInventory.NumberMaxLength - prefix.Length),
+            Date = new DateTime(2027, 1, 1),
+            AccountName = "Старая касса",
+        });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, userId, isAdminClaim: false);
+
+        var result = await controller.CreateInventory(new CashInventoryCreateRequest
+        {
+            Date = new DateTime(2027, 2, 1),
+            AccountName = "Касса",
+            ActualBalance = 100m,
+            CreateCorrection = true,
+        }, CancellationToken.None);
+
+        var conflict = Assert.IsType<ConflictObjectResult>(result);
+        Assert.Contains("2027", Assert.IsType<string>(conflict.Value), StringComparison.Ordinal);
+        Assert.Single(await db.CashInventories.IgnoreQueryFilters().ToListAsync());
+        Assert.Empty(await db.CashOrders.IgnoreQueryFilters().ToListAsync());
+    }
+
+    [Theory]
     [InlineData(null, true)]
     [InlineData("USD", true)]
     [InlineData("", true)]
