@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fromTimeZoneDateTimeInput, getZonedParts, toTimeZoneDateKey } from '../../utils/timeZoneDate';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
+import { USER_NOTIFICATIONS_EVENT } from '../../utils/userNotifications';
 import { TaskJournal } from './TaskJournal';
 import type { CaseCalendarEvent } from '../../types';
 
@@ -1070,6 +1071,40 @@ describe('TaskJournal', () => {
     await act(async () => fireEvent.click(refresh));
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(reads + 1);
     expect(screen.getByTestId('task-calendar-task-109')).toBeTruthy();
+  });
+
+  it.each([
+    { reason: 'reconnected' },
+    { reason: 'user-role-changed' },
+    { reason: 'role-permissions-changed' },
+    { reason: 'created', notificationType: 'calendarAccessChanged' },
+  ])('refreshes the selected department roster after a realtime calendar access event (%j)', async detail => {
+    const admin = { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис' };
+    const former = { ...admin, id: 8, name: 'Анна', email: 'anna@example.test' };
+    const joined = { ...admin, id: 9, name: 'Мария', email: 'maria@example.test' };
+    await renderJournal([createTask()], { initialView: 'calendar', assignees: [admin, former], waitForTitle: null });
+    const select = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await waitFor(() => expect(within(select).getByText('Офис (отдел)')).toBeTruthy());
+    fireEvent.change(select, { target: { value: 'department:1' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Сотрудники в календаре (2)' }));
+    expect(within(screen.getByRole('list', { name: 'Состав отдела' })).getByText('Анна')).toBeTruthy();
+
+    const reads = apiMock.getTaskJournalAssignees.mock.calls.length;
+    let resolveRoster!: (rows: typeof admin[]) => void;
+    apiMock.getTaskJournalAssignees.mockImplementationOnce(() => new Promise(resolve => { resolveRoster = resolve; }));
+    act(() => window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT,
+      { detail: { source: 'realtime', reason: 'created', notificationType: 'taskCommented' } })));
+    expect(apiMock.getTaskJournalAssignees).toHaveBeenCalledTimes(reads);
+    act(() => window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, { detail: { source: 'realtime', ...detail } })));
+    await waitFor(() => expect(apiMock.getTaskJournalAssignees).toHaveBeenCalledTimes(reads + 1));
+    expect(screen.queryByRole('list', { name: 'Состав отдела' })).toBeNull();
+    expect(select).toHaveProperty('value', 'department:1');
+
+    await act(async () => resolveRoster([admin, joined]));
+    const roster = await screen.findByRole('list', { name: 'Состав отдела' });
+    expect(within(roster).getByText('Мария')).toBeTruthy();
+    expect(within(roster).queryByText('Анна')).toBeNull();
+    expect(select).toHaveProperty('value', 'department:1');
   });
 
   it('restores the parent department and its expanded roster after reopening the calendar', async () => {

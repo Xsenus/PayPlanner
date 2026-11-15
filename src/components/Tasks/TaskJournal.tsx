@@ -3619,6 +3619,21 @@ export function TaskJournal({
     ownerScope: JSON.stringify([currentUserId, user?.role?.id, user?.departmentId, user?.department, isAdminUser,
       shouldUseCalendarVisibility, permissions.tasks, permissions.calendar]),
   }, false);
+  const refreshCalendarRoster = assigneeSnapshot.refresh;
+  useEffect(() => {
+    if (!shouldUseCalendarVisibility || !canReadTaskAssignees) return;
+
+    const refreshAfterCalendarAccessChange = (event: Event) => {
+      const detail = event instanceof CustomEvent ? event.detail as UserNotificationsChangedDetail | null : null;
+      if (detail?.source === 'realtime'
+        && (detail.reason === 'reconnected' || detail.reason === 'role-permissions-changed'
+          || detail.reason === 'user-role-changed' || detail.notificationType === 'calendarAccessChanged')) {
+        void refreshCalendarRoster();
+      }
+    };
+    window.addEventListener(USER_NOTIFICATIONS_EVENT, refreshAfterCalendarAccessChange);
+    return () => window.removeEventListener(USER_NOTIFICATIONS_EVENT, refreshAfterCalendarAccessChange);
+  }, [shouldUseCalendarVisibility, canReadTaskAssignees, refreshCalendarRoster]);
   const assignees = offlineCalendarSnapshot ? EMPTY_TASK_ASSIGNEES : assigneeSnapshot.value;
   const calendarUsesDepartmentPermissions = shouldUseCalendarVisibility && !isAdminUser && taskCalendarViewScope === 'department';
   const awaitingInitialDepartmentRoster = calendarUsesDepartmentPermissions
