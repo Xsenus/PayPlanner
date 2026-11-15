@@ -15,7 +15,7 @@ type Params = {
   loading?: boolean;
   keepUnresolvedOnClose?: boolean;
   internalOnly?: boolean;
-  canRetryTask?: (task: TaskJournalItem) => boolean;
+  getRetryTaskIssue?: (task: TaskJournalItem, previous: TaskJournalItem) => string | null;
   onReconcileContract?: (task: TaskJournalItem) => boolean;
   onApplied: (result: TaskBillingBulkResult) => void;
   onResult?: (items: TaskBillingBulkItemResult[], latestItems: TaskBillingBulkItemResult[], taskIds: number[]) => void;
@@ -286,6 +286,7 @@ export function useTaskBulkBilling(params: Params) {
     const owner = snapshot!; const revision = authorityRef.current.revision;
     const isCurrent = () => !request.signal.aborted && currentScope() && revision === authorityRef.current.revision;
     const ids = remaining.map((task) => task.id);
+    const previousById = new Map(remaining.map(task => [task.id, task]));
     const fetched = new Map<number, TaskJournalItem>();
     const failures: Record<number, string> = {};
     try {
@@ -315,8 +316,10 @@ export function useTaskBulkBilling(params: Params) {
             throw new Error('Не удалось подтвердить свежие сведения выбранных задач.');
           }
           for (const task of items) {
-            if (live.current.canRetryTask && !live.current.canRetryTask(task)) {
-              failures[task.id] = 'Задача больше не относится к этому клиенту или недоступна для редактирования. В повтор не включена.';
+            const previous = previousById.get(task.id);
+            const issue = previous && live.current.getRetryTaskIssue?.(task, previous);
+            if (issue) {
+              failures[task.id] = issue;
               continue;
             }
             fetched.set(task.id, task);

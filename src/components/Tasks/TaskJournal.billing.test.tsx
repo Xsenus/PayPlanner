@@ -825,7 +825,10 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it.each([[true, false], [false, false], [true, true]])('keeps the open invoice and reports unresolved work after billing change (updated: %s, recovered: %s)', async (hasUpdates, recovered) => {
+  it.each([
+    [true, false, null], [true, true, null], [false, false, 'client'],
+    [false, false, 'case'], [false, false, 'contract'], [false, false, 'case and contract'],
+  ] as const)('keeps the open invoice and reports unresolved work after billing change (updated: %s, recovered: %s, moved: %s)', async (hasUpdates, recovered, moved) => {
     const task = createTask({ id: 340, title: 'Завершённая работа без счёта', billingStatus: 'unbilled', status: 'done' });
     const remaining = createTask({ ...task, id: 341, title: 'Работа для проверки', status: 'new' });
     const invoice = {
@@ -931,9 +934,14 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(1);
     if (!hasUpdates) {
       const retryVersion = '2026-10-24T03:04:05.7654321Z';
+      const newGroup = {
+        ...(moved === 'case' || moved === 'case and contract' ? { clientCaseId: 991 } : {}),
+        ...(moved === 'contract' || moved === 'case and contract' ? { billingContractId: 992 } : {}),
+        ...(moved === 'client' ? { clientId: 11 } : {}),
+      };
       apiMock.getTaskJournalItems.mockImplementation(async (...args) => args[0]?.taskIds?.includes(remaining.id) && args[0]?.status === 'all'
         ? { items: [{ ...task, updatedAt: retryVersion },
-          { ...remaining, clientId: 11, title: 'Работа другого клиента после переноса', updatedAt: retryVersion }],
+          { ...remaining, ...newGroup, title: 'Работа после переноса', updatedAt: retryVersion }],
         total: 2, page: 1, pageSize: 2 }
         : readTasks(...args));
       apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({
@@ -941,8 +949,10 @@ describe('TaskJournal', () => {
         items: [{ id: task.id, outcome: 'updated', reason: null, updatedAt: retryVersion }],
       });
       fireEvent.click(reopened.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
-      await reopened.findByText(/Задача больше не относится к этому клиенту/);
-      expect(reopened.queryByText('Работа другого клиента после переноса', { exact: false })).toBeNull();
+      await reopened.findByText(moved === 'case' ? /У задачи изменилось дело/
+        : moved === 'contract' ? /У задачи изменился договор/
+          : moved === 'case and contract' ? /У задачи изменились дело и договор/ : /Задача больше не относится к этому клиенту/);
+      expect(reopened.queryByText('Работа после переноса', { exact: false })).toBeNull();
       const retry = reopened.getByRole('button', { name: 'Подтвердить повтор оставшихся' });
       await waitFor(() => expect(retry).toHaveProperty('disabled', false));
       const nextGroupTask = createTask({ ...task, id: 342, title: 'Работа по следующему договору', status: 'new' });

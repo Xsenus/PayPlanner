@@ -909,7 +909,17 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     loading: bulkBillingDisabled,
     keepUnresolvedOnClose: true,
     internalOnly: true,
-    canRetryTask: task => hasOwner(task) && canEditTask(task),
+    getRetryTaskIssue: (task, previous) => {
+      if (!hasOwner(task) || !canEditTask(task)) {
+        return 'Задача больше не относится к этому клиенту или недоступна для редактирования. В повтор не включена.';
+      }
+      const changedCase = (task.clientCaseId ?? null) !== (previous.clientCaseId ?? null);
+      const changedContract = (task.billingContractId ?? null) !== (previous.billingContractId ?? null);
+      if (changedCase && changedContract) return 'У задачи изменились дело и договор. В повтор не включена.';
+      if (changedCase) return 'У задачи изменилось дело. В повтор не включена.';
+      if (changedContract) return 'У задачи изменился договор. В повтор не включена.';
+      return null;
+    },
     onApplied: (response) => {
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
       reloadTasks(ids);
