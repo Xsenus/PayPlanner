@@ -126,7 +126,7 @@ interface CaseDetailPageProps {
   onCreateInvoice?: (caseItem: ClientCase) => void;
   onOpenWorkOrderInvoice?: (paymentId: number) => void;
   onCreatePayment?: (caseItem: ClientCase) => void;
-  onOpenTask?: (taskId: number) => void;
+  onOpenTask?: (taskId: number, position?: CaseConversationPosition) => void;
   onOpenTaskChat?: (taskId: number, position: CaseConversationPosition) => void;
   canEdit?: boolean;
   canDelete?: boolean;
@@ -6058,7 +6058,7 @@ function CaseDetailScreen({
                   onPositionApplied={filters => {
                     if (!conversationPosition.current || !captureScreen()) return;
                     retainedConversation.filters = filters;
-                    retainedConversation.searchDraft = undefined;
+                    retainedConversation.searchDraft = conversationPosition.current.searchDraft;
                     conversationPosition.current = undefined;
                   }}
                   publication={conversationSource === 'all' ? conversationPublication : undefined}

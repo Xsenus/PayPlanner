@@ -4399,7 +4399,9 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
     expect(await screen.findByText(message.text)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: message.taskTitle }));
-    expect(onOpenTask).toHaveBeenCalledWith(17);
+    expect(onOpenTask).toHaveBeenCalledWith(17, expect.objectContaining({
+      source: 'tasks', messageId: message.id, pageCount: 1,
+    }));
     fireEvent.click(screen.getByRole('button', { name: `Открыть чат задачи «${message.taskTitle}»` }));
     expect(onOpenTaskChat).toHaveBeenCalledExactlyOnceWith(17, expect.objectContaining({
       source: 'tasks', messageId: message.id, pageCount: 1,
@@ -4413,7 +4415,7 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Проверить документы перед заседанием.')).toBeTruthy();
   });
 
-  it('returns to an older message using fresh cursors and the previous search', async () => {
+  it.each(['task', 'chat'])('returns from the %s to an older case message and restores the search draft', async destination => {
     const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ по задаче',
       createdAt: '2026-05-18T11:00:00Z', attachments: [] };
     const messagePage = { items: [{ id: 17, taskMessage }] };
@@ -4423,7 +4425,7 @@ describe('CaseDetailPage', () => {
       .mockResolvedValueOnce(messagePage)
       .mockResolvedValueOnce({ items: [], nextBefore: 'fresh-cursor' })
       .mockResolvedValueOnce(messagePage);
-    const props = { caseId: 15, onBack: vi.fn(), onOpenTaskChat: vi.fn() };
+    const props = { caseId: 15, onBack: vi.fn(), onOpenTask: vi.fn(), onOpenTaskChat: vi.fn() };
     const page = render(<CaseDetailPage {...props} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
@@ -4432,16 +4434,20 @@ describe('CaseDetailPage', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'акт' } });
     fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Открыть чат задачи «Проверить акт»' }));
-    const position = props.onOpenTaskChat.mock.calls[0][1];
-    expect(props.onOpenTaskChat).toHaveBeenCalledExactlyOnceWith(42, expect.objectContaining({
+    await screen.findByText(taskMessage.text);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '  черновик поиска  ' } });
+    fireEvent.click(screen.getByRole('button', { name: destination === 'task' ? 'Проверить акт' : 'Открыть чат задачи «Проверить акт»' }));
+    const opened = destination === 'task' ? props.onOpenTask : props.onOpenTaskChat;
+    const position = opened.mock.calls[0][1];
+    expect(opened).toHaveBeenCalledExactlyOnceWith(42, expect.objectContaining({
       source: 'all', messageId: 17, pageCount: 2, filters: expect.objectContaining({ search: 'акт' }),
+      searchDraft: expect.objectContaining({ searchInput: '  черновик поиска  ' }),
     }));
     page.unmount();
     render(<CaseDetailPage {...props} navigation={{ tab: 'conversation', conversationPosition: position }} />);
     const returned = await screen.findByText(taskMessage.text);
     expect(screen.getByRole('button', { name: 'Все сообщения' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'акт');
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', '  черновик поиска  ');
     expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'fresh-cursor', search: 'акт' }));
     await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
   });

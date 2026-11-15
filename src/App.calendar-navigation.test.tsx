@@ -8,6 +8,7 @@ const userLastTabKey = `${LAST_TAB_STORAGE_KEY}.1`;
 import { apiService } from './services/api';
 import { USER_NOTIFICATIONS_EVENT } from './utils/userNotifications';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
+import type { CaseConversationPosition } from './components/Cases/CaseTaskConversation';
 import type { ContractDocumentListPosition, ContractPartiesPosition, ContractPaymentListPosition } from './components/Contracts/ContractDetailPage';
 import type { ContractDocumentCasePosition } from './components/Contracts/ContractDocumentCases';
 import type { ContractTaskListPosition } from './components/Contracts/ContractTasksPanel';
@@ -206,6 +207,7 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     canSendToYandexDisk,
     onOpenFinance,
     onOpenWorkOrderInvoice,
+    onOpenTask,
     onBack,
     backLabel,
   }: {
@@ -217,6 +219,7 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     canSendToYandexDisk?: boolean;
     onOpenFinance?: (caseItem: { id: number; clientId: number | null; legalEntityId: number | null }) => void;
     onOpenWorkOrderInvoice?: (paymentId: number) => void;
+    onOpenTask?: (id: number, position?: CaseConversationPosition) => void;
     onBack?: () => void;
     backLabel?: string;
   }) => {
@@ -237,6 +240,10 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
       {onOpenWorkOrderInvoice && (
         <button type="button" onClick={() => onOpenWorkOrderInvoice(471)}>open work order invoice</button>
       )}
+      {onOpenTask && <button type="button" onClick={() => onOpenTask(91, {
+        source: 'all', messageId: 17, pageCount: 2, filters: { search: 'Сверка' },
+        searchDraft: { searchInput: 'Черновик поиска', taskNumber: '', fromDate: '', toDate: '' },
+      })}>open task from case conversation</button>}
     </section>
     );
   },
@@ -1237,6 +1244,21 @@ describe('App calendar client navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'save task' }));
     expect((await screen.findByTestId('contract-detail')).textContent).toContain('contract 77');
     expect(await screen.findByText('restore contract task 91 page 2')).toBeTruthy();
+  });
+
+  it('returns to the case conversation position after opening a task from a message title', async () => {
+    window.history.replaceState({}, '', '/cases/164');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open task from case conversation' }));
+    expect(await screen.findByText('task 91')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'save task' }));
+    expect(await screen.findByText('case 164')).toBeTruthy();
+    expect(caseNavigationTestState.current?.navigation).toEqual({
+      tab: 'conversation', conversationPosition: {
+        source: 'all', messageId: 17, pageCount: 2, filters: { search: 'Сверка' },
+        searchDraft: { searchInput: 'Черновик поиска', taskNumber: '', fromDate: '', toDate: '' },
+      },
+    });
   });
 
   it('clears stale settings section when opening the profile page', async () => {

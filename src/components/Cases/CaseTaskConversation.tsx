@@ -49,6 +49,7 @@ export type CaseConversationPosition = {
   pageCount: number;
   filters: Pick<TaskConversationRequest, 'search' | 'fromDate' | 'toDate' | 'unreadOnly'>;
   taskId?: number;
+  searchDraft?: CaseConversationSearchDraft;
 };
 
 function filtersFromPosition({ filters, taskId }: CaseConversationPosition): CaseConversationFilters {
@@ -63,7 +64,7 @@ export function CaseTaskConversation({
   includeCaseMessages?: boolean;
   publication?: number;
   timeZoneId: string;
-  onOpenTask?: (id: number) => void;
+  onOpenTask?: (id: number, position: CaseConversationPosition) => void;
   initialPosition?: CaseConversationPosition;
   initialFilters?: CaseConversationFilters;
   initialSearchDraft?: CaseConversationSearchDraft;
@@ -81,7 +82,7 @@ export function CaseTaskConversation({
   const [searchDraft, setSearchDraft] = useState<CaseConversationSearchDraft>(() => ({
     searchInput: request.search ?? '', taskNumber: request.task ? String(request.task.taskId) : '',
     fromDate: request.fromDate ?? '', toDate: request.toDate ?? '',
-    ...(!initialPosition ? initialSearchDraft : undefined),
+    ...(initialPosition ? initialPosition.searchDraft : initialSearchDraft),
   }));
   const { searchInput, taskNumber, fromDate, toDate } = searchDraft;
   const updateSearchDraft = (change: Partial<CaseConversationSearchDraft>) => {
@@ -99,7 +100,7 @@ export function CaseTaskConversation({
   const [refreshAvailable, setRefreshAvailable] = useState(false);
   const queuedRefresh = useRef(false);
   const returnPosition = useRef(initialPosition);
-  const taskFilterOrigin = useRef<{ taskId: number; position: CaseConversationPosition; draft: CaseConversationSearchDraft }>();
+  const taskFilterOrigin = useRef<{ taskId: number; position: CaseConversationPosition & { searchDraft: CaseConversationSearchDraft } }>();
   const refreshPosition = useRef<ConversationRefreshPosition>();
   const pageCount = useRef(0);
   const [restoredMessage, setRestoredMessage] = useState<{ key: string; focus: boolean }>();
@@ -289,17 +290,18 @@ export function CaseTaskConversation({
     setRequest({ ...filters, before: undefined });
   };
 
-  const getMessagePosition = (messageId: number): CaseConversationPosition => ({
+  const getMessagePosition = (messageId: number): CaseConversationPosition & { searchDraft: CaseConversationSearchDraft } => ({
     source: includeCaseMessages ? 'all' : 'tasks',
     messageId, pageCount: pageCount.current,
     filters: { search: request.search, fromDate: request.fromDate, toDate: request.toDate, unreadOnly: request.unreadOnly },
     taskId: request.task?.taskId,
+    searchDraft,
   });
 
   const clearTaskFilter = () => {
     const origin = taskFilterOrigin.current;
     if (origin && origin.taskId === request.task?.taskId) {
-      updateSearchDraft(origin.draft);
+      updateSearchDraft(origin.position.searchDraft);
       loadFirstPage(filtersFromPosition(origin.position), origin.position);
       return;
     }
@@ -406,7 +408,8 @@ export function CaseTaskConversation({
           tabIndex={restored && restoredMessage?.focus ? -1 : undefined}
           className="scroll-mt-14 space-y-2 rounded-lg border border-slate-100 p-3 focus:outline focus:outline-2 focus:outline-blue-500">
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-            {onOpenTask ? <button type="button" onClick={() => onOpenTask(message.taskId)} className="text-left font-semibold text-blue-700 hover:underline">
+            {onOpenTask ? <button type="button" onClick={() => onOpenTask(message.taskId, getMessagePosition(message.id))}
+              className="text-left font-semibold text-blue-700 hover:underline">
               {message.taskTitle}
             </button> : <span className="font-semibold text-slate-800">{message.taskTitle}</span>}
             <span className="text-xs text-slate-500">
@@ -427,7 +430,7 @@ export function CaseTaskConversation({
               className="text-xs text-blue-700 hover:underline">Открыть чат</button> : null}
             {!request.task ? <button type="button" aria-label={`Только сообщения задачи «${message.taskTitle}»`}
               onClick={() => {
-                taskFilterOrigin.current = { taskId: message.taskId, position: getMessagePosition(message.id), draft: searchDraft };
+                taskFilterOrigin.current = { taskId: message.taskId, position: getMessagePosition(message.id) };
                 updateSearchDraft({ taskNumber: String(message.taskId) });
                 loadFirstPage({ ...request, task: { taskId: message.taskId, taskTitle: message.taskTitle } });
               }}
