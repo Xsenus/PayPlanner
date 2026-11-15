@@ -113,6 +113,7 @@ describe('журнал доставки', () => {
       ['cancelled', 'task-reminder-outside-current-schedule'],
       ['cancelled', 'task-due-at-no-longer-current'],
       ['cancelled', 'task-removal-no-longer-current'],
+      ['cancelled', 'task-reassignment-replaced'],
       ['cancelled', 'task-change-no-longer-current'],
       ['cancelled', 'task-reminder-schedule-unconfirmed'],
       ['cancelled', 'task-approval-no-longer-current'],
@@ -169,6 +170,9 @@ describe('журнал доставки', () => {
       const removalReason = 'Задача закрыта или снятие с исполнителя больше не актуально.';
       expect(screen.getByText(removalReason, { selector: 'span' }).getAttribute('title')).toBe('task-removal-no-longer-current');
       expect(screen.getByText(removalReason, { selector: 'option' })).toHaveProperty('value', 'task-removal-no-longer-current');
+      const reassignmentReplaced = 'По этой задаче и сотруднику есть более свежее уведомление о том же назначении или снятии.';
+      expect(screen.getByText(reassignmentReplaced, { selector: 'span' }).getAttribute('title')).toBe('task-reassignment-replaced');
+      expect(screen.getByText(reassignmentReplaced, { selector: 'option' })).toHaveProperty('value', 'task-reassignment-replaced');
       const changeReason = 'Задача закрыта, изменение устарело или получатель больше не участвует в задаче.';
       expect(screen.getByText(changeReason, { selector: 'span' }).getAttribute('title')).toBe('task-change-no-longer-current');
       expect(screen.getByText('Не удалось подтвердить время или задачу исходного напоминания.')).toBeTruthy();

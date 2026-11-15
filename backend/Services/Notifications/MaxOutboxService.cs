@@ -1078,8 +1078,45 @@ public sealed class MaxOutboxProcessor(
                 => "task-removal-no-longer-current",
             _ => TaskDeliveryCancellationCode(notificationType),
         };
+        if (title is not null
+            && await HasNewerReassignmentNoticeAsync(taskId, recipientId, notificationType, eventKey, ct))
+            return (null, null, "task-reassignment-replaced");
+
         return (title, null, title is null ? cancellationCode : null);
     }
+
+    private async Task<bool> HasNewerReassignmentNoticeAsync(int taskId, int recipientId, string notificationType,
+        string eventKey, CancellationToken ct)
+    {
+        var direction = notificationType switch
+        {
+            UserNotificationTypes.TaskAssigned => MaxTaskNotificationPresentation.ReassignedToPrefix(taskId),
+            UserNotificationTypes.TaskChanged => MaxTaskNotificationPresentation.ReassignedFromPrefix(taskId),
+            _ => null,
+        };
+        if (direction is null) return false;
+
+        var prefix = FormattableString.Invariant($"{direction}{recipientId}:");
+        if (!IsDatedReassignmentKey(eventKey, prefix)) return false;
+
+        // Inbox notices survive a delivery retry or changes to the verified MAX account.
+        // Use only a later notice for the same task, employee and direction.
+        var latestKey = await db.UserNotifications.AsNoTracking()
+            .Where(item => item.RecipientUserId == recipientId && item.Type == notificationType
+                && item.ObjectType == "task" && item.ObjectId == taskId
+                && (!item.TaskJournalItemId.HasValue || item.TaskJournalItemId == taskId)
+                && item.EventKey.StartsWith(prefix) && item.EventKey.Length == eventKey.Length)
+            .OrderByDescending(item => item.EventKey)
+            .Select(item => item.EventKey)
+            .FirstOrDefaultAsync(ct);
+        return latestKey is not null && IsDatedReassignmentKey(latestKey, prefix)
+            && string.CompareOrdinal(latestKey, eventKey) > 0;
+    }
+
+    private static bool IsDatedReassignmentKey(string eventKey, string prefix)
+        => eventKey.StartsWith(prefix, StringComparison.Ordinal)
+            && DateTime.TryParseExact(eventKey.AsSpan(prefix.Length), "yyyyMMddHHmmssfff",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
 
     private static string TaskDeliveryCancellationCode(string notificationType) => notificationType switch
     {

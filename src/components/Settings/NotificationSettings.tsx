@@ -3004,6 +3004,7 @@ const maxDeliveryCancellationCodes = [
   'task-reminder-outside-current-schedule',
   'task-due-at-no-longer-current',
   'task-removal-no-longer-current',
+  'task-reassignment-replaced',
   'task-source-unresolved',
   'task-schedule-conflict-no-longer-current',
   'task-cancellation-no-longer-current',
@@ -3045,6 +3046,8 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'Срок изменился, задача закрыта или получатель больше не участвует в задаче.';
     case 'task-removal-no-longer-current':
       return 'Задача закрыта или снятие с исполнителя больше не актуально.';
+    case 'task-reassignment-replaced':
+      return 'По этой задаче и сотруднику есть более свежее уведомление о том же назначении или снятии.';
     case 'task-approval-no-longer-current':
       return 'Согласование, срок или получатель изменились либо задача недоступна.';
     case 'task-approval-decision-no-longer-current':

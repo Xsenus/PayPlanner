@@ -1553,6 +1553,49 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ReassignmentDeliversOnlyTheLatestMatchingNotice(bool removal, bool matchingSource)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        if (removal) task.AssigneeUserId = null;
+        var type = removal ? UserNotificationTypes.TaskChanged : UserNotificationTypes.TaskAssigned;
+        var prefix = $"task:{task.Id}:{(removal ? "reassigned-from" : "reassigned-to")}:{fixture.UserId}:";
+        var firstKey = prefix + "20261114043000000";
+        var latestKey = prefix + "20261114043100000";
+        foreach (var key in new[] { firstKey, latestKey })
+        {
+            var sourceTaskId = matchingSource || key == firstKey ? task.Id : task.Id + 1;
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId,
+                Type = type,
+                EventKey = key,
+                ObjectType = "task",
+                ObjectId = sourceTaskId,
+                TaskJournalItemId = task.Id,
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+        var request = TaskRequest(fixture, task, type) with { EventKey = firstKey, TaskId = task.Id };
+        var earlier = await fixture.Outbox.QueueAsync(request, CancellationToken.None);
+        var latest = matchingSource
+            ? await fixture.Outbox.QueueAsync(request with { EventKey = latestKey }, CancellationToken.None)
+            : null;
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        Assert.Single(api.Messages);
+        Assert.Equal(matchingSource ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Sent, earlier.Status);
+        Assert.Equal(matchingSource ? "task-reassignment-replaced" : null, earlier.LastErrorCode);
+        if (latest is not null) Assert.Equal(MaxOutboxStatuses.Sent, latest.Status);
+    }
+
+    [Theory]
     [InlineData("permission")]
     [InlineData("participant")]
     [InlineData("active")]
