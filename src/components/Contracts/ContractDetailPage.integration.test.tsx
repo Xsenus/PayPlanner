@@ -260,12 +260,12 @@ describe('ContractDetailPage integration', () => {
       autoGenerateWhenEmpty: true,
       allowManualNumberEdit: true,
     });
-    vi.mocked(apiService.getInvoices).mockResolvedValue({
+    vi.mocked(apiService.getInvoices).mockImplementation(async options => ({
       items: [],
       total: 0,
-      page: 1,
-      pageSize: 25,
-    });
+      page: options?.page ?? 1,
+      pageSize: options?.pageSize ?? 10,
+    }));
     const emptyBucket = { amount: 0, count: 0 };
     vi.mocked(apiService.getActsSummary).mockResolvedValue({
       created: emptyBucket, transferred: emptyBucket, signed: emptyBucket, terminated: emptyBucket, totalAmount: 0, totalCount: 0,
@@ -275,17 +275,17 @@ describe('ContractDetailPage integration', () => {
       total: emptyBucket, pending: emptyBucket, paid: emptyBucket, overdue: emptyBucket,
       incomeSettlement: emptySettlement, expenseSettlement: emptySettlement,
     });
-    vi.mocked(apiService.getActs).mockResolvedValue({
+    vi.mocked(apiService.getActs).mockImplementation(async options => ({
       items: [],
       total: 0,
-      page: 1,
-      pageSize: 25,
-    });
-    vi.mocked(apiService.getPaymentsV2).mockResolvedValue({
+      page: options?.page ?? 1,
+      pageSize: options?.pageSize ?? 10,
+    }));
+    vi.mocked(apiService.getPaymentsV2).mockImplementation(async options => ({
       items: [],
       total: 0,
-      page: 1,
-      pageSize: 25,
+      page: options?.page ?? 1,
+      pageSize: options?.pageSize ?? 10,
       summary: {
         income: 0,
         expense: 0,
@@ -294,7 +294,7 @@ describe('ContractDetailPage integration', () => {
         expenseCount: 0,
         total: 0,
       },
-    });
+    }));
     vi.mocked(apiService.getClientsV2).mockResolvedValue({
       items: [],
       total: 0,
@@ -513,11 +513,11 @@ describe('ContractDetailPage integration', () => {
     expect(searchField).toHaveProperty('value', '');
   });
 
-  it('restores the client acts page after opening an act', async () => {
+  it.each(['wrong page', 'transport error'] as const)('restores the client acts page after opening an act (%s)', async failure => {
     const openAct = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
     const act = { id: 201, number: 'А-201', date: '2026-11-12', amount: 100, status: 'Signed' } as Act;
     const list = vi.mocked(apiService.getActs);
-    list.mockResolvedValue({ items: [act], total: 11, page: 1, pageSize: 10 });
+    list.mockImplementation(async options => ({ items: [act], total: 11, page: options?.page ?? 1, pageSize: 10 }));
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenActEditor={openAct} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть акты договора' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Все акты клиентов' }));
@@ -529,10 +529,18 @@ describe('ContractDetailPage integration', () => {
     expect(position).toMatchObject({ tab: 'acts', relatedScope: 'clients', page: 2, search: 'А-201', openedDocumentId: 201 });
     view.unmount();
 
-    list.mockClear().mockRejectedValueOnce(new Error('Список актов временно недоступен.'));
+    list.mockClear();
+    if (failure === 'wrong page') {
+      list.mockResolvedValueOnce({ items: [{ ...act, id: 202, number: 'А-202' }], total: 11, page: 1, pageSize: 10 });
+    } else {
+      list.mockRejectedValueOnce(new Error('Список актов временно недоступен.'));
+    }
     const restored = render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
     expect(await screen.findByRole('heading', { name: 'Акты клиентов договора' })).toBeTruthy();
     const retry = await screen.findByRole('button', { name: 'Повторить загрузку актов' });
+    expect(screen.getByText(failure === 'wrong page' ? 'Не удалось подтвердить страницу актов.'
+      : 'Список актов временно недоступен.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'А-202' })).toBeNull();
     const failedRequest = list.mock.lastCall?.[0];
     expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientIds: '10,20', page: 2, search: 'А-201' }));
     expect(screen.getByRole('searchbox', { name: 'Поиск актов' })).toHaveProperty('value', 'А-201');
@@ -542,7 +550,7 @@ describe('ContractDetailPage integration', () => {
     await waitFor(() => expect(document.activeElement).toBe(restoredAct));
     restored.unmount();
 
-    list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 10 });
+    list.mockImplementation(async options => ({ items: [], total: 0, page: options?.page ?? 1, pageSize: 10 }));
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} initialDocumentListPosition={position} />);
     const heading = await screen.findByRole('heading', { name: 'Акты клиентов договора' });
     await waitFor(() => expect(document.activeElement).toBe(heading));
@@ -1509,11 +1517,11 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getInvoices).toHaveBeenLastCalledWith({
       contractId: 77, type: 'Income', activeOnly: true, page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc',
     });
-    vi.mocked(apiService.getInvoices).mockResolvedValue({
+    vi.mocked(apiService.getInvoices).mockImplementation(async options => ({
       items: [{ id: 87, number: 'Д-87', date: '2026-11-04', createdAt: '2026-11-04', amount: 250,
         paidAmount: 250, outstandingAmount: 0, isPaid: true, status: 'Completed', type: 'Expense' }],
-      total: 11, page: 1, pageSize: 10,
-    });
+      total: 11, page: options?.page ?? 1, pageSize: 10,
+    }));
     fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
     await stages.findByRole('button', { name: 'Последняя оплата расходного счёта' });
     fireEvent.click(stages.getByRole('button', { name: 'Последняя оплата расходного счёта' }));
@@ -1605,7 +1613,7 @@ describe('ContractDetailPage integration', () => {
     const summary = { income: 0, expense: 120, balance: -120, incomeCount: 0, expenseCount: 11, total: 11 };
     vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([{ type: 'Expense', paid: 120, lastPaymentDate: null }]);
     const payments = vi.mocked(apiService.getPaymentsV2);
-    payments.mockResolvedValue({ items: [payment], total: 11, page: 1, pageSize: 10, summary });
+    payments.mockImplementation(async options => ({ items: [payment], total: 11, page: options?.page ?? 1, pageSize: 10, summary }));
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenMoneyEditor={openPayment} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть расходы вне счетов' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));

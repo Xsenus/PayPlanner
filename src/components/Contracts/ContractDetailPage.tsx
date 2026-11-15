@@ -9,7 +9,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
-import { apiService, type ContractAttachmentDto, type ContractRulesSettingsDto } from '../../services/api';
+import { apiService, type ContractAttachmentDto, type ContractRulesSettingsDto, type PagedResult } from '../../services/api';
 import type { Act, ActsSummary, Contract, ContractInput, ContractLegalEntity, ContractTerminationCheck, Invoice, InvoiceSettlementSummary, Payment } from '../../types';
 import { ContractCounterpartyRoleField } from './ContractCounterpartyRoleField';
 import {
@@ -191,6 +191,18 @@ function createTabListState<T>(): TabListState<T> {
     loading: false,
     error: null,
   };
+}
+
+function confirmContractDocumentPage(
+  response: PagedResult<{ id: number }>, page: number, pageSize: number, errorMessage: string,
+) {
+  if (!Array.isArray(response?.items) || response.page !== page || response.pageSize !== pageSize
+    || !Number.isSafeInteger(response.total) || response.total < 0
+    || response.items.length > pageSize || response.items.some(item => !Number.isSafeInteger(item?.id) || item.id <= 0)
+    || new Set(response.items.map(item => item.id)).size !== response.items.length) {
+    throw new Error(errorMessage);
+  }
+  return Math.max(1, Math.ceil(response.total / pageSize));
 }
 
 function ContractDocumentSearch({ label, search, onSearch }: {
@@ -1015,11 +1027,11 @@ export function ContractDetailPage({
         });
 
         if (cancel) return;
+        const lastPage = confirmContractDocumentPage(response, invoicePage, invoicePageSize, 'Не удалось подтвердить страницу счетов.');
         if (closedRemainderOnly && response.items.some(item => !(Number(item.closedRemainderAmount) > 0))) {
           throw new Error('Не удалось подтвердить суммы закрытого долга по счетам.');
         }
 
-        const lastPage = Math.max(1, Math.ceil(response.total / invoicePageSize));
         if (invoicePage > lastPage) {
           setInvoicePosition({
             scope: invoiceListScope, page: lastPage, relatedScope: invoiceScope,
@@ -1030,8 +1042,8 @@ export function ContractDetailPage({
 
         setInvoiceState({
           loaded: true,
-          items: response.items ?? [],
-          total: response.total ?? 0,
+          items: response.items,
+          total: response.total,
           loading: false,
           error: null,
         });
@@ -1085,7 +1097,7 @@ export function ContractDetailPage({
 
         if (cancel) return;
 
-        const lastPage = Math.max(1, Math.ceil(response.total / actPageSize));
+        const lastPage = confirmContractDocumentPage(response, actPage, actPageSize, 'Не удалось подтвердить страницу актов.');
         if (actPage > lastPage) {
           setActPosition({ scope: actListScope, page: lastPage, relatedScope: actScope, signedWithDateOnly: signedActsOnly, search: actSearch });
           return;
@@ -1093,8 +1105,8 @@ export function ContractDetailPage({
 
         setActState({
           loaded: true,
-          items: response.items ?? [],
-          total: response.total ?? 0,
+          items: response.items,
+          total: response.total,
           loading: false,
           error: null,
         });
@@ -1145,15 +1157,15 @@ export function ContractDetailPage({
 
         if (cancel) return;
 
-        const lastPage = Math.max(1, Math.ceil(response.total / paymentPageSize));
+        const lastPage = confirmContractDocumentPage(response, paymentPage, paymentPageSize, 'Не удалось подтвердить страницу платежей.');
         if (paymentPage > lastPage) {
           setPaymentPosition({ scope: paymentListScope, page: lastPage, type: standalonePaymentType, search: paymentSearch });
           return;
         }
 
         setPaymentState({
-          items: response.items ?? [],
-          total: response.total ?? 0,
+          items: response.items,
+          total: response.total,
           loading: false,
           loaded: true,
           error: null,
