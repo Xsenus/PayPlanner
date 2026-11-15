@@ -1146,7 +1146,9 @@ function moveDueAtToDate(currentDueAt: string, targetDate: Date) {
   return fromTimeZoneDateTimeInput(`${toLocalDateKey(targetDate)}T${time}`, activeTaskJournalTimeZoneId);
 }
 
-function getTaskCompletionSnapshot(task: TaskJournalItem): TaskJournalCompletionSnapshot {
+type TaskResultSource = Pick<TaskJournalItem, 'status' | 'result'>;
+
+function getTaskCompletionSnapshot(task: TaskResultSource): TaskJournalCompletionSnapshot {
   return { wasCompleted: task.status === 'done', result: task.result };
 }
 
@@ -1158,6 +1160,11 @@ function matchesSavedTaskResult(saved: TaskJournalItem | null | undefined, taskI
   status: TaskJournalStatus, result: string) {
   return saved?.id === taskId && saved.result === result
     && (saved.status === status || (status === 'onApproval' && saved.status === 'overdueApproval'));
+}
+
+function needsTaskResultConfirmation(source: TaskResultSource, target: TaskResultSource) {
+  return isTaskResultStatus(target.status)
+    && (source.status !== target.status || source.result.trim() !== target.result);
 }
 
 function taskToUpdatePayload(task: TaskJournalItem, overrides: Partial<TaskJournalUpsertPayload>) {
@@ -6045,7 +6052,7 @@ export function TaskJournal({
   };
 
   const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials,
-    operation?: DocumentDeliveryRead, completionSnapshot?: TaskJournalCompletionSnapshot): Promise<boolean> => {
+    operation?: DocumentDeliveryRead, resultSource?: TaskResultSource): Promise<boolean> => {
     if (!taskId && !canCreateTasks) {
       toast.error('У роли нет права на создание задач.', 'Журнал задач');
       return false;
@@ -6135,10 +6142,11 @@ export function TaskJournal({
     try {
       let retainedCreatedCard = false;
       if (taskId) {
+        const completionSnapshot = resultSource ? getTaskCompletionSnapshot(resultSource) : undefined;
         const updated = await apiService.updateTaskJournalItem(taskId, { ...normalized, completionSnapshot });
         if (operation && !operation.isCurrent()) return false;
-        if (normalized.status === 'done' && completionSnapshot?.wasCompleted === false
-          && !matchesSavedTaskResult(updated, taskId, 'done', normalized.result)) {
+        if (resultSource && needsTaskResultConfirmation(resultSource, normalized)
+          && !matchesSavedTaskResult(updated, taskId, normalized.status, normalized.result)) {
           throw new Error(TASK_RESULT_SAVE_UNCONFIRMED_MESSAGE);
         }
         toast.success('Задача обновлена.', 'Журнал задач');
@@ -12623,7 +12631,7 @@ type TaskModalProps = {
   onClose: () => void;
   onEnableEdit: () => void;
   onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials,
-    operation?: DocumentDeliveryRead, completionSnapshot?: TaskJournalCompletionSnapshot) => Promise<boolean>;
+    operation?: DocumentDeliveryRead, resultSource?: TaskResultSource) => Promise<boolean>;
   onBillingUpdated: (task: TaskJournalItem) => void | Promise<void>;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
@@ -13310,7 +13318,7 @@ function TaskModal({
 
   const persistTaskForm = (nextForm: TaskForm, existingTaskId?: number, operation?: DocumentDeliveryRead) =>
     onSave(nextForm, existingTaskId, getCreationMaterials(), operation,
-      existingTaskId && resultSource.current ? getTaskCompletionSnapshot(resultSource.current) : undefined);
+      existingTaskId ? resultSource.current ?? undefined : undefined);
 
   const saveTask = async (nextForm: TaskForm, existingTaskId?: number, operation?: DocumentDeliveryRead) => {
     if (taskSavingRef.current) return;

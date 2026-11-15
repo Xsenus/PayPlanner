@@ -514,20 +514,30 @@ describe('TaskJournal', () => {
     }));
   });
 
-  it.each(['legacy', 'modern'] as const)('preserves the result in the %s editor when the save returns old task data', async (taskCardWindowMode) => {
-    const task = createTask({ status: 'inProgress', result: '' });
+  it.each([
+    ['legacy', 'done'], ['modern', 'done'], ['legacy', 'onApproval'], ['modern', 'onApproval'],
+  ] as const)('preserves the result in the %s editor when saving %s returns old data', async (taskCardWindowMode, targetStatus) => {
+    const task = createTask({ status: 'inProgress', result: '', authorUserId: 8, authorName: 'Постановщик' });
     const enteredResult = 'Документы проверены.';
+    const completing = targetStatus === 'done';
     apiMock.updateTaskJournalItem
-      .mockResolvedValueOnce({ ...task, status: 'done' })
-      .mockResolvedValueOnce({ ...task, status: 'done', result: enteredResult });
-    await renderJournal([task], { settings: { taskCardWindowMode } });
+      .mockResolvedValueOnce({ ...task, status: targetStatus })
+      .mockResolvedValueOnce({ ...task, status: completing ? 'done' : 'overdueApproval', result: enteredResult });
+    await renderJournal([task], {
+      settings: { taskCardWindowMode },
+      assignees: [
+        { id: 7, name: 'Администратор', email: 'admin@example.com' },
+        { id: 8, name: 'Постановщик', email: 'author@example.com' },
+      ],
+    });
     await openFirstTaskForEdit();
 
     const card = screen.getByTestId(`task-${taskCardWindowMode}-card-window`);
-    fireEvent.click(within(card).getAllByRole('button', { name: 'Завершить' }).at(-1)!);
+    const actionName = completing ? 'Завершить' : 'Отправить на согласование';
+    fireEvent.click(within(card).getAllByRole('button', { name: actionName }).at(-1)!);
     const prompt = await screen.findByRole('dialog', { name: 'Добавить результат по задаче' });
     const result = within(prompt).getByLabelText('Результат (обязательно)');
-    const submit = within(prompt).getByRole('button', { name: 'Завершить задачу' });
+    const submit = within(prompt).getByRole('button', { name: completing ? 'Завершить задачу' : actionName });
     fireEvent.change(result, { target: { value: enteredResult } });
     fireEvent.click(submit);
 
@@ -536,6 +546,11 @@ describe('TaskJournal', () => {
     expect(screen.getByTestId('task-editor-status-select')).toHaveProperty('value', 'inProgress');
     expect(toastMock.success).not.toHaveBeenCalled();
     expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(task.id, expect.objectContaining({
+      status: targetStatus,
+      result: enteredResult,
+      completionSnapshot: { wasCompleted: false, result: '' },
+    }));
 
     fireEvent.click(submit);
     await waitFor(() => expect(prompt.isConnected).toBe(false));
