@@ -713,6 +713,7 @@ export function ContractDetailPage({
   const [paymentState, setPaymentState] = useState<TabListState<Payment>>(() => createTabListState());
   const financialListHeading = useRef<HTMLHeadingElement>(null);
   const financialDocumentButton = useRef<HTMLButtonElement>(null);
+  const returnedListErrorHeading = useRef<HTMLHeadingElement | null>(null);
   const returnedDocument = useRef(
     returnPosition?.returnTab ? undefined
       : paymentReturn ? { ...paymentReturn, tab: 'money' as const } : invoiceReturn ?? actReturn,
@@ -743,14 +744,26 @@ export function ContractDetailPage({
     if (focusDocumentId === undefined || loading || contract?.id !== contractId) return;
     const list = activeTab === 'invoices' ? invoiceState : activeTab === 'acts' ? actState : paymentState;
     if (list.loading || (!list.loaded && !list.error)) return;
+    if (list.error) {
+      if (document.activeElement === document.body && financialListHeading.current) {
+        returnedListErrorHeading.current = financialListHeading.current;
+        financialListHeading.current.focus();
+      }
+      return;
+    }
     returnedDocument.current = undefined;
-    if (document.activeElement === document.body) {
+    const activeElement = document.activeElement;
+    if (activeElement === document.body || activeElement === returnedListErrorHeading.current) {
       (financialDocumentButton.current ?? financialListHeading.current)?.focus();
     }
+    returnedListErrorHeading.current = null;
   }, [activeTab, actState, contract?.id, contractId, focusDocumentId, invoiceState, loading, paymentState]);
 
   useEffect(() => {
-    if (focusDocumentId === undefined) returnedDocument.current = undefined;
+    if (focusDocumentId === undefined) {
+      returnedDocument.current = undefined;
+      returnedListErrorHeading.current = null;
+    }
   }, [focusDocumentId]);
 
   useEffect(() => {

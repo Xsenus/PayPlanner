@@ -444,11 +444,10 @@ describe('TaskJournal', () => {
   it.each(['calendar', 'timeline'] as const)('prefills a confirmed employee when creating from the %s date', async initialView => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-11-16T01:00:00Z'));
-    apiMock.getTaskJournalAssignees.mockResolvedValue([
+    await renderJournal([], { initialView, waitForTitle: null, assignees: [
       { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 24, department: 'Офис', timeZoneId: 'Asia/Kamchatka' },
       { id: 9, name: 'Борис', email: 'boris@example.com', departmentId: 24, department: 'Офис' },
-    ]);
-    await renderJournal([], { initialView });
+    ] });
     const select = await screen.findByLabelText('Календарь сотрудника или отдела');
     await within(select).findByText('Анна');
     fireEvent.change(select, { target: { value: '8' } });
@@ -470,27 +469,29 @@ describe('TaskJournal', () => {
   });
 
   it('moves a task to another calendar day by drag and drop', async () => {
-    await renderJournal([createTask()], { initialView: 'calendar' });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-06-03T12:00:00Z'));
+    apiMock.getUserSetting.mockImplementation(async (key: string) => key === 'profile.timeZoneId'
+      ? { key, value: 'UTC' } : null);
+    const original = createTask({ dueAt: '2026-06-03T11:00:00Z' });
+    await renderJournal([original], { initialView: 'calendar' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Неделя' }));
-    const currentKey = dateKey(new Date());
-    const targetDay = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="task-calendar-day-"]'))
-      .find((element) => element.dataset.testid !== `task-calendar-day-${currentKey}`);
-    expect(targetDay).toBeTruthy();
+    const task = await screen.findByTestId('task-calendar-task-101');
+    const targetDay = screen.getByTestId('task-calendar-day-2026-06-04');
     const dataTransfer = createDataTransfer();
 
-    fireEvent.dragStart(screen.getByTestId('task-calendar-task-101'), { dataTransfer });
-    fireEvent.dragOver(targetDay!, { dataTransfer });
-    fireEvent.drop(targetDay!, { dataTransfer });
+    fireEvent.dragStart(task, { dataTransfer });
+    fireEvent.dragOver(targetDay, { dataTransfer });
+    fireEvent.drop(targetDay, { dataTransfer });
 
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
     expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
       clientId: 10,
       title: 'Тестовая задача',
-      dueAt: expect.any(String),
-      completionSnapshot: { wasCompleted: false, result: createTask().result },
+      dueAt: '2026-06-04T11:00:00.000Z',
+      completionSnapshot: { wasCompleted: false, result: original.result },
     }));
-    expect(apiMock.updateTaskJournalItem.mock.calls[0][1].dueAt).not.toEqual(createTask().dueAt);
   });
 
   it('keeps the local task time when calendar drag-and-drop uses the profile time zone', async () => {

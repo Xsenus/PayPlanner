@@ -1599,7 +1599,7 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
-  it.each(['found', 'removed', 'error', 'focus moved'] as const)('restores the filtered payment list and focus on return (%s)', async outcome => {
+  it.each(['found', 'removed', 'error', 'focus moved', 'error and focus moved'] as const)('restores the filtered payment list and focus on return (%s)', async outcome => {
     const openPayment = vi.fn<(id: number, type: Payment['type'], position: ContractPaymentListPosition) => void>();
     const payment = { id: 146, type: 'Expense', date: '2026-11-05', amount: 500, paidAmount: 120 } as Payment;
     const summary = { income: 0, expense: 120, balance: -120, incomeCount: 0, expenseCount: 11, total: 11 };
@@ -1626,7 +1626,9 @@ describe('ContractDetailPage integration', () => {
     const correctedPage = { items: outcome === 'removed' ? [] : [payment], total: outcome === 'removed' ? 0 : 10,
       page: 1, pageSize: 10, summary };
     payments.mockClear();
-    if (outcome === 'error') {
+    const failedInitially = outcome === 'error' || outcome === 'error and focus moved';
+    const focusMoved = outcome === 'focus moved' || outcome === 'error and focus moved';
+    if (failedInitially) {
       payments.mockRejectedValueOnce(new Error('Список платежей временно недоступен.'));
     }
     payments.mockResolvedValueOnce({ items: [], total: 10, page: 2, pageSize: 10, summary })
@@ -1634,24 +1636,24 @@ describe('ContractDetailPage integration', () => {
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenMoneyEditor={openPayment}
       initialPaymentListPosition={position} />);
     const heading = await screen.findByRole('heading', { name: 'Платежи договора' });
-    if (outcome === 'error') {
+    if (failedInitially) {
       const retry = await screen.findByRole('button', { name: 'Повторить загрузку платежей' });
       expect(document.activeElement).toBe(heading);
       fireEvent.click(retry);
     }
     await waitFor(() => expect(finishReturn).toBeTypeOf('function'));
     const search = screen.getByRole('searchbox', { name: 'Поиск платежей' });
-    if (outcome === 'focus moved') search.focus();
+    if (focusMoved) search.focus();
     await act(async () => finishReturn(correctedPage));
     if (outcome === 'removed') {
       expect(await screen.findByText('Платежи не найдены')).toBeTruthy();
       expect(document.activeElement).toBe(heading);
     } else {
       const returned = await screen.findByRole('button', { name: '146' });
-      expect(document.activeElement).toBe(outcome === 'error' ? heading : outcome === 'focus moved' ? search : returned);
+      expect(document.activeElement).toBe(focusMoved ? search : returned);
     }
     expect(payments).toHaveBeenNthCalledWith(1, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 2, search: 'госпошлина' }));
-    if (outcome === 'error') expect(payments).toHaveBeenNthCalledWith(2, payments.mock.calls[0][0]);
+    if (failedInitially) expect(payments).toHaveBeenNthCalledWith(2, payments.mock.calls[0][0]);
     expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 1, search: 'госпошлина' }));
     expect(search).toHaveProperty('value', 'госпошлина');
     payments.mockResolvedValue({ ...correctedPage, items: [payment], total: 1 });
