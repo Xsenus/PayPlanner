@@ -389,7 +389,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const acknowledgementPending = useRef(false);
   const openTaskRef = useRef(onOpenTask);
   openTaskRef.current = onOpenTask;
-  const loadStateRef = useRef({ mounted: false, running: false, refreshRequested: false });
+  const loadStateRef = useRef({ mounted: false, running: false, refreshRequested: false, revision: 0 });
 
   const loadItems = useCallback(async (refreshIfRunning = true) => {
     const state = loadStateRef.current;
@@ -403,6 +403,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     try {
       do {
         state.refreshRequested = false;
+        const revision = state.revision;
         try {
           const pages = new Map<string, PagedResult<UserNotificationDto>>();
           // Leave room for other startup reads, including recovery of stored toasts.
@@ -459,6 +460,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
           });
 
           setItems(previous => {
+            if (state.revision !== revision) return previous;
             const retained = previous.filter(item => !pages.has(item.rule.type)
               && !acknowledgedIdsRef.current.has(item.notification.id));
             const refreshed = [...nextItems.values()].filter(item => !acknowledgedIdsRef.current.has(item.notification.id));
@@ -841,19 +843,37 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     setAcknowledgingId(current.id);
     let wasCurrent = false;
     try {
-      if (openTask && decisionKind === 'completion' && current.taskId) {
+      if (decisionKind === 'completion') {
         const controller = new AbortController();
         completionLinkCheck.current = controller;
         const stillCurrent = () => loadStateRef.current.mounted && !controller.signal.aborted
-          && currentNotificationId.current === current.id && Boolean(openTaskRef.current);
+          && currentNotificationId.current === current.id && (!openTask || Boolean(openTaskRef.current));
+        let checkingTask = openTask && Boolean(current.taskId);
         try {
-          const task = await apiService.getTaskJournalItem(current.taskId, { cache: 'no-store', signal: controller.signal });
+          if (openTask && current.taskId) {
+            const task = await apiService.getTaskJournalItem(current.taskId, { cache: 'no-store', signal: controller.signal });
+            if (!stillCurrent()) return;
+            if (task?.id !== current.taskId) throw new Error('Получена другая задача.');
+          }
+          checkingTask = false;
+          const page = await apiService.getUserNotifications({
+            notificationId: current.id, status: 'unread', type: 'taskCompleted', requiresAction: true, page: 1, pageSize: 1,
+          }, controller.signal);
           if (!stillCurrent()) return;
-          if (task?.id !== current.taskId) throw new Error('Получена другая задача.');
+          const activeCompletion = page.items.some(item => item.id === current.id && item.type === 'taskCompleted'
+            && item.taskId === current.taskId && !item.isRead && !item.isArchived && item.forcedModalEnabled === true);
+          if (!activeCompletion) {
+            loadStateRef.current.revision += 1;
+            setItems(previous => previous.filter(item => item.notification.id !== current.id));
+            emitUserNotificationsChanged({ source: 'system', reason: 'forced-completion-no-longer-current', notificationId: current.id });
+            return;
+          }
         } catch {
           if (stillCurrent()) {
             setAcknowledgeError({ id: current.id,
-              message: 'Не удалось открыть задачу. Попробуйте ещё раз или нажмите «Понятно», чтобы прочитать уведомление.' });
+              message: checkingTask
+                ? 'Не удалось открыть задачу. Попробуйте ещё раз или нажмите «Понятно», чтобы прочитать уведомление.'
+                : 'Не удалось проверить уведомление. Попробуйте ещё раз.' });
           }
           return;
         } finally {

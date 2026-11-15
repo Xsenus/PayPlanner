@@ -738,6 +738,25 @@ describe('ForcedTaskRevisionModal', () => {
     expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
   });
 
+  it.each(['Понятно', 'К задаче'])('does not acknowledge a completion read in another tab via %s', async action => {
+    const onOpenTask = vi.fn();
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
+    const next = createNotification({ id: 43, type: 'taskCompleted', taskId: 203, forcedModalEnabled: true,
+      title: 'Задача выполнена: Следующая задача' });
+    mockNotificationPages([], [], [], [], [], [completion, next]);
+    apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 202, status: 'done' }));
+    render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
+    mockNotificationPages([], [], [], [], [], [next]);
+    fireEvent.click(dialog.getByRole('button', { name: action }));
+    expect(await dialog.findByText('Следующая задача')).toBeVisible();
+    expect(apiMock.getUserNotifications).toHaveBeenCalledWith({
+      notificationId: 42, status: 'unread', type: 'taskCompleted', requiresAction: true, page: 1, pageSize: 1,
+    }, expect.any(AbortSignal));
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(onOpenTask).not.toHaveBeenCalled();
+  });
+
   it('shows a read error in the completion window and opens the task after retry', async () => {
     const onOpenTask = vi.fn();
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
