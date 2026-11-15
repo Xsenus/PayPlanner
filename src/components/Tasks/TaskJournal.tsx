@@ -6334,7 +6334,7 @@ export function TaskJournal({
   };
 
   const handleResultSave = async (task: TaskJournalItem, status: TaskJournalStatus, result: string,
-    operation?: DocumentDeliveryRead, expectedUpdatedAt?: string | null): Promise<TaskJournalItem | null> => {
+    operation?: DocumentDeliveryRead, expectedUpdatedAt?: string | null, onConflict?: () => void): Promise<TaskJournalItem | null> => {
     const normalizedResult = result.trim();
     if (status === 'done' && requireCompletionResult && !normalizedResult) {
       toast.error(TASK_COMPLETION_RESULT_REQUIRED_MESSAGE, 'Журнал задач');
@@ -6360,6 +6360,7 @@ export function TaskJournal({
       return updated;
     } catch (error) {
       if (operation && !operation.isCurrent()) return null;
+      if (error instanceof Error && /^HTTP 409\b/.test(error.message)) onConflict?.();
       toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить результат по задаче.'), 'Журнал задач');
       return null;
     }
@@ -12671,7 +12672,7 @@ type TaskModalProps = {
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
   onOpenLegalEntity?: (legalEntityId: number) => void | Promise<void>;
   onResultSave: (task: TaskJournalItem, status: TaskJournalStatus, result: string,
-    operation?: DocumentDeliveryRead, expectedUpdatedAt?: string | null) => Promise<TaskJournalItem | null>;
+    operation?: DocumentDeliveryRead, expectedUpdatedAt?: string | null, onConflict?: () => void) => Promise<TaskJournalItem | null>;
   onApprovalDecision: (
     taskId: number,
     decision: 'approved' | 'revisionRequested',
@@ -12921,6 +12922,7 @@ function TaskModal({
     };
   });
   const [resultError, setResultError] = useState<string | null>(null);
+  const [resultConflict, setResultConflict] = useState<{ latest?: TaskJournalItem; error?: string } | null>(null);
   const [billingWizardForm, setBillingWizardForm] = useState<TaskForm | null>(null);
   const [billingEditOpen, setBillingEditOpen] = useState(false);
   const [approvalResultPrompt, setApprovalResultPrompt] = useState<{ form: TaskForm; taskId?: number } | null>(null);
@@ -12931,6 +12933,7 @@ function TaskModal({
     setApprovalResultPrompt(null);
     setApprovalResultPromptResult('');
     setApprovalResultPromptError(null);
+    setResultConflict(null);
   }, [resultOwner.scope]);
   const approvalResultTrigger = useRef<HTMLElement | null>(null);
   const restoreApprovalResultFocus = useRef(false);
@@ -13398,9 +13401,32 @@ function TaskModal({
     }
   };
 
-  const saveResultCorrection = async () => {
+  const readConflictingResult = async () => {
+    if (!taskId || !canSwitchToEdit) return;
+    const operation = resultOwner.begin('result-conflict');
+    if (!operation) return;
+    const session = captureAuthSessionIdentity();
+    setResultConflict({});
+    try {
+      const latest = await apiService.getTaskJournalItem(taskId, { cache: 'no-store' });
+      assertAuthSessionIdentity(session);
+      if (!operation.isCurrent()) return;
+      if (latest.id !== taskId || latest.status !== 'done' || !latest.updatedAt) {
+        setResultConflict({ error: 'Не удалось подтвердить актуальный результат завершённой задачи. Проверьте её статус.' });
+        return;
+      }
+      setResultConflict({ latest });
+    } catch (error) {
+      if (!operation.isCurrent() || error instanceof AuthSessionChangedError) return;
+      setResultConflict({ error: extractDisplayErrorMessage(error, 'Не удалось загрузить актуальный результат.') });
+    } finally {
+      operation.finish();
+    }
+  };
+
+  const saveResultCorrection = async (reviewedResult?: TaskJournalItem) => {
     const task = state?.task;
-    if (!task || task.status !== 'done' || !canSwitchToEdit || taskSavingRef.current) return;
+    if (!task || task.status !== 'done' || !canSwitchToEdit || taskSavingRef.current || (resultConflict && !reviewedResult)) return;
     if (requireCompletionResult && !form.result.trim()) {
       setResultError(TASK_COMPLETION_RESULT_REQUIRED_MESSAGE);
       return;
@@ -13411,9 +13437,11 @@ function TaskModal({
     setTaskSaving(true);
     setResultError(null);
     try {
-      const saved = await onResultSave(task, 'done', form.result, operation, resultSource.current?.updatedAt ?? null);
+      const expectedVersion = (reviewedResult ?? resultSource.current)?.updatedAt ?? null;
+      const saved = await onResultSave(task, 'done', form.result, operation, expectedVersion, () => setResultConflict({}));
       if (saved && operation.isCurrent()) {
         resultSource.current = saved;
+        setResultConflict(null);
       }
     } finally {
       taskSavingRef.current = false;
@@ -14279,9 +14307,42 @@ function TaskModal({
     ? isModernChrome ? 'px-5 py-4' : 'px-6 py-5'
     : isModernChrome ? 'min-h-0 overflow-y-auto px-5 py-4' : 'min-h-0 overflow-y-auto px-6 py-5';
   const canEditResult = form.status === 'done' && (!isReadOnly || canSwitchToEdit);
-  const resultCorrectionButton = isReadOnly && canEditResult ? (
-    <button type="button" onClick={() => void saveResultCorrection()}
-      disabled={taskSaving || form.result.trim() === state?.task?.result.trim()}
+  const conflictButtonClassName = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50';
+  const resultCorrectionControls = isReadOnly && canEditResult ? (
+    resultConflict ? (
+      <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-slate-800">
+        <p role="status">Результат изменился после открытия задачи. Ваша правка осталась в поле выше.</p>
+        {resultConflict.latest ? (
+          <>
+            <p className="mt-2 font-semibold">Сохранённый результат</p>
+            <p className="mt-1 whitespace-pre-wrap break-words">{resultConflict.latest.result || 'Результат не заполнен.'}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" className={conflictButtonClassName} disabled={resultOwner.busy}
+                onClick={() => {
+                  const latest = resultConflict.latest;
+                  if (!latest) return;
+                  resultSource.current = latest;
+                  update('result', latest.result);
+                  setResultConflict(null);
+                }}>
+                Оставить сохранённый результат
+              </button>
+              <button type="button" className={conflictButtonClassName} disabled={resultOwner.busy}
+                onClick={() => void saveResultCorrection(resultConflict.latest)}>
+                Сохранить мою правку
+              </button>
+            </div>
+          </>
+        ) : (
+          <button type="button" className={`${conflictButtonClassName} mt-2`} disabled={resultOwner.busy}
+            onClick={() => void readConflictingResult()}>
+            {resultOwner.busy ? 'Загружаем…' : 'Показать актуальный результат'}
+          </button>
+        )}
+        {resultConflict.error ? <p role="alert" className="mt-2 text-red-700">{resultConflict.error}</p> : null}
+      </div>
+    ) : <button type="button" onClick={() => void saveResultCorrection()}
+      disabled={taskSaving || form.result.trim() === resultSource.current?.result.trim()}
       className="mt-2 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
       {taskSaving ? 'Сохраняем...' : 'Сохранить результат'}
     </button>
@@ -15151,7 +15212,7 @@ function TaskModal({
                   rows={4}
                   placeholder={canEditResult ? TASK_COMPLETION_RESULT_HINT : 'Результат появится при завершении задачи'}
                 />
-                {resultCorrectionButton}
+                {resultCorrectionControls}
                 {resultError ? <p className="mt-2 text-xs font-semibold text-rose-600">{resultError}</p> : null}
               </section>
 
@@ -16536,7 +16597,7 @@ function TaskModal({
             </Field>
             <Field label="Результат">
               <textarea value={form.result} onChange={(event) => update('result', event.target.value)} disabled={!canEditResult || taskSaving} data-testid="task-result-field" className="form-textarea min-h-[120px] resize-y" rows={5} placeholder={canEditResult ? TASK_COMPLETION_RESULT_HINT : form.status === 'done' ? 'Нет прав на изменение' : 'Результат доступен при завершении задачи'} />
-              {resultCorrectionButton}
+              {resultCorrectionControls}
               <p className="mt-1 text-xs text-slate-500">{canEditResult ? TASK_COMPLETION_RESULT_HINT : form.status === 'done' ? 'Нет прав на изменение' : 'Поле станет доступным после выбора завершенного статуса или нажатия кнопки завершения.'}</p>
               {resultError ? <p className="mt-1 text-xs font-semibold text-rose-600">{resultError}</p> : null}
             </Field>

@@ -206,7 +206,9 @@ describe('TaskJournal', () => {
     }));
   });
 
-  it.each(['legacy', 'modern'] as const)('keeps the unsaved correction after a version conflict in the %s card', async (taskCardWindowMode) => {
+  it.each([
+    ['legacy', 'keep'], ['modern', 'keep'], ['legacy', 'save'], ['modern', 'save'],
+  ] as const)('preserves the result draft after a conflict in the %s card and lets the user %s', async (taskCardWindowMode, decision) => {
     const task = createTask({
       status: 'done', result: 'Исходный результат', updatedAt: '2026-11-15T08:00:00.0000000Z',
       clientBillingClassification: 'billable', billingStatus: 'unbilled',
@@ -222,10 +224,11 @@ describe('TaskJournal', () => {
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     const input = within(card).getByTestId('task-result-field') as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: 'Несохранённое уточнение' } });
-    apiMock.getTaskJournalItem.mockResolvedValue({
+    const latest = {
       ...task, result: 'Сохранено во втором окне', updatedAt: '2026-11-15T08:01:00.0000000Z',
-      clientBillingClassification: 'internal', billingStatus: 'internal',
-    });
+      clientBillingClassification: 'internal' as const, billingStatus: 'internal' as const,
+    };
+    apiMock.getTaskJournalItem.mockResolvedValue(latest);
     act(() => window.dispatchEvent(new CustomEvent(TASK_JOURNAL_EVENT, { detail: { bulkBillingIds: [task.id] } })));
     await waitFor(() => expect(within(card).getAllByTestId(`task-billing-badge-${task.id}`)
       .some((badge) => badge.textContent?.includes('НЕ ДЛЯ СЧЁТА'))).toBe(true));
@@ -237,6 +240,37 @@ describe('TaskJournal', () => {
     expect(input.value).toBe('Несохранённое уточнение');
     expect(toastMock.success).not.toHaveBeenCalled();
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Показать актуальный результат' }));
+    await within(card).findByText(latest.result);
+    expect(apiMock.getTaskJournalItem).toHaveBeenLastCalledWith(task.id, { cache: 'no-store' });
+    expect(input.value).toBe('Несохранённое уточнение');
+
+    if (decision === 'keep') {
+      fireEvent.click(within(card).getByRole('button', { name: 'Оставить сохранённый результат' }));
+      expect(input.value).toBe(latest.result);
+      expect(within(card).getByRole('button', { name: 'Сохранить результат' })).toBeDisabled();
+      expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(1);
+      return;
+    }
+
+    apiMock.updateTaskJournalStatus.mockRejectedValueOnce(new Error(`HTTP 409 Conflict - ${JSON.stringify({ message })}`));
+    fireEvent.click(within(card).getByRole('button', { name: 'Сохранить мою правку' }));
+    await within(card).findByRole('button', { name: 'Показать актуальный результат' });
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(task.id, 'done', 'Несохранённое уточнение', undefined,
+      { expectedUpdatedAt: latest.updatedAt });
+    expect(input.value).toBe('Несохранённое уточнение');
+
+    const newer = { ...latest, result: 'Обновлено ещё раз', updatedAt: '2026-11-15T08:02:00.0000000Z' };
+    apiMock.getTaskJournalItem.mockResolvedValue(newer);
+    fireEvent.click(within(card).getByRole('button', { name: 'Показать актуальный результат' }));
+    await within(card).findByText(newer.result);
+    apiMock.updateTaskJournalStatus.mockResolvedValueOnce({ ...newer, result: input.value });
+    fireEvent.click(within(card).getByRole('button', { name: 'Сохранить мою правку' }));
+    await within(card).findByRole('button', { name: 'Сохранить результат' });
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(task.id, 'done', 'Несохранённое уточнение', undefined,
+      { expectedUpdatedAt: newer.updatedAt });
+    expect(within(card).getByRole('button', { name: 'Сохранить результат' })).toBeDisabled();
   });
 
   it.each([
