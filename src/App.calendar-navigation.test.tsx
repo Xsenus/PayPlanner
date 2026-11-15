@@ -24,6 +24,7 @@ const caseNavigationTestState = vi.hoisted(() => ({
 const permissionsState = vi.hoisted(() => ({
   paymentsCanView: true,
   casesCanView: true,
+  requestsCanView: true,
   casesCanExport: true,
   clientsCanView: true,
   auditCanView: true,
@@ -95,7 +96,7 @@ vi.mock('./hooks/useRolePermissions', () => {
         legalEntities: { ...currentSection, canView: permissionsState.loaded && permissionsState.legalEntitiesCanView },
         clients: { ...currentSection, canView: permissionsState.loaded && permissionsState.clientsCanView },
         cases: { ...currentSection, canView: permissionsState.loaded && permissionsState.casesCanView, canExport: permissionsState.loaded && permissionsState.casesCanExport },
-        requests: currentSection,
+        requests: { ...currentSection, canView: permissionsState.loaded && permissionsState.requestsCanView },
         accounts: { ...currentSection, canView: permissionsState.loaded && permissionsState.accountsCanView, canCreate: permissionsState.loaded && permissionsState.accountsCanCreate },
         acts: { ...currentSection, canCreate: permissionsState.loaded && permissionsState.actsCanCreate },
         payments: { ...currentSection, canView: permissionsState.loaded && permissionsState.paymentsCanView },
@@ -256,13 +257,17 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
 }));
 
 vi.mock('./components/Requests/SalesRequestsPage', () => ({
-  SalesRequestsPage: ({ currentUserId, onOpenCaseTasks }: {
+  SalesRequestsPage: ({ currentUserId, initialRequestId, onOpenCaseTasks, onOpenResultCase }: {
     currentUserId?: number | null;
+    initialRequestId?: number | null;
     onOpenCaseTasks?: (caseId: number) => void;
+    onOpenResultCase?: (caseId: number, requestId: number) => void;
   }) => (
     <section data-testid="requests-view">
       <span>request actor {currentUserId}</span>
+      <span>open request {initialRequestId ?? 'none'}</span>
       <button type="button" disabled={!onOpenCaseTasks} onClick={() => onOpenCaseTasks?.(91)}>open existing case tasks</button>
+      <button type="button" disabled={!onOpenResultCase} onClick={() => onOpenResultCase?.(92, 7)}>open result case</button>
     </section>
   ),
 }));
@@ -519,6 +524,7 @@ describe('App calendar client navigation', () => {
     window.sessionStorage.clear();
     permissionsState.paymentsCanView = true;
     permissionsState.casesCanView = true;
+    permissionsState.requestsCanView = true;
     permissionsState.casesCanExport = true;
     permissionsState.clientsCanView = true;
     permissionsState.auditCanView = true;
@@ -810,11 +816,38 @@ describe('App calendar client navigation', () => {
 
     const openCase = await screen.findByRole('button', { name: 'open existing case tasks' });
     expect((openCase as HTMLButtonElement).disabled).toBe(true);
+    if (permission === 'casesCanView') {
+      expect(screen.getByRole('button', { name: 'open result case' })).toHaveProperty('disabled', true);
+    }
     fireEvent.click(openCase);
 
     expect(screen.queryByTestId('case-detail')).toBeNull();
     expect(window.location.search).toContain('requestId=7');
     expect(window.sessionStorage.getItem('pp.case-detail.91.view.v1')).toBeNull();
+  });
+
+  it.each([false, true])('opens the result case without task rights and checks the request permission on return (revoked=%s)', async revoked => {
+    permissionsState.tasksCanView = false;
+    window.history.replaceState({}, '', '/?ppTab=requests&requestId=7&summary=private-sales');
+    const view = render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'open result case' }));
+
+    expect((await screen.findByTestId('case-detail')).textContent).toContain('case 92');
+    expect(screen.getByTestId('case-navigation').textContent).toBe(JSON.stringify({ activeTab: 'overview' }));
+    expect(window.location.pathname).toBe('/cases/92');
+    expect(window.location.search).not.toMatch(/requestId|summary/);
+    if (revoked) {
+      permissionsState.requestsCanView = false;
+      view.rerender(<App />);
+      fireEvent.click(screen.getByRole('button', { name: 'back from case' }));
+      expect(screen.queryByTestId('requests-view')).toBeNull();
+      expect(window.location.search).not.toContain('requestId');
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'К заявке' }));
+      expect(await screen.findByText('open request 7')).toBeTruthy();
+      expect(window.location.search).not.toContain('summary');
+    }
   });
 
   it.each([false, true])('case navigation: carries the document deep-link through authentication loading=%s', async loading => {

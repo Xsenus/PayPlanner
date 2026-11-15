@@ -29,6 +29,7 @@ interface SalesRequestsPageProps {
   currentUserId?: number | null;
   canOpenTasks?: boolean;
   onOpenCaseTasks?: (caseId: number) => void;
+  onOpenResultCase?: (caseId: number, requestId: number) => void;
 }
 
 const SOURCE_LABELS: Record<SalesRequestSource, string> = {
@@ -183,7 +184,7 @@ const emptyForm = () => ({
  * Раздел «Заявки»: список, создание с поиском клиента и проверкой дел, карточка с переходами по статусам.
  * Доступ задаёт серверный раздел прав «requests»; здесь только отображение и подсказки.
  */
-export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allowConfigure = false, initialRequestId = null, currentUserId = null, canOpenTasks = false, onOpenCaseTasks }: SalesRequestsPageProps) {
+export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allowConfigure = false, initialRequestId = null, currentUserId = null, canOpenTasks = false, onOpenCaseTasks, onOpenResultCase }: SalesRequestsPageProps) {
   const toast = useToast();
   const dialog = useDialog();
   const timeZone = useUserTimeZone();
@@ -222,8 +223,8 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const loadedDetailSequence = useRef(0);
   const loadedDetailActorId = useRef<number | null>(null);
   const caseNavigationPending = useRef(false);
-  const caseNavigationContext = useRef({ currentUserId, onOpenCaseTasks, busy });
-  caseNavigationContext.current = { currentUserId, onOpenCaseTasks, busy };
+  const caseNavigationContext = useRef({ currentUserId, onOpenCaseTasks, onOpenResultCase, busy, request: detail?.request });
+  caseNavigationContext.current = { currentUserId, onOpenCaseTasks, onOpenResultCase, busy, request: detail?.request };
   const canEditRequest = useRef(allowEdit);
   canEditRequest.current = allowEdit;
 
@@ -365,6 +366,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     try {
       const loaded = await apiService.getSalesRequest(id);
       if (sequence !== detailSequence.current || actorId !== caseNavigationContext.current.currentUserId) return;
+      if (loaded?.request?.id !== id) throw new Error('Не удалось подтвердить номер открываемой заявки.');
       loadedDetailSequence.current = sequence;
       loadedDetailActorId.current = actorId;
       setDetail(loaded);
@@ -385,11 +387,16 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     setConflict(false);
   };
 
-  const openLinkedCaseTasks = async () => {
-    const caseId = detail?.request.clientCaseId;
+  const openRequestCase = async (destination: 'tasks' | 'result') => {
+    const openedRequest = detail?.request;
+    if (!openedRequest) return;
+    const openingResult = destination === 'result';
+    if (openingResult && openedRequest.finalKind !== 'Success') return;
+    const caseId = openingResult ? openedRequest.resultClientCaseId : openedRequest.clientCaseId;
+    const canNavigate = openingResult ? onOpenResultCase : onOpenCaseTasks;
     const sequence = detailSequence.current;
     const actorId = currentUserId;
-    if (!onOpenCaseTasks || currentUserId === null || loadedDetailActorId.current !== currentUserId
+    if (!canNavigate || currentUserId === null || loadedDetailActorId.current !== currentUserId
       || busy || caseNavigationPending.current || loadedDetailSequence.current !== sequence
       || typeof caseId !== 'number' || !Number.isSafeInteger(caseId) || caseId <= 0) return;
 
@@ -397,7 +404,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     try {
       if (editing || creating || taskForm.title.trim() || taskForm.assigneeUserId || contactComment.trim()) {
         const confirmed = await dialog.confirm({
-          title: 'Перейти к задачам дела?',
+          title: openingResult ? 'Перейти к созданному делу?' : 'Перейти к задачам дела?',
           description: 'Открытые формы заявки и незавершённое поручение будут закрыты. Введённые данные не сохранятся.',
           confirmLabel: 'Перейти',
           cancelLabel: 'Остаться',
@@ -405,8 +412,14 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         if (!confirmed) return;
       }
       const current = caseNavigationContext.current;
-      if (sequence !== detailSequence.current || actorId !== current.currentUserId || current.busy || !current.onOpenCaseTasks) return;
-      current.onOpenCaseTasks(caseId);
+      if (sequence !== detailSequence.current || actorId !== current.currentUserId || current.busy
+        || current.request?.id !== openedRequest.id) return;
+      if (openingResult) {
+        if (current.request.finalKind === 'Success' && current.request.resultClientCaseId === caseId)
+          current.onOpenResultCase?.(caseId, openedRequest.id);
+      } else if (current.request.clientCaseId === caseId) {
+        current.onOpenCaseTasks?.(caseId);
+      }
     } finally {
       caseNavigationPending.current = false;
     }
@@ -557,6 +570,8 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
 
   const openStatuses = detail ? statuses.filter((item) => item.id !== detail.request.statusId && item.isActive !== false) : [];
   const finalClosed = detail ? detail.request.finalKind !== 'None' : false;
+  const resultCaseId = detail?.request.finalKind === 'Success' ? detail.request.resultClientCaseId : null;
+  const hasResultCase = typeof resultCaseId === 'number' && Number.isSafeInteger(resultCaseId) && resultCaseId > 0;
   const stageEnteredAt = detail ? formatDateTimeInTimeZone(detail.request.statusEnteredAt, timeZone) : '';
   const stageDueAt = detail?.request.slaDueAt ? formatDateTimeInTimeZone(detail.request.slaDueAt, timeZone) : '';
   const stageOverdue = isStageOverdue(detail?.request.slaDueAt);
@@ -871,7 +886,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           {onOpenCaseTasks && typeof detail.request.clientCaseId === 'number'
             && Number.isSafeInteger(detail.request.clientCaseId) && detail.request.clientCaseId > 0 ? (
               <div className="mt-2 text-sm">
-                <button type="button" disabled={busy} onClick={() => void openLinkedCaseTasks()} className="text-blue-700 underline disabled:opacity-50">
+                <button type="button" disabled={busy} onClick={() => void openRequestCase('tasks')} className="text-blue-700 underline disabled:opacity-50">
                   Открыть задачи дела
                 </button>
                 <p className="mt-1 text-xs text-slate-500">Рабочая задача создаётся в деле и не открывает заявку юристу. Данные заявки не переносятся.</p>
@@ -932,10 +947,16 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
             </div>
           ) : null}
           {finalClosed ? (
-            <p className="mt-2 text-sm text-slate-600">
-              Заявка закрыта {detail.request.closedAt?.slice(0, 10)}.
-              {detail.request.resultClientCaseId ? ` Создано дело №${detail.request.resultClientCaseId}.` : ''}
-            </p>
+            <div className="mt-2 text-sm text-slate-600">
+              <p>
+                Заявка закрыта{detail.request.closedAt ? ` ${detail.request.closedAt.slice(0, 10)}` : ''}.
+                {hasResultCase ? ` Создано дело №${resultCaseId}.` : ''}
+              </p>
+              {hasResultCase && onOpenResultCase ? (
+                <button type="button" disabled={busy} onClick={() => void openRequestCase('result')}
+                  className="mt-1 text-blue-700 underline disabled:opacity-50">Открыть созданное дело</button>
+              ) : null}
+            </div>
           ) : null}
 
           <h3 className="mt-3 text-sm font-semibold text-slate-700">Задачи по заявке</h3>

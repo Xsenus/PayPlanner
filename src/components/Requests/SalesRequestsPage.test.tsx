@@ -749,6 +749,53 @@ describe('SalesRequestsPage', () => {
     expect(screen.queryByRole('button', { name: 'Открыть задачи дела' })).toBeNull();
   });
 
+  it('opens the case created by successful closure without task access', async () => {
+    const onOpenResultCase = vi.fn();
+    const onOpenCaseTasks = vi.fn();
+    vi.mocked(apiService.getSalesRequest).mockResolvedValue(detail(request({
+      finalKind: 'Success', closedAt: '2026-11-13T00:00:00Z', resultClientCaseId: 99,
+    })));
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics={false}
+      initialRequestId={7} currentUserId={1} onOpenResultCase={onOpenResultCase} onOpenCaseTasks={onOpenCaseTasks} />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Открыть созданное дело' }));
+
+    expect(onOpenResultCase).toHaveBeenCalledExactlyOnceWith(99, 7);
+    expect(screen.queryByRole('button', { name: 'Открыть задачи дела' })).toBeNull();
+    expect(onOpenCaseTasks).not.toHaveBeenCalled();
+    expect(apiService.transitionSalesRequest).not.toHaveBeenCalled();
+    expect(apiService.createTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { finalKind: 'Failure', resultClientCaseId: 99 },
+    { finalKind: 'None', resultClientCaseId: 99 },
+    { finalKind: 'Success', resultClientCaseId: -1 },
+    { finalKind: 'Success', resultClientCaseId: 1.5 },
+  ] as const)('does not open a result case for $finalKind with $resultClientCaseId', async overrides => {
+    const onOpenResultCase = vi.fn();
+    vi.mocked(apiService.getSalesRequest).mockResolvedValue(detail(request(overrides)));
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false}
+      initialRequestId={7} currentUserId={1} onOpenResultCase={onOpenResultCase} />);
+
+    await screen.findByTestId('sales-request-detail');
+
+    expect(screen.queryByRole('button', { name: 'Открыть созданное дело' })).toBeNull();
+    expect(onOpenResultCase).not.toHaveBeenCalled();
+  });
+
+  it('rejects a result case from a response for a different request', async () => {
+    const onOpenResultCase = vi.fn();
+    vi.mocked(apiService.getSalesRequest).mockResolvedValue(detail(request({ id: 8, finalKind: 'Success', resultClientCaseId: 99 })));
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false}
+      initialRequestId={7} currentUserId={1} onOpenResultCase={onOpenResultCase} />);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+
+    expect(screen.queryByRole('button', { name: 'Открыть созданное дело' })).toBeNull();
+    expect(onOpenResultCase).not.toHaveBeenCalled();
+  });
+
   it('keeps a request draft when case navigation is cancelled', async () => {
     const onOpenCaseTasks = vi.fn();
     confirm.mockResolvedValue(false);

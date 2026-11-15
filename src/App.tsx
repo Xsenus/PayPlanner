@@ -406,6 +406,7 @@ function AppContent() {
     setCaseNavigation(current => current?.view === view ? null : current);
   }, []);
   const [caseReturnTab, setCaseReturnTab] = useState<Tab>('cases');
+  const requestCaseOrigin = useRef<{ userId: number; requestId: number; caseId: number } | null>(null);
   const [initialCaseId, setInitialCaseId] = useState<number | 'all'>('all');
   const [initialClientSection, setInitialClientSection] = useState<'payments' | 'accounts' | 'acts' | undefined>(undefined);
   const [authView, setAuthView] = useState<AuthView>('login');
@@ -788,12 +789,13 @@ function AppContent() {
   );
 
   const openCaseDetailSection = useCallback(
-    (caseId: number, section: 'tasks' | 'documents' | 'court' | 'workOrder') => {
+    (caseId: number, section: 'overview' | 'tasks' | 'documents' | 'court' | 'workOrder') => {
       if (!permissions.cases.canView || !(caseId > 0)) {
         return;
       }
 
       contractCaseDocumentOrigin.current = null;
+      requestCaseOrigin.current = null;
       setCaseNavigation({ caseId, view: { tab: section } });
       setSelectedCaseId(caseId);
       setCaseReturnTab(activeTab === 'caseDetail' ? 'cases' : activeTab);
@@ -808,6 +810,14 @@ function AppContent() {
     window.history.replaceState({}, document.title, `/cases/${caseId}?ppCaseTab=tasks`);
     openCaseDetailSection(caseId, 'tasks');
   }, [openCaseDetailSection, permissions.cases.canView, permissions.tasks.canView, permissionsLoaded, user]);
+
+  const openRequestResultCase = useCallback((caseId: number, requestId: number) => {
+    if (!user || !permissionsLoaded || activeTab !== 'requests' || !permissions.requests.canView || !permissions.cases.canView
+      || !Number.isSafeInteger(caseId) || caseId <= 0 || !Number.isSafeInteger(requestId) || requestId <= 0) return;
+    window.history.replaceState({}, document.title, `/cases/${caseId}`);
+    openCaseDetailSection(caseId, 'overview');
+    requestCaseOrigin.current = { userId: user.id, requestId, caseId };
+  }, [activeTab, openCaseDetailSection, permissions.cases.canView, permissions.requests.canView, permissionsLoaded, user]);
 
   const openTaskDetail = useCallback(
     (taskId: number, options?: {
@@ -1051,6 +1061,7 @@ function AppContent() {
       caseConversationReturn.current = null;
       contractCaseDocumentOrigin.current = null;
       contractTaskOrigin.current = null;
+      requestCaseOrigin.current = null;
       setSelectedLegalEntityId(null);
       setContractOrganization(null);
       setSelectedCaseId(null);
@@ -1576,6 +1587,7 @@ function AppContent() {
                 currentUserId={user?.id ?? null}
                 canOpenTasks={Boolean(user && permissionsLoaded && permissions.tasks.canView)}
                 onOpenCaseTasks={user && permissionsLoaded && permissions.cases.canView && permissions.tasks.canView ? openRequestCaseTasks : undefined}
+                onOpenResultCase={user && permissionsLoaded && permissions.cases.canView ? openRequestResultCase : undefined}
               />
             )
           : renderNoAccess('Раздел заявок недоступен для вашей роли.');
@@ -1660,6 +1672,9 @@ function AppContent() {
           );
         }
 
+        const requestOrigin = requestCaseOrigin.current;
+        const requestReturnId = caseReturnTab === 'requests' && requestOrigin && requestOrigin.caseId === selectedCaseId
+          && requestOrigin.userId === user?.id && permissionsLoaded && permissions.requests.canView ? requestOrigin.requestId : null;
         return (
           <CaseDetailPage
             caseId={selectedCaseId}
@@ -1694,17 +1709,24 @@ function AppContent() {
             onBack={() => {
               const origin = contractCaseDocumentOrigin.current;
               contractCaseDocumentOrigin.current = null;
+              if (requestReturnId && requestCaseOrigin.current === requestOrigin) {
+                window.history.replaceState({}, document.title, `/?ppTab=requests&requestId=${requestReturnId}`);
+              }
+              requestCaseOrigin.current = null;
               if (caseReturnTab === 'contractDetail' && permissions.contracts.canView && origin && origin.position.caseId === selectedCaseId) {
                 setSelectedContractId(origin.contractId);
                 setContractCaseDocumentReturn(origin);
               }
               setSelectedCaseId(null);
-              setActiveTab(caseReturnTab === 'caseDetail' ? 'cases' : caseReturnTab);
+              const returnTo = caseReturnTab === 'caseDetail' || (caseReturnTab === 'requests' && !permissions.requests.canView)
+                ? 'cases' : caseReturnTab;
+              setActiveTab(returnTo);
               setCaseReturnTab('cases');
             }}
             backLabel={caseReturnTab === 'contractDetail' && permissions.contracts.canView
               && contractCaseDocumentOrigin.current?.position.caseId === selectedCaseId ? 'К документам договора'
-              : caseReturnTab === 'accountsIncome' && taskBillingAnalysis?.open ? 'К анализу оплаты задач' : undefined}
+              : caseReturnTab === 'accountsIncome' && taskBillingAnalysis?.open ? 'К анализу оплаты задач'
+                : requestReturnId ? 'К заявке' : undefined}
             onOpenClient={(clientId, caseId) =>
               handleOpenClient(clientId, caseId, { returnTo: { tab: 'caseDetail' } })
             }
