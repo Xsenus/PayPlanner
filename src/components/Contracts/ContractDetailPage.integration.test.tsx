@@ -3382,7 +3382,8 @@ describe('ContractDetailPage integration', () => {
     }
   });
 
-  it('confirms only the agreed portion of the installment debt', async () => {
+  it.each(['same-schedule', 'accounting-row', 'different-installment', 'changed-payment'] as const)(
+    'checks installment closure against the preview (%s)', async outcome => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;
     const installments = [
@@ -3394,13 +3395,26 @@ describe('ContractDetailPage integration', () => {
       ownershipConfirmed: true, installmentCancellationVersion: 'reviewed-installments', closableInstallmentOutstanding: 400, installments };
     const initial = { hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
       hasStandalonePayments: false, settlementVersion: 'reviewed-contract', invoices: [invoice] };
+    const [may, june, july] = installments;
+    const updatedSchedule = [
+      may,
+      { ...june, outstanding: 250, cancelledAmount: 50 },
+      { ...july, outstanding: 0, cancelledAmount: 100 },
+    ];
+    if (outcome === 'accounting-row') {
+      updatedSchedule[1] = { ...june, amount: 250, outstanding: 250 };
+      updatedSchedule.push({ ...june, id: 54, amount: 50, outstanding: 0, cancelledAmount: 50 });
+    } else if (outcome === 'different-installment') {
+      updatedSchedule[1] = { ...june, outstanding: 150, cancelledAmount: 150 };
+      updatedSchedule[2] = july;
+    } else if (outcome === 'changed-payment') {
+      updatedSchedule[0] = { ...may, paid: 550 };
+      updatedSchedule[1] = { ...updatedSchedule[1], paid: 50 };
+    }
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(initial).mockResolvedValueOnce({
       ...initial, unpaidInvoiceAmount: 250, settlementVersion: 'new-contract',
       invoices: [{ ...invoice, outstanding: 250, cancelledOutstanding: 150, closableInstallmentOutstanding: 250,
-        installmentCancellationVersion: 'new-installments', installments: [
-          installments[0], { ...installments[1], outstanding: 250, cancelledAmount: 50 },
-          { ...installments[2], outstanding: 0, cancelledAmount: 100 },
-        ] }],
+        installmentCancellationVersion: 'new-installments', installments: updatedSchedule }],
     });
     vi.mocked(apiService.cancelInvoice).mockReset().mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
@@ -3416,7 +3430,13 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.cancelInvoice).not.toHaveBeenCalled();
     fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить отмену взносов' }));
-    expect(await dialog.findByText(/По счёту Д-41 закрыто 150 ₽ задолженности/)).toBeTruthy();
+    if (outcome === 'same-schedule' || outcome === 'accounting-row') {
+      expect(await dialog.findByText(/По счёту Д-41 закрыто 150 ₽ задолженности/)).toBeTruthy();
+    } else {
+      expect(await dialog.findByText('График взносов отличается от подтверждённого расчёта.')).toBeTruthy();
+      expect(dialog.queryByText(/По счёту Д-41 закрыто 150 ₽ задолженности/)).toBeNull();
+      expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    }
     expect(apiService.cancelInvoice).toHaveBeenCalledExactlyOnceWith(41, 'По соглашению', 'Reject', null, null, null, 'InstallmentRemainders',
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed-installments', installmentAmountToClose: 150 });
     expect(apiService.terminateContract).not.toHaveBeenCalled();

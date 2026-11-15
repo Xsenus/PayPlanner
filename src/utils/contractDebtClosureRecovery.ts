@@ -1,8 +1,13 @@
 import { captureAuthSessionIdentity } from '../services/authService';
 
+export type DebtClosureInstallmentEvidence = { id: number; dueDate: string; paidCents: number; outstandingAfterCents: number };
+
 export type DebtClosureRecovery = {
   attemptId: string;
-  evidence: { invoiceId: number; requested: number; outstandingBefore: number; paidBefore: number; cancelledBefore: number };
+  evidence: {
+    invoiceId: number; requested: number; outstandingBefore: number; paidBefore: number; cancelledBefore: number;
+    installments?: DebtClosureInstallmentEvidence[];
+  };
   scope: 'DirectInvoiceRemainder' | 'InstallmentRemainders' | 'UnpaidInstallmentsOnly';
   partial: boolean;
 };

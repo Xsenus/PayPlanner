@@ -8,8 +8,9 @@ import { formatCurrencySmart } from '../../utils/formatters';
 import { toRuDate } from '../../utils/dateUtils';
 import { validateContractTerminationCheck } from '../../utils/contracts';
 import { createClientRequestId } from '../../utils/clientRequestId';
+import { exactMoneyCents } from '../../utils/lineItemMoney';
 import { clearDebtClosureRecovery, readDebtClosureRecovery, writeDebtClosureRecovery,
-  type DebtClosureRecovery } from '../../utils/contractDebtClosureRecovery';
+  type DebtClosureInstallmentEvidence, type DebtClosureRecovery } from '../../utils/contractDebtClosureRecovery';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 
 export type ContractTerminationInput = {
@@ -65,15 +66,36 @@ function debtClosureNotice(number: string, recovery: DebtClosureRecovery) {
     ? `Неоплаченные остатки по счёту ${number} закрыты.` : `Неоплаченные взносы по счёту ${number} отменены.`;
 }
 
+function nonnegativeCents(amount: number | undefined) {
+  const cents = typeof amount === 'number' ? exactMoneyCents(amount) : null;
+  const result = cents === null ? NaN : Number(cents);
+  return Number.isSafeInteger(result) && result >= 0 ? result : NaN;
+}
+
+function confirmsInstallmentClosure(installments: Installment[] | undefined, expected: DebtClosureInstallmentEvidence[] | undefined) {
+  if (expected === undefined) return true;
+  if (!Array.isArray(expected) || expected.length === 0 || !installments || installments.length < expected.length) return false;
+  const remaining = new Map(installments.map(item => [item.id, item]));
+  for (const proof of expected) {
+    const current = proof && remaining.get(proof.id);
+    if (!current || current.dueDate !== proof.dueDate || nonnegativeCents(current.paid) !== proof.paidCents
+      || nonnegativeCents(current.outstanding) !== proof.outstandingAfterCents) return false;
+    remaining.delete(proof.id);
+  }
+  // Partial cancellations can add a closed accounting row alongside the original installment.
+  return [...remaining.values()].every(item => item.paid === 0 && item.outstanding === 0
+    && item.cancelledAmount > 0 && item.amount === item.cancelledAmount);
+}
+
 function confirmsDebtClosure(invoice: TerminationInvoice | undefined, expected: CancellationEvidence) {
   if (!invoice?.ownershipConfirmed || invoice.direction !== 'Income' || invoice.id !== expected.invoiceId) return false;
   const cents = [invoice.paid, expected.paidBefore, invoice.outstanding, expected.outstandingBefore,
     invoice.cancelledOutstanding, expected.cancelledBefore, expected.requested]
-    .map(amount => typeof amount === 'number' ? Math.round(amount * 100) : NaN);
+    .map(nonnegativeCents);
   if (!cents.every(amount => Number.isSafeInteger(amount) && amount >= 0)) return false;
   const [paid, paidBefore, outstanding, outstandingBefore, cancelled, cancelledBefore, requested] = cents;
   return requested > 0 && paid === paidBefore && cancelled - cancelledBefore === requested
-    && outstandingBefore - outstanding === requested;
+    && outstandingBefore - outstanding === requested && confirmsInstallmentClosure(invoice.installments, expected.installments);
 }
 
 function compareInstallments(previous: Installment[] | undefined, current: Installment[] | undefined) {
@@ -122,7 +144,7 @@ function previewInstallmentClosure(invoice: TerminationInvoice, amount: number, 
   for (const installment of schedule.slice().reverse()) {
     if (remaining === 0) break;
     if (unpaidOnly && installment.hasReceivedMoney) continue;
-    const before = Math.round(installment.outstanding * 100);
+    const before = nonnegativeCents(installment.outstanding);
     if (!Number.isSafeInteger(before) || before <= 0) continue;
     const closed = Math.min(remaining, before);
     affected.push({ ...installment, closed, after: before - closed });
@@ -254,10 +276,11 @@ export function ContractTerminationDialog({
   async function cancelInstallments() {
     const reason = cancellationReason.trim();
     if (!cancellation || !reason || !validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || cancellationNeedsReview || unconfirmedCancellation
-      || closureToVerify.current || !canCancelInstallments || submitting.current || !owner.isCurrent()) return;
+      || closureToVerify.current || scheduleUnconfirmed || !canCancelInstallments || submitting.current || !owner.isCurrent()) return;
     const evidence: CancellationEvidence = {
       invoiceId: cancellation.id, requested: amountToClose / 100,
       outstandingBefore: cancellation.outstanding, paidBefore: cancellation.paid, cancelledBefore: cancellation.cancelledOutstanding,
+      ...(expectedInstallments ? { installments: expectedInstallments } : {}),
     };
     let attemptId: string;
     try { attemptId = createClientRequestId(); }
@@ -403,6 +426,14 @@ export function ContractTerminationDialog({
   const installmentPreview = selectedInvoice && cancellation && validCancellationAmount && cancellation.scope !== 'DirectInvoiceRemainder'
     ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
     : [];
+  const previewBalances = new Map(installmentPreview.map(item => [item.id, item.after]));
+  const expectedInstallments = installmentPreview.length ? selectedInvoice?.installments?.map(item => ({
+    id: item.id, dueDate: item.dueDate, paidCents: nonnegativeCents(item.paid),
+    outstandingAfterCents: previewBalances.get(item.id) ?? nonnegativeCents(item.outstanding),
+  })) : undefined;
+  const scheduleUnconfirmed = cancellation !== null && cancellation.scope !== 'DirectInvoiceRemainder' && validCancellationAmount
+    && (expectedInstallments?.some(item => !Number.isSafeInteger(item.paidCents) || !Number.isSafeInteger(item.outstandingAfterCents))
+      || (check?.contractId !== undefined && !expectedInstallments));
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
   const financialReviewChanged = Boolean(check?.financialReviewVersion && reviewedFinancialCheck?.financialReviewVersion
     && check.financialReviewVersion !== reviewedFinancialCheck.financialReviewVersion);
@@ -863,9 +894,12 @@ export function ContractTerminationDialog({
                   <textarea rows={2} maxLength={1000} value={cancellationReason}
                     onChange={event => setCancellationReason(event.target.value)} className={inputClass} />
                 </label>}
+                {scheduleUnconfirmed && <p role="alert" className="text-sm text-amber-900">
+                  Не удалось подтвердить график взносов. Обновите расчёт перед отменой.
+                </p>}
                 <div className="flex gap-3">
                   <button type="button" onClick={() => setCancellationInvoiceId(null)} className="rounded-lg border px-3 py-2">Назад к расчёту</button>
-                  <button type="button" disabled={!validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || cancellationNeedsReview || !cancellationReason.trim()} onClick={() => void cancelInstallments()}
+                  <button type="button" disabled={!validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || cancellationNeedsReview || scheduleUnconfirmed || !cancellationReason.trim()} onClick={() => void cancelInstallments()}
                     className="rounded-lg bg-orange-700 px-3 py-2 font-semibold text-white disabled:opacity-50">
                     {busy ? 'Закрываем остаток…'
                       : cancellation.scope === 'DirectInvoiceRemainder' ? 'Подтвердить закрытие остатка' : 'Подтвердить отмену взносов'}
@@ -900,6 +934,9 @@ export function ContractTerminationDialog({
                 )}
                 {invoiceToReview ? (
                   <>
+                    {unconfirmedCancellation.installments !== undefined
+                      && !confirmsInstallmentClosure(invoiceToReview.installments, unconfirmedCancellation.installments)
+                      && <p>График взносов отличается от подтверждённого расчёта.</p>}
                     <p>Запрошено к закрытию {money(unconfirmedCancellation.requested)}. Остаток до запроса {money(unconfirmedCancellation.outstandingBefore)}.</p>
                     <p>Текущий остаток {money(invoiceToReview.outstanding)}. Всего отменено {money(invoiceToReview.cancelledOutstanding ?? 0)}.</p>
                     <p>До запроса оплачено {money(unconfirmedCancellation.paidBefore)}, отменено {money(unconfirmedCancellation.cancelledBefore)}. Сейчас оплачено {money(invoiceToReview.paid)}.</p>
