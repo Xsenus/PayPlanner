@@ -1127,6 +1127,49 @@ describe('InvoiceModal integration', () => {
     }
   });
 
+  it.each(['series exhausted', 'preview unavailable'] as const)('requires a manual invoice number only when exhaustion is confirmed (%s)', async scenario => {
+    const numbering = vi.mocked(apiService.getNextInvoiceNumber);
+    const previous = numbering.getMockImplementation()!;
+    const date = '2027-02-11';
+    numbering.mockImplementation(async (requestedDate, signal) => {
+      if (requestedDate !== date) return previous(requestedDate, signal);
+      if (scenario === 'preview unavailable') throw new Error('Предварительный номер недоступен');
+      return { year: 2027, nextNumber: '', startNumber: 1, allocationStrategy: 'max-plus-one' };
+    });
+    try {
+      const submit = vi.fn().mockResolvedValue(undefined);
+      render(<InvoiceModal open mode="create" invoice={null} onClose={vi.fn()} onSubmit={submit} submitting={false}
+        clients={[createTestClient(69, 'Клиент')]} responsibles={[]} lookupsLoading={false} defaultClientId={69} relatedPayments={[]} />);
+      const form = document.getElementById('invoice-edit-form') as HTMLFormElement;
+      const number = screen.getByLabelText('Номер счёта');
+      await act(async () => {
+        fireEvent.change(screen.getByLabelText('Дата выставления', { selector: 'input[type="date"]' }), { target: { value: date } });
+      });
+      if (scenario === 'series exhausted') {
+        expect(number).toHaveProperty('required', true);
+        expect(await screen.findByText('В годовой серии нет следующего номера. Укажите свободный номер вручную.')).toBeTruthy();
+        fireEvent.submit(form);
+        expect(submit).not.toHaveBeenCalled();
+        expect(toastErrorMock).toHaveBeenCalledWith('В годовой серии нет следующего номера. Укажите свободный номер вручную.', 'Проверьте данные счета');
+        fireEvent.change(number, { target: { value: 'РУЧНОЙ-1' } });
+        expect(screen.getByText(/свободен ли этот номер в 2027 году/)).toBeTruthy();
+      } else {
+        expect(number).toHaveProperty('required', false);
+      }
+      fireEvent.submit(form);
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({ date: expect.stringMatching(/^2027-02-11/) });
+      if (scenario === 'series exhausted') {
+        expect(submit.mock.calls[0][0]).toMatchObject({ number: 'РУЧНОЙ-1' });
+        expect(submit.mock.calls[0][0].assignNumberOnSave).toBeUndefined();
+      } else {
+        expect(submit.mock.calls[0][0]).toMatchObject({ number: '', assignNumberOnSave: true });
+      }
+    } finally {
+      numbering.mockImplementation(previous);
+    }
+  });
+
   it('preserves the invoice draft if its number is taken in the new year', async () => {
     const invoice = {
       id: 689, number: '1', date: '2027-12-31', dueDate: '2028-01-02',

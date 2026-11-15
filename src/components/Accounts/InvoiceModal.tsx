@@ -405,6 +405,7 @@ function invoiceEditorContentKey(content: InvoiceEditorContent): string {
   });
 }
 
+const INVOICE_MANUAL_NUMBER_REQUIRED = 'В годовой серии нет следующего номера. Укажите свободный номер вручную.';
 const INVOICE_DRAFT_CONFLICT = 'Счёт изменился после начала редактирования. Ваши правки сохранены в форме.';
 
 function invoiceEditorPlanKey(plan: InstallmentPlanInput | null): string {
@@ -1049,6 +1050,7 @@ export function InvoiceModal({
   const [invoiceNumberHint, setInvoiceNumberHint] = useState<{ request: object; number: string } | null>(null);
   const invoiceNumberHelpId = useId();
   const invoiceDateYear = form.date.slice(0, 4);
+  const invoiceNumberYearHelp = `При сохранении CRM проверит, свободен ли этот номер в ${invoiceDateYear} году.`;
   const movingInvoiceToAnotherYear = mode === 'edit' && Boolean(invoice?.date && form.date)
     && invoice?.date.slice(0, 4) !== invoiceDateYear;
   const contractPreviewRequestRef = useRef(0);
@@ -2156,6 +2158,7 @@ export function InvoiceModal({
       ? { date: form.date, capture: captureEditorDraft }
       : null, [open, mode, form.date, form.number, captureEditorDraft]);
   const confirmedInvoiceNumber = invoiceNumberHint?.request === invoiceNumberRequest ? invoiceNumberHint?.number : undefined;
+  const requiresManualInvoiceNumber = confirmedInvoiceNumber === '';
   useEffect(() => {
     const request = invoiceNumberRequest;
     if (!request) return;
@@ -3120,8 +3123,8 @@ export function InvoiceModal({
       }
 
       const number = form.number.trim();
-      if (!number && mode === 'edit') {
-        setLocalError(t('invoiceNumber') ?? 'Номер счёта обязателен');
+      if (!number && (mode === 'edit' || requiresManualInvoiceNumber)) {
+        setLocalError(requiresManualInvoiceNumber ? INVOICE_MANUAL_NUMBER_REQUIRED : (t('invoiceNumber') ?? 'Номер счёта обязателен'));
         return;
       }
       if (!form.date) {
@@ -4704,19 +4707,19 @@ export function InvoiceModal({
                                       ? `Предварительно №${confirmedInvoiceNumber}`
                                       : undefined}
                                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
-                                    required={mode === 'edit'}
+                                    required={mode === 'edit' || requiresManualInvoiceNumber}
                                     aria-describedby={mode === 'create' || movingInvoiceToAnotherYear ? invoiceNumberHelpId : undefined}
                                   />
                                 </label>
                                 {mode === 'create' && (
                                   <p id={invoiceNumberHelpId} className="text-xs text-slate-500">
-                                    {confirmedInvoiceNumber === ''
-                                      ? 'В годовой серии нет следующего номера. Укажите свободный номер вручную.'
-                                      : 'Оставьте поле пустым, чтобы присвоить номер при сохранении.'}
+                                    {requiresManualInvoiceNumber ? INVOICE_MANUAL_NUMBER_REQUIRED
+                                      : form.number.trim() && invoiceDateYear ? invoiceNumberYearHelp
+                                        : 'Оставьте поле пустым, чтобы присвоить номер при сохранении.'}
                                   </p>
                                 )}
                                 {movingInvoiceToAnotherYear && <p id={invoiceNumberHelpId} className="text-xs text-slate-600">
-                                  При сохранении CRM проверит, свободен ли этот номер в {invoiceDateYear} году.
+                                  {invoiceNumberYearHelp}
                                 </p>}
                               </div>
                               <label className="flex flex-col gap-1 text-sm">
