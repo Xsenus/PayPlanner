@@ -45,12 +45,18 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
             _ => "WO-CONTRACT"
         };
         var basis = string.IsNullOrWhiteSpace(requestedNumber) ? $"{prefix}-{caseId}-{workOrderId}" : requestedNumber.Trim();
+        var maximumLength = NumberMaxLength(kind);
         // Preserve the first available suffix, but query 128 candidates at once
         // instead of one database round trip for each occupied number.
         for (long first = 1; first <= int.MaxValue; first += 128)
         {
             var candidates = Enumerable.Range(0, (int)Math.Min(128, int.MaxValue - first + 1))
-                .Select(offset => Candidate(basis, first + offset)).ToArray();
+                .Select(offset =>
+                {
+                    var ordinal = first + offset;
+                    var suffix = ordinal == 1 ? "" : "-" + ordinal.ToString(CultureInfo.InvariantCulture);
+                    return BuildNumber(basis, suffix, maximumLength);
+                }).ToArray();
             var ledger = await LedgerNumbersAsync(kind, date, candidates, ct);
             var pending = await MatchingNumberClaims(kind, date, candidates).Select(c => c.Number).ToArrayAsync(ct);
             var occupied = kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(date.Year)
@@ -103,9 +109,7 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
                 .Select(offset =>
                 {
                     var suffix = "-К" + (first + offset).ToString(CultureInfo.InvariantCulture);
-                    var baseLength = Math.Min(originalNumber.Length, Act.NumberMaxLength - suffix.Length);
-                    if (baseLength > 0 && char.IsHighSurrogate(originalNumber[baseLength - 1])) baseLength--;
-                    return originalNumber[..baseLength] + suffix;
+                    return BuildNumber(originalNumber, suffix, Act.NumberMaxLength);
                 }).ToArray();
             var ledger = await LedgerNumbersAsync(GeneratedFinancialDocumentKind.Act, date, candidates, ct);
             var pending = await MatchingNumberClaims(GeneratedFinancialDocumentKind.Act, date, candidates)
@@ -120,7 +124,7 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
     public async Task<bool> ClaimAsync(GeneratedFinancialDocumentAttempt attempt, GeneratedFinancialDomainSnapshot domain, CancellationToken ct)
     {
         RequireTransaction();
-        if (domain.Number.Length is < 1 or > 120) return false;
+        if (domain.Number.Length == 0 || domain.Number.Length > NumberMaxLength(domain.Kind)) return false;
         if (domain.Kind == GeneratedFinancialDocumentKind.Invoice && InvoiceNumberYear.IncludesWorkOrders(domain.Date.Year))
             await InvoiceNumberYear.LockAsync(db, domain.Date.Year, ct);
         var dateKey = DateKey(domain.Date); var kind = KindName(domain.Kind);
@@ -251,11 +255,19 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
     public static string SourceKey(int workOrderId, int itemId) => $"work-order:{workOrderId}:item:{itemId}";
     private static string KindName(GeneratedFinancialDocumentKind kind) => kind switch
     { GeneratedFinancialDocumentKind.Invoice => "invoice", GeneratedFinancialDocumentKind.Act => "act", GeneratedFinancialDocumentKind.Contract => "contract", _ => throw new ArgumentOutOfRangeException(nameof(kind)) };
-    private static string Candidate(string basis, long ordinal)
+    private static int NumberMaxLength(GeneratedFinancialDocumentKind kind) => kind switch
     {
-        var suffix = ordinal == 1 ? "" : "-" + ordinal.ToString(CultureInfo.InvariantCulture);
-        var maximum = 120 - suffix.Length;
-        return (basis.Length > maximum ? basis[..maximum] : basis) + suffix;
+        GeneratedFinancialDocumentKind.Invoice => Invoice.NumberMaxLength,
+        GeneratedFinancialDocumentKind.Act => Act.NumberMaxLength,
+        GeneratedFinancialDocumentKind.Contract => Contract.NumberMaxLength,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    private static string BuildNumber(string basis, string suffix, int maximumLength)
+    {
+        var baseLength = Math.Min(basis.Length, maximumLength - suffix.Length);
+        if (baseLength > 0 && char.IsHighSurrogate(basis[baseLength - 1])) baseLength--;
+        return basis[..baseLength] + suffix;
     }
 }
 

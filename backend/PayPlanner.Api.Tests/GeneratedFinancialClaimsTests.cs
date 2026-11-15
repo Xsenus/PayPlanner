@@ -151,11 +151,32 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
             else if (kind == GeneratedFinancialDocumentKind.Act) f.Db.Acts.Add(new Act { Number = number, Date = date, Amount = 1m });
             else f.Db.Contracts.Add(new Contract { Number = number, Date = date, Amount = 1m });
         }
+        var maximumLength = kind switch
+        {
+            GeneratedFinancialDocumentKind.Invoice => Invoice.NumberMaxLength,
+            GeneratedFinancialDocumentKind.Act => Act.NumberMaxLength,
+            _ => Contract.NumberMaxLength,
+        };
+        var annualDate = new DateTime(2027, 1, 1);
+        var occupiedNumber = new string('x', maximumLength - 3) + "😀x";
+        if (kind == GeneratedFinancialDocumentKind.Invoice)
+            f.Db.Invoices.Add(new Invoice { Number = occupiedNumber, Date = annualDate });
+        else if (kind == GeneratedFinancialDocumentKind.Act)
+            f.Db.Acts.Add(new Act { Number = occupiedNumber, Date = annualDate, Amount = 1m });
+        else
+            f.Db.Contracts.Add(new Contract { Number = occupiedNumber, Date = annualDate, Amount = 1m });
         await f.Db.SaveChangesAsync();
+
         await using var tx = await f.Db.Database.BeginTransactionAsync(); var claims = new GeneratedFinancialClaims(f.Db);
         Assert.Equal("CLAIM-7", await claims.NextNumberAsync(kind, f.Case.Id, 42, date, " CLAIM ", default));
-        Assert.Equal("CLAIM", await claims.NextNumberAsync(kind, f.Case.Id, 42, date.AddDays(1), "CLAIM", default));
-        Assert.Equal(new string('x', 120), await claims.NextNumberAsync(kind, f.Case.Id, 42, date, new string('x', 130), default));
+        var expectedNextDay = kind == GeneratedFinancialDocumentKind.Contract ? "CLAIM-7" : "CLAIM";
+        Assert.Equal(expectedNextDay, await claims.NextNumberAsync(kind, f.Case.Id, 42, date.AddDays(1), "CLAIM", default));
+        Assert.Equal(new string('y', maximumLength),
+            await claims.NextNumberAsync(kind, f.Case.Id, 42, annualDate, new string('y', maximumLength + 10), default));
+        Assert.Equal(new string('x', maximumLength - 3) + "-2",
+            await claims.NextNumberAsync(kind, f.Case.Id, 42, annualDate.AddDays(25), occupiedNumber, default));
+        Assert.Equal(kind == GeneratedFinancialDocumentKind.Contract ? new string('x', maximumLength - 3) + "-2" : occupiedNumber,
+            await claims.NextNumberAsync(kind, f.Case.Id, 42, annualDate.AddYears(1), occupiedNumber, default));
         var prefix = kind switch { GeneratedFinancialDocumentKind.Invoice => "WO", GeneratedFinancialDocumentKind.Act => "WO-ACT", _ => "WO-CONTRACT" };
         Assert.Equal($"{prefix}-{f.Case.Id}-42", await claims.NextNumberAsync(kind, f.Case.Id, 42, date, null, default));
         Assert.Empty(await f.Db.GeneratedFinancialNumberClaims.ToArrayAsync()); await tx.RollbackAsync();
