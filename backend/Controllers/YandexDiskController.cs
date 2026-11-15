@@ -1296,7 +1296,7 @@ public sealed class YandexDiskController : ControllerBase
         if (verifyOnly)
             return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream, SourceIsCurrent, ct, folderVersion);
         return await WriteToBoundCaseFolderAsync(caseId, stored, binding, destination, stream, attachment.ContentType,
-            "CrmTaskFileUploadedToCaseFolder", "Вложение задачи сохранено в папке дела на Яндекс.Диске.",
+            "CrmTaskFileUploadedToCaseFolder", "Яндекс.Диск подтвердил наличие копии вложения задачи.",
             new { CaseId = caseId, TaskId = taskId, FileId = fileId }, SourceIsCurrent, ct, folderVersion);
     }
 
@@ -1373,7 +1373,7 @@ public sealed class YandexDiskController : ControllerBase
         if (verifyOnly)
             return await VerifyBoundCopyAsync(caseId, stored, binding, destination, stream, SourceIsCurrent, ct, folderVersion);
         return await WriteToBoundCaseFolderAsync(caseId, stored, binding, destination, stream, document.ContentType,
-            "CrmDocumentUploadedToCaseFolder", "Документ сохранён в папке дела на Яндекс.Диске.",
+            "CrmDocumentUploadedToCaseFolder", "Яндекс.Диск подтвердил наличие копии документа.",
             new { CaseId = caseId, DocumentId = documentId }, SourceIsCurrent, ct, folderVersion);
     }
 
@@ -1409,18 +1409,32 @@ public sealed class YandexDiskController : ControllerBase
         // Access and destination may change while the document is prepared, including during a replica read.
         if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is { } unavailable) return unavailable;
         if (!await sourceIsCurrent(ct)) return NotFound();
+
+        async Task<ObjectResult> RecordUnconfirmedWriteAsync()
+        {
+            await AddAuditAsync("CrmCaseFolderCopyUnconfirmed",
+                "CRM не подтвердила копию в папке дела на Яндекс.Диске. Файл мог сохраниться.", auditMetadata, ct);
+            return UnconfirmedBoundFolderWrite();
+        }
+
         try
         {
             var result = await _service.UploadToExistingFolderAsync(binding.ConnectionId, binding.Folder,
                 destination, stream, contentType, ct, folderVersion);
-            if (result.Success)
-            {
-                await AddAuditAsync(auditAction, auditDescription, auditMetadata, ct);
-                // The file may already exist remotely. A changed binding or source is not a confirmed copy.
-                if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is not null || !await sourceIsCurrent(ct))
-                    return UnconfirmedBoundFolderWrite();
-            }
-            return new YandexDiskOperationResultDto { Success = result.Success, Path = destination };
+            if (!result.Success) return new YandexDiskOperationResultDto { Success = false, Path = string.Empty };
+
+            if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is not null || !await sourceIsCurrent(ct))
+                return await RecordUnconfirmedWriteAsync();
+
+            await AddAuditAsync(auditAction, auditDescription, auditMetadata, ct);
+            // The journal write can wait behind another transaction. Check again before returning the path.
+            if (await CheckCaseFolderReadAsync(caseId, stored, ct, forEdit: true) is not null || !await sourceIsCurrent(ct))
+                return await RecordUnconfirmedWriteAsync();
+            return new YandexDiskOperationResultDto { Success = true, Path = destination };
+        }
+        catch (YandexDiskOperationException ex) when (ex.OutcomeUnknown)
+        {
+            return await RecordUnconfirmedWriteAsync();
         }
         catch (YandexDiskOperationException ex)
         {

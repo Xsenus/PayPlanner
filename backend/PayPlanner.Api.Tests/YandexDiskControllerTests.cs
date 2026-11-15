@@ -608,6 +608,12 @@ public sealed class YandexDiskControllerTests
         var replacement = Assert.IsType<ConflictObjectResult>(replaced.Result);
         Assert.Equal("case-disk-folder-selection-changed", JsonSerializer.SerializeToElement(replacement.Value).GetProperty("code").GetString());
         Assert.Equal(2, service.BoundUploadCount);
+        Assert.False(await db.ObjectAuditEvents.AnyAsync(item => item.Action == "CrmCaseFolderCopyUnconfirmed", ct));
+
+        service.BoundUploadFailure = new YandexDiskOperationException(502, "Ответ провайдера потерян.") { OutcomeUnknown = true };
+        var unknownWrite = await controller.UploadBoundCaseDocument(clientCase.Id, document.Id, bound.Version, ct);
+        Assert.Equal(502, Assert.IsType<ObjectResult>(unknownWrite.Result).StatusCode);
+        Assert.Null(unknownWrite.Value);
         service.BoundUploadFailure = null;
 
         var staleVerification = await controller.VerifyBoundCaseDocument(clientCase.Id, document.Id, originalVersion, null, ct);
@@ -668,6 +674,19 @@ public sealed class YandexDiskControllerTests
         Assert.Null(unboundDuringUpload.Value);
         Assert.Equal(4, service.BoundUploadCount);
         Assert.False(reader.Stream!.CanRead);
+
+        var confirmedLogs = await db.ObjectAuditEvents.Where(item => item.Action == "CrmDocumentUploadedToCaseFolder").ToListAsync(ct);
+        Assert.Equal(2, confirmedLogs.Count);
+        Assert.All(confirmedLogs, item => Assert.Equal("Яндекс.Диск подтвердил наличие копии документа.", item.Description));
+        var unconfirmedLogs = await db.ObjectAuditEvents.Where(item => item.Action == "CrmCaseFolderCopyUnconfirmed").ToListAsync(ct);
+        Assert.Equal(3, unconfirmedLogs.Count);
+        Assert.All(unconfirmedLogs, item =>
+        {
+            using var metadata = JsonDocument.Parse(item.MetadataJson!);
+            Assert.Equal(clientCase.Id, metadata.RootElement.GetProperty("caseId").GetInt32());
+            Assert.Equal(document.Id, metadata.RootElement.GetProperty("documentId").GetInt32());
+            Assert.False(metadata.RootElement.TryGetProperty("path", out _));
+        });
     }
 
     [Fact]
