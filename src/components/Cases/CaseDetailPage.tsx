@@ -1894,10 +1894,13 @@ function CaseDetailScreen({
   const diskCopyVersion = caseDiskFolderLinked ? caseDiskFolder.version : null;
   const currentDiskCopyVersion = useRef<string | null>(null);
   const [diskCopySelection, setDiskCopySelection] = useState<({ file: File } & CaseDiskCopyDestination) | null>(null);
-  const selectedDiskCopy = diskCopySelection && diskCopySelection.file === documentFile
-    && diskCopySelection.version === diskCopyVersion ? diskCopySelection : null;
-  const [diskCopyFolderPicker, setDiskCopyFolderPicker] = useState<typeof selectedDiskCopy>(null);
-  const choosingDiskCopyFolder = Boolean(selectedDiskCopy && diskCopyFolderPicker === selectedDiskCopy);
+  const requestedDiskCopy = diskCopySelection?.file === documentFile ? diskCopySelection : null;
+  const selectedDiskCopy = requestedDiskCopy?.version === diskCopyVersion ? requestedDiskCopy : null;
+  const diskCopyNeedsConfirmation = Boolean(requestedDiskCopy && !selectedDiskCopy);
+  const [diskCopyFolderPicker, setDiskCopyFolderPicker] = useState<typeof diskCopySelection>(null);
+  const activeDiskCopyPicker = diskCopyFolderPicker && diskCopyFolderPicker.file === documentFile
+    && diskCopyFolderPicker.version === diskCopyVersion ? diskCopyFolderPicker : null;
+  const choosingDiskCopyFolder = activeDiskCopyPicker !== null;
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
   const [diskBindingRevision, setDiskBindingRevision] = useState(0);
   const [pendingDiskCopies, setVisiblePendingDiskCopies] = useState(() => retainedDiskCopies.current);
@@ -1923,7 +1926,6 @@ function CaseDetailScreen({
   const handleCaseDiskBindingStatus = useCallback((status: CaseDiskBindingStatus) => {
     currentDiskCopyVersion.current = status.kind === 'ready' && status.folder.linked ? status.folder.version ?? null : null;
     setCaseDiskBindingStatus(status);
-    setDiskCopySelection(null);
     setDiskCopyFolderPicker(null);
     setDiskCopyRetryPicker(null);
     setDiskCopyReceipt(receipt => status.kind === 'ready' && status.folder.linked
@@ -3245,6 +3247,7 @@ function CaseDetailScreen({
   const uploadDocument = async () => {
     if (!caseItem || !captureScreen()) return;
     if (!canManageDocuments || choosingDiskCopyFolder) return;
+    if (requestedDiskCopy && currentDiskCopyVersion.current !== requestedDiskCopy.version) return;
     if (!documentFile) {
       setError('Выберите файл документа для загрузки.');
       return;
@@ -3282,8 +3285,8 @@ function CaseDetailScreen({
       }
       setActiveTab('documents');
       setDocumentReloadToken((value) => value + 1);
-      if (selectedDiskCopy) {
-        await copyDocumentToBoundFolder(caseItem.id, uploaded.id, uploaded.originalFileName || fileName, selectedDiskCopy, operation.isCurrent);
+      if (requestedDiskCopy) {
+        await copyDocumentToBoundFolder(caseItem.id, uploaded.id, uploaded.originalFileName || fileName, requestedDiskCopy, operation.isCurrent);
       } else {
         setNotice(`Документ «${fileName}» загружен.`);
       }
@@ -5834,13 +5837,30 @@ function CaseDetailScreen({
                     <button
                       type="button"
                       onClick={() => void uploadDocument()}
-                      disabled={uploadingDocument || choosingDiskCopyFolder}
+                      disabled={uploadingDocument || choosingDiskCopyFolder || diskCopyNeedsConfirmation}
                       className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 md:self-end">
                       {uploadingDocument ? <Loader2 className="h-4 w-4 animate-spin" /> : <FilePlus2 className="h-4 w-4" />} Загрузить
                     </button>
                   </div>
                   <div className="mt-3 text-sm text-slate-700">
-                    {caseDiskFolderLinked ? (
+                    {diskCopyNeedsConfirmation ? (
+                      <div className="space-y-2 text-amber-900">
+                        <p role="status">{caseDiskBindingStatus.kind === 'loading'
+                          ? 'Проверяем выбранную папку на Яндекс.Диске.'
+                          : 'Выбранная папка больше не подтверждена. Выберите папку заново или продолжите без копии.'}</p>
+                        <div className="flex flex-wrap gap-x-4 gap-y-2">
+                          {diskCopyVersion && documentFile && <button type="button" disabled={uploadingDocument} aria-expanded={choosingDiskCopyFolder}
+                            className="font-medium text-indigo-700 underline" onClick={() =>
+                              setDiskCopyFolderPicker(choosingDiskCopyFolder ? null : { file: documentFile, version: diskCopyVersion, folder: '' })}>
+                            {choosingDiskCopyFolder ? 'Закрыть выбор папки' : 'Выбрать папку заново'}
+                          </button>}
+                          <button type="button" disabled={uploadingDocument} className="font-medium text-indigo-700 underline" onClick={() => {
+                            setDiskCopyFolderPicker(null);
+                            setDiskCopySelection(null);
+                          }}>Не копировать на Яндекс.Диск</button>
+                        </div>
+                      </div>
+                    ) : caseDiskFolderLinked ? (
                       <>
                         <label className="flex items-center gap-2">
                           <input type="checkbox" checked={selectedDiskCopy !== null}
@@ -5852,9 +5872,6 @@ function CaseDetailScreen({
                             }} />
                           Сохранить копию в папку дела на Яндекс.Диске
                         </label>
-                        {canConfigureCaseDiskFolder && caseDiskFolder.path && (
-                          <p className="mt-1 break-all">Папка на Яндекс.Диске: {caseDiskFolder.path}</p>
-                        )}
                         {selectedDiskCopy && <div className="mt-2 space-y-2">
                           <div className="flex flex-wrap items-center gap-3">
                             <p className="break-all">Папка для копии: {selectedDiskCopy.folder || 'Папка дела'}</p>
@@ -5864,13 +5881,6 @@ function CaseDetailScreen({
                               {choosingDiskCopyFolder ? 'Закрыть выбор папки' : 'Выбрать подпапку'}
                             </button>
                           </div>
-                          {choosingDiskCopyFolder && <CaseDiskFolderPicker caseId={caseItem.id}
-                            version={selectedDiskCopy.version} initialPath={selectedDiskCopy.folder} capture={childCaseOwner.capture}
-                            onSelect={(folder, folderVersion) => {
-                              if (!childCaseOwner.capture() || currentDiskCopyVersion.current !== selectedDiskCopy.version) return;
-                              setDiskCopySelection(previous => previous === selectedDiskCopy ? { ...previous, folder, folderVersion } : previous);
-                              setDiskCopyFolderPicker(null);
-                            }} />}
                         </div>}
                       </>
                     ) : (
@@ -5880,6 +5890,16 @@ function CaseDetailScreen({
                         {caseDiskBindingStatus.kind === 'ready' && 'Папка на Яндекс.Диске не привязана. Документ будет сохранён в CRM.'}
                       </p>
                     )}
+                    {canConfigureCaseDiskFolder && caseDiskFolderLinked && caseDiskFolder.path && (
+                      <p className="mt-1 break-all">Папка на Яндекс.Диске: {caseDiskFolder.path}</p>
+                    )}
+                    {activeDiskCopyPicker && <CaseDiskFolderPicker caseId={caseItem.id}
+                      version={activeDiskCopyPicker.version} initialPath={activeDiskCopyPicker.folder} capture={childCaseOwner.capture}
+                      onSelect={(folder, folderVersion) => {
+                        if (!childCaseOwner.capture() || currentDiskCopyVersion.current !== activeDiskCopyPicker.version) return;
+                        setDiskCopySelection({ ...activeDiskCopyPicker, folder, folderVersion });
+                        setDiskCopyFolderPicker(null);
+                      }} />}
                     {caseDiskBindingStatus.kind === 'unavailable' && pendingDiskCopies.length === 0 && (
                       <button type="button" disabled={childCaseOwner.busy}
                         className="mt-1 font-medium text-indigo-700 underline disabled:opacity-50"

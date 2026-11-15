@@ -5560,6 +5560,65 @@ describe('CaseDetailPage', () => {
     expect(copy).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['same binding', 'new folder', 'CRM only'] as const)('keeps the upload choice through a binding recheck: %s', async scenario => {
+    const binding = vi.mocked(apiService.getCaseDiskFolder);
+    const original = { linked: true, connectionId: null, path: 'Исходная папка', version: '"original"' };
+    const replacement = { ...original, path: 'Новая папка', version: '"replacement"' };
+    binding.mockResolvedValue(original);
+    vi.mocked(apiService.getYandexDiskConnections).mockResolvedValue({ connections: [] });
+    vi.mocked(apiService.listCaseDiskFolder).mockResolvedValue({ items: [], nextOffset: null, pageSize: 100 });
+    const crm = vi.mocked(apiService.uploadCaseDocument);
+    const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+    copy.mockResolvedValue({ success: true, path: 'claim.pdf' });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canConfigureCaseDiskFolder />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+
+    const file = new File(['claim'], 'claim.pdf');
+    fireEvent.change(await screen.findByLabelText('Файл документа'), { target: { files: [file] } });
+    const checkboxName = 'Сохранить копию в папку дела на Яндекс.Диске';
+    fireEvent.click(await screen.findByRole('checkbox', { name: checkboxName }));
+    const upload = screen.getByRole('button', { name: /^Загрузить$/u });
+    expect(upload).toHaveProperty('disabled', false);
+
+    let finishCheck!: (value: typeof original) => void;
+    binding.mockImplementationOnce(() => new Promise(resolve => { finishCheck = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить привязку' }));
+    expect(await screen.findByText('Проверяем выбранную папку на Яндекс.Диске.')).toBeTruthy();
+    expect(upload).toHaveProperty('disabled', true);
+    fireEvent.click(upload);
+    expect(crm).not.toHaveBeenCalled();
+    await act(async () => finishCheck(scenario === 'same binding' ? original : replacement));
+
+    if (scenario === 'same binding') {
+      expect(await screen.findByRole('checkbox', { name: checkboxName })).toHaveProperty('checked', true);
+    } else {
+      expect(await screen.findByText(/Выбранная папка больше не подтверждена/)).toBeTruthy();
+      expect(upload).toHaveProperty('disabled', true);
+      if (scenario === 'CRM only') {
+        fireEvent.click(screen.getByRole('button', { name: 'Не копировать на Яндекс.Диск' }));
+        expect(screen.getByRole('checkbox', { name: checkboxName })).toHaveProperty('checked', false);
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Выбрать папку заново' }));
+        const picker = within(screen.getByRole('group', { name: 'Выбор папки на Яндекс.Диске' }));
+        fireEvent.click(await picker.findByRole('button', { name: 'Выбрать эту папку' }));
+        expect(screen.getByRole('checkbox', { name: checkboxName })).toHaveProperty('checked', true);
+      }
+    }
+    expect(crm).not.toHaveBeenCalled();
+    expect(copy).not.toHaveBeenCalled();
+    expect(upload).toHaveProperty('disabled', false);
+    fireEvent.click(upload);
+    await waitFor(() => expect(crm).toHaveBeenCalledExactlyOnceWith(15, file, expect.any(Object)));
+    if (scenario === 'CRM only') {
+      expect(await screen.findByText('Документ «claim.pdf» загружен.')).toBeTruthy();
+      expect(copy).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9, scenario === 'same binding' ? original.version : replacement.version));
+    }
+  });
+
   it.each([true, false])('recovers from an unavailable disk copy with the original visible in CRM: %s', async sourceVisible => {
     vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, version: '"bound"', connectionId: null, path: null });
     const source = createCaseDocument({ id: 9, originalFileName: 'claim.pdf' });
