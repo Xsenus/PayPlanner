@@ -448,8 +448,14 @@ export function ContractDetailPage({
   useEffect(() => {
     if (!showStandaloneSettlement) return;
     const controller = new AbortController();
-    void apiService.getStandaloneContractSettlement(contractId, controller.signal).then(result => {
-      if (!controller.signal.aborted) setStandaloneSettlement({ key: standaloneKey, result });
+    void apiService.getStandaloneContractSettlement(contractId, controller.signal).then(response => {
+      if (controller.signal.aborted) return;
+      const valid = Array.isArray(response) && response.every(row =>
+        row && (row.type === 'Income' || row.type === 'Expense')
+        && Number.isFinite(row.paid) && row.paid >= 0)
+        && new Set(response.map(row => row.type)).size === response.length;
+      const result = valid ? response : { error: 'Не удалось подтвердить итоги по отдельным платежам.' };
+      setStandaloneSettlement({ key: standaloneKey, result });
     }).catch(error => {
       if (!controller.signal.aborted) setStandaloneSettlement({
         key: standaloneKey, result: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить отдельные платежи.') },
@@ -3519,7 +3525,11 @@ export function ContractDetailPage({
                     : 'error' in settlementResult && <p role="alert">{settlementResult.error}</p>)}
                   {canViewPayments && (!standaloneResult
                     ? <p role="status">Загрузка отдельных поступлений…</p>
-                    : 'error' in standaloneResult && <p role="alert">{standaloneResult.error}</p>)}
+                    : 'error' in standaloneResult && <div className="flex flex-wrap items-center gap-2">
+                      <p role="alert">{standaloneResult.error}</p>
+                      <button type="button" onClick={() => setStandaloneSummaryRevision(value => value + 1)}
+                        className="font-medium text-blue-700 hover:underline">Повторить загрузку поступлений</button>
+                    </div>)}
                   <div className="flex flex-wrap gap-2">
                     {canViewInvoices && settlementResult && !('error' in settlementResult)
                       && settlementResult.income.outstanding > 0 && (

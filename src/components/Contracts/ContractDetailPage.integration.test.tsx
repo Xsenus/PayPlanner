@@ -2696,6 +2696,44 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['empty response', null],
+    ['duplicate income', [{ type: 'Income', paid: 120 }, { type: 'Income', paid: 900 }]],
+    ['non-numeric total', [{ type: 'Income', paid: '120' }]],
+  ])('keeps the saved agreement and verified invoice totals when standalone receipts have a %s', async (_description, malformed) => {
+    rolePermissionsResult.accounts.canView = true;
+    rolePermissionsResult.payments.canView = true;
+    rolePermissionsResult.contracts.canExport = true;
+    const invoiceSummary = await apiService.getInvoicesSummary();
+    const invoiceRequest = vi.mocked(apiService.getInvoicesSummary).mockClear().mockResolvedValue({
+      ...invoiceSummary, incomeSettlement: { paid: 650, outstanding: 250, count: 1 },
+    });
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture, status: 'Terminated', terminationDate: '2026-06-18', terminationTerms: 'Согласованные условия',
+    });
+    const receipts = vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([]);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть соглашение о расторжении' }));
+
+    const reconciliation = within(screen.getByRole('region', { name: 'Сверка оплат по соглашению' }));
+    expect(await reconciliation.findByText('0 ₽')).toBeTruthy();
+    receipts.mockResolvedValue(malformed as unknown as Awaited<ReturnType<typeof apiService.getStandaloneContractSettlement>>);
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Обновить данные сверки' }));
+    expect((await reconciliation.findByRole('alert')).textContent).toContain('Не удалось подтвердить итоги по отдельным платежам.');
+    expect(await reconciliation.findByText('650 ₽')).toBeTruthy();
+    expect(reconciliation.queryByText('Получено вне счетов')).toBeNull();
+    await expectSavedAgreementTerms('Согласованные условия');
+    expect(screen.getByRole('button', { name: 'Соглашение PDF' })).toHaveProperty('disabled', false);
+
+    const requestsBeforeRetry = invoiceRequest.mock.calls.length;
+    receipts.mockResolvedValue([{ type: 'Income', paid: 120, lastPaymentDate: null }]);
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Повторить загрузку поступлений' }));
+    expect(await reconciliation.findByText('120 ₽')).toBeTruthy();
+    expect(reconciliation.queryByRole('alert')).toBeNull();
+    expect(reconciliation.getByText('650 ₽')).toBeTruthy();
+    expect(invoiceRequest).toHaveBeenCalledTimes(requestsBeforeRetry);
+  });
+
   it('refreshes the expanded saved agreement reconciliation on return from an invoice', async () => {
     rolePermissionsResult.accounts.canView = true;
     rolePermissionsResult.payments.canView = true;
