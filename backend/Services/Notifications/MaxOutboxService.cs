@@ -1424,11 +1424,17 @@ public sealed class MaxOutboxProcessor(
     {
         var tasks = visibleTasks.Where(task => task.Id == taskId && task.AuthorUserId == recipientId
             && task.Status.Trim().ToLower() == "done");
-        // Старый ключ завершения не содержит версии статуса. Для ключей журнала проверяем сам переход.
-        if (eventKey != FormattableString.Invariant($"task:{taskId}:completed"))
+        var completions = db.TaskStatusNotificationOutboxes.Where(completion => completion.EventType == "completion");
+        if (eventKey == FormattableString.Invariant($"task:{taskId}:completed"))
         {
-            tasks = tasks.Where(task => db.TaskStatusNotificationOutboxes.Any(completion => completion.EventKey == eventKey
-                && completion.TaskJournalItemId == task.Id && completion.EventType == "completion"
+            // Старый ключ не различает переходы. При наличии события текущего завершения отправляет только его очередь.
+            tasks = tasks.Where(task => !completions.Any(completion => completion.TaskJournalItemId == task.Id
+                && completion.StatusTransitionToken == task.StatusTransitionToken));
+        }
+        else
+        {
+            tasks = tasks.Where(task => completions.Any(completion => completion.EventKey == eventKey
+                && completion.TaskJournalItemId == task.Id
                 && completion.StatusTransitionToken == task.StatusTransitionToken
                 && !db.TaskStatusNotificationOutboxes.Any(later => later.TaskJournalItemId == task.Id && later.Id > completion.Id)));
         }

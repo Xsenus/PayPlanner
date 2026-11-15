@@ -628,7 +628,7 @@ public sealed partial class MaxOutboxServiceTests
             CreatedAt = fixture.Now,
             CompletedAt = fixture.Now,
         };
-        if (change != "missing-event") fixture.Db.TaskStatusNotificationOutboxes.Add(completion);
+        if (change is not ("missing-event" or "legacy")) fixture.Db.TaskStatusNotificationOutboxes.Add(completion);
         await fixture.Db.SaveChangesAsync();
         var request = TaskRequest(fixture, task, UserNotificationTypes.TaskCompleted);
         var message = await fixture.Outbox.QueueAsync(request with
@@ -677,6 +677,49 @@ public sealed partial class MaxOutboxServiceTests
             "long-missing-key" => "task-source-unresolved",
             _ => "task-completion-no-longer-current",
         }, message.LastErrorCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TaskCompletionPrefersCurrentTransitionOverQueuedLegacyEvent(bool reopened)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        task.Status = "done";
+        task.AuthorUserId = fixture.UserId;
+        await fixture.Db.SaveChangesAsync();
+        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskCompleted) with { TaskId = task.Id };
+        var legacy = await fixture.Outbox.QueueAsync(request with { EventKey = $"task:{task.Id}:completed" }, default);
+
+        if (reopened)
+        {
+            task.Status = "inProgress";
+            await fixture.Db.SaveChangesAsync();
+            task.Status = "done";
+        }
+
+        var key = $"task:{task.Id}:status:{Guid.NewGuid():N}";
+        fixture.Db.TaskStatusNotificationOutboxes.Add(new TaskStatusNotificationOutbox
+        {
+            TaskJournalItemId = task.Id,
+            EventKey = key,
+            EventType = "completion",
+            StatusTransitionToken = task.StatusTransitionToken,
+            CreatedAt = fixture.Now,
+        });
+        await fixture.Db.SaveChangesAsync();
+        var current = await fixture.Outbox.QueueAsync(request with { EventKey = key }, default);
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        Assert.Single(api.Messages);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, legacy.Status);
+        Assert.Equal("task-completion-no-longer-current", legacy.LastErrorCode);
+        Assert.Null(legacy.SentAt);
+        Assert.Equal(MaxOutboxStatuses.Sent, current.Status);
+        Assert.NotNull(current.SentAt);
     }
 
     [Theory]
