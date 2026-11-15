@@ -22,7 +22,8 @@ import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
 import { CaseDiskFolder, type CaseDiskBindingStatus, type CaseDiskFolderRequest } from './CaseDiskFolder';
 import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
 import { CHANGED_DISK_SUBFOLDER_MESSAGE, confirmsCaseDiskBinding, confirmedCaseDiskCopyPath, DIFFERENT_DISK_FILE_MESSAGE, hasDifferentCaseDiskFile,
-  invalidatesCaseDiskBinding, isChangedCaseDiskSubfolder, UNCONFIRMED_DISK_BINDING_MESSAGE } from './caseDiskCopy';
+  invalidatesCaseDiskBinding, isChangedCaseDiskSubfolder, UNCONFIRMED_DISK_BINDING_MESSAGE,
+  type CaseDiskCopyDestination } from './caseDiskCopy';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
@@ -1594,8 +1595,6 @@ function confirmCaseConversationSendReply(items: ClientCaseConversationEntry[], 
   return items;
 }
 
-type CaseDiskCopyDestination = { version: string; folder: string; folderVersion?: string };
-
 type PendingCaseDiskCopy = CaseDiskCopyDestination & {
   id: number;
   fileName: string;
@@ -1953,7 +1952,10 @@ function CaseDetailScreen({
     handleCaseDiskBindingStatus({ kind: 'loading' });
     setDiskBindingRevision(value => value + 1);
   };
-  const clearPendingDiskCopy = (documentId: number) => {
+  const clearPendingDiskCopy = (documentId: number, destination?: CaseDiskCopyDestination) => {
+    if (destination && !retainedDiskCopies.current.some(copy => copy.id === documentId
+      && copy.version === destination.version && copy.folder === destination.folder
+      && copy.folderVersion === destination.folderVersion)) return;
     setPendingDiskCopies(copies => copies.filter(copy => copy.id !== documentId));
     setDiskCopyRetryPicker(previous => previous?.id === documentId ? null : previous);
   };

@@ -1,5 +1,7 @@
 import { ApiHttpFailure, apiService, type YandexDiskOperationResultDto } from '../../services/api';
 
+export type CaseDiskCopyDestination = { version: string; folder: string; folderVersion?: string };
+
 export const CHANGED_DISK_SUBFOLDER_MESSAGE = 'Подпапка дела изменилась. Выберите папку заново.';
 export const UNCONFIRMED_DISK_BINDING_MESSAGE = 'Не удалось подтвердить доступ к прежней папке дела. Повторите проверку привязки.';
 

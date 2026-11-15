@@ -20,6 +20,7 @@ vi.mock('../../services/api', () => ({
     listCaseDiskFolderChoices: vi.fn(),
     setCaseDiskFolder: vi.fn(),
     uploadCaseDocumentToBoundDiskFolder: vi.fn(),
+    verifyCaseDocumentOnBoundDisk: vi.fn(),
   },
 }));
 
@@ -905,6 +906,69 @@ it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сер
     ]);
   },
 );
+
+it.each([
+  { folder: '', outcome: 'match' },
+  { folder: 'Суд', outcome: 'match' },
+  { folder: 'Суд', outcome: 'different' },
+  { folder: 'Суд', outcome: 'unexpected-path' },
+  { folder: 'Суд', outcome: 'changed-folder' },
+  { folder: 'Суд', outcome: 'binding-unavailable' },
+])('verifies an unconfirmed copy without resending it ($folder, $outcome)', async ({ folder, outcome }) => {
+  const binding = { linked: true, connectionId: null, path: null, version: '"bound"' };
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue(binding);
+  const file = { name: 'Решение.pdf', isDirectory: false, size: 321, modified: null };
+  vi.mocked(apiService.listCaseDiskFolder).mockImplementation(async (_caseId, path) => ({
+    items: folder && !path ? [{ ...file, name: folder, isDirectory: true }] : [file],
+    nextOffset: null, pageSize: 100, folderVersion: path ? 'court-folder' : null,
+  }));
+  const upload = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
+  upload.mockRejectedValueOnce(new Error('Ответ потерян'));
+  const verify = vi.mocked(apiService.verifyCaseDocumentOnBoundDisk);
+  const path = folder ? folder + '/' + file.name : file.name;
+  if (outcome === 'match') verify.mockResolvedValueOnce({ success: true, path });
+  if (outcome === 'different') verify.mockResolvedValueOnce({ success: false, path: '', verificationStatus: 'different' });
+  if (outcome === 'unexpected-path') verify.mockResolvedValueOnce({ success: true, path: 'Другая папка/' + file.name });
+  if (outcome === 'changed-folder') verify.mockRejectedValueOnce(new ApiHttpFailure(409, 'Подпапка изменилась.', {
+    code: 'case-disk-folder-selection-changed',
+  }));
+  if (outcome === 'binding-unavailable') verify.mockRejectedValueOnce(new ApiHttpFailure(403, 'Доступ закрыт.'));
+  const document: ClientCaseDocument = {
+    id: 17, clientCaseId: 42, documentKey: 'decision', version: 1, documentType: 'decision', status: 'ready',
+    originalFileName: file.name, contentType: 'application/pdf', sizeBytes: 321,
+    uploadedByName: 'Сотрудник', uploadedAt: '2026-11-13T08:00:00Z', isLatestVersion: true,
+  };
+  render(<StaffDiskFolder documents={[document]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  if (folder) fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+  await screen.findByRole('button', { name: 'Скачать' });
+  fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
+  fireEvent.click(screen.getByRole('button', { name: folder ? 'Сохранить в открытую подпапку' : 'Сохранить в папку дела' }));
+  const check = await screen.findByRole('button', { name: 'Проверить копию на Диске' });
+  await waitFor(() => expect(check).toHaveProperty('disabled', false));
+  expect(verify).not.toHaveBeenCalled();
+  fireEvent.click(check);
+
+  if (outcome === 'match') {
+    await screen.findByText('Копия совпадает с исходным документом в CRM.');
+    await screen.findByRole('button', { name: 'Скачать сохранённую копию' });
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение копии' })).toBeNull();
+  } else {
+    const messages: Record<string, RegExp> = {
+      different: /одноимённый файл с другим содержимым/,
+      'unexpected-path': /Не удалось подтвердить совпадение/,
+      'changed-folder': /Подпапка дела изменилась/,
+      'binding-unavailable': /Доступ закрыт/,
+    };
+    await screen.findByText(messages[outcome]);
+    expect(screen.queryByRole('button', { name: 'Скачать сохранённую копию' })).toBeNull();
+    if (outcome === 'changed-folder' || outcome === 'binding-unavailable') {
+      expect(screen.queryByRole('button', { name: 'Проверить копию на Диске' })).toBeNull();
+    }
+  }
+  expect(verify.mock.calls).toEqual([folder ? [42, 17, '"bound"', folder, 'court-folder'] : [42, 17, '"bound"', '']]);
+  expect(upload).toHaveBeenCalledTimes(1);
+});
 
 it.each([true, false])('keeps the subfolder open after a confirmed copy when its file is visible: %s', async visible => {
   const savedPath = 'Суд/Решение.pdf';
