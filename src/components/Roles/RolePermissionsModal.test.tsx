@@ -4,12 +4,15 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { defaultRestrictedRolePermissions } from '../../types/permissions';
 import { getRolePermissions, hasConfirmedRolePermissions, refreshRolePermissions, refreshRolePermissionsAfterSignal, setRolePermissions } from '../../services/permissionsService';
 import { USER_NOTIFICATIONS_EVENT } from '../../utils/userNotifications';
-import { apiService } from '../../services/api';
+import { ApiHttpFailure, apiService } from '../../services/api';
 import { canAccessTab } from '../../appRouting';
 import { RolePermissionsModal } from './RolePermissionsModal';
 import type { Role } from './types';
 
+const savedVersion = '"' + 'A'.repeat(64) + '"';
+
 vi.mock('../../services/permissionsService', () => ({
+  getRolePermissionsVersion: vi.fn(() => savedVersion),
   getRolePermissions: vi.fn(() => structuredClone(defaultRestrictedRolePermissions)),
   hasConfirmedRolePermissions: vi.fn(() => true),
   refreshRolePermissions: vi.fn().mockResolvedValue(undefined),
@@ -23,6 +26,9 @@ vi.mock('../../services/permissionsService', () => ({
   },
 }));
 vi.mock('../../services/api', () => ({
+  ApiHttpFailure: class extends Error {
+    constructor(public readonly status: number, message: string) { super(message); }
+  },
   apiService: {
     getRoleCalendarVisibleUserOptions: vi.fn().mockResolvedValue([]),
     getNavigationSettings: vi.fn().mockResolvedValue({ order: ['group-accounting', 'accountingOverview', 'clients', 'contacts'], labels: {
@@ -87,7 +93,7 @@ it('keeps role edits during refresh and requires review before replacing a diffe
   expect(setRolePermissions).toHaveBeenCalledExactlyOnceWith(80, expect.objectContaining({
     accounts: expect.objectContaining({ canView: false }),
     payments: expect.objectContaining({ canView: true }),
-  }));
+  }), savedVersion);
 });
 
 it('checks the saved rights again on submit even when no notification arrived', async () => {
@@ -110,6 +116,38 @@ it('checks the saved rights again on submit even when no notification arrived', 
   expect(await screen.findByText(/Сохранённые права роли изменились/)).toBeTruthy();
   expect(view).toHaveProperty('checked', true);
   expect(setRolePermissions).not.toHaveBeenCalled();
+});
+
+it('refreshes the current rights and keeps edits when the server rejects the version during save', async () => {
+  const user = userEvent.setup();
+  const role = { id: 82, name: 'Секретарь' } as Role;
+  const baseline = structuredClone(defaultRestrictedRolePermissions);
+  vi.mocked(getRolePermissions).mockReturnValue(baseline);
+  const onClose = vi.fn();
+  render(<RolePermissionsModal role={role} canEdit onClose={onClose} />);
+  await user.click(screen.getByRole('button', { name: /Финансовый контур/ }));
+  const account = within(screen.getByRole('heading', { name: 'Счета' }).closest('section')!);
+  const view = account.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ });
+  await user.click(view);
+
+  const latest = structuredClone(baseline);
+  latest.payments.canView = true;
+  vi.mocked(setRolePermissions).mockImplementationOnce(async () => {
+    vi.mocked(getRolePermissions).mockReturnValue(latest);
+    throw new ApiHttpFailure(412, 'Конфликт');
+  });
+  vi.mocked(refreshRolePermissions).mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+    window.dispatchEvent(new CustomEvent('test:role-permissions', { detail: role.id }));
+  });
+  const save = screen.getByRole('button', { name: 'Сохранить права' });
+  await user.click(save);
+
+  expect(await screen.findByText(/Сохранённые права роли изменились/)).toBeTruthy();
+  expect(view).toHaveProperty('checked', true);
+  expect(save).toHaveProperty('disabled', true);
+  expect(refreshRolePermissions).toHaveBeenCalledTimes(2);
+  expect(setRolePermissions).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 it('does not save if the dialog closes while its last read is pending', async () => {
@@ -179,7 +217,7 @@ it('revokes the real permissions of a navigation group without changing other se
     contracts: expect.objectContaining({ canView: false, canEdit: false }),
     accounts: expect.objectContaining({ canView: false }),
     clients: expect.objectContaining({ canView: true }),
-  })));
+  }), savedVersion));
 });
 
 it('removes only payment access for a secretary while keeping invoices and acts available', async () => {
@@ -252,10 +290,10 @@ it('saves company profile view and edit separately without granting financial ac
   expect(within(section).getAllByRole('checkbox')).toHaveLength(2);
   await user.click(within(section).getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ }));
   await user.click(screen.getByRole('button', { name: /Сохранить/ }));
-  await waitFor(() => expect(setRolePermissions).toHaveBeenLastCalledWith(82, expect.objectContaining({ companyProfile: expect.objectContaining({ canView: true, canEdit: false }), accounts: expect.objectContaining({ canView: false }), acts: expect.objectContaining({ canView: false }) })));
+  await waitFor(() => expect(setRolePermissions).toHaveBeenLastCalledWith(82, expect.objectContaining({ companyProfile: expect.objectContaining({ canView: true, canEdit: false }), accounts: expect.objectContaining({ canView: false }), acts: expect.objectContaining({ canView: false }) }), savedVersion));
   await user.click(within(section).getByRole('checkbox', { name: /^Редактирование(?:\s|$)/ }));
   await user.click(screen.getByRole('button', { name: /Сохранить/ }));
-  await waitFor(() => expect(setRolePermissions).toHaveBeenLastCalledWith(82, expect.objectContaining({ companyProfile: expect.objectContaining({ canView: true, canEdit: true }) })));
+  await waitFor(() => expect(setRolePermissions).toHaveBeenLastCalledWith(82, expect.objectContaining({ companyProfile: expect.objectContaining({ canView: true, canEdit: true }) }), savedVersion));
 });
 
 it('saves the separate request analytics grant and clears it when viewing is revoked', async () => {
@@ -271,12 +309,12 @@ it('saves the separate request analytics grant and clears it when viewing is rev
   await user.click(screen.getByRole('button', { name: /Сохранить/ }));
   await waitFor(() => expect(setRolePermissions).toHaveBeenCalledWith(81, expect.objectContaining({
     requests: expect.objectContaining({ canView: true, canViewAnalytics: true, viewScope: 'own' }),
-  })));
+  }), savedVersion));
   await user.click(view);
   expect((analytics as HTMLInputElement).checked).toBe(false);
   expect((analytics as HTMLInputElement).disabled).toBe(true);
   await user.click(screen.getByRole('button', { name: /Сохранить/ }));
   await waitFor(() => expect(setRolePermissions).toHaveBeenLastCalledWith(81, expect.objectContaining({
     requests: expect.objectContaining({ canView: false, canViewAnalytics: false }),
-  })));
+  }), savedVersion));
 });

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace PayPlanner.Api.Models;
 
 public class MenuSectionPermissionsDto
@@ -30,6 +32,9 @@ public class TaskSectionPermissionsDto : MenuSectionPermissionsDto
 
 public class RolePermissionsDto
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SnapshotVersion { get; set; }
+
     public CalendarPermissionsDto Calendar { get; set; } = new();
     public TaskSectionPermissionsDto Tasks { get; set; } = new();
     public MenuSectionPermissionsDto Notes { get; set; } = new();

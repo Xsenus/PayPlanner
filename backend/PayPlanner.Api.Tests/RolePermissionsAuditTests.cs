@@ -46,6 +46,46 @@ public class RolePermissionsAuditTests
     }
 
     [Fact]
+    public async Task UpdateAndReset_RejectStaleVersionsWithoutChangingRightsOrPublishing()
+    {
+        await using var db = await CreateContextAsync();
+        var role = new Role { Name = "versioned-secretary" };
+        db.Roles.Add(role);
+        await db.SaveChangesAsync();
+
+        var admin = await CreateAdminUserAsync(db);
+        var publisher = new RecordingRoleChangePublisher();
+        var controller = CreateController(db, CreateAdminPrincipal(admin.Id), roleChangePublisher: publisher);
+        var initial = AssertOk<RolePermissionsDto>(await controller.Get(role.Id, CancellationToken.None));
+        Assert.Matches("^\\\"[A-F0-9]{64}\\\"$", initial.SnapshotVersion!);
+
+        var request = new RolePermissionsDto { Accounts = new MenuSectionPermissionsDto { CanView = true } };
+        Assert.IsType<NoContentResult>(await controller.Update(role.Id, request, CancellationToken.None, initial.SnapshotVersion));
+        var saved = AssertOk<RolePermissionsDto>(await controller.Get(role.Id, CancellationToken.None));
+        Assert.NotEqual(initial.SnapshotVersion, saved.SnapshotVersion);
+        Assert.True(saved.Accounts.CanView);
+
+        var staleWrite = await controller.Update(role.Id, new RolePermissionsDto(), CancellationToken.None, initial.SnapshotVersion);
+        Assert.Equal(412, Assert.IsType<ObjectResult>(staleWrite).StatusCode);
+        Assert.Equal(412, Assert.IsType<ObjectResult>(
+            await controller.Reset(role.Id, CancellationToken.None, initial.SnapshotVersion)).StatusCode);
+        Assert.Single(publisher.Calls);
+
+        request.Calendar.VisibleUserIds = [int.MaxValue];
+        Assert.IsType<BadRequestObjectResult>(
+            await controller.Update(role.Id, request, CancellationToken.None, saved.SnapshotVersion));
+        var afterRejectedRequests = AssertOk<RolePermissionsDto>(await controller.Get(role.Id, CancellationToken.None));
+        Assert.Equal(saved.SnapshotVersion, afterRejectedRequests.SnapshotVersion);
+        Assert.True(afterRejectedRequests.Accounts.CanView);
+        Assert.Single(publisher.Calls);
+
+        Assert.IsType<NoContentResult>(await controller.Reset(role.Id, CancellationToken.None, saved.SnapshotVersion));
+        var reset = AssertOk<RolePermissionsDto>(await controller.Get(role.Id, CancellationToken.None));
+        Assert.NotEqual(saved.SnapshotVersion, reset.SnapshotVersion);
+        Assert.Equal(2, publisher.Calls.Count);
+    }
+
+    [Fact]
     public async Task Update_RevokesAccountingGroupForExistingSessionWithoutRemovingClientAccess()
     {
         await using var db = await CreateContextAsync();

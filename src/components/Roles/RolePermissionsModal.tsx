@@ -30,6 +30,7 @@ import type { LucideIcon } from 'lucide-react';
 import type { Role } from './types';
 import {
   getRolePermissions,
+  getRolePermissionsVersion,
   hasConfirmedRolePermissions,
   refreshRolePermissions,
   refreshRolePermissionsAfterSignal,
@@ -37,7 +38,7 @@ import {
   setRolePermissions,
   subscribeOnPermissionsChange,
 } from '../../services/permissionsService';
-import { apiService, type NavigationSettingsDto, type RoleCalendarVisibleUserOptionDto } from '../../services/api';
+import { ApiHttpFailure, apiService, type NavigationSettingsDto, type RoleCalendarVisibleUserOptionDto } from '../../services/api';
 import { navigationEntriesLosingAccess, navigationGroupsLosingEntries, navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
 import {
   MENU_PERMISSION_KEYS,
@@ -949,6 +950,36 @@ export function RolePermissionsModal({
     onClose();
   };
 
+  const readWriteVersion = async (owner: number) => {
+    await refreshRolePermissions(role.id);
+    if (!operationOwner.isCurrent(owner)) return;
+    if (!hasConfirmedRolePermissions(role.id)) {
+      setPermissionsConfirmed(false);
+      return;
+    }
+    const latest = getRolePermissions(role.id);
+    const latestKey = permissionsKey(latest);
+    if (latestKey !== permissionsKey(permissionDraft.baseline) && latestKey !== permissionsKey(permissions)) {
+      setPermissionDraft(previous => receiveRolePermissions(previous, latest));
+      return;
+    }
+
+    const version = getRolePermissionsVersion(role.id);
+    if (!version) setErrorMessage('Не удалось получить версию прав роли. Обновите страницу и попробуйте ещё раз.');
+    return version;
+  };
+
+  const handleWriteError = async (error: unknown, fallback: string, owner: number) => {
+    if (!operationOwner.isCurrent(owner)) return;
+    if (error instanceof ApiHttpFailure && error.status === 412) {
+      await refreshRolePermissions(role.id);
+      if (!operationOwner.isCurrent(owner)) return;
+      setErrorMessage('Права роли изменились перед записью. Проверьте текущие права и повторите действие.');
+      return;
+    }
+    setErrorMessage(error instanceof Error ? error.message : fallback);
+  };
+
   const handleSave = async () => {
     if (isReadOnly || saving || resetting || serverPermissionsChanged || checkingPermissions || !hasConfirmedRolePermissions(role.id)) return;
     const owner = operationOwner.capture();
@@ -956,25 +987,14 @@ export function RolePermissionsModal({
     setErrorMessage(null);
 
     try {
-      await refreshRolePermissions(role.id);
-      if (!operationOwner.isCurrent(owner)) return;
-      if (!hasConfirmedRolePermissions(role.id)) {
-        setPermissionsConfirmed(false);
-        return;
-      }
-      const latest = getRolePermissions(role.id);
-      const latestKey = permissionsKey(latest);
-      if (latestKey !== permissionsKey(permissionDraft.baseline) && latestKey !== permissionsKey(permissions)) {
-        setPermissionDraft(previous => receiveRolePermissions(previous, latest));
-        return;
-      }
-
-      await setRolePermissions(role.id, permissions);
+      const version = await readWriteVersion(owner);
+      if (!version || !operationOwner.isCurrent(owner)) return;
+      await setRolePermissions(role.id, permissions, version);
       if (!operationOwner.isCurrent(owner)) return;
       onSaved?.();
       onClose();
     } catch (error) {
-      if (operationOwner.isCurrent(owner)) setErrorMessage(error instanceof Error ? error.message : 'Не удалось сохранить права');
+      await handleWriteError(error, 'Не удалось сохранить права', owner);
     } finally {
       if (operationOwner.isCurrent(owner)) setSaving(false);
     }
@@ -987,15 +1007,15 @@ export function RolePermissionsModal({
     setErrorMessage(null);
 
     try {
-      await resetRolePermissions(role.id);
+      const version = await readWriteVersion(owner);
+      if (!version || !operationOwner.isCurrent(owner)) return;
+      await resetRolePermissions(role.id, version);
       await refreshRolePermissions(role.id);
       if (!operationOwner.isCurrent(owner)) return;
       if (hasConfirmedRolePermissions(role.id)) setPermissionDraft(newPermissionsDraft(getRolePermissions(role.id)));
       onSaved?.();
     } catch (error) {
-      if (operationOwner.isCurrent(owner)) {
-        setErrorMessage(error instanceof Error ? error.message : 'Не удалось сбросить права к стандартным значениям');
-      }
+      await handleWriteError(error, 'Не удалось сбросить права к стандартным значениям', owner);
     } finally {
       if (operationOwner.isCurrent(owner)) setResetting(false);
     }

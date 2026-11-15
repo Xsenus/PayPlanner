@@ -14,6 +14,7 @@ type LoadingCache = Map<number, Promise<RolePermissions>>;
 
 const cache: PermissionsCache = new Map();
 const confirmedRoles = new Set<number>();
+const snapshotVersions = new Map<number, string>();
 const loading: LoadingCache = new Map();
 const generations = new Map<number, number>();
 const signalRefreshes = new WeakMap<Event, Map<number, Promise<RolePermissions>>>();
@@ -114,19 +115,24 @@ async function fetchRolePermissions(roleId: number): Promise<RolePermissions> {
     .getRolePermissions(roleId)
     .then(response => {
       if (!response || typeof response !== 'object' || Array.isArray(response)) throw new Error('Права роли не подтверждены.');
-      return { permissions: normalizePermissions(response), confirmed: true };
+      const version = typeof response.snapshotVersion === 'string' && /^"[a-f\d]{64}"$/i.test(response.snapshotVersion)
+        ? response.snapshotVersion
+        : undefined;
+      return { permissions: normalizePermissions(response), confirmed: true, version };
     })
     .catch((error) => {
       console.warn('Не удалось загрузить права роли', error);
-      return { permissions: clonePermissions(defaultRestrictedRolePermissions), confirmed: false };
+      return { permissions: clonePermissions(defaultRestrictedRolePermissions), confirmed: false, version: undefined };
     })
-    .then(({ permissions: normalized, confirmed }) => {
+    .then(({ permissions: normalized, confirmed, version }) => {
       if ((generations.get(roleId) ?? 0) !== generation) {
         return clonePermissions(cache.get(roleId) ?? defaultRestrictedRolePermissions);
       }
       cache.set(roleId, normalized);
       if (confirmed) confirmedRoles.add(roleId);
       else confirmedRoles.delete(roleId);
+      if (version) snapshotVersions.set(roleId, version);
+      else snapshotVersions.delete(roleId);
       notify(roleId);
       return normalized;
     })
@@ -160,6 +166,10 @@ export function hasConfirmedRolePermissions(roleId: number): boolean {
   return confirmedRoles.has(roleId);
 }
 
+export function getRolePermissionsVersion(roleId: number): string | undefined {
+  return snapshotVersions.get(roleId);
+}
+
 export async function refreshRolePermissions(roleId: number) {
   await fetchRolePermissions(roleId);
 }
@@ -179,9 +189,10 @@ export function refreshRolePermissionsAfterSignal(roleId: number, signal: Event)
   return request;
 }
 
-export async function setRolePermissions(roleId: number, permissions: RolePermissions) {
+export async function setRolePermissions(roleId: number, permissions: RolePermissions, version?: string) {
   const normalized = normalizePermissions(permissions);
-  await apiService.updateRolePermissions(roleId, normalized);
+  await apiService.updateRolePermissions(roleId, normalized, version);
+  snapshotVersions.delete(roleId);
   generations.set(roleId, (generations.get(roleId) ?? 0) + 1);
   loading.delete(roleId);
   cache.set(roleId, normalized);
@@ -189,8 +200,9 @@ export async function setRolePermissions(roleId: number, permissions: RolePermis
   notify(roleId);
 }
 
-export async function resetRolePermissions(roleId: number) {
-  await apiService.resetRolePermissions(roleId);
+export async function resetRolePermissions(roleId: number, version?: string) {
+  await apiService.resetRolePermissions(roleId, version);
+  snapshotVersions.delete(roleId);
   generations.set(roleId, (generations.get(roleId) ?? 0) + 1);
   loading.delete(roleId);
   cache.delete(roleId);

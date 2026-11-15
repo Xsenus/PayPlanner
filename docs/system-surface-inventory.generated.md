@@ -532,7 +532,7 @@
 | POST | api/requests/statuses | SalesRequestsController.CreateStatus | изменение данных | backend/Controllers/SalesRequestsController.cs:168 |
 | PUT | api/requests/statuses/{id:int} | SalesRequestsController.UpdateStatus | изменение данных | backend/Controllers/SalesRequestsController.cs:172 |
 | PUT | api/requests/statuses/{id:int}/rules | SalesRequestsController.ReplaceRules | изменение данных | backend/Controllers/SalesRequestsController.cs:176 |
-| GET | api/role-permissions/calendar-users | RolePermissionsController.GetCalendarUsers | чувствительные данные или операция | backend/Controllers/RolePermissionsController.cs:158 |
+| GET | api/role-permissions/calendar-users | RolePermissionsController.GetCalendarUsers | чувствительные данные или операция | backend/Controllers/RolePermissionsController.cs:147 |
 | GET | api/roles/{id:int} | RolesController.GetRole | чувствительные данные или операция | backend/Controllers/RolesController.cs:78 |
 | GET | api/roles/paged | RolesController.GetRolesPaged | чувствительные данные или операция | backend/Controllers/RolesController.cs:44 |
 | DELETE | api/s3-storages/{id} | S3StorageController.DeleteConnection | изменение данных | backend/Controllers/S3StorageController.cs:60 |
@@ -1201,12 +1201,12 @@
 | GET | api/reports/cash-orders | ReportsController | CashOrders | backend/Controllers/ReportsController.cs:1963 | [Authorize] | да | docs/financial-cash-access-manual-acceptance-checklist-2026-06-16.md, docs/report-inventory-2026-08-09.md |
 | GET | api/reports/bank-statement-imports | ReportsController | BankStatementImports | backend/Controllers/ReportsController.cs:1997 | [Authorize] | да | docs/report-inventory-2026-08-09.md |
 | GET | api/reports/spreadsheet-imports | ReportsController | SpreadsheetImports | backend/Controllers/ReportsController.cs:2043 | [Authorize] | да | docs/report-inventory-2026-08-09.md |
-| GET | api/role-permissions/audit | RolePermissionsController | GetAudit | backend/Controllers/RolePermissionsController.cs:42 | [Authorize] | да | docs/crm-legal-module-release-runbook.md |
-| GET | api/role-permissions/audit.csv | RolePermissionsController | ExportAuditCsv | backend/Controllers/RolePermissionsController.cs:75 | [Authorize] | да | docs/crm-legal-module-release-runbook.md |
-| GET | api/role-permissions/{roleId:int} | RolePermissionsController | Get | backend/Controllers/RolePermissionsController.cs:119 | [Authorize] | да | нет |
-| GET | api/role-permissions/calendar-users | RolePermissionsController | GetCalendarUsers | backend/Controllers/RolePermissionsController.cs:158 | [Authorize] | нет | нет |
-| PUT | api/role-permissions/{roleId:int} | RolePermissionsController | Update | backend/Controllers/RolePermissionsController.cs:186 | [Authorize] | да | нет |
-| DELETE | api/role-permissions/{roleId:int} | RolePermissionsController | Reset | backend/Controllers/RolePermissionsController.cs:290 | [Authorize] | да | нет |
+| GET | api/role-permissions/audit | RolePermissionsController | GetAudit | backend/Controllers/RolePermissionsController.cs:43 | [Authorize] | да | docs/crm-legal-module-release-runbook.md |
+| GET | api/role-permissions/audit.csv | RolePermissionsController | ExportAuditCsv | backend/Controllers/RolePermissionsController.cs:76 | [Authorize] | да | docs/crm-legal-module-release-runbook.md |
+| GET | api/role-permissions/{roleId:int} | RolePermissionsController | Get | backend/Controllers/RolePermissionsController.cs:120 | [Authorize] | да | нет |
+| GET | api/role-permissions/calendar-users | RolePermissionsController | GetCalendarUsers | backend/Controllers/RolePermissionsController.cs:147 | [Authorize] | нет | нет |
+| PUT | api/role-permissions/{roleId:int} | RolePermissionsController | Update | backend/Controllers/RolePermissionsController.cs:175 | [Authorize] | да | нет |
+| DELETE | api/role-permissions/{roleId:int} | RolePermissionsController | Reset | backend/Controllers/RolePermissionsController.cs:291 | [Authorize] | да | нет |
 | GET | api/roles | RolesController | GetRoles | backend/Controllers/RolesController.cs:29 | [Authorize] | да | docs/full-project-audit-2026-06-10.md |
 | GET | api/roles/paged | RolesController | GetRolesPaged | backend/Controllers/RolesController.cs:44 | [Authorize] | нет | нет |
 | GET | api/roles/{id:int} | RolesController | GetRole | backend/Controllers/RolesController.cs:78 | [Authorize] | нет | нет |

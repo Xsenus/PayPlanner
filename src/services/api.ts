@@ -5322,7 +5322,7 @@ export class ApiService {
 
   // ===== Role permissions =====
   async getRolePermissions(roleId: number) {
-    return this.request<RolePermissions>(`/role-permissions/${roleId}`, { cache: 'no-store' });
+    return this.request<RolePermissions & { snapshotVersion?: string }>(`/role-permissions/${roleId}`, { cache: 'no-store' });
   }
 
   async getRoleCalendarVisibleUserOptions() {
@@ -5355,15 +5355,19 @@ export class ApiService {
     };
   }
 
-  async updateRolePermissions(roleId: number, permissions: RolePermissions) {
+  async updateRolePermissions(roleId: number, permissions: RolePermissions, version?: string) {
     return this.request<void>(`/role-permissions/${roleId}`, {
       method: 'PUT',
+      headers: version ? { 'If-Match': version } : undefined,
       body: JSON.stringify(permissions),
     });
   }
 
-  async resetRolePermissions(roleId: number) {
-    return this.request<void>(`/role-permissions/${roleId}`, { method: 'DELETE' });
+  async resetRolePermissions(roleId: number, version?: string) {
+    return this.request<void>(`/role-permissions/${roleId}`, {
+      method: 'DELETE',
+      headers: version ? { 'If-Match': version } : undefined,
+    });
   }
 
   // ===== Sticky notes =====

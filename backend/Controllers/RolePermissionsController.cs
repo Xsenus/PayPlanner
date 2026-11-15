@@ -8,6 +8,7 @@ using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Notifications;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace PayPlanner.Api.Controllers;
@@ -125,34 +126,22 @@ public class RolePermissionsController : ControllerBase
             return Forbid();
         }
 
-        var roleInfo = await _db.Roles
+        var role = await _db.Roles
             .AsNoTracking()
-            .Where(role => role.Id == roleId)
-            .Select(role => new
-            {
-                role.Id,
-                role.Name
-            })
-            .FirstOrDefaultAsync(ct);
+            .AsSingleQuery()
+            .Include(item => item.Permissions)
+            .Include(item => item.CalendarVisibleUsers.Where(link => link.User != null && link.User.IsActive && link.User.IsApproved))
+            .FirstOrDefaultAsync(item => item.Id == roleId, ct);
 
-        if (roleInfo is null)
+        if (role is null)
         {
             return NotFound();
         }
 
-        var permissions = await _db.RolePermissions
-            .AsNoTracking()
-            .Where(rp => rp.RoleId == roleId)
-            .ToListAsync(ct);
-
-        var calendarVisibleUserIds = await _db.RoleCalendarVisibleUsers
-            .AsNoTracking()
-            .Where(item => item.RoleId == roleId && item.User != null && item.User.IsActive && item.User.IsApproved)
-            .OrderBy(item => item.UserId)
-            .Select(item => item.UserId)
-            .ToListAsync(ct);
-
-        return Ok(MapToDto(permissions, IsProtectedRole(roleInfo.Name), calendarVisibleUserIds));
+        var calendarVisibleUserIds = role.CalendarVisibleUsers.Select(link => link.UserId).ToArray();
+        var permissions = MapToDto(role.Permissions.ToArray(), IsProtectedRole(role.Name), calendarVisibleUserIds);
+        permissions.SnapshotVersion = GetPermissionsVersion(role);
+        return Ok(permissions);
     }
 
     [HttpGet("calendar-users")]
@@ -184,7 +173,8 @@ public class RolePermissionsController : ControllerBase
     }
 
     [HttpPut("{roleId:int}")]
-    public async Task<IActionResult> Update(int roleId, [FromBody] RolePermissionsDto request, CancellationToken ct)
+    public async Task<IActionResult> Update(int roleId, [FromBody] RolePermissionsDto request, CancellationToken ct,
+        [FromHeader(Name = "If-Match")] string? version = null)
     {
         var access = await _roleAccess.GetSnapshotAsync(User, ct);
         if (!access.IsAdmin && !access.CanEdit)
@@ -192,7 +182,7 @@ public class RolePermissionsController : ControllerBase
             return Forbid();
         }
 
-        var role = await _db.Roles.FirstOrDefaultAsync(r => r.Id == roleId, ct);
+        var role = await _db.Roles.AsNoTracking().FirstOrDefaultAsync(r => r.Id == roleId, ct);
         if (role is null)
         {
             return NotFound();
@@ -203,9 +193,37 @@ public class RolePermissionsController : ControllerBase
             return BadRequest(new { message = "Стандартную роль администратора нельзя изменять." });
         }
 
+        if (version is not null && version != GetPermissionsVersion(role))
+        {
+            return PermissionsChanged();
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        if (!await TryReservePermissionsWriteAsync(role, ct))
+        {
+            return PermissionsChanged();
+        }
+
         var existing = await _db.RolePermissions
             .Where(rp => rp.RoleId == roleId)
             .ToListAsync(ct);
+
+        int[]? previousCalendarVisibleUserIds = null;
+        if (request.Calendar.VisibleUserIds is not null)
+        {
+            previousCalendarVisibleUserIds = await _db.RoleCalendarVisibleUsers
+                .AsNoTracking()
+                .Where(item => item.RoleId == roleId)
+                .OrderBy(item => item.UserId)
+                .Select(item => item.UserId)
+                .ToArrayAsync(ct);
+
+            var validation = await SyncCalendarVisibleUsersAsync(roleId, request.Calendar.VisibleUserIds, ct);
+            if (validation is not null)
+            {
+                return validation;
+            }
+        }
 
         var bySection = existing.ToDictionary(rp => rp.Section, StringComparer.OrdinalIgnoreCase);
         var incoming = Flatten(request);
@@ -246,25 +264,8 @@ public class RolePermissionsController : ControllerBase
             _db.RolePermissions.RemoveRange(unused);
         }
 
-        int[]? previousCalendarVisibleUserIds = null;
-        if (request.Calendar.VisibleUserIds is not null)
-        {
-            previousCalendarVisibleUserIds = await _db.RoleCalendarVisibleUsers
-                .AsNoTracking()
-                .Where(item => item.RoleId == roleId)
-                .OrderBy(item => item.UserId)
-                .Select(item => item.UserId)
-                .ToArrayAsync(ct);
-
-            var validation = await SyncCalendarVisibleUsersAsync(roleId, request.Calendar.VisibleUserIds, ct);
-            if (validation is not null)
-            {
-                return validation;
-            }
-        }
-
-        StampPermissionsAudit(role);
         await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         await PublishRoleChangeAsync(roleId, ct);
         if (_notificationService is not null && previousCalendarVisibleUserIds is not null)
         {
@@ -288,7 +289,8 @@ public class RolePermissionsController : ControllerBase
     }
 
     [HttpDelete("{roleId:int}")]
-    public async Task<IActionResult> Reset(int roleId, CancellationToken ct)
+    public async Task<IActionResult> Reset(int roleId, CancellationToken ct,
+        [FromHeader(Name = "If-Match")] string? version = null)
     {
         var access = await _roleAccess.GetSnapshotAsync(User, ct);
         if (!access.IsAdmin && !access.CanEdit)
@@ -296,7 +298,7 @@ public class RolePermissionsController : ControllerBase
             return Forbid();
         }
 
-        var role = await _db.Roles.FirstOrDefaultAsync(r => r.Id == roleId, ct);
+        var role = await _db.Roles.AsNoTracking().FirstOrDefaultAsync(r => r.Id == roleId, ct);
         if (role is null)
         {
             return NotFound();
@@ -305,6 +307,17 @@ public class RolePermissionsController : ControllerBase
         if (IsProtectedRole(role.Name))
         {
             return BadRequest(new { message = "Стандартную роль администратора нельзя изменять." });
+        }
+
+        if (version is not null && version != GetPermissionsVersion(role))
+        {
+            return PermissionsChanged();
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        if (!await TryReservePermissionsWriteAsync(role, ct))
+        {
+            return PermissionsChanged();
         }
 
         var defaults = RolePermissionCatalog.BuildDefaultsForRole(role.Name, allowRoleManagement: false);
@@ -357,8 +370,8 @@ public class RolePermissionsController : ControllerBase
             _db.RoleCalendarVisibleUsers.RemoveRange(calendarVisibleUsers);
         }
 
-        StampPermissionsAudit(role);
         await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         await PublishRoleChangeAsync(roleId, ct);
         return NoContent();
     }
@@ -800,11 +813,32 @@ public class RolePermissionsController : ControllerBase
             [RolePermissionCatalog.S3Storage] = ToValues(dto.S3Storage),
         };
 
-    private void StampPermissionsAudit(Role role)
+    private static string GetPermissionsVersion(Role role)
     {
-        role.PermissionsUpdatedAt = DateTime.UtcNow;
-        role.PermissionsUpdatedByUserId = User.GetUserId();
-        role.PermissionsUpdatedByUserName = User.GetDisplayName();
+        var key = FormattableString.Invariant($"{role.Id}:{role.PermissionsUpdatedAt?.Ticks ?? 0}:{role.Name}");
+        return $"\"{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))}\"";
+    }
+
+    private ObjectResult PermissionsChanged()
+        => StatusCode(412, new { message = "Сохранённые права роли изменились. Обновите права перед повторной попыткой." });
+
+    private async Task<bool> TryReservePermissionsWriteAsync(Role role, CancellationToken ct)
+    {
+        // Use the precision shared by SQLite and PostgreSQL so rapid writes have distinct versions.
+        const long ticksPerMicrosecond = 10;
+        var now = DateTime.UtcNow.Ticks / ticksPerMicrosecond;
+        var previous = (role.PermissionsUpdatedAt?.Ticks ?? 0) / ticksPerMicrosecond;
+        var updatedAt = new DateTime(Math.Max(now, previous + 1) * ticksPerMicrosecond, DateTimeKind.Utc);
+        var actorId = User.GetUserId();
+        var actorName = User.GetDisplayName();
+
+        var updated = await _db.Roles
+            .Where(item => item.Id == role.Id && item.Name == role.Name && item.PermissionsUpdatedAt == role.PermissionsUpdatedAt)
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(item => item.PermissionsUpdatedAt, updatedAt)
+                .SetProperty(item => item.PermissionsUpdatedByUserId, actorId)
+                .SetProperty(item => item.PermissionsUpdatedByUserName, actorName), ct);
+        return updated == 1;
     }
 
     private static void Apply(RolePermission entity, RolePermissionValues values)
