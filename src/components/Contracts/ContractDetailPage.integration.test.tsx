@@ -1145,9 +1145,12 @@ describe('ContractDetailPage integration', () => {
   });
 
   it.each([
-    ['invoice', 'available'], ['unpaid invoice', 'available'], ['expense invoice', 'available'],
-    ['act', 'available'], ['payment', 'available'], ['act', 'replaced'], ['act', 'focus moved'],
-  ] as const)('returns from a linked %s to the chronology with %s focus', async (kind, outcome) => {
+    ['invoice', 'available', 'chronology'], ['unpaid invoice', 'available', 'chronology'], ['expense invoice', 'available', 'chronology'],
+    ['act', 'available', 'chronology'], ['payment', 'available', 'chronology'],
+    ['act', 'replaced', 'chronology'], ['act', 'focus moved', 'chronology'],
+    ['invoice', 'available', 'overview'], ['act', 'available', 'overview'], ['payment', 'available', 'overview'],
+    ['act', 'replaced', 'overview'], ['act', 'focus moved', 'overview'],
+  ] as const)('returns from a linked %s with %s focus in %s', async (kind, outcome, source) => {
     const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
     const openAct = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
     const openPayment = vi.fn<(id: number, type: Payment['type'], position: ContractPaymentListPosition) => void>();
@@ -1168,22 +1171,24 @@ describe('ContractDetailPage integration', () => {
 
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice}
       onOpenActEditor={openAct} onOpenMoneyEditor={openPayment} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Хронология' }));
+    const sectionName = source === 'overview' ? 'Этапы договора' : 'Хронология договора';
+    const tabName = source === 'overview' ? 'Обзор' : 'Хронология';
+    if (source === 'chronology') fireEvent.click(await screen.findByRole('button', { name: tabName }));
     const buttons = {
       invoice: 'Открыть счёт №Д-86', 'unpaid invoice': 'Открыть счёт №Д-87', 'expense invoice': 'Открыть счёт №88',
       act: 'Открыть акт №А-219', payment: 'Открыть платёж №146',
     };
-    const chronology = within(screen.getByRole('region', { name: 'Хронология договора' }));
-    fireEvent.click(await chronology.findByRole('button', { name: buttons[kind] }));
+    const lifecycle = within(await screen.findByRole('region', { name: sectionName }));
+    fireEvent.click(await lifecycle.findByRole('button', { name: buttons[kind] }));
     const documentPosition = openInvoice.mock.calls[0]?.[1] ?? openAct.mock.calls[0]?.[1];
     const paymentPosition = openPayment.mock.calls[0]?.[2];
-    expect((documentPosition ?? paymentPosition)?.returnTab).toBe('chronology');
+    expect((documentPosition ?? paymentPosition)?.returnTab).toBe(source);
     if (kind === 'unpaid invoice' || kind === 'expense invoice') {
       const income = kind === 'unpaid invoice';
       expect(openInvoice).toHaveBeenCalledExactlyOnceWith(income ? 87 : 88, expect.objectContaining({
         tab: 'invoices', settlementType: income ? 'Income' : 'Expense', returnTab: 'chronology',
       }));
-      const event = within(chronology.getByRole('button', { name: buttons[kind] }).closest('li')!);
+      const event = within(lifecycle.getByRole('button', { name: buttons[kind] }).closest('li')!);
       expect(event.getByText(income ? 'Последний доходный счёт' : 'Последний расходный счёт')).toBeTruthy();
       expect(event.getByText(income ? '05.11.2026' : '03.11.2026')).toBeTruthy();
     }
@@ -1196,20 +1201,20 @@ describe('ContractDetailPage integration', () => {
     const returned = render(<ContractDetailPage contractId={77} onBack={vi.fn()}
       onOpenInvoiceEditor={openInvoice} onOpenActEditor={openAct} onOpenMoneyEditor={openPayment}
       initialDocumentListPosition={documentPosition} initialPaymentListPosition={paymentPosition} />);
-    const heading = await screen.findByRole('heading', { name: 'Хронология договора' });
+    const heading = await screen.findByRole('heading', { name: sectionName });
     if (outcome === 'available') {
       const button = await within(heading.closest('section')!).findByRole('button', { name: buttons[kind] });
       await waitFor(() => expect(document.activeElement).toBe(button));
     } else {
       expect(document.activeElement).toBe(document.body);
-      const tab = screen.getByRole('button', { name: 'Хронология' });
+      const tab = screen.getByRole('button', { name: tabName });
       if (outcome === 'focus moved') tab.focus();
       await waitFor(() => expect(finishActRead).toBeTypeOf('function'));
       await act(async () => finishActRead({ ...acts, lastSignedAt: '2026-11-06',
         lastSignedActId: outcome === 'replaced' ? 220 : 219, lastSignedActNumber: outcome === 'replaced' ? 'А-220' : 'А-219' }));
       expect(document.activeElement).toBe(outcome === 'focus moved' ? tab : heading);
     }
-    expect(screen.getByRole('button', { name: 'Хронология' }).getAttribute('aria-current')).toBe('true');
+    expect(screen.getByRole('button', { name: tabName }).getAttribute('aria-current')).toBe('true');
     expect(apiService.getInvoices).not.toHaveBeenCalled();
     expect(apiService.getActs).not.toHaveBeenCalled();
     expect(apiService.getPaymentsV2).not.toHaveBeenCalled();

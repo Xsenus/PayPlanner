@@ -42,8 +42,9 @@ import { ContractAddendumDialog, type UnconfirmedAddendum } from './ContractAdde
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
 export type ContractPartiesPosition = { scope: string };
+type ContractLifecycleTab = 'overview' | 'chronology';
 export type ContractPaymentListPosition = {
-  scope: string; page: number; type: Payment['type'] | null; search?: string; returnTab?: 'chronology'; fromTerminationAgreement?: boolean;
+  scope: string; page: number; type: Payment['type'] | null; search?: string; returnTab?: ContractLifecycleTab; fromTerminationAgreement?: boolean;
   fromChronologyList?: boolean;
   chronologyEvent?: string;
   openedDocumentId?: number;
@@ -53,7 +54,7 @@ export type ContractDocumentListPosition = {
   page: number;
   relatedScope: RelatedDocumentsScope;
   search?: string;
-  returnTab?: 'chronology';
+  returnTab?: ContractLifecycleTab;
   fromChronologyList?: boolean;
   fromAccountingDocuments?: boolean;
   chronologyEvent?: string;
@@ -339,9 +340,9 @@ export function ContractDetailPage({
     ? initialCaseDocumentPosition : undefined;
   const taskListScope = JSON.stringify([editOwner.scope, rolePermissions.tasks]);
   const taskReturn = canViewTasks && initialTaskListPosition?.scope === taskListScope ? initialTaskListPosition : undefined;
-  const [activeTab, setActiveTab] = useState<Tab>(() => returnPosition?.returnTab === 'chronology' ? 'chronology'
-    : paymentReturn ? 'money' : invoiceReturn ? 'invoices' : actReturn ? 'acts'
-      : restoreParties ? 'clients' : caseDocumentReturn ? 'documents' : taskReturn ? 'tasks' : 'overview');
+  const [activeTab, setActiveTab] = useState<Tab>(() => returnPosition?.returnTab
+    ?? (paymentReturn ? 'money' : invoiceReturn ? 'invoices' : actReturn ? 'acts'
+      : restoreParties ? 'clients' : caseDocumentReturn ? 'documents' : taskReturn ? 'tasks' : 'overview'));
   const [chronologyListOrigin, setChronologyListOrigin] = useState<{ tab: 'invoices' | 'acts' | 'money'; scope: string } | null>(() =>
     paymentReturn?.fromChronologyList ? { tab: 'money', scope: paymentListScope }
       : invoiceReturn?.fromChronologyList ? { tab: 'invoices', scope: invoiceListScope }
@@ -713,7 +714,7 @@ export function ContractDetailPage({
   const financialListHeading = useRef<HTMLHeadingElement>(null);
   const financialDocumentButton = useRef<HTMLButtonElement>(null);
   const returnedDocument = useRef(
-    returnPosition?.returnTab === 'chronology' ? undefined
+    returnPosition?.returnTab ? undefined
       : paymentReturn ? { ...paymentReturn, tab: 'money' as const } : invoiceReturn ?? actReturn,
   );
   const pendingDocument = returnedDocument.current;
@@ -725,17 +726,18 @@ export function ContractDetailPage({
   const terminationAgreementHeading = useRef<HTMLHeadingElement>(null);
   const terminationAgreementTerms = useRef<HTMLDetailsElement>(null);
   const attachmentsHeading = useRef<HTMLHeadingElement>(null);
+  const overviewStagesHeading = useRef<HTMLHeadingElement>(null);
   const chronologyHeading = useRef<HTMLHeadingElement>(null);
-  const chronologyDocumentButton = useRef<HTMLButtonElement>(null);
-  const chronologyDocument = useRef(returnPosition?.returnTab === 'chronology' && returnPosition.chronologyEvent
+  const lifecycleDocumentButton = useRef<HTMLButtonElement>(null);
+  const lifecycleDocument = useRef(returnPosition?.returnTab && returnPosition.chronologyEvent
     && returnPosition.openedDocumentId !== undefined ? {
       scope: returnPosition.scope, event: returnPosition.chronologyEvent, id: returnPosition.openedDocumentId,
-      tab: paymentReturn ? 'money' : invoiceReturn ? 'invoices' : 'acts',
+      tab: paymentReturn ? 'money' : invoiceReturn ? 'invoices' : 'acts', origin: returnPosition.returnTab,
     } : null);
-  const chronologyDocumentToFocus = chronologyDocument.current?.scope === returnPosition?.scope
-    ? chronologyDocument.current : null;
+  const lifecycleDocumentToFocus = lifecycleDocument.current?.scope === returnPosition?.scope
+    && lifecycleDocument.current?.origin === activeTab ? lifecycleDocument.current : null;
   const partiesHeading = useRef<HTMLHeadingElement>(null);
-  const focusReturnedSection = useRef(restoreParties || returnPosition?.returnTab === 'chronology');
+  const focusReturnedSection = useRef(restoreParties || Boolean(returnPosition?.returnTab));
 
   useEffect(() => {
     if (focusDocumentId === undefined || loading || contract?.id !== contractId) return;
@@ -753,19 +755,22 @@ export function ContractDetailPage({
 
   useEffect(() => {
     if (!focusReturnedSection.current || loading || !canView || contract?.id !== contractId) return;
-    if (activeTab === 'chronology' && chronologyDocumentToFocus) {
-      const { tab } = chronologyDocumentToFocus;
+    if (lifecycleDocumentToFocus) {
+      const { tab } = lifecycleDocumentToFocus;
       if ((tab === 'invoices' && onOpenInvoiceEditor && !settlementResult)
         || (tab === 'acts' && onOpenActEditor && !actSummaryResult)
         || (tab === 'money' && onOpenMoneyEditor && !standaloneResult)) return;
     }
     focusReturnedSection.current = false;
-    chronologyDocument.current = null;
+    lifecycleDocument.current = null;
     if (document.activeElement !== document.body) return;
-    if (activeTab === 'chronology') (chronologyDocumentButton.current ?? chronologyHeading.current)?.focus();
+    if (activeTab === returnPosition?.returnTab) {
+      const heading = activeTab === 'overview' ? overviewStagesHeading : chronologyHeading;
+      (lifecycleDocumentButton.current ?? heading.current)?.focus();
+    }
     if (activeTab === 'clients') partiesHeading.current?.focus();
-  }, [activeTab, actSummaryResult, canView, chronologyDocumentToFocus, contract?.id, contractId, loading,
-    onOpenActEditor, onOpenInvoiceEditor, onOpenMoneyEditor, settlementResult, standaloneResult]);
+  }, [activeTab, actSummaryResult, canView, contract?.id, contractId, lifecycleDocumentToFocus, loading,
+    onOpenActEditor, onOpenInvoiceEditor, onOpenMoneyEditor, returnPosition?.returnTab, settlementResult, standaloneResult]);
 
   const showContractActs = (signedWithDateOnly = false) => {
     if (actScope !== 'contract' || actPage !== 1 || activeTab !== 'acts' || signedActsOnly !== signedWithDateOnly || actSearch) {
@@ -1646,12 +1651,12 @@ export function ContractDetailPage({
   const sortDatedEvents = (events: typeof lifecycle) => events.flatMap(event => event.date ? [{ ...event, date: event.date }] : [])
     .sort((left, right) => left.date.slice(0, 10).localeCompare(right.date.slice(0, 10)));
   const datedLifecycle = sortDatedEvents(lifecycle);
-  const chronologyReturn = (event: string, id: number) => activeTab === 'chronology'
-    ? { returnTab: 'chronology' as const, chronologyEvent: event, openedDocumentId: id } : {};
-  const chronologyButtonRef = (tab: 'invoices' | 'acts' | 'money', event: string, id: number) =>
-    activeTab === 'chronology' && chronologyDocumentToFocus?.tab === tab
-      && chronologyDocumentToFocus.event === event && chronologyDocumentToFocus.id === id
-      ? chronologyDocumentButton : undefined;
+  const lifecycleReturn = (event: string, id: number) => activeTab === 'overview' || activeTab === 'chronology'
+    ? { returnTab: activeTab, chronologyEvent: event, openedDocumentId: id } : {};
+  const lifecycleButtonRef = (tab: 'invoices' | 'acts' | 'money', event: string, id: number) =>
+    lifecycleDocumentToFocus?.tab === tab
+      && lifecycleDocumentToFocus.event === event && lifecycleDocumentToFocus.id === id
+      ? lifecycleDocumentButton : undefined;
   const renderLifecycle = (events: typeof datedLifecycle, className: string) => (
     <ol className={className}>
       {events.map(({ label, date, target, direction, paymentId, invoice, detail, scheduled }) => {
@@ -1669,23 +1674,23 @@ export function ContractDetailPage({
             <p className="text-slate-700">{detail.label} {formatAmount(detail.amount)} ₽</p>
           )}
           {canViewInvoices && onOpenInvoiceEditor && typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && (
-            <button type="button" ref={chronologyButtonRef('invoices', label, id)} className="mt-1 block break-words text-left text-blue-700 hover:underline"
+            <button type="button" ref={lifecycleButtonRef('invoices', label, id)} className="mt-1 block break-words text-left text-blue-700 hover:underline"
               onClick={() => onOpenInvoiceEditor(id, {
                 tab: 'invoices', scope: invoiceListScope, page: 1,
-                relatedScope: 'contract', outstandingType: null, settlementType: direction, ...chronologyReturn(label, id),
+                relatedScope: 'contract', outstandingType: null, settlementType: direction, ...lifecycleReturn(label, id),
               })}>Открыть счёт №{number || id}</button>
           )}
           {canViewActs && onOpenActEditor && typeof actId === 'number' && Number.isSafeInteger(actId) && actId > 0 && actNumber && (
-            <button type="button" ref={chronologyButtonRef('acts', label, actId)} className="mt-1 block break-words text-left text-blue-700 hover:underline"
+            <button type="button" ref={lifecycleButtonRef('acts', label, actId)} className="mt-1 block break-words text-left text-blue-700 hover:underline"
               onClick={() => onOpenActEditor(actId, {
-                tab: 'acts', scope: actListScope, page: 1, relatedScope: 'contract', signedWithDateOnly: true, ...chronologyReturn(label, actId),
+                tab: 'acts', scope: actListScope, page: 1, relatedScope: 'contract', signedWithDateOnly: true, ...lifecycleReturn(label, actId),
               })}>Открыть акт №{actNumber}</button>
           )}
           {canViewPayments && onOpenMoneyEditor && direction && typeof paymentId === 'number'
             && Number.isSafeInteger(paymentId) && paymentId > 0 && (
-            <button type="button" ref={chronologyButtonRef('money', label, paymentId)} className="mt-1 block break-words text-left text-blue-700 hover:underline"
+            <button type="button" ref={lifecycleButtonRef('money', label, paymentId)} className="mt-1 block break-words text-left text-blue-700 hover:underline"
               onClick={() => onOpenMoneyEditor(paymentId, direction, {
-                scope: paymentListScope, page: 1, type: direction, ...chronologyReturn(label, paymentId),
+                scope: paymentListScope, page: 1, type: direction, ...lifecycleReturn(label, paymentId),
               })}>Открыть платёж №{paymentId}</button>
           )}
         </li>;
@@ -2261,7 +2266,7 @@ export function ContractDetailPage({
           {!editMode && (
             <section aria-label="Этапы договора" className="rounded border bg-white p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-semibold">Этапы договора</h3>
+                <h3 ref={overviewStagesHeading} tabIndex={-1} className="font-semibold">Этапы договора</h3>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" onClick={() => {
                     focusOpenedSection.current = 'chronology';
