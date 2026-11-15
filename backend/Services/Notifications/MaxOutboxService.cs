@@ -153,6 +153,7 @@ public sealed class MaxOutboxService(
     internal const string TaskDeliveryNotStarted = "task-delivery-not-started";
     internal const string DuplicateTaskReminder = "task-reminder-duplicate";
     internal const string DuplicateTaskCompletion = "task-completion-duplicate";
+    internal const string DuplicateTaskCancellation = "task-cancellation-duplicate";
     internal const string DuplicateTaskAssignment = "task-assignment-duplicate";
     internal const string DuplicateTaskDueAtChange = "task-due-at-duplicate";
     internal const string DuplicateTaskComment = "task-comment-duplicate";
@@ -433,6 +434,8 @@ public sealed class MaxOutboxService(
         {
             UserNotificationTypes.TaskReminder when IsScheduledReminderKey(eventKey, taskId) => "task-reminder:v1",
             UserNotificationTypes.TaskCompleted when IsTaskCompletionKey(eventKey, taskId) => "task-completion:v1",
+            UserNotificationTypes.TaskCancelled when TaskCancellationEventKey.ReadTransitionToken(taskId, eventKey) is not null
+                => "task-cancellation:v1",
             UserNotificationTypes.TaskAssigned when IsTaskAssignmentKey(eventKey, taskId, recipientId) => "task-assignment:v1",
             UserNotificationTypes.TaskChanged when MaxTaskNotificationPresentation.TryReadDueAtChange(eventKey,
                 MaxTaskNotificationPresentation.DueAtPrefix(taskId), out _, out _, out _) => "task-due-at:v1",
@@ -1052,6 +1055,7 @@ public sealed class MaxOutboxProcessor(
             var duplicateCode = notificationType switch
             {
                 UserNotificationTypes.TaskReminder => MaxOutboxService.DuplicateTaskReminder,
+                UserNotificationTypes.TaskCancelled => MaxOutboxService.DuplicateTaskCancellation,
                 UserNotificationTypes.TaskAssigned => MaxOutboxService.DuplicateTaskAssignment,
                 UserNotificationTypes.TaskChanged => MaxOutboxService.DuplicateTaskDueAtChange,
                 UserNotificationTypes.TaskComment => MaxOutboxService.DuplicateTaskComment,

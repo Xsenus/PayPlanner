@@ -166,6 +166,7 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
     [Theory]
     [InlineData(UserNotificationTypes.TaskReminder, "task-reminder-duplicate")]
     [InlineData(UserNotificationTypes.TaskCompleted, "task-completion-duplicate")]
+    [InlineData(UserNotificationTypes.TaskCancelled, "task-cancellation-duplicate")]
     public async Task ConcurrentWorkersStartingDifferentRowsForTheSameTaskEventCallMaxOnce(string notificationType, string cancellationCode)
     {
         await using var lease = await databases.CreateDatabaseAsync("pp_max_task_duplicate_");
@@ -214,16 +215,20 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
             ChannelsJson = """["inApp"]""",
             RemindersJson = """["atDue"]""",
         };
-        var completion = notificationType == UserNotificationTypes.TaskCompleted;
-        if (completion)
+        if (notificationType == UserNotificationTypes.TaskCompleted)
         {
             task.Status = "done";
             task.AuthorUserId = user.Id;
         }
+        if (notificationType == UserNotificationTypes.TaskCancelled) task.Status = "cancelled";
         firstDb.TaskJournalItems.Add(task);
         await firstDb.SaveChangesAsync();
-        var eventKey = completion ? $"task:{task.Id}:completed"
-            : FormattableString.Invariant($"task:{task.Id}:reminder:atDue:{task.DueAt:yyyyMMddHHmmss}");
+        var eventKey = notificationType switch
+        {
+            UserNotificationTypes.TaskCompleted => $"task:{task.Id}:completed",
+            UserNotificationTypes.TaskCancelled => $"task:{task.Id}:cancelled:отменена:{task.StatusTransitionToken}",
+            _ => FormattableString.Invariant($"task:{task.Id}:reminder:atDue:{task.DueAt:yyyyMMddHHmmss}"),
+        };
         var first = await new MaxOutboxService(firstDb, settings, protection, clock, configuration).QueueAsync(
             new MaxQueueRequest(user.Id, MaxMessengerScenarios.Notifications, eventKey, string.Empty,
                 "Открыть задачу", $"https://crm.example.test/tasks/{task.Id}", notificationType, TaskId: task.Id),

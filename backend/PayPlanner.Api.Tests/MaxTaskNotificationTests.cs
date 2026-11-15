@@ -241,6 +241,10 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData(MaxOutboxStatuses.Sent, UserNotificationTypes.TaskComment)]
     [InlineData(MaxOutboxStatuses.Failed, UserNotificationTypes.TaskComment)]
     [InlineData("known-failure", UserNotificationTypes.TaskComment)]
+    [InlineData(MaxOutboxStatuses.Queued, UserNotificationTypes.TaskCancelled)]
+    [InlineData(MaxOutboxStatuses.Sent, UserNotificationTypes.TaskCancelled)]
+    [InlineData(MaxOutboxStatuses.Failed, UserNotificationTypes.TaskCancelled)]
+    [InlineData("known-failure", UserNotificationTypes.TaskCancelled)]
     public async Task TaskProcessorSuppressesAnAlreadyQueuedDuplicate(string previousStatus, string notificationType, bool reassignment = false)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -254,9 +258,12 @@ public sealed partial class MaxOutboxServiceTests
             task.Status = "done";
             task.AuthorUserId = fixture.UserId;
         }
+        if (notificationType == UserNotificationTypes.TaskCancelled) task.Status = "cancelled";
         await fixture.Db.SaveChangesAsync();
         var request = TaskRequest(fixture, task, notificationType);
         if (completion) request = request with { EventKey = $"task:{task.Id}:completed" };
+        if (notificationType == UserNotificationTypes.TaskCancelled)
+            request = request with { EventKey = $"task:{task.Id}:cancelled:отменена:{task.StatusTransitionToken}", TaskId = task.Id };
         if (notificationType == UserNotificationTypes.TaskAssigned)
         {
             var key = reassignment
@@ -320,6 +327,7 @@ public sealed partial class MaxOutboxServiceTests
             var expectedCode = notificationType switch
             {
                 UserNotificationTypes.TaskCompleted => "task-completion-duplicate",
+                UserNotificationTypes.TaskCancelled => "task-cancellation-duplicate",
                 UserNotificationTypes.TaskAssigned => "task-assignment-duplicate",
                 UserNotificationTypes.TaskChanged => "task-due-at-duplicate",
                 UserNotificationTypes.TaskComment => "task-comment-duplicate",
@@ -348,6 +356,10 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("relinked-after-send", true, UserNotificationTypes.TaskComment)]
     [InlineData("relinked-after-unknown-outcome", true, UserNotificationTypes.TaskComment)]
     [InlineData("relinked-after-cancellation", false, UserNotificationTypes.TaskComment)]
+    [InlineData("changed-address", true, UserNotificationTypes.TaskCancelled)]
+    [InlineData("relinked-after-send", true, UserNotificationTypes.TaskCancelled)]
+    [InlineData("relinked-after-unknown-outcome", true, UserNotificationTypes.TaskCancelled)]
+    [InlineData("relinked-after-cancellation", false, UserNotificationTypes.TaskCancelled)]
     public async Task TaskQueueKeepsOneDeliveryAcrossAddressAndLinkChanges(string scenario, bool reuseOriginal,
         string notificationType = UserNotificationTypes.TaskCompleted, bool reassignment = false)
     {
@@ -364,6 +376,7 @@ public sealed partial class MaxOutboxServiceTests
                 (true, false) => FormattableString.Invariant($"task:{task.Id}:assigned"),
                 _ when deadlineChange => DeadlineChangeKey(task.Id, task.DueAt, fixture.UserId, fixture.Now),
                 _ when notificationType == UserNotificationTypes.TaskComment => FormattableString.Invariant($"task:{task.Id}:comment:125"),
+                _ when notificationType == UserNotificationTypes.TaskCancelled => FormattableString.Invariant($"task:{task.Id}:cancelled:отменена:{Guid.NewGuid():N}"),
                 _ => FormattableString.Invariant($"task:{task.Id}:status:{Guid.NewGuid():N}"),
             },
             TaskId = task.Id,
@@ -407,6 +420,7 @@ public sealed partial class MaxOutboxServiceTests
             UserNotificationTypes.TaskAssigned => FormattableString.Invariant($"{reassignmentPrefix}{fixture.Now.AddMilliseconds(1):yyyyMMddHHmmssfff}"),
             UserNotificationTypes.TaskChanged => DeadlineChangeKey(task.Id, task.DueAt.AddHours(1), fixture.UserId, fixture.Now.AddMilliseconds(1)),
             UserNotificationTypes.TaskComment => FormattableString.Invariant($"task:{task.Id}:comment:126"),
+            UserNotificationTypes.TaskCancelled => FormattableString.Invariant($"task:{task.Id}:cancelled:отменена:{Guid.NewGuid():N}"),
             _ => FormattableString.Invariant($"task:{task.Id}:status:{Guid.NewGuid():N}"),
         };
         var nextEvent = await queue.QueueAsync(updated with { EventKey = nextEventKey }, default);

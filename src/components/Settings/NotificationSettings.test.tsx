@@ -124,6 +124,7 @@ describe('журнал доставки', () => {
       ['cancelled', 'task-source-unresolved'],
       ['cancelled', 'task-schedule-conflict-no-longer-current'],
       ['cancelled', 'task-cancellation-no-longer-current'],
+      ['cancelled', 'task-cancellation-duplicate'],
       ['cancelled', 'task-due-at-duplicate'],
       ['cancelled', 'task-comment-duplicate'],
       ['cancelled', 'recipient-link-conflict'],
@@ -200,6 +201,9 @@ describe('журнал доставки', () => {
       expect(screen.getByText(cancellationReason, { selector: 'span' }).getAttribute('title')).toBe('task-cancellation-no-longer-current');
       expect(screen.getByText(cancellationReason, { selector: 'option' })).toHaveProperty('value', 'task-cancellation-no-longer-current');
       fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
+      const duplicateCancellationReason = 'По этой отмене задачи уже есть отправка или попытка с неизвестным результатом.';
+      expect((await screen.findByText(duplicateCancellationReason, { selector: 'span' })).getAttribute('title')).toBe('task-cancellation-duplicate');
+      expect(screen.getByText(duplicateCancellationReason, { selector: 'option' })).toHaveProperty('value', 'task-cancellation-duplicate');
       const duplicateDeadlineReason = 'По этому изменению срока уже есть отправка или попытка с неизвестным результатом.';
       expect((await screen.findByText(duplicateDeadlineReason, { selector: 'span' })).getAttribute('title')).toBe('task-due-at-duplicate');
       expect(screen.getByText(duplicateDeadlineReason, { selector: 'option' })).toHaveProperty('value', 'task-due-at-duplicate');
