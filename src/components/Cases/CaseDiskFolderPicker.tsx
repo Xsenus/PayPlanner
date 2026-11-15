@@ -7,7 +7,7 @@ type Props = {
   caseId: number;
   initialPath: string;
   capture: CaseOperationParent['capture'];
-  onSelect: (path: string) => void;
+  onSelect: (path: string, folderVersion?: string) => void;
 } & ({ connectionId: string; version?: never } | { version: string; connectionId?: never });
 
 const trimFolderPath = (value: string) => value.trim().replace(/^\/+|\/+$/g, '');
@@ -21,7 +21,7 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
   const [loaded, setLoaded] = useState<{
     requestKey: string;
     isCurrent: () => boolean;
-    value: { page: CaseDiskFolderChoices } | { error: string };
+    value: { page: CaseDiskFolderChoices & { folderVersion?: string | null } } | { error: string };
   } | null>(null);
   const { path, offsets } = location;
   const offset = offsets[offsets.length - 1];
@@ -41,6 +41,7 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
       ? apiService.listCaseDiskFolder(caseId, path, offset, version, controller.signal).then(page => ({
         folders: page.items.filter(item => item.isDirectory).map(item => item.name),
         nextOffset: page.nextOffset,
+        folderVersion: page.folderVersion,
       }))
       : apiService.listCaseDiskFolderChoices(caseId, connectionId, path, offset, controller.signal);
     void load.then(page => {
@@ -81,6 +82,9 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
 
   const page = result && 'page' in result ? result.page : null;
   const nextOffset = page?.nextOffset;
+  const folderVersion = boundToCase && path ? page?.folderVersion || undefined : undefined;
+  const missingFolderVersion = Boolean(boundToCase && path && page && !folderVersion);
+  const canSelectFolder = Boolean((boundToCase || path) && page && !enteredPathPending && !missingFolderVersion);
   return (
     <fieldset className="space-y-2 rounded-md border border-slate-200 p-3">
       <legend className="px-1 font-medium">Выбор папки на Яндекс.Диске</legend>
@@ -103,9 +107,11 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
         {path && <button type="button" className="text-indigo-700 underline"
           onClick={() => returnToFolder(segments.slice(0, -1).join('/'))}>К родительской папке</button>}
         {(boundToCase || path) && page && <button type="button"
-          className="rounded-md border px-2 py-1 disabled:opacity-50" disabled={enteredPathPending}
+          className="rounded-md border px-2 py-1 disabled:opacity-50" disabled={!canSelectFolder}
           onClick={() => {
-            if (!enteredPathPending && loaded?.isCurrent()) onSelect(path);
+            if (!canSelectFolder || !loaded?.isCurrent()) return;
+            if (folderVersion) onSelect(path, folderVersion);
+            else onSelect(path);
           }}>Выбрать эту папку</button>}
       </div>
       <div className="flex flex-wrap items-end gap-2">
@@ -124,6 +130,14 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
       </div>
       {pathError ? <p role="alert" className="text-red-700">{pathError}</p>
         : enteredPathPending && <p className="text-sm text-slate-600">Сначала откройте папку по введённому пути.</p>}
+      {missingFolderVersion && (
+        <div role="alert">
+          <p>Не удалось подтвердить выбранную подпапку.</p>
+          <button type="button" className="text-indigo-700 underline" onClick={() => setRetry(value => value + 1)}>
+            Повторить загрузку папки
+          </button>
+        </div>
+      )}
       {!result && <p role="status">Загружаем папки…</p>}
       {result && 'error' in result && <div>
         <p role="alert" className="text-red-700">{result.error}</p>

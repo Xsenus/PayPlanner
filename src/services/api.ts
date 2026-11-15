@@ -3117,6 +3117,7 @@ export class ApiService {
       }
 
       const needsDetails = (response.status === 409 && caseGenerationKey && endpoint.endsWith('/work-order/create-act'))
+        || (response.status === 409 && endpoint.startsWith('/yandex-disk/crm/cases/'))
         || (endpoint === '/invoices' && fetchOptions.method === 'POST' && (response.status === 400 || response.status === 422));
       const details: unknown = needsDetails ? await response.clone().json().catch(() => undefined) : undefined;
       const text = await extractResponseErrorMessage(response);

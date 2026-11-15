@@ -76,7 +76,8 @@ import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { CaseDiskFolderPicker } from '../Cases/CaseDiskFolderPicker';
-import { confirmedCaseDiskCopyPath, DIFFERENT_DISK_FILE_MESSAGE, hasDifferentCaseDiskFile } from '../Cases/caseDiskCopy';
+import { CHANGED_DISK_SUBFOLDER_MESSAGE, confirmedCaseDiskCopyPath, DIFFERENT_DISK_FILE_MESSAGE, hasDifferentCaseDiskFile,
+  isChangedCaseDiskSubfolder } from '../Cases/caseDiskCopy';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import {
   apiService,
@@ -12675,29 +12676,32 @@ function ModernTaskModal(props: TaskModalProps) {
   return <TaskModal {...props} chrome="modern" />;
 }
 
+type TaskAttachmentDiskFolder = { path: string; folderVersion?: string };
+
 function TaskAttachmentDiskDestination({ caseId, version, capture, onChange }: {
   caseId: number;
   version: string;
   capture: () => DocumentDeliveryRead | null;
-  onChange: (folder: string | null) => void;
+  onChange: (folder: TaskAttachmentDiskFolder | null) => void;
 }) {
-  const [folder, setFolder] = useState('');
+  const [folder, setFolder] = useState<TaskAttachmentDiskFolder>({ path: '' });
   const [pickingFolder, setPickingFolder] = useState(false);
   return <div className="space-y-2 text-sm">
     <div className="flex flex-wrap items-center gap-3">
       <p className="break-all">{pickingFolder ? 'Выберите подпапку или вернитесь к прежнему выбору.'
-        : `Папка для копии: ${folder || 'Папка дела'}`}</p>
+        : `Папка для копии: ${folder.path || 'Папка дела'}`}</p>
       <button type="button" className="font-medium text-indigo-700 underline" aria-expanded={pickingFolder}
         onClick={() => {
           onChange(pickingFolder ? folder : null);
           setPickingFolder(!pickingFolder);
         }}>{pickingFolder ? 'Отменить выбор подпапки' : 'Выбрать подпапку'}</button>
     </div>
-    {pickingFolder && <CaseDiskFolderPicker caseId={caseId} version={version} initialPath={folder} capture={capture}
-      onSelect={path => {
+    {pickingFolder && <CaseDiskFolderPicker caseId={caseId} version={version} initialPath={folder.path} capture={capture}
+      onSelect={(path, folderVersion) => {
         if (!capture()) return;
-        onChange(path);
-        setFolder(path);
+        const selectedFolder = { path, folderVersion };
+        onChange(selectedFolder);
+        setFolder(selectedFolder);
         setPickingFolder(false);
       }} />}
   </div>;
@@ -12765,7 +12769,7 @@ function TaskModal({
   const savedCaseTitle = state?.task?.clientCaseTitle || `Дело №${savedCaseId}`;
   const caseFileCopyOwner = useDocumentDeliveryOwner(JSON.stringify([caseReferenceScope, taskId, savedCaseId, canCopyFilesToCaseDisk]));
   const caseFileCopyRequest = useRef<AbortController | null>(null);
-  const [pendingCaseFileCopies, setPendingCaseFileCopies] = useState<ReadonlyMap<number, { version: string; path: string }>>(
+  const [pendingCaseFileCopies, setPendingCaseFileCopies] = useState<ReadonlyMap<number, TaskAttachmentDiskFolder & { version: string }>>(
     () => new Map(),
   );
   useLayoutEffect(() => {
@@ -14020,7 +14024,7 @@ function TaskModal({
     }
   };
 
-  const rememberCaseFileCopy = (fileId: number, destination: { version: string; path: string } | null) => {
+  const rememberCaseFileCopy = (fileId: number, destination: (TaskAttachmentDiskFolder & { version: string }) | null) => {
     setPendingCaseFileCopies(previous => {
       if (!destination && !previous.has(fileId)) return previous;
       const copies = new Map(previous);
@@ -14053,29 +14057,30 @@ function TaskModal({
         const folderPath = isAdminUser ? folder.path?.trim() : undefined;
         const fileDescription = `Файл «${file.originalFileName}» (версия ${file.version}) будет скопирован на Яндекс.Диск в папку дела «${savedCaseTitle}».`
           + (folderPath ? ` Путь к папке «${folderPath}».` : '');
-        const destination: { path: string | null } = { path: '' };
+        const destination: { folder: TaskAttachmentDiskFolder | null } = { folder: { path: '' } };
         const accepted = await confirm({
           title: previousVersion ? 'Скопировать файл в обновлённую папку дела?' : 'Скопировать файл в папку дела?',
           description: previousVersion ? `Привязка папки изменилась. ${fileDescription}` : fileDescription,
           content: <TaskAttachmentDiskDestination caseId={savedCaseId} version={folder.version}
-            capture={() => isCurrent() ? { isCurrent } : null} onChange={path => { destination.path = path; }} />,
+            capture={() => isCurrent() ? { isCurrent } : null} onChange={selectedFolder => { destination.folder = selectedFolder; }} />,
           confirmLabel: 'Скопировать',
           cancelLabel: 'Отмена',
           signal: request.signal,
         });
         if (!accepted || !isCurrent()) return;
-        const path = destination.path;
-        if (path === null) {
+        const selectedFolder = destination.folder;
+        if (!selectedFolder || (selectedFolder.path && !selectedFolder.folderVersion)) {
           toast.info('Выберите папку перед копированием файла.', 'Я.Диск');
           return;
         }
+        const { path, folderVersion } = selectedFolder;
         try {
           const result = path
-            ? await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version, path)
+            ? await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version, path, folderVersion)
             : await apiService.uploadTaskFileToBoundCaseDiskFolder(savedCaseId, taskId, file.id, folder.version);
           if (!isCurrent()) return;
           if (confirmedCaseDiskCopyPath(result, path, file.originalFileName) === null) {
-            rememberCaseFileCopy(file.id, { version: folder.version, path });
+            rememberCaseFileCopy(file.id, { version: folder.version, path, folderVersion });
             toast.error('Яндекс.Диск не подтвердил запись. Нажмите «Проверить копию».', 'Я.Диск');
           } else {
             rememberCaseFileCopy(file.id, null);
@@ -14084,7 +14089,12 @@ function TaskModal({
           return;
         } catch (error) {
           if (!isCurrent()) return;
-          if (isUncertainSaveOutcome(error)) rememberCaseFileCopy(file.id, { version: folder.version, path });
+          if (isChangedCaseDiskSubfolder(error)) {
+            rememberCaseFileCopy(file.id, null);
+            toast.error(CHANGED_DISK_SUBFOLDER_MESSAGE, 'Я.Диск');
+            return;
+          }
+          if (isUncertainSaveOutcome(error)) rememberCaseFileCopy(file.id, { version: folder.version, path, folderVersion });
           if (previousVersion || !isHttpErrorStatus(error, 412)) throw error;
           if (path) {
             toast.error('Папка дела изменилась. Откройте копирование и выберите подпапку заново.', 'Я.Диск');
@@ -14112,9 +14122,10 @@ function TaskModal({
     caseFileCopyRequest.current = request;
     const isCurrent = () => !request.signal.aborted && operation.isCurrent();
     try {
-      const result = await apiService.verifyTaskFileOnBoundCaseDisk(
-        savedCaseId, taskId, file.id, destination.version, destination.path, request.signal,
-      );
+      const result = destination.path
+        ? await apiService.verifyTaskFileOnBoundCaseDisk(
+          savedCaseId, taskId, file.id, destination.version, destination.path, request.signal, destination.folderVersion)
+        : await apiService.verifyTaskFileOnBoundCaseDisk(savedCaseId, taskId, file.id, destination.version, '', request.signal);
       if (!isCurrent()) return;
       if (confirmedCaseDiskCopyPath(result, destination.path, file.originalFileName) === null) {
         toast.error(hasDifferentCaseDiskFile(result) ? DIFFERENT_DISK_FILE_MESSAGE : 'Не удалось подтвердить совпадение с исходным вложением.', 'Я.Диск');
@@ -14124,7 +14135,10 @@ function TaskModal({
       toast.success('Копия на Яндекс.Диске совпадает с вложением задачи.', 'Я.Диск');
     } catch (error) {
       if (!isCurrent()) return;
-      if (isHttpErrorStatus(error, 412)) {
+      if (isChangedCaseDiskSubfolder(error)) {
+        rememberCaseFileCopy(file.id, null);
+        toast.error(CHANGED_DISK_SUBFOLDER_MESSAGE, 'Я.Диск');
+      } else if (isHttpErrorStatus(error, 412)) {
         rememberCaseFileCopy(file.id, null);
         toast.error('Привязка папки изменилась. Не удалось проверить копию в прежней папке.', 'Я.Диск');
       } else {

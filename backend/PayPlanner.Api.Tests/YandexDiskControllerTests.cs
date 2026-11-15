@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -569,6 +570,13 @@ public sealed class YandexDiskControllerTests
         Assert.Equal(folderVersion, service.BoundUploadFolderVersion);
         Assert.Equal("Суд/Решения/report.pdf", nested.Value!.Path);
         Assert.Equal(nested.Value.Path, service.BoundUploadPath);
+
+        service.BoundUploadFailure = new YandexDiskOperationException(409, "Папка изменилась.") { FolderSelectionChanged = true };
+        var replaced = await controller.UploadBoundCaseDocumentToSubfolder(clientCase.Id, document.Id, bound.Version, "Суд/Решения", ct, folderVersion);
+        var replacement = Assert.IsType<ConflictObjectResult>(replaced.Result);
+        Assert.Equal("case-disk-folder-selection-changed", JsonSerializer.SerializeToElement(replacement.Value).GetProperty("code").GetString());
+        Assert.Equal(2, service.BoundUploadCount);
+        service.BoundUploadFailure = null;
 
         var staleVerification = await controller.VerifyBoundCaseDocument(clientCase.Id, document.Id, originalVersion, null, ct);
         Assert.Equal(412, Assert.IsType<ObjectResult>(staleVerification.Result).StatusCode);
@@ -1211,6 +1219,7 @@ public sealed class YandexDiskControllerTests
         public int BoundUploadCount { get; private set; }
         public string? BoundVerifiedPath { get; private set; }
         public byte[]? BoundVerifiedContent { get; private set; }
+        public YandexDiskOperationException? BoundUploadFailure { get; set; }
         public string? BoundUploadFolderVersion { get; private set; }
         public string? BoundVerifiedFolderVersion { get; private set; }
         public Func<Task>? BeforeBoundVerifyReturns { get; set; }
@@ -1231,6 +1240,7 @@ public sealed class YandexDiskControllerTests
         public async Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
             string fileName, Stream content, string? contentType, CancellationToken ct, string? folderVersion = null)
         {
+            if (BoundUploadFailure is { } failure) throw failure;
             using var buffer = new MemoryStream();
             await content.CopyToAsync(buffer, ct);
             BoundUploadContent = buffer.ToArray();

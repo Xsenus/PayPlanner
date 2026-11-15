@@ -1446,7 +1446,11 @@ public sealed class YandexDiskController : ControllerBase
             : ex.StatusCode switch
             {
                 404 => new NotFoundObjectResult("Папка или файл недоступны. Проверьте привязку дела."),
-                409 when ex.FolderSelectionChanged => new ConflictObjectResult("Подпапка дела изменилась. Выберите папку заново."),
+                409 when ex.FolderSelectionChanged => new ConflictObjectResult(new
+                {
+                    code = "case-disk-folder-selection-changed",
+                    message = "Подпапка дела изменилась. Выберите папку заново.",
+                }),
                 409 => new ConflictObjectResult("Папка изменилась или файл с таким именем уже существует."),
                 412 => new ObjectResult("Не удалось подтвердить прежнюю папку на Яндекс.Диске. Если папку перенесли или заменили, администратору нужно привязать её заново.") { StatusCode = 412 },
                 >= 500 => new ObjectResult("Яндекс.Диск временно недоступен.") { StatusCode = 502 },

@@ -1,4 +1,11 @@
-import type { YandexDiskOperationResultDto } from '../../services/api';
+import { ApiHttpFailure, type YandexDiskOperationResultDto } from '../../services/api';
+
+export const CHANGED_DISK_SUBFOLDER_MESSAGE = 'Подпапка дела изменилась. Выберите папку заново.';
+
+export function isChangedCaseDiskSubfolder(error: unknown): boolean {
+  return error instanceof ApiHttpFailure && error.status === 409 && typeof error.details === 'object'
+    && error.details !== null && 'code' in error.details && error.details.code === 'case-disk-folder-selection-changed';
+}
 
 export const DIFFERENT_DISK_FILE_MESSAGE =
   'В папке уже есть одноимённый файл с другим содержимым. Выберите другую папку для копии.';

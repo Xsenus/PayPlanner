@@ -9,7 +9,7 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatFileSize } from '../../utils/formatFileSize';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
-import { confirmedCaseDiskCopyPath } from './caseDiskCopy';
+import { CHANGED_DISK_SUBFOLDER_MESSAGE, confirmedCaseDiskCopyPath, isChangedCaseDiskSubfolder } from './caseDiskCopy';
 
 export type CaseDiskBindingStatus =
   | { kind: 'loading' }
@@ -76,7 +76,7 @@ export function CaseDiskFolder({
         label: (counts.get(label.toLocaleLowerCase('ru')) ?? 0) > 1 ? `${label} · №${document.id}` : label,
       }));
   }, [documents]);
-  const [copySelection, setCopySelection] = useState<{ documentId: string; version: string } | null>(null);
+  const [copySelection, setCopySelection] = useState<{ documentId: string; version: string; folderVersion?: string } | null>(null);
   const [copySearch, setCopySearch] = useState('');
   const copyQuery = normalizeCopySearch(copySearch);
   const matchingCopyOptions = copyQuery
@@ -86,15 +86,12 @@ export function CaseDiskFolder({
     ? matchingCopyOptions.find(option => String(option.id) === copySelection?.documentId) : undefined;
   const documentId = selectedCopyDocument ? String(selectedCopyDocument.id) : '';
   const [unconfirmedCopies, setUnconfirmedCopies] = useState<Set<string>>(() => new Set());
-  const copyKey = JSON.stringify([caseId, binding?.version, relativePath, documentId]);
+  const copyKey = JSON.stringify([caseId, binding?.version, relativePath, copySelection?.folderVersion, documentId]);
   const copyUnconfirmed = unconfirmedCopies.has(copyKey);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [copyReceipt, setCopyReceipt] = useState<{ version: string; folder: string; name: string } | null>(null);
-  const savedCopyName = copyReceipt && copyReceipt.version === binding?.version && copyReceipt.folder === relativePath
-    ? copyReceipt.name : null;
-  const savedCopyPath = savedCopyName ? [relativePath, savedCopyName].filter(Boolean).join('/') : null;
+  const [copyReceipt, setCopyReceipt] = useState<{ version: string; folder: string; folderVersion?: string; name: string } | null>(null);
   const { capture, begin } = owner;
   const ownerScope = owner.scope;
   const { capture: captureBindingEpoch, isCurrent: isCurrentBindingEpoch, invalidate: invalidateBindingEpoch } =
@@ -124,6 +121,26 @@ export function CaseDiskFolder({
   const listing = listingResult?.request === listingRequest ? listingResult.listing : null;
   const page = listing?.kind === 'ready' ? listing.page : null;
   const nextPageOffset = page?.nextOffset;
+  const folderVersion = relativePath ? page?.folderVersion || undefined : undefined;
+  const copyFolderReady = Boolean(page) && (!relativePath || Boolean(folderVersion));
+  const hasCurrentCopySelection = copyFolderReady && copySelection?.folderVersion === folderVersion;
+  const savedCopyName = copyReceipt && copyReceipt.version === binding?.version && copyReceipt.folder === relativePath
+    && (!relativePath || (copyFolderReady && copyReceipt.folderVersion === folderVersion)) ? copyReceipt.name : null;
+  const savedCopyPath = savedCopyName ? [relativePath, savedCopyName].filter(Boolean).join('/') : null;
+
+  useEffect(() => {
+    if (!page || !relativePath) return;
+    if (copySelection && (!folderVersion || copySelection.folderVersion !== folderVersion)) {
+      setCopySelection(null);
+      setError(copyUnconfirmed
+        ? 'Результат записи в прежнюю подпапку не подтверждён. Выберите документ заново, чтобы сохранить копию в текущую папку.'
+        : 'Подпапка изменилась. Выберите документ заново, чтобы сохранить копию.');
+    }
+    if (copyReceipt && (!folderVersion || copyReceipt.folderVersion !== folderVersion)) {
+      setCopyReceipt(null);
+      setMessage('');
+    }
+  }, [copyReceipt, copySelection, copyUnconfirmed, folderVersion, page, relativePath]);
   const connectionAvailable = connections?.some(item => item.id === connectionId) === true;
 
   useEffect(() => {
@@ -525,26 +542,29 @@ export function CaseDiskFolder({
             {copyQuery && matchingCopyOptions.length === 0 && (
               <p role="status" className="text-slate-600">Документы по этому запросу не найдены.</p>
             )}
+            {page && !copyFolderReady && <p role="alert" className="text-amber-800">
+              Не удалось подтвердить подпапку. Обновите список перед сохранением копии.
+            </p>}
             <label className="grid min-w-0 max-w-full gap-1">Документ из карточки дела
-              <select value={documentId} disabled={busy || !page} onChange={event => {
+              <select value={documentId} disabled={busy || !copyFolderReady} onChange={event => {
                 const version = binding.version;
                 const documentId = event.target.value;
-                setCopySelection(version && documentId ? { documentId, version } : null);
+                setCopySelection(copyFolderReady && version && documentId ? { documentId, version, folderVersion } : null);
               }}
                 className="max-w-full rounded-md border border-slate-300 px-2 py-1.5">
                 <option value="">Выберите документ</option>
                 {matchingCopyOptions.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </select>
             </label>
-            <button type="button" disabled={busy || !page || !documentId}
+            <button type="button" disabled={busy || !hasCurrentCopySelection || !documentId}
               className="rounded-md border px-3 py-1.5 disabled:opacity-50" onClick={() => void run(async current => {
                 const version = binding.version;
-                if (!version || !selectedCopyDocument) return;
+                if (!version || !selectedCopyDocument || !hasCurrentCopySelection) return;
                 const { id, fileName } = selectedCopyDocument;
                 setCopyReceipt(null);
                 try {
                   const result = relativePath
-                    ? await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, id, version, undefined, relativePath)
+                    ? await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, id, version, undefined, relativePath, folderVersion)
                     : await apiService.uploadCaseDocumentToBoundDiskFolder(caseId, id, version);
                   if (confirmedCaseDiskCopyPath(result, relativePath, fileName) === null) {
                     throw new Error('Яндекс.Диск не подтвердил сохранение.');
@@ -553,9 +573,10 @@ export function CaseDiskFolder({
                   if (!current()) return;
                   if (failure instanceof ApiHttpFailure && (failure.status === 404 || failure.status === 409)) {
                     setCopySelection(null);
-                    setError(failure.status === 409
-                      ? 'Копия не сохранена. Папка могла измениться, или в ней уже есть файл с таким именем. Проверьте список перед новой попыткой.'
-                      : 'Не удалось сохранить копию. Проверьте исходный документ и открытую папку.');
+                    setError(isChangedCaseDiskSubfolder(failure) ? CHANGED_DISK_SUBFOLDER_MESSAGE
+                      : failure.status === 409
+                        ? 'Копия не сохранена. Папка могла измениться, или в ней уже есть файл с таким именем. Проверьте список перед новой попыткой.'
+                        : 'Не удалось сохранить копию. Проверьте исходный документ и открытую папку.');
                     setListingRevision(value => value + 1);
                     return;
                   }
@@ -573,7 +594,7 @@ export function CaseDiskFolder({
                 setCopySelection(null);
                 onCopied?.(id);
                 navigate(relativePath, offset);
-                setCopyReceipt({ version, folder: relativePath, name: fileName });
+                setCopyReceipt({ version, folder: relativePath, folderVersion, name: fileName });
                 setMessage('Документ сохранён в папке дела.');
               })}>{copyUnconfirmed ? 'Повторить сохранение копии'
                 : relativePath ? 'Сохранить в открытую подпапку' : 'Сохранить в папку дела'}</button>
