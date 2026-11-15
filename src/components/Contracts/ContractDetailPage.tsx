@@ -352,8 +352,7 @@ export function ContractDetailPage({
   const showAccountingSummaries = showFinancialSummaries || (contract?.id === contractId && activeTab === 'documents');
   const canCreateTerminationAgreement = Boolean(contract?.status === 'Terminated'
     && contract.terminationDate && contract.terminationTerms?.trim());
-  const showAgreementSettlement = contract?.id === contractId && activeTab === 'documents'
-    && canCreateTerminationAgreement && Boolean(contract?.terminationFinancialTerms?.trim());
+  const showAgreementSettlement = contract?.id === contractId && activeTab === 'documents' && canCreateTerminationAgreement;
   const [agreementList, setAgreementList] = useState<{ tab: 'invoices' | 'money'; scope: string } | null>(() =>
     paymentReturn?.fromTerminationAgreement ? { tab: 'money', scope: paymentListScope }
       : invoiceReturn?.fromTerminationAgreement ? { tab: 'invoices', scope: invoiceListScope } : null);
@@ -361,8 +360,7 @@ export function ContractDetailPage({
     : activeTab === 'money' && canViewPayments ? paymentListScope : null;
   const isAgreementList = agreementList !== null && agreementList.tab === activeTab
     && agreementList.scope === currentAgreementListScope;
-  const canReturnToAgreement = isAgreementList && contract?.id === contractId
-    && canCreateTerminationAgreement && Boolean(contract?.terminationFinancialTerms?.trim());
+  const canReturnToAgreement = isAgreementList && contract?.id === contractId && canCreateTerminationAgreement;
   useEffect(() => {
     if (agreementList && !isAgreementList) setAgreementList(null);
   }, [agreementList, isAgreementList]);
@@ -3355,7 +3353,7 @@ export function ContractDetailPage({
               {showAgreementSettlement && (canViewInvoices || canViewPayments) && (
                 <section aria-label="Сверка оплат по соглашению" className="space-y-2 rounded border border-slate-200 p-3 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="font-medium">Сверка по доступным счетам и платежам</h4>
+                    <h4 className="font-medium">Текущие оплаты и остатки</h4>
                     <button type="button" onClick={() => setSettlementRevision(value => value + 1)}
                       className="font-medium text-blue-700 hover:underline">Обновить данные сверки</button>
                   </div>

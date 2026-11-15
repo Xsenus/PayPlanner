@@ -2295,7 +2295,12 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
-  it.each([true, false])('shows saved termination terms and scopes reconciliation without export (%s)', async canViewInvoices => {
+  it.each([
+    [true, 'Оплаты сверены.'],
+    [false, 'Оплаты сверены.'],
+    [true, null],
+    [false, null],
+  ] as const)('shows saved termination terms and scopes reconciliation without export (%s, %s)', async (canViewInvoices, financialTerms) => {
     const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
     const openPayment = vi.fn<(id: number, type: Payment['type'], position: ContractPaymentListPosition) => void>();
     rolePermissionsResult.contracts.canExport = false;
@@ -2314,7 +2319,7 @@ describe('ContractDetailPage integration', () => {
       status: 'Terminated',
       terminationDate: '2026-05-22',
       terminationTerms: 'Условия прекращения договора',
-      terminationFinancialTerms: 'Оплаты сверены.',
+      terminationFinancialTerms: financialTerms,
     } as Contract);
     vi.mocked(apiService.getInvoices).mockResolvedValue({
       items: [{ id: 87, number: 'Д-87', date: '2026-11-04', createdAt: '2026-11-04', amount: 900,
@@ -2332,11 +2337,14 @@ describe('ContractDetailPage integration', () => {
     const documents = within(screen.getByRole('region', { name: 'Документы договора' }));
     const terms = documents.getByText('Сохранённые условия соглашения').closest('details')!;
     expect(terms.open).toBe(true);
-    expect(within(terms).getByText('Оплаты сверены.')).toBeTruthy();
+    expect(within(terms).getByText('Условия прекращения договора')).toBeTruthy();
+    if (financialTerms) expect(within(terms).getByText(financialTerms)).toBeTruthy();
+    else expect(within(terms).queryByText('Финансовые условия расторжения')).toBeNull();
     expect(documents.getByRole('button', { name: 'Соглашение PDF' })).toHaveProperty('disabled', true);
     expect(documents.getByRole('button', { name: 'Соглашение Word' })).toHaveProperty('disabled', true);
     expect(apiService.downloadContractTerminationAgreement).not.toHaveBeenCalled();
     const reconciliation = within(documents.getByRole('region', { name: 'Сверка оплат по соглашению' }));
+    expect(reconciliation.getByRole('heading', { name: 'Текущие оплаты и остатки' })).toBeTruthy();
     const openInvoices = documents.queryByRole('button', { name: 'Открыть доходные счета для сверки оплат' });
     const openOutstandingInvoices = documents.queryByRole('button', { name: 'Открыть доходные счета с остатком' });
     const openPayments = documents.queryByRole('button', { name: 'Открыть поступления вне счетов' });
@@ -2467,7 +2475,9 @@ describe('ContractDetailPage integration', () => {
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
     const returnedTerms = screen.getByText('Сохранённые условия соглашения').closest('details')!;
     expect(returnedTerms.open).toBe(true);
-    expect(within(returnedTerms).getByText('Оплаты сверены.')).toBeTruthy();
+    expect(within(returnedTerms).getByText('Условия прекращения договора')).toBeTruthy();
+    if (financialTerms) expect(within(returnedTerms).getByText(financialTerms)).toBeTruthy();
+    else expect(within(returnedTerms).queryByText('Финансовые условия расторжения')).toBeNull();
     const returnedReconciliation = within(screen.getByRole('region', { name: 'Сверка оплат по соглашению' }));
     expect(await returnedReconciliation.findByText(canViewInvoices ? '650 ₽' : '120 ₽')).toBeTruthy();
     expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
