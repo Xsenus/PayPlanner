@@ -39,6 +39,7 @@ import { ContractTasksPanel, type ContractTaskListPosition } from './ContractTas
 import { ContractCommentsPanel } from './ContractCommentsPanel';
 import { ContractDocumentCases, type ContractDocumentCasePosition } from './ContractDocumentCases';
 import { ContractAttachments } from './ContractAttachments';
+import { useContractAttachmentUpload } from './useContractAttachmentUpload';
 import { ContractAddendumDialog, type UnconfirmedAddendum } from './ContractAddendumDialog';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 
@@ -511,6 +512,8 @@ export function ContractDetailPage({
   const [addendumRecovery, setAddendumRecovery] = useState<{ scope: string; value: UnconfirmedAddendum } | null>(null);
   const currentAddendumRecovery = addendumRecovery?.scope === addendumOwner.scope ? addendumRecovery.value : undefined;
   const [attachmentsRevision, setAttachmentsRevision] = useState(0);
+  const attachmentUpload = useContractAttachmentUpload(contractId, detailScope, canEditContract,
+    () => setAttachmentsRevision(value => value + 1));
   useEffect(() => {
     setAddendumRequest(null);
     setAddendumRecovery(null);
@@ -2374,7 +2377,7 @@ export function ContractDetailPage({
           ) : null}
           {activeTab === 'overview' && !editMode && canView && contract.id === contractId && (
             <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id}
-              canEdit={false} canExport={canExport} onOpenDocuments={() => {
+              canExport={canExport} onOpenDocuments={() => {
                 focusOpenedSection.current = 'attachments';
                 setActiveTab('documents');
               }} />
@@ -3609,7 +3612,7 @@ export function ContractDetailPage({
             </div>
           )}
           <ContractAttachments key={JSON.stringify([printScope, attachmentsRevision])} contractId={contract.id}
-            canEdit={canEditContract} canExport={canExport} headingRef={attachmentsHeading}
+            upload={canEditContract ? attachmentUpload : undefined} canExport={canExport} headingRef={attachmentsHeading}
             savedAddendum={savedAddendum?.scope === printScope ? savedAddendum.attachment : undefined} />
           {rolePermissions.cases?.canView && onOpenCaseDocuments && (
             <ContractDocumentCases

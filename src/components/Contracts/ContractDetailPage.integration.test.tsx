@@ -818,6 +818,53 @@ describe('ContractDetailPage integration', () => {
     expect(vi.mocked(apiService.uploadContractAttachment).mock.calls[1]).toEqual(vi.mocked(apiService.uploadContractAttachment).mock.calls[0]);
   });
 
+  it('keeps the unconfirmed attachment across contract tabs and retries with the same upload key', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const file = new File(['signed'], 'Договор.pdf');
+    const attachment = { id: 4, fileName: file.name, sizeBytes: file.size, uploadedBy: '', uploadedAt: '2026-11-13T00:00:00Z' };
+    let resolveUpload: (value: typeof attachment) => void = () => {};
+    vi.mocked(apiService.uploadContractAttachment)
+      .mockReturnValueOnce(new Promise(resolve => { resolveUpload = resolve; })).mockResolvedValueOnce(attachment);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    const documents = await openContractDocuments();
+    fireEvent.change(documents.getByLabelText('Файл до 25 МБ'), { target: { files: [file] } });
+    fireEvent.click(documents.getByRole('button', { name: 'Прикрепить файл' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+
+    const returned = await openContractDocuments();
+    expect(returned.getByText('Выбран файл «Договор.pdf»')).toBeTruthy();
+    expect((returned.getByRole('button', { name: 'Загрузка…' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { resolveUpload({ ...attachment, fileName: 'Другой файл.pdf' }); });
+    expect((await returned.findByRole('alert')).textContent).toContain('CRM не подтвердила сохранение файла');
+    expect(apiService.uploadContractAttachment).toHaveBeenCalledOnce();
+
+    vi.mocked(apiService.getContractAttachments).mockResolvedValue({ items: [attachment], total: 1, page: 1, pageSize: 25 });
+    fireEvent.click(returned.getByRole('button', { name: 'Прикрепить файл' }));
+    expect(await returned.findByRole('button', { name: file.name })).toBeTruthy();
+    expect(returned.queryByText('Выбран файл «Договор.pdf»')).toBeNull();
+    expect(apiService.uploadContractAttachment).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(apiService.uploadContractAttachment).mock.calls[1]).toEqual(vi.mocked(apiService.uploadContractAttachment).mock.calls[0]);
+  });
+
+  it('discards the selected attachment when edit permission changes', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const file = new File(['private'], 'Приложение.pdf');
+    const onBack = vi.fn();
+    const view = render(<ContractDetailPage contractId={77} onBack={onBack} />);
+    const documents = await openContractDocuments();
+    fireEvent.change(documents.getByLabelText('Файл до 25 МБ'), { target: { files: [file] } });
+    expect(documents.getByText('Выбран файл «Приложение.pdf»')).toBeTruthy();
+
+    rolePermissionsResult.contracts.canEdit = false;
+    view.rerender(<ContractDetailPage contractId={77} onBack={onBack} />);
+    expect(screen.queryByText('Выбран файл «Приложение.pdf»')).toBeNull();
+    rolePermissionsResult.contracts.canEdit = true;
+    view.rerender(<ContractDetailPage contractId={77} onBack={onBack} />);
+    const returned = await openContractDocuments();
+    expect((returned.getByRole('button', { name: 'Прикрепить файл' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(apiService.uploadContractAttachment).not.toHaveBeenCalled();
+  });
+
   it('finds a saved agreement by filename after opening the contract', async () => {
     const attachment = { id: 7, fileName: 'Дополнительное соглашение 1-2026.doc', sizeBytes: 300, uploadedBy: '', uploadedAt: '2026-11-13T00:00:00Z' };
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
