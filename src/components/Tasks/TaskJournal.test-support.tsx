@@ -709,8 +709,12 @@ export function setupTaskJournalTests() {
       nearestEvent: null,
     });
     apiMock.createTaskJournalItem.mockResolvedValue(createTask());
-    apiMock.updateTaskJournalItem.mockResolvedValue(createTask());
-    apiMock.updateTaskJournalStatus.mockResolvedValue(createTask({ status: 'done', result: 'Готово' }));
+    apiMock.updateTaskJournalItem.mockImplementation(async (id, payload) => createTask({
+      id, status: payload.status, result: payload.result,
+    }));
+    apiMock.updateTaskJournalStatus.mockImplementation(async (id, status, result, _dueAt, options) => createTask({
+      id, status, result: result ?? options?.completionSnapshot?.result ?? '',
+    }));
     apiMock.updateTaskJournalControl.mockResolvedValue(createTask({ isUnderControl: true }));
     apiMock.bulkUpdateTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });
     apiMock.bulkDeleteTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });

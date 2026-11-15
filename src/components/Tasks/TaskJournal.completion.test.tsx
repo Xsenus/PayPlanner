@@ -514,6 +514,35 @@ describe('TaskJournal', () => {
     }));
   });
 
+  it.each(['legacy', 'modern'] as const)('preserves the result in the %s editor when the save returns old task data', async (taskCardWindowMode) => {
+    const task = createTask({ status: 'inProgress', result: '' });
+    const enteredResult = 'Документы проверены.';
+    apiMock.updateTaskJournalItem
+      .mockResolvedValueOnce({ ...task, status: 'done' })
+      .mockResolvedValueOnce({ ...task, status: 'done', result: enteredResult });
+    await renderJournal([task], { settings: { taskCardWindowMode } });
+    await openFirstTaskForEdit();
+
+    const card = screen.getByTestId(`task-${taskCardWindowMode}-card-window`);
+    fireEvent.click(within(card).getAllByRole('button', { name: 'Завершить' }).at(-1)!);
+    const prompt = await screen.findByRole('dialog', { name: 'Добавить результат по задаче' });
+    const result = within(prompt).getByLabelText('Результат (обязательно)');
+    const submit = within(prompt).getByRole('button', { name: 'Завершить задачу' });
+    fireEvent.change(result, { target: { value: enteredResult } });
+    fireEvent.click(submit);
+
+    expect(await within(prompt).findByText(/Не удалось подтвердить сохранение результата задачи/)).toBeTruthy();
+    expect(result).toHaveProperty('value', enteredResult);
+    expect(screen.getByTestId('task-editor-status-select')).toHaveProperty('value', 'inProgress');
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(prompt.isConnected).toBe(false));
+    expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(2);
+    expect(toastMock.success).toHaveBeenCalledWith('Задача обновлена.', 'Журнал задач');
+  });
+
   it('opens executor task in view mode and saves result only after completion starts', async () => {
     authState.isAdmin = false;
     authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };

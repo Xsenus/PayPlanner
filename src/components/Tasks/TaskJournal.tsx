@@ -846,6 +846,7 @@ function writeTaskJournalSavedViews(userId: number | null, mode: TaskJournalPref
 const INTERNAL_TASK_OBJECT_NAME = 'Внутренняя задача';
 const TASK_COMPLETION_RESULT_HINT = 'Опишите подробно, что было сделано и какой результат был достигнут.';
 const TASK_COMPLETION_RESULT_REQUIRED_MESSAGE = 'Добавьте результат по задаче перед завершением.';
+const TASK_RESULT_SAVE_UNCONFIRMED_MESSAGE = 'Не удалось подтвердить сохранение результата задачи. Проверьте её состояние перед повторной отправкой.';
 const MAX_TASK_COMPLETION_FILE_BYTES = 25 * 1024 * 1024;
 const TASK_APPROVAL_RESULT_REQUIRED_MESSAGE = 'Добавьте результат по задаче перед отправкой на согласование.';
 let activeTaskJournalTimeZoneId = normalizeUserTimeZoneId();
@@ -1133,6 +1134,16 @@ function moveDueAtToDate(currentDueAt: string, targetDate: Date) {
 
 function getTaskCompletionSnapshot(task: TaskJournalItem): TaskJournalCompletionSnapshot {
   return { wasCompleted: task.status === 'done', result: task.result };
+}
+
+function isTaskResultStatus(status: TaskJournalStatus) {
+  return status === 'done' || status === 'onApproval' || status === 'overdueApproval';
+}
+
+function matchesSavedTaskResult(saved: TaskJournalItem | null | undefined, taskId: number,
+  status: TaskJournalStatus, result: string) {
+  return saved?.id === taskId && saved.result === result
+    && (saved.status === status || (status === 'onApproval' && saved.status === 'overdueApproval'));
 }
 
 function taskToUpdatePayload(task: TaskJournalItem, overrides: Partial<TaskJournalUpsertPayload>) {
@@ -6049,6 +6060,10 @@ export function TaskJournal({
       if (taskId) {
         const updated = await apiService.updateTaskJournalItem(taskId, { ...normalized, completionSnapshot });
         if (operation && !operation.isCurrent()) return false;
+        if (normalized.status === 'done' && completionSnapshot?.wasCompleted === false
+          && !matchesSavedTaskResult(updated, taskId, 'done', normalized.result)) {
+          throw new Error(TASK_RESULT_SAVE_UNCONFIRMED_MESSAGE);
+        }
         toast.success('Задача обновлена.', 'Журнал задач');
         if (routeTaskId === taskId) {
           setModal({ mode: 'view', task: updated });
@@ -6175,24 +6190,26 @@ export function TaskJournal({
   const saveResultWithReadback = async (task: TaskJournalItem, status: TaskJournalStatus, result?: string,
     operation?: DocumentDeliveryRead, expectedUpdatedAt?: string | null) => {
     const session = captureAuthSessionIdentity();
+    const expectedResult = (result ?? task.result).trim();
+    const options = expectedUpdatedAt !== undefined
+      ? { expectedUpdatedAt }
+      : status === 'done' && task.status !== 'done'
+        ? { completionSnapshot: getTaskCompletionSnapshot(task) }
+        : undefined;
     try {
-      if (expectedUpdatedAt !== undefined) {
-        return await apiService.updateTaskJournalStatus(task.id, status, result, undefined, { expectedUpdatedAt });
-      }
-      if (status === 'done' && task.status !== 'done') {
-        return await apiService.updateTaskJournalStatus(task.id, status, result, undefined,
-          { completionSnapshot: getTaskCompletionSnapshot(task) });
-      }
-      return await apiService.updateTaskJournalStatus(task.id, status, result);
+      const updated = options
+        ? await apiService.updateTaskJournalStatus(task.id, status, result, undefined, options)
+        : await apiService.updateTaskJournalStatus(task.id, status, result);
+      assertAuthSessionIdentity(session);
+      if (!isTaskResultStatus(status) || matchesSavedTaskResult(updated, task.id, status, expectedResult)) return updated;
+      throw new Error(TASK_RESULT_SAVE_UNCONFIRMED_MESSAGE);
     } catch (error) {
       if ((operation && !operation.isCurrent()) || error instanceof AuthSessionChangedError
         || (error instanceof Error && /^HTTP 4(?!08)\d{2}\b/.test(error.message))) throw error;
       assertAuthSessionIdentity(session);
       const saved = await apiService.getTaskJournalItem(task.id, { cache: 'no-store' }).catch(() => null);
       assertAuthSessionIdentity(session);
-      const expectedResult = result ?? task.result;
-      const statusMatches = saved?.status === status || (status === 'onApproval' && saved?.status === 'overdueApproval');
-      if (saved && saved.id === task.id && statusMatches && saved.result === expectedResult) return saved;
+      if (saved && matchesSavedTaskResult(saved, task.id, status, expectedResult)) return saved;
       throw error;
     }
   };
@@ -6513,11 +6530,18 @@ export function TaskJournal({
       return;
     }
 
+    const verifiesResult = isTaskResultStatus(nextStatus);
+    const operation = verifiesResult ? quickResultOwner.begin(nextStatus) : undefined;
+    if (verifiesResult && !operation) return;
+
     try {
       const revisionDueAt = nextStatus === 'revision' && !isFutureDateTime(task.dueAt)
         ? fromLocalInputValue(getDefaultRevisionDueAtInput(task))
         : undefined;
-      if (revisionDueAt) {
+      if (operation) {
+        await saveResultWithReadback(task, nextStatus, undefined, operation);
+        if (!operation.isCurrent()) return;
+      } else if (revisionDueAt) {
         await apiService.updateTaskJournalStatus(task.id, nextStatus, undefined, revisionDueAt);
       } else {
         await apiService.updateTaskJournalStatus(task.id, nextStatus, undefined);
@@ -6526,9 +6550,13 @@ export function TaskJournal({
         toast.success('Задача отправлена на согласование.', 'Журнал задач');
       }
       await refreshTasks();
-      emitTaskChange();
+      if (!operation || operation.isCurrent()) emitTaskChange();
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось обновить статус задачи.'), 'Журнал задач');
+      if (!operation || operation.isCurrent()) {
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось обновить статус задачи.'), 'Журнал задач');
+      }
+    } finally {
+      operation?.finish();
     }
   };
 
@@ -13321,7 +13349,7 @@ function TaskModal({
         : await persistTaskForm(nextForm, approvalResultPrompt.taskId, operation);
       if (!operation.isCurrent()) return;
       if (!saved) {
-        setApprovalResultPromptError('Не удалось подтвердить сохранение результата задачи. Введённый текст и выбранные файлы остаются в окне; повторите действие позже.');
+        setApprovalResultPromptError('Не удалось подтвердить сохранение результата задачи. Текст и файлы остаются в окне. Проверьте состояние задачи перед повторной отправкой.');
         return;
       }
       setApprovalResultPrompt(null);

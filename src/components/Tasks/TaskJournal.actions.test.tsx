@@ -751,8 +751,25 @@ describe('TaskJournal', () => {
 
     fireEvent.click(screen.getByTitle('Завершить'));
 
-    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(101, 'done', undefined));
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(101, 'done', undefined, undefined,
+      { completionSnapshot: { wasCompleted: false, result: '' } }));
     expect(screen.queryByRole('heading', { name: 'Добавить результат по задаче' })).toBeNull();
+  });
+
+  it('confirms a quick completion with one fresh read when the response has the old status', async () => {
+    const task = createTask({ status: 'inProgress', result: 'Работа выполнена.' });
+    const completed = { ...task, status: 'done' as const };
+    await renderJournal([task]);
+    apiMock.updateTaskJournalStatus.mockResolvedValueOnce(task);
+    apiMock.getTaskJournalItem.mockResolvedValue(completed);
+    apiMock.getTaskJournalItems.mockClear();
+
+    fireEvent.click(screen.getAllByTitle('Завершить')[0]);
+
+    await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1));
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTaskJournalItem).toHaveBeenCalledExactlyOnceWith(task.id, { cache: 'no-store' });
+    expect(toastMock.error).not.toHaveBeenCalled();
   });
 
   it('shows a neutral skipped count after bulk actions', async () => {
@@ -863,7 +880,8 @@ describe('TaskJournal', () => {
 
     await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1));
-    expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(101, 'done', undefined);
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(101, 'done', undefined, undefined,
+      { completionSnapshot: { wasCompleted: false, result: 'Результат уже заполнен.' } });
     expect(apiMock.getTaskJournalAssignees).not.toHaveBeenCalled();
     expect(apiMock.getTaskJournalSettings).not.toHaveBeenCalled();
     expect(apiMock.getCalendarSyncSettings).not.toHaveBeenCalled();
