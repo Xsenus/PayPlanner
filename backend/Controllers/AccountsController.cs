@@ -706,7 +706,8 @@ public class AccountsController : ControllerBase
         var invoiceIds = openPayments.Where(payment => payment.DocumentKind == DocumentKind.Invoice && payment.InvoiceId.HasValue)
             .Select(payment => payment.InvoiceId!.Value).Distinct().ToArray();
         var closedAmounts = await _db.Payments.AsNoTracking()
-            .Where(payment => payment.InvoiceId.HasValue && invoiceIds.Contains(payment.InvoiceId.Value)
+            .Where(payment => payment.Type == PaymentType.Expense
+                && payment.InvoiceId.HasValue && invoiceIds.Contains(payment.InvoiceId.Value)
                 && payment.Status == PaymentStatus.Cancelled && payment.SystemNotes != null
                 && payment.SystemNotes.Contains(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker))
             .GroupBy(payment => payment.InvoiceId!.Value)

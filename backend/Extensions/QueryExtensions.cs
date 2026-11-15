@@ -237,6 +237,7 @@ namespace PayPlanner.Api.Extensions
                 || !db.Payments.Any(child =>
                     child.InvoiceId == payment.InvoiceId
                     && child.Id != payment.Id
+                    && child.Type == payment.Type
                     && child.DocumentKind != DocumentKind.Invoice
                     && child.SystemNotes != null
                     && (child.SystemNotes.Contains(InstallmentPaymentMarker)

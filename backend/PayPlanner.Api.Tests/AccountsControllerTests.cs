@@ -1347,6 +1347,52 @@ public class AccountsControllerTests
     }
 
     [Theory]
+    [InlineData(InvoiceManagedPaymentRules.InstallmentPaymentMarker, false, 600)]
+    [InlineData(PaymentRemainderTransferRules.PartialRemainderMarker, false, 600)]
+    [InlineData(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker, false, 600)]
+    [InlineData(InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker, true, 400)]
+    public async Task GetPayablesDashboard_OnlyUsesRelatedRowsInTheExpenseDirection(
+        string unrelatedMarker, bool hasExpenseClosure, int expectedDebt)
+    {
+        await using var db = await CreateContextAsync();
+        var due = DateTime.UtcNow.Date.AddDays(2);
+        var invoice = new Invoice { Number = "EXP-DIRECTION", Date = due };
+        db.Invoices.Add(invoice);
+        await db.SaveChangesAsync();
+
+        var expense = CreateLinkedPayment(invoice, due, 1000m, PaymentStatus.Processing);
+        expense.DocumentKind = DocumentKind.Invoice;
+        expense.Type = PaymentType.Expense;
+        expense.PaidAmount = 400m;
+        var incomeStatus = unrelatedMarker == InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker
+            ? PaymentStatus.Cancelled : PaymentStatus.Pending;
+        var unrelatedIncome = CreateLinkedPayment(invoice, due, 600m, incomeStatus);
+        unrelatedIncome.SystemNotes = unrelatedMarker;
+        db.Payments.AddRange(expense, unrelatedIncome);
+        if (hasExpenseClosure)
+        {
+            var expenseClosure = CreateLinkedPayment(invoice, due, 200m, PaymentStatus.Cancelled);
+            expenseClosure.Type = PaymentType.Expense;
+            expenseClosure.SystemNotes = InvoiceManagedPaymentRules.DirectInvoiceRemainderMarker;
+            db.Payments.Add(expenseClosure);
+        }
+        await db.SaveChangesAsync();
+
+        var controller = new AccountsController(db);
+        var action = await controller.GetPayablesDashboard(null, null, null, includeOutstandingPayments: true);
+        var dashboard = Assert.IsType<PayablesDashboardDto>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal(1, dashboard.PaymentCount);
+        Assert.Equal((decimal)expectedDebt, dashboard.TotalOutstanding);
+        Assert.Equal((decimal)expectedDebt, dashboard.UpcomingOutstanding);
+        var upcoming = Assert.Single(dashboard.UpcomingPayments);
+        Assert.Equal(expense.Id, upcoming.Id);
+        Assert.Equal((decimal)expectedDebt, upcoming.OutstandingAmount);
+        var supplier = Assert.Single(dashboard.Suppliers);
+        Assert.Equal((decimal)expectedDebt, supplier.TotalOutstanding);
+        Assert.Equal(expense.Id, Assert.Single(supplier.OutstandingPayments).Id);
+    }
+
+    [Theory]
     [InlineData(200, 400)]
     [InlineData(600, 0)]
     public async Task GetPayablesDashboard_UsesTheUnclosedPartOfADirectInvoice(int amountClosed, int expectedDebt)
