@@ -148,6 +148,41 @@ describe('SalesRequestsPage', () => {
     expect(apiService.getSalesRequestStageCounts).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['other stage', 'different page', 'duplicate', 'closed request'] as const)(
+    'retries just the affected board column after a mismatched response (%s)', async scenario => {
+      const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация' };
+      vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValue([...statuses, consultation]);
+      vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({
+        total: 3, stageCounts: [{ statusId: 1, total: 2 }, { statusId: 9, total: 1 }],
+      });
+      let mainReads = 0;
+      vi.mocked(apiService.getSalesRequests).mockImplementation(async query => {
+        const page = query.page ?? 1;
+        const pageSize = query.pageSize ?? 10;
+        if (query.statusId === 9) return { items: [request({ id: 19, statusId: 9 })], total: 1, page, pageSize };
+        if (query.statusId !== 1 || ++mainReads > 1) return { items: [request()], total: 1, page, pageSize };
+        const returned = request({ id: 42, statusId: scenario === 'other stage' ? 9 : 1,
+          ...(scenario === 'closed request' && { finalKind: 'Failure' as const }),
+        });
+        return { items: scenario === 'duplicate' ? [returned, returned] : [returned], total: 2,
+          page: scenario === 'different page' ? page + 1 : page, pageSize };
+      });
+      render(<SalesRequestsPage allowCreate={false} allowEdit allowAnalytics={false} />);
+      await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+      const affected = within(await screen.findByRole('region', { name: 'Новая' }));
+      const other = within(await screen.findByRole('region', { name: 'Консультация' }));
+      expect((await affected.findByRole('alert')).textContent).toContain('Не удалось подтвердить заявки этого этапа.');
+      expect(affected.queryByRole('button', { name: /№42/ })).toBeNull();
+      expect(affected.queryByRole('combobox', { name: 'Новый этап заявки №42' })).toBeNull();
+      expect(await other.findByRole('button', { name: /№19/ })).toBeTruthy();
+
+      await userEvent.click(affected.getByRole('button', { name: 'Повторить загрузку этапа' }));
+      expect(await affected.findByRole('combobox', { name: 'Новый этап заявки №7' })).toBeTruthy();
+      expect(vi.mocked(apiService.getSalesRequests).mock.calls.filter(([query]) => query.statusId === 9)).toHaveLength(1);
+      expect(apiService.getSalesRequestStageCounts).toHaveBeenCalledOnce();
+      expect(apiService.transitionSalesRequest).not.toHaveBeenCalled();
+    });
+
   it('moves a request between working columns with its current version and reloads after a conflict', async () => {
     const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация' };
     const disabled = { ...consultation, id: 10, key: 'archived', title: 'Отключённый этап', isActive: false };

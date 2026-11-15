@@ -60,6 +60,19 @@ const listPageSize = 50;
 const stagePageSize = 10;
 type StageQuery = Parameters<typeof apiService.getSalesRequestStageCounts>[0];
 
+function isCurrentStagePage(data: Awaited<ReturnType<typeof apiService.getSalesRequests>>, statusId: number, page: number, closed: boolean) {
+  if (!data || data.page !== page || !Number.isSafeInteger(data.total) || data.total < 0 || !Array.isArray(data.items)
+    || data.items.length > stagePageSize || data.items.length > data.total) return false;
+
+  const ids = new Set<number>();
+  for (const item of data.items) {
+    if (!item || item.statusId !== statusId || (item.finalKind !== 'None') !== closed
+      || !Number.isSafeInteger(item.id) || item.id <= 0 || ids.has(item.id)) return false;
+    ids.add(item.id);
+  }
+  return true;
+}
+
 function SalesRequestStage({ title, statusId, total, query, savedPage, onPageChange, onOpen, userName, moveTargets, moveDisabled, onMove }: {
   title: string;
   statusId: number;
@@ -85,6 +98,9 @@ function SalesRequestStage({ title, statusId, total, query, savedPage, onPageCha
     void apiService.getSalesRequests({ ...query, statusId, page, pageSize: stagePageSize }, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
+        if (!isCurrentStagePage(data, statusId, page, query.closed === true)) {
+          throw new Error('Не удалось подтвердить заявки этого этапа. Повторите загрузку колонки.');
+        }
         const lastPage = Math.max(1, Math.ceil(data.total / stagePageSize));
         if (page > lastPage) onPageChange(statusId, lastPage);
         else setResult({ ...data, page, retry });
