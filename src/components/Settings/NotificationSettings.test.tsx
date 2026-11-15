@@ -103,11 +103,12 @@ describe('сценарии отправителей', () => {
 
 describe('журнал доставки', () => {
   it('показывает причину отмены MAX и исключает повтор при неизвестном исходе', async () => {
-    const getMessages = vi.spyOn(apiService, 'getMaxOutboxMessages').mockResolvedValue([
+    const initialDeliveries = [
       ['cancelled', 'task-assignment-no-longer-current'],
       ['cancelled', 'task-reminder-task-closed'],
       ['cancelled', 'task-reminder-duplicate'],
       ['cancelled', 'task-completion-duplicate'],
+      ['cancelled', 'task-assignment-duplicate'],
       ['cancelled', 'task-reminder-recipient-not-assigned'],
       ['cancelled', 'task-reminder-settings-changed'],
       ['cancelled', 'task-reminder-outside-current-schedule'],
@@ -134,7 +135,11 @@ describe('журнал доставки', () => {
       providerMessageId: 'mid.do-not-show',
       attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
       nextAttemptAt: '2026-11-13T03:00:00Z',
-    })));
+    }));
+    const getMessages = vi.spyOn(apiService, 'getMaxOutboxMessages').mockImplementation(async (limit, filters) => {
+      const start = filters?.skip ?? 0;
+      return initialDeliveries.slice(start, start + limit);
+    });
     const toast = { error: vi.fn() } as unknown as ToastContextValue;
     try {
       render(
@@ -158,10 +163,10 @@ describe('журнал доставки', () => {
       const duplicateCompletionReason = 'По этому завершению уже есть отправка или попытка с неизвестным результатом.';
       expect(screen.getByText(duplicateCompletionReason, { selector: 'span' }).getAttribute('title')).toBe('task-completion-duplicate');
       expect(screen.getByText(duplicateCompletionReason, { selector: 'option' })).toHaveProperty('value', 'task-completion-duplicate');
+      const duplicateAssignmentReason = 'По этому назначению уже есть отправка или попытка с неизвестным результатом.';
+      expect(screen.getByText(duplicateAssignmentReason, { selector: 'span' }).getAttribute('title')).toBe('task-assignment-duplicate');
+      expect(screen.getByText(duplicateAssignmentReason, { selector: 'option' })).toHaveProperty('value', 'task-assignment-duplicate');
       expect(screen.getByText('Получатель больше не указан исполнителем задачи.', { selector: 'span' })).toBeTruthy();
-      const recipientConflict = 'Один аккаунт MAX привязан к разным получателям CRM.';
-      expect(screen.getByText(recipientConflict, { selector: 'span' }).getAttribute('title')).toBe('recipient-link-conflict');
-      expect(screen.getByText(recipientConflict, { selector: 'option' })).toHaveProperty('value', 'recipient-link-conflict');
       expect(screen.getByText('Этот вид напоминания или уведомления в CRM выключены в задаче.', { selector: 'span' })).toBeTruthy();
       expect(screen.getByText('Напоминание не соответствует текущему сроку или времени отправки.', { selector: 'span' })).toBeTruthy();
       const dueAtReason = 'Срок изменился, задача закрыта или получатель больше не участвует в задаче.';
@@ -192,6 +197,10 @@ describe('журнал доставки', () => {
       const cancellationReason = 'Отмена задачи устарела, не подтверждена или задача недоступна получателю.';
       expect(screen.getByText(cancellationReason, { selector: 'span' }).getAttribute('title')).toBe('task-cancellation-no-longer-current');
       expect(screen.getByText(cancellationReason, { selector: 'option' })).toHaveProperty('value', 'task-cancellation-no-longer-current');
+      fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
+      const recipientConflict = 'Один аккаунт MAX привязан к разным получателям CRM.';
+      expect((await screen.findByText(recipientConflict, { selector: 'span' })).getAttribute('title')).toBe('recipient-link-conflict');
+      expect(screen.getByText(recipientConflict, { selector: 'option' })).toHaveProperty('value', 'recipient-link-conflict');
       expect(screen.getByText('future-reason')).toBeTruthy();
       expect(screen.getAllByText('MAX не подтвердил доставку')).toHaveLength(2);
       expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();

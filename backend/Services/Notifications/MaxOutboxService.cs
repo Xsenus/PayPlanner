@@ -153,6 +153,8 @@ public sealed class MaxOutboxService(
     internal const string TaskDeliveryNotStarted = "task-delivery-not-started";
     internal const string DuplicateTaskReminder = "task-reminder-duplicate";
     internal const string DuplicateTaskCompletion = "task-completion-duplicate";
+    internal const string DuplicateTaskAssignment = "task-assignment-duplicate";
+    internal const string ReassignmentStampFormat = "yyyyMMddHHmmssfff";
     private static readonly string[] AmbiguousProviderErrors =
         [UnknownDeliveryError, "provider-timeout", "invalid-response", "provider-error", "service-unavailable"];
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector(ProtectorPurpose);
@@ -205,12 +207,7 @@ public sealed class MaxOutboxService(
         var taskDeliveryScope = taskId > 0
             && MaxTaskNotificationPresentation.TryTaskId(actionUri, MaxTaskNotificationPresentation.FrontendUri(configuration), out var linkedTaskId)
             && linkedTaskId == taskId
-            ? notificationType switch
-            {
-                UserNotificationTypes.TaskReminder when IsScheduledReminderKey(normalizedEventKey, taskId) => "task-reminder:v1",
-                UserNotificationTypes.TaskCompleted when IsTaskCompletionKey(request.EventKey.Trim(), taskId) => "task-completion:v1",
-                _ => null,
-            }
+            ? TaskDeliveryScope(notificationType, request.EventKey.Trim(), taskId, request.RecipientUserId)
             : null;
         var legacyIdempotencyKey = Sha256($"{normalizedEventKey}|{scenario}|{link.Id}|{Sha256(text)}|{actionUri?.AbsoluteUri}");
         var idempotencyKey = taskDeliveryScope is not null ? Sha256($"{taskDeliveryScope}|{link.Id}|{normalizedEventKey}") : legacyIdempotencyKey;
@@ -424,6 +421,26 @@ public sealed class MaxOutboxService(
         if (normalized.Length == 0) throw new InvalidOperationException("Event key MAX обязателен.");
         return normalized.Length <= 64 ? normalized : $"sha256:{Sha256(normalized)[..57]}";
     }
+
+    internal static string? TaskDeliveryScope(string? notificationType, string eventKey, int taskId, int? recipientId)
+        => notificationType switch
+        {
+            UserNotificationTypes.TaskReminder when IsScheduledReminderKey(eventKey, taskId) => "task-reminder:v1",
+            UserNotificationTypes.TaskCompleted when IsTaskCompletionKey(eventKey, taskId) => "task-completion:v1",
+            UserNotificationTypes.TaskAssigned when IsTaskAssignmentKey(eventKey, taskId, recipientId) => "task-assignment:v1",
+            _ => null,
+        };
+
+    private static bool IsTaskAssignmentKey(string eventKey, int taskId, int? recipientId)
+        => eventKey == FormattableString.Invariant($"task:{taskId}:assigned")
+            || (recipientId is > 0 && ReadReassignmentStamp(eventKey,
+                FormattableString.Invariant($"{MaxTaskNotificationPresentation.ReassignedToPrefix(taskId)}{recipientId}:")) is not null);
+
+    internal static DateTime? ReadReassignmentStamp(string eventKey, string prefix)
+        => eventKey.StartsWith(prefix, StringComparison.Ordinal)
+            && DateTime.TryParseExact(eventKey.AsSpan(prefix.Length), ReassignmentStampFormat,
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var stamp)
+            ? stamp : null;
 
     internal static bool IsScheduledReminderKey(string key, int taskId)
     {
@@ -900,9 +917,9 @@ public sealed class MaxOutboxProcessor(
                 {
                     // Отдельно фиксируем начало запроса. Ожидавшие своей очереди записи можно восстановить.
                     var startedAt = timeProvider.GetUtcNow().UtcDateTime;
-                    var deduplicatedTaskId = notificationType == UserNotificationTypes.TaskReminder
-                        || (notificationType == UserNotificationTypes.TaskCompleted && validatedTaskId is int completionTaskId
-                            && MaxOutboxService.IsTaskCompletionKey(sourceEventKey, completionTaskId))
+                    var deduplicatedTaskId = validatedTaskId is int validatedId
+                        && (notificationType == UserNotificationTypes.TaskReminder
+                            || MaxOutboxService.TaskDeliveryScope(notificationType, sourceEventKey, validatedId, message.RecipientUserId) is not null)
                         ? validatedTaskId : null;
                     if (!await TryStartTaskDeliveryAsync(message, deduplicatedTaskId, notificationType!, startedAt, ct)) continue;
                     var entry = db.Entry(message);
@@ -995,8 +1012,12 @@ public sealed class MaxOutboxProcessor(
                     .AsNoTracking().Where(item => item.Id != message.Id).ToListAsync(ct);
                 duplicate = previous.Any(item => MaxOutboxService.MatchesPreviousTaskDelivery(item, taskId, notificationType, _protector));
             }
-            var duplicateCode = notificationType == UserNotificationTypes.TaskReminder
-                ? MaxOutboxService.DuplicateTaskReminder : MaxOutboxService.DuplicateTaskCompletion;
+            var duplicateCode = notificationType switch
+            {
+                UserNotificationTypes.TaskReminder => MaxOutboxService.DuplicateTaskReminder,
+                UserNotificationTypes.TaskAssigned => MaxOutboxService.DuplicateTaskAssignment,
+                _ => MaxOutboxService.DuplicateTaskCompletion,
+            };
             var updated = await claimed.ExecuteUpdateAsync(set => set
                 .SetProperty(item => item.Status, duplicate ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Processing)
                 .SetProperty(item => item.LastErrorCode, duplicate ? duplicateCode : MaxOutboxService.UnknownDeliveryError)
@@ -1086,8 +1107,6 @@ public sealed class MaxOutboxProcessor(
         return (title, null, title is null ? cancellationCode : null);
     }
 
-    private const string ReassignmentStampFormat = "yyyyMMddHHmmssfff";
-
     private async Task<bool> HasNewerReassignmentNoticeAsync(int taskId, int recipientId, string notificationType,
         string eventKey, CancellationToken ct)
     {
@@ -1100,7 +1119,7 @@ public sealed class MaxOutboxProcessor(
         if (original is null) return false;
 
         // The recipient can move between assignee and observer roles while messages are queued.
-        var stampLength = ReassignmentStampFormat.Length;
+        var stampLength = MaxOutboxService.ReassignmentStampFormat.Length;
         var stamp = eventKey[^stampLength..];
         var laterNotices = db.UserNotifications.AsNoTracking()
             .Where(item => item.RecipientUserId == recipientId && item.ObjectType == "task" && item.ObjectId == taskId
@@ -1125,14 +1144,8 @@ public sealed class MaxOutboxProcessor(
 
     private static DateTime? ReadReassignmentStamp(string eventKey, string type, string assigned, string removed, string observed)
         => type == UserNotificationTypes.TaskAssigned
-            ? ReadReassignmentStamp(eventKey, assigned)
-            : ReadReassignmentStamp(eventKey, removed) ?? ReadReassignmentStamp(eventKey, observed);
-
-    private static DateTime? ReadReassignmentStamp(string eventKey, string prefix)
-        => eventKey.StartsWith(prefix, StringComparison.Ordinal)
-            && DateTime.TryParseExact(eventKey.AsSpan(prefix.Length), ReassignmentStampFormat,
-                CultureInfo.InvariantCulture, DateTimeStyles.None, out var stamp)
-            ? stamp : null;
+            ? MaxOutboxService.ReadReassignmentStamp(eventKey, assigned)
+            : MaxOutboxService.ReadReassignmentStamp(eventKey, removed) ?? MaxOutboxService.ReadReassignmentStamp(eventKey, observed);
 
     private static string TaskDeliveryCancellationCode(string notificationType) => notificationType switch
     {
@@ -1181,7 +1194,7 @@ public sealed class MaxOutboxProcessor(
             && eventKey.Contains(":reassigned-to:", StringComparison.Ordinal))
         {
             var expectedPrefix = FormattableString.Invariant($"{MaxTaskNotificationPresentation.ReassignedToPrefix(taskId)}{recipientId}:");
-            if (ReadReassignmentStamp(eventKey, expectedPrefix) is null) return Task.FromResult<string?>(null);
+            if (MaxOutboxService.ReadReassignmentStamp(eventKey, expectedPrefix) is null) return Task.FromResult<string?>(null);
             tasks = tasks.ForCurrentAssignee(recipientId);
         }
         else
@@ -1210,7 +1223,7 @@ public sealed class MaxOutboxProcessor(
             if (eventKey.StartsWith(reassignmentPrefix, StringComparison.Ordinal))
             {
                 var formerAssigneePrefix = FormattableString.Invariant($"{reassignmentPrefix}{recipientId}:");
-                if (ReadReassignmentStamp(eventKey, formerAssigneePrefix) is null)
+                if (MaxOutboxService.ReadReassignmentStamp(eventKey, formerAssigneePrefix) is null)
                     return Task.FromResult<string?>(null);
 
                 tasks = tasks.Where(task => task.AssigneeUserId != recipientId
@@ -1219,7 +1232,7 @@ public sealed class MaxOutboxProcessor(
             else if (eventKey.StartsWith(MaxTaskNotificationPresentation.ReassignedObserverPrefix(taskId), StringComparison.Ordinal))
             {
                 var observerPrefix = ReassignmentRecipientPrefix(MaxTaskNotificationPresentation.ReassignedObserverPrefix(taskId), recipientId);
-                if (ReadReassignmentStamp(eventKey, observerPrefix) is null)
+                if (MaxOutboxService.ReadReassignmentStamp(eventKey, observerPrefix) is null)
                     return Task.FromResult<string?>(null);
 
                 tasks = ForTaskParticipants(tasks, recipientId);

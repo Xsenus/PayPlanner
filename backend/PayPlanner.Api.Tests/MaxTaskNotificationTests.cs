@@ -177,7 +177,12 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData(MaxOutboxStatuses.Sent, UserNotificationTypes.TaskCompleted)]
     [InlineData(MaxOutboxStatuses.Failed, UserNotificationTypes.TaskCompleted)]
     [InlineData("known-failure", UserNotificationTypes.TaskCompleted)]
-    public async Task TaskProcessorSuppressesAnAlreadyQueuedDuplicate(string previousStatus, string notificationType)
+    [InlineData(MaxOutboxStatuses.Queued, UserNotificationTypes.TaskAssigned)]
+    [InlineData(MaxOutboxStatuses.Sent, UserNotificationTypes.TaskAssigned)]
+    [InlineData(MaxOutboxStatuses.Failed, UserNotificationTypes.TaskAssigned)]
+    [InlineData("known-failure", UserNotificationTypes.TaskAssigned)]
+    [InlineData(MaxOutboxStatuses.Queued, UserNotificationTypes.TaskAssigned, true)]
+    public async Task TaskProcessorSuppressesAnAlreadyQueuedDuplicate(string previousStatus, string notificationType, bool reassignment = false)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
@@ -193,6 +198,13 @@ public sealed partial class MaxOutboxServiceTests
         await fixture.Db.SaveChangesAsync();
         var request = TaskRequest(fixture, task, notificationType);
         if (completion) request = request with { EventKey = $"task:{task.Id}:completed" };
+        if (notificationType == UserNotificationTypes.TaskAssigned)
+        {
+            var key = reassignment
+                ? FormattableString.Invariant($"task:{task.Id}:reassigned-to:{fixture.UserId}:{fixture.Now:yyyyMMddHHmmssfff}")
+                : FormattableString.Invariant($"task:{task.Id}:assigned");
+            request = request with { EventKey = key, TaskId = task.Id };
+        }
         var first = await fixture.Outbox.QueueAsync(request, default);
         var knownFailure = previousStatus == "known-failure";
         first.Status = knownFailure ? MaxOutboxStatuses.Failed : previousStatus;
@@ -202,7 +214,7 @@ public sealed partial class MaxOutboxServiceTests
             first.LastErrorCode = knownFailure ? "rate-limited" : MaxOutboxService.UnknownDeliveryError;
             first.AttemptCount = first.MaxAttempts;
         }
-        // An old user-link or frontend identity could give the same reminder a different queue key.
+        // An old link or frontend address could give the same event a different queue key.
         var duplicate = new MaxOutboxMessage
         {
             EventKey = first.EventKey,
@@ -234,7 +246,13 @@ public sealed partial class MaxOutboxServiceTests
         }
         else
         {
-            Assert.Equal(completion ? MaxOutboxService.DuplicateTaskCompletion : MaxOutboxService.DuplicateTaskReminder, duplicate.LastErrorCode);
+            var expectedCode = notificationType switch
+            {
+                UserNotificationTypes.TaskCompleted => MaxOutboxService.DuplicateTaskCompletion,
+                UserNotificationTypes.TaskAssigned => MaxOutboxService.DuplicateTaskAssignment,
+                _ => MaxOutboxService.DuplicateTaskReminder,
+            };
+            Assert.Equal(expectedCode, duplicate.LastErrorCode);
             Assert.Null(duplicate.SentAt);
         }
     }
@@ -244,13 +262,26 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("relinked-after-send", true)]
     [InlineData("relinked-after-unknown-outcome", true)]
     [InlineData("relinked-after-cancellation", false)]
-    public async Task CompletionQueueKeepsOneDeliveryAcrossAddressAndLinkChanges(string scenario, bool reuseOriginal)
+    [InlineData("changed-address", true, UserNotificationTypes.TaskAssigned)]
+    [InlineData("relinked-after-send", true, UserNotificationTypes.TaskAssigned)]
+    [InlineData("relinked-after-unknown-outcome", true, UserNotificationTypes.TaskAssigned)]
+    [InlineData("relinked-after-cancellation", false, UserNotificationTypes.TaskAssigned)]
+    [InlineData("changed-address", true, UserNotificationTypes.TaskAssigned, true)]
+    public async Task TaskQueueKeepsOneDeliveryAcrossAddressAndLinkChanges(string scenario, bool reuseOriginal,
+        string notificationType = UserNotificationTypes.TaskCompleted, bool reassignment = false)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
-        var request = TaskRequest(fixture, task, UserNotificationTypes.TaskCompleted) with
+        var assignment = notificationType == UserNotificationTypes.TaskAssigned;
+        var reassignmentPrefix = FormattableString.Invariant($"task:{task.Id}:reassigned-to:{fixture.UserId}:");
+        var request = TaskRequest(fixture, task, notificationType) with
         {
-            EventKey = $"task:{task.Id}:status:{Guid.NewGuid():N}",
+            EventKey = (assignment, reassignment) switch
+            {
+                (true, true) => FormattableString.Invariant($"{reassignmentPrefix}{fixture.Now:yyyyMMddHHmmssfff}"),
+                (true, false) => FormattableString.Invariant($"task:{task.Id}:assigned"),
+                _ => FormattableString.Invariant($"task:{task.Id}:status:{Guid.NewGuid():N}"),
+            },
             TaskId = task.Id,
         };
         var original = await fixture.QueueForFrontend(TaskFrontend).QueueAsync(request, default);
@@ -287,8 +318,11 @@ public sealed partial class MaxOutboxServiceTests
         if (scenario == "changed-address") Assert.NotEqual(originalUrl, saved.ProtectedActionUrl);
         Assert.Equal(saved.Id, (await queue.QueueAsync(updated, default)).Id);
 
-        var newCompletion = await queue.QueueAsync(updated with { EventKey = $"task:{task.Id}:status:{Guid.NewGuid():N}" }, default);
-        Assert.NotEqual(saved.Id, newCompletion.Id);
+        var nextEventKey = assignment
+            ? FormattableString.Invariant($"{reassignmentPrefix}{fixture.Now.AddMilliseconds(1):yyyyMMddHHmmssfff}")
+            : FormattableString.Invariant($"task:{task.Id}:status:{Guid.NewGuid():N}");
+        var nextEvent = await queue.QueueAsync(updated with { EventKey = nextEventKey }, default);
+        Assert.NotEqual(saved.Id, nextEvent.Id);
         Assert.Equal(reuseOriginal ? 2 : 3, await fixture.Db.MaxOutboxMessages.CountAsync());
     }
 
