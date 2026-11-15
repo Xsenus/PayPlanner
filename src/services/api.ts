@@ -10007,8 +10007,12 @@ export class ApiService {
     );
   }
 
-  async getPlannedTaxPayments(params: { from: string; to: string; page: number; pageSize: number }, options?: Pick<RequestInit, 'signal'>) {
-    return this.request<PagedResult<{ id: number; date: string; purpose?: string | null; amount: number; currency?: string | null }> & {
+  async getPlannedTaxPayments(params: { from: string; to: string; page: number; pageSize: number; companyId?: number }, options?: Pick<RequestInit, 'signal'>) {
+    return this.request<PagedResult<{
+      id: number; date: string; purpose?: string | null; amount: number; currency?: string | null; companyId?: number | null;
+    }> & {
+      companyId?: number | null;
+      companies?: { id: number; name: string }[];
       byCurrency?: { currency?: string | null; count: number; amount?: number | null }[];
     }>(
       `/money-operations/planned-tax-payments${buildQuery(params)}`, { signal: options?.signal, cache: 'no-store' },

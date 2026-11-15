@@ -719,12 +719,14 @@ public partial class MoneyOperationsController : ControllerBase
     [HttpGet("planned-tax-payments")]
     public async Task<ActionResult<PlannedTaxPaymentsPageDto>> GetPlannedTaxPayments(
         [FromQuery] DateTime from, [FromQuery] DateTime to, [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 5, CancellationToken ct = default)
+        [FromQuery] int pageSize = 5, CancellationToken ct = default, [FromQuery] int? companyId = null)
     {
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null) return User.GetUserId().HasValue ? Forbid() : Unauthorized();
         if (from == default || to == default || from.Date > to.Date)
             return BadRequest("Укажите корректный период плановых налоговых платежей.");
+        if (companyId is <= 0)
+            return BadRequest("Выберите корректную компанию.");
         pageSize = Math.Clamp(pageSize, 5, 50);
         page = Math.Clamp(page, 1, int.MaxValue / pageSize);
 
@@ -733,10 +735,16 @@ public partial class MoneyOperationsController : ControllerBase
             await using var readTransaction = _db.Database.CurrentTransaction is null
                 ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token)
                 : null;
-            var query = ApplyMoneyOperationVisibility(BuildMoneyOperationsQuery(from, to, null,
+            var visiblePlans = ApplyMoneyOperationVisibility(BuildMoneyOperationsQuery(from, to, null,
                     MoneyOperationDirection.Expense, MoneyOperationAccountingType.Plan, null, null, null, null), visibility)
                 .Where(item => item.Id > 0 && !item.IsInternalTransfer && item.Amount > 0m
                     && item.CategoryName != null && item.CategoryName.Trim() == TaxesAndFeesCategoryName);
+            var companies = await _db.LegalEntities.AsNoTracking()
+                .Where(company => visiblePlans.Any(item => item.CompanyId == company.Id))
+                .OrderBy(company => company.ShortName).ThenBy(company => company.Id)
+                .Select(company => new PlannedTaxPaymentCompanyDto(company.Id, company.ShortName))
+                .ToListAsync(token);
+            var query = companyId.HasValue ? visiblePlans.Where(item => item.CompanyId == companyId.Value) : visiblePlans;
             var byCurrency = await query
                 .GroupBy(item => item.Currency == null || item.Currency.Trim() == "" ? null : item.Currency.Trim().ToUpper())
                 .OrderBy(group => group.Key)
@@ -745,7 +753,7 @@ public partial class MoneyOperationsController : ControllerBase
                 .ToListAsync(token);
             var rows = await query.OrderBy(item => item.Date).ThenBy(item => item.Id)
                 .Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(item => new PlannedTaxPaymentDto(item.Id, item.Date, item.Purpose, item.Amount, item.Currency))
+                .Select(item => new PlannedTaxPaymentDto(item.Id, item.Date, item.Purpose, item.Amount, item.Currency, item.CompanyId))
                 .ToListAsync(token);
             if (readTransaction is not null) await readTransaction.CommitAsync(token);
             return new PlannedTaxPaymentsPageDto
@@ -754,6 +762,8 @@ public partial class MoneyOperationsController : ControllerBase
                 Total = byCurrency.Sum(group => group.Count),
                 Page = page,
                 PageSize = pageSize,
+                CompanyId = companyId,
+                Companies = companies,
                 ByCurrency = byCurrency,
             };
         }, _logger, ct);

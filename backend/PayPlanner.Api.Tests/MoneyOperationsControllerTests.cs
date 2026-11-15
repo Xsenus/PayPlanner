@@ -1816,6 +1816,54 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
     }
 
     [Fact]
+    public async Task GetPlannedTaxPayments_FiltersRowsAndTotalsByVisibleCompanyBeforePaging()
+    {
+        await using var db = await CreateContextAsync();
+        var seed = await SeedAccountScopeAsync(db, admin: false);
+        var today = new DateTime(2026, 11, 15);
+        MoneyOperation Plan(MoneyAccount? account, int day, decimal amount, string currency) => new()
+        {
+            Source = MoneyOperationSource.Bank, Direction = MoneyOperationDirection.Expense,
+            AccountingType = MoneyOperationAccountingType.Plan, Date = today.AddDays(day),
+            MoneyAccountId = account?.Id, ResponsibleUserId = seed.Actor.Id,
+            CategoryName = "Налоги и сборы", Amount = amount, Currency = currency,
+        };
+        var own = Enumerable.Range(0, 6).Select(day => Plan(seed.Own, day, 100m, "RUB")).ToArray();
+        var foreign = Plan(seed.Foreign, 0, 999m, "USD");
+        var unassigned = Plan(null, 0, 50m, "RUB");
+        db.MoneyOperations.AddRange(own);
+        db.MoneyOperations.AddRange(foreign, unassigned);
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db, seed.Actor.Id, isAdminClaim: false);
+        async Task<PlannedTaxPaymentsPageDto> Read(int? companyId = null, int page = 1)
+            => Assert.IsType<PlannedTaxPaymentsPageDto>(Assert.IsType<OkObjectResult>(
+                (await controller.GetPlannedTaxPayments(today, today.AddDays(30), page, companyId: companyId)).Result).Value);
+
+        var all = await Read();
+        Assert.Null(all.CompanyId);
+        Assert.Equal(new PlannedTaxPaymentCompanyDto(seed.Company.Id, seed.Company.ShortName), Assert.Single(all.Companies));
+        Assert.Equal(7, all.Total);
+        Assert.Equal(new PlannedTaxPaymentCurrencyTotalDto("RUB", 7, 650m), Assert.Single(all.ByCurrency));
+
+        var selected = await Read(seed.Company.Id, page: 2);
+        Assert.Equal(seed.Company.Id, selected.CompanyId);
+        Assert.Equal(6, selected.Total);
+        var last = Assert.Single(selected.Items);
+        Assert.Equal(own[^1].Id, last.Id);
+        Assert.Equal(seed.Company.Id, last.CompanyId);
+        Assert.Equal(new PlannedTaxPaymentCurrencyTotalDto("RUB", 6, 600m), Assert.Single(selected.ByCurrency));
+
+        var hidden = await Read(seed.Other.Id);
+        Assert.Empty(hidden.Items);
+        Assert.Empty(hidden.ByCurrency);
+        Assert.Equal(0, hidden.Total);
+        Assert.DoesNotContain(hidden.Companies, company => company.Id == seed.Other.Id);
+        Assert.IsType<BadRequestObjectResult>(
+            (await controller.GetPlannedTaxPayments(today, today.AddDays(30), companyId: 0)).Result);
+    }
+
+    [Fact]
     public async Task GetExpenseCategories_GroupsActualExpensesByCurrencyAndCategoryForSelectedPeriod()
     {
         await using var db = await CreateContextAsync();

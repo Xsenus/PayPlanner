@@ -163,6 +163,50 @@ describe('AccountingOverview', () => {
     expect(apiService.getTaxRegisterBook).not.toHaveBeenCalled();
   });
 
+  it('filters planned tax rows and totals by company and rejects an unconfirmed selection', async () => {
+    vi.setSystemTime(new Date('2026-11-15T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 0, income: 0, expense: 0, currency: 'RUB',
+        currencyStatus: 'single', incomeCount: 0, expenseCount: 0, bySource: [] },
+    });
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const companies = [{ id: 12, name: 'Первая компания' }, { id: 13, name: 'Вторая компания' }];
+    const first = { id: 91, companyId: 12, date: '2026-11-24', purpose: 'Налог первой компании', amount: 6_000, currency: 'RUB' };
+    const second = { ...first, id: 92, companyId: 13, purpose: 'Налог второй компании', amount: 2_000 };
+    const unknown = { ...first, id: 93, companyId: null, purpose: 'Налог без привязки' };
+    const all = { items: [first, second, unknown], companies, total: 6, page: 1, pageSize: 5,
+      byCurrency: [{ currency: 'RUB', amount: 28_000, count: 6 }] };
+    vi.mocked(apiService.getPlannedTaxPayments)
+      .mockResolvedValueOnce(all)
+      .mockResolvedValueOnce({ ...all, items: [second], page: 2 })
+      .mockResolvedValueOnce(all)
+      .mockResolvedValueOnce({ ...all, companyId: 13, items: [second], total: 1,
+        byCurrency: [{ currency: 'RUB', amount: 2_000, count: 1 }] });
+    render(<AccountingOverview {...props} canViewMoney />);
+
+    const panel = within(screen.getByRole('heading', { name: 'Плановые налоговые платежи' }).closest('section')!);
+    expect(await panel.findByText('Компания не указана')).toBeTruthy();
+    expect(within(panel.getByRole('button', { name: 'Налог первой компании' }).closest('li')!)
+      .getByText('Первая компания')).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+    await waitFor(() => expect(panel.queryByRole('button', { name: 'Налог первой компании' })).toBeNull());
+    fireEvent.change(panel.getByRole('combobox', { name: 'Компания по налоговым платежам' }), { target: { value: '13' } });
+
+    expect((await panel.findByRole('alert')).textContent).toContain('Сервер не подтвердил выбор компании');
+    expect(panel.queryByRole('button', { name: 'Налог первой компании' })).toBeNull();
+    const selected = { from: '2026-11-15', to: '2026-12-15', page: 1, pageSize: 5, companyId: 13 };
+    expect(apiService.getPlannedTaxPayments).toHaveBeenLastCalledWith(selected, { signal: expect.any(AbortSignal) });
+    fireEvent.click(panel.getByRole('button', { name: 'Повторить загрузку налоговых платежей' }));
+
+    expect(await panel.findByRole('button', { name: 'Налог второй компании' })).toBeTruthy();
+    expect(panel.getByRole('combobox', { name: 'Компания по налоговым платежам' })).toHaveProperty('value', '13');
+    expect(panel.queryByRole('button', { name: 'Налог без привязки' })).toBeNull();
+    const totals = within(panel.getByRole('heading', { name: 'Итого за весь период' }).parentElement!);
+    expect(totals.getByText(formatCurrencySmart(2_000).full, { normalizer: value => value })).toBeTruthy();
+    expect(apiService.getOwnCompanyOptions).not.toHaveBeenCalled();
+  });
+
   it('retries each financial panel separately with its original reporting period', async () => {
     vi.setSystemTime(new Date('2026-11-15T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({

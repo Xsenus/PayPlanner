@@ -36,6 +36,7 @@ const upcomingPeriods = {
 } as const;
 type UpcomingDays = keyof typeof upcomingPeriods;
 type TaxRegisterView = { companyId?: number; year?: string; expanded?: boolean; page?: number };
+type PlannedTaxView = { companyId?: number; page?: { from: string; number: number } };
 export type AccountingOverviewView = {
   selection: (Period & { preset?: QuickPeriod }) | null;
   annualMovements: boolean;
@@ -63,6 +64,7 @@ export type AccountingOverviewView = {
   debtorDocuments?: Record<string, number>;
   supplierDocuments?: Record<string, number>;
   taxRegister?: TaxRegisterView;
+  plannedTax?: PlannedTaxView;
 };
 const defaultView: AccountingOverviewView = { selection: null, annualMovements: false, expandedInvoices: {} };
 const internalTransferLabel = 'Внутренний перевод';
@@ -434,28 +436,61 @@ function Metrics({ rows, wide = false }: { rows: Array<[string, ReactNode]>; wid
 }
 
 const plannedTaxPageSize = 5;
-const loadPlannedTaxPayments = ({ from, to, page }: Period & { page: number }, signal: AbortSignal) =>
-  apiService.getPlannedTaxPayments({ from, to, page, pageSize: plannedTaxPageSize }, { signal });
+const loadPlannedTaxPayments = async ({ from, to, page, companyId }: Period & { page: number; companyId?: number },
+  signal: AbortSignal) => {
+  const result = await apiService.getPlannedTaxPayments({
+    from, to, page, pageSize: plannedTaxPageSize, ...(companyId !== undefined && { companyId }),
+  }, { signal });
+  if ((result.companyId ?? undefined) !== companyId
+    || (companyId !== undefined && result.items.some(item => item.companyId !== companyId))) {
+    throw new Error('Сервер не подтвердил выбор компании. Повторите загрузку.');
+  }
+  return result;
+};
 
-function PlannedTaxPayments({ today, refreshCount, onOpen }: { today: string; refreshCount: number; onOpen: (id: number) => void }) {
-  const [pageSelection, setPageSelection] = useState<{ from: string; page: number }>();
+function PlannedTaxPayments({ today, refreshCount, onOpen, view, onViewChange }: {
+  today: string; refreshCount: number; onOpen: (id: number) => void;
+  view?: PlannedTaxView; onViewChange: (view: PlannedTaxView) => void;
+}) {
   const [retry, setRetry] = useState(0);
-  const page = pageSelection?.from === today ? pageSelection.page : 1;
+  const [loadedCompanies, setLoadedCompanies] = useState<{ day: string; refresh: number; companies: { id: number; name: string }[] }>();
+  const companyId = view?.companyId;
+  const page = view?.page?.from === today ? view.page.number : 1;
   const to = new Date(Date.parse(`${today}T00:00:00Z`) + 30 * millisecondsPerDay).toISOString().slice(0, 10);
-  const key = useMemo(() => ({ from: today, to, page, refreshCount, retry }), [today, to, page, refreshCount, retry]);
+  const key = useMemo(() => ({ from: today, to, page, companyId, refreshCount, retry }), [today, to, page, companyId, refreshCount, retry]);
   const result = useOverviewData(true, key, loadPlannedTaxPayments);
   const data = result && 'data' in result ? result.data : null;
+  const companies = data ? data.companies ?? []
+    : result === null && loadedCompanies?.day === today && loadedCompanies.refresh === refreshCount ? loadedCompanies.companies : [];
+  useEffect(() => {
+    if (data) setLoadedCompanies({ day: today, refresh: refreshCount, companies: data.companies ?? [] });
+  }, [data, today, refreshCount]);
+  const companyNames = new Map(companies.map(company => [company.id, company.name.trim() || `Компания №${company.id}`]));
   const lastPage = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : page;
   const recoverPage = data?.items.length === 0 && page > lastPage;
   useEffect(() => {
-    if (recoverPage) setPageSelection({ from: today, page: lastPage });
-  }, [recoverPage, today, lastPage]);
+    if (recoverPage) onViewChange({ companyId, page: { from: today, number: lastPage } });
+  }, [companyId, recoverPage, today, lastPage, onViewChange]);
 
   return <Panel title="Плановые налоговые платежи" result={recoverPage ? null : result}
+    controls={(companyNames.size > 0 || companyId !== undefined) && (
+      <label className="flex flex-wrap items-center gap-2 text-sm">
+        Компания по налоговым платежам
+        <select className="rounded border border-slate-300 px-2 py-1" value={companyId ?? ''} onChange={event => {
+          const value = event.target.value;
+          const next = Number(value);
+          if (!value || companyNames.has(next)) onViewChange({ companyId: value ? next : undefined });
+        }}>
+          <option value="">Все платежи</option>
+          {companyId !== undefined && !companyNames.has(companyId) && <option value={companyId}>Выбранная компания</option>}
+          {Array.from(companyNames, ([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+    )}
     retry={{ label: 'Повторить загрузку налоговых платежей', onClick: () => setRetry(value => value + 1) }}
     footer={<OverviewPagination label="Страницы плановых налоговых платежей" page={page} displayedPage={data?.page}
       total={data?.total ?? 0} pageSize={data?.pageSize ?? plannedTaxPageSize}
-      onPageChange={next => setPageSelection({ from: today, page: next })} />}>
+      onPageChange={next => onViewChange({ companyId, page: { from: today, number: next } })} />}>
     {({ items, byCurrency }) => <>
       <p className="mb-2 text-sm text-slate-600">
         С {toRuDate(today)} по {toRuDate(to)}. Суммы и даты взяты из расходных операций «План» с категорией «Налоги и сборы».
@@ -479,6 +514,10 @@ function PlannedTaxPayments({ today, refreshCount, onOpen }: { today: string; re
               <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
                 onClick={() => onOpen(item.id)}>{item.purpose?.trim() || `Операция №${item.id}`}</button>
               <p className="text-slate-600">Плановая дата {toRuDate(item.date.slice(0, 10))}</p>
+              {item.companyId !== undefined && (
+                <p className="text-slate-600">{item.companyId === null
+                  ? 'Компания не указана' : companyNames.get(item.companyId) ?? `Компания №${item.companyId}`}</p>
+              )}
             </div>
             <span className="font-medium tabular-nums">{money(item.amount, item.currency?.trim().toUpperCase())}</span>
           </li>
@@ -2327,7 +2366,8 @@ export default function AccountingOverview({
             </>
           )}</Panel>
         )}
-        {canViewMoney && <PlannedTaxPayments today={today} refreshCount={refreshCount} onOpen={setSelectedOperationId} />}
+        {canViewMoney && <PlannedTaxPayments today={today} refreshCount={refreshCount} onOpen={setSelectedOperationId}
+          view={currentView.plannedTax} onViewChange={plannedTax => setView({ plannedTax })} />}
         {canViewTaxRegister && (
           <Panel title="Налоговый регистр" result={taxCompanies}>{companies => (
             <TaxRegisterOverview companies={companies} initialYear={Number(today.slice(0, 4))} refreshCount={refreshCount}

@@ -213,12 +213,16 @@ public sealed class MoneyOperationsPageResponse : PagedResponse<MoneyOperationLi
 
 public sealed record MoneyExpenseCategoryDto(string? Currency, string? Category, decimal Amount);
 
-public sealed record PlannedTaxPaymentDto(int Id, DateTime Date, string? Purpose, decimal Amount, string? Currency);
+public sealed record PlannedTaxPaymentDto(int Id, DateTime Date, string? Purpose, decimal Amount, string? Currency, int? CompanyId = null);
+
+public sealed record PlannedTaxPaymentCompanyDto(int Id, string Name);
 
 public sealed record PlannedTaxPaymentCurrencyTotalDto(string? Currency, int Count, decimal? Amount);
 
 public sealed class PlannedTaxPaymentsPageDto : PagedResponse<PlannedTaxPaymentDto>
 {
+    public int? CompanyId { get; init; }
+    public IReadOnlyList<PlannedTaxPaymentCompanyDto> Companies { get; init; } = [];
     public IReadOnlyList<PlannedTaxPaymentCurrencyTotalDto> ByCurrency { get; init; } = [];
 }
 
