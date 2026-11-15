@@ -4573,6 +4573,24 @@ public class TasksController : ControllerBase
         }
 
         var requestedResult = NormalizeOptional(request.Result);
+        if (request.CompletionSnapshot is { } completionSnapshot && string.Equals(nextStatus, "done", StringComparison.OrdinalIgnoreCase))
+        {
+            var isCompleted = string.Equals(entity.Status, "done", StringComparison.OrdinalIgnoreCase);
+            var originalResult = NormalizeOptional(completionSnapshot.Result);
+            var currentResult = NormalizeOptional(entity.Result);
+            if (!completionSnapshot.WasCompleted && isCompleted
+                && string.Equals(currentResult, requestedResult ?? originalResult, StringComparison.Ordinal))
+            {
+                return Ok(Map(entity));
+            }
+
+            if (completionSnapshot.WasCompleted || isCompleted
+                || !string.Equals(currentResult, originalResult, StringComparison.Ordinal))
+            {
+                return Conflict(new { message = "Задача или её результат уже изменились. Откройте задачу заново перед завершением." });
+            }
+        }
+
         var nextResult = NormalizeCompletionResult(nextStatus, isCompletedResultCorrection ? requestedResult : requestedResult ?? entity.Result);
         var authorApproverAdded = await AddAuthorAsApproverIfMissingAsync(entity, nextStatus, ct);
 

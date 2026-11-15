@@ -7,4 +7,5 @@ public class UpdateTaskJournalStatusRequest
     public DateTime? DueAt { get; set; }
     public bool HasExpectedUpdatedAt { get; set; }
     public string? ExpectedUpdatedAt { get; set; }
+    public TaskJournalCompletionSnapshotRequest? CompletionSnapshot { get; set; }
 }

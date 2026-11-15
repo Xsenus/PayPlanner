@@ -378,7 +378,8 @@ describe('TaskJournal', () => {
     const input = within(card).getByTestId('task-result-field') as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: '' } });
     fireEvent.click(within(card).getByRole('button', { name: 'Сохранить результат' }));
-    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(task.id, 'done', ''));
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(task.id, 'done', '', undefined,
+      { expectedUpdatedAt: task.updatedAt }));
     await waitFor(() => expect((within(card).getByRole('button', { name: 'Сохранить результат' }) as HTMLButtonElement).disabled).toBe(true));
   });
 
@@ -541,7 +542,8 @@ describe('TaskJournal', () => {
     fireEvent.change(document.getElementById('task-completion-result')!, { target: { value: 'Результат исполнителя' } });
     fireEvent.click(screen.getByRole('button', { name: 'Завершить задачу' }));
 
-    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(101, 'done', 'Результат исполнителя'));
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(101, 'done', 'Результат исполнителя', undefined,
+      { completionSnapshot: { wasCompleted: false, result: '' } }));
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
   });
 
@@ -982,7 +984,12 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Добавить результат по задаче' })).toBeNull());
     expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(2);
     expect(apiMock.getTaskJournalItem).toHaveBeenLastCalledWith(101, { cache: 'no-store' });
-    expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, targetStatus, 'Работа выполнена.');
+    if (targetStatus === 'done') {
+      expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, targetStatus, 'Работа выполнена.', undefined,
+        { completionSnapshot: { wasCompleted: false, result: '' } });
+    } else {
+      expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, targetStatus, 'Работа выполнена.');
+    }
     expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
     expect(committedSubmissions).toBe(1);
     cleanup();

@@ -3505,7 +3505,12 @@ public partial class TasksControllerTests : IDisposable
         await db.SaveChangesAsync();
         var notifications = new RecordingNotificationService();
         var controller = CreateController(db, notifications, executor);
-        var request = new UpdateTaskJournalStatusRequest { Status = "done", Result = "Синтетический результат" };
+        var request = new UpdateTaskJournalStatusRequest
+        {
+            Status = "done",
+            Result = "Синтетический результат",
+            CompletionSnapshot = new TaskJournalCompletionSnapshotRequest { WasCompleted = false, Result = task.Result },
+        };
         Assert.IsType<OkObjectResult>((await controller.UpdateStatus(task.Id, request, CancellationToken.None)).Result);
         var before = await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == task.Id);
         var history = await db.TaskJournalComments.CountAsync(c => c.TaskJournalItemId == task.Id);
@@ -3518,6 +3523,17 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal(history, await db.TaskJournalComments.CountAsync(c => c.TaskJournalItemId == task.Id));
         Assert.Equal(payments, await db.Payments.CountAsync());
         Assert.Single(notifications.CompletedTaskIds);
+
+        request.Result = "Результат из второго окна";
+        var stale = await controller.UpdateStatus(task.Id, request, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(stale.Result);
+        var afterConflict = await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == task.Id);
+        Assert.Equal(before.Result, afterConflict.Result);
+        Assert.Equal(before.UpdatedAt, afterConflict.UpdatedAt);
+        Assert.Equal(history, await db.TaskJournalComments.CountAsync(c => c.TaskJournalItemId == task.Id));
+        Assert.Equal(payments, await db.Payments.CountAsync());
+        Assert.Single(notifications.CompletedTaskIds);
+
         var correction = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest { Status = "done", Result = "Уточнённый результат" }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(correction.Result);
         Assert.Equal("Уточнённый результат", (await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == task.Id)).Result);

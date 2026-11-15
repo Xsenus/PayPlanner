@@ -6123,6 +6123,10 @@ export function TaskJournal({
       if (expectedUpdatedAt !== undefined) {
         return await apiService.updateTaskJournalStatus(task.id, status, result, undefined, { expectedUpdatedAt });
       }
+      if (status === 'done' && task.status !== 'done') {
+        return await apiService.updateTaskJournalStatus(task.id, status, result, undefined,
+          { completionSnapshot: getTaskCompletionSnapshot(task) });
+      }
       return await apiService.updateTaskJournalStatus(task.id, status, result);
     } catch (error) {
       if ((operation && !operation.isCurrent()) || error instanceof AuthSessionChangedError

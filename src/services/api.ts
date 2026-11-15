@@ -5947,7 +5947,7 @@ export class ApiService {
     status: TaskJournalStatus,
     result?: string,
     dueAt?: string,
-    correction?: { expectedUpdatedAt: string | null },
+    options?: { expectedUpdatedAt: string | null } | { completionSnapshot: TaskJournalCompletionSnapshot },
   ) {
     return this.request<TaskJournalItem>(`/tasks/${id}/status`, {
       method: 'PATCH',
@@ -5955,7 +5955,9 @@ export class ApiService {
         status,
         result,
         dueAt,
-        ...(correction ? { hasExpectedUpdatedAt: true, expectedUpdatedAt: correction.expectedUpdatedAt } : {}),
+        ...(options && 'expectedUpdatedAt' in options
+          ? { hasExpectedUpdatedAt: true, expectedUpdatedAt: options.expectedUpdatedAt }
+          : options),
       }),
     });
   }

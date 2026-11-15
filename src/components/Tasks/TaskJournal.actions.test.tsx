@@ -695,6 +695,8 @@ describe('TaskJournal', () => {
       101,
       'done',
       'Связались со следователем, документы переданы клиенту.',
+      undefined,
+      { completionSnapshot: { wasCompleted: false, result: '' } },
     ));
   });
 
@@ -716,7 +718,8 @@ describe('TaskJournal', () => {
     apiMock.getTaskJournalFiles.mockResolvedValue([{ id: 601, taskJournalItemId: 101, documentKey: 'doc-1', version: 1,
       originalFileName: 'итог.txt', contentType: 'text/plain', sizeBytes: 9, uploadedByName: 'Автор', uploadedAt: todayAt(10), isLatestVersion: true }]);
     fireEvent.click(screen.getByRole('button', { name: 'Завершить задачу' }));
-    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(101, 'done', 'Работа выполнена.'));
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(101, 'done', 'Работа выполнена.', undefined,
+      { completionSnapshot: { wasCompleted: false, result: '' } }));
     expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
     expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledWith(101, file, undefined);
   });
