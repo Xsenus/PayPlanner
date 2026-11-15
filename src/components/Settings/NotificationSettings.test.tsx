@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ToastContext, type ToastContextValue } from '../../contexts/toastContextCore';
 import { apiService } from '../../services/api';
@@ -102,6 +102,66 @@ describe('сценарии отправителей', () => {
 });
 
 describe('журнал доставки', () => {
+  it.each(['success', 'lost response', 'revoked permission'] as const)('проверяет журнал после повтора MAX (%s)', async outcome => {
+    let messages = Array.from({ length: 22 }, (_, index) => ({
+      publicId: String(index + 1), eventKey: 'test', scenario: 'notifications', bodyPreview: '', recipientUserId: index + 1,
+      status: index < 20 ? 'queued' : 'failed', attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
+    }));
+    const getMessages = vi.spyOn(apiService, 'getMaxOutboxMessages').mockImplementation(async (limit = 20, filters) => {
+      const start = filters?.skip ?? 0;
+      return messages.slice(start, start + limit);
+    });
+    let finish!: () => void;
+    let reject!: (reason: Error) => void;
+    const retry = vi.spyOn(apiService, 'retryMaxOutboxMessage').mockImplementation(() => new Promise<void>((resolve, fail) => {
+      finish = resolve;
+      reject = fail;
+    }));
+    const toast = { error: vi.fn(), success: vi.fn() } as unknown as ToastContextValue;
+    const panel = (canEdit: boolean) => (
+      <ToastContext.Provider value={toast}>
+        <MaxDiagnosticsPanel settings={null} saving={false} canEdit={canEdit} onSave={vi.fn()} setForm={vi.fn()}
+          form={{
+            enabled: true, botToken: '', keepExistingBotToken: true, webhookSecret: '', keepExistingWebhookSecret: true,
+            notificationsEnabled: true, documentsEnabled: false, correspondenceEnabled: false, confirmationsEnabled: false,
+            emergencyStop: false, quietHoursEnabled: false, quietHoursStart: '20:00', quietHoursEnd: '09:00',
+            quietHoursTimeZone: 'Asia/Novosibirsk', dailyLimitPerRecipient: 20, technicalPayloadRetentionDays: 30,
+          }} />
+      </ToastContext.Provider>
+    );
+    try {
+      const view = render(panel(true));
+      fireEvent.click(await screen.findByRole('button', { name: 'Следующая страница' }));
+      const [first, second] = await screen.findAllByRole('button', { name: 'Повторить' });
+      fireEvent.click(first);
+      expect(second).toHaveProperty('disabled', true);
+      fireEvent.click(second);
+      expect(retry).toHaveBeenCalledExactlyOnceWith('21');
+      if (outcome === 'revoked permission') {
+        const readsBefore = getMessages.mock.calls.length;
+        view.rerender(panel(false));
+        await act(async () => { finish(); });
+        expect(toast.success).not.toHaveBeenCalled();
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(getMessages).toHaveBeenCalledTimes(readsBefore);
+        expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+        return;
+      }
+      messages = messages.map(item => item.publicId === '21' ? { ...item, status: 'queued' } : item);
+      await act(async () => { if (outcome === 'lost response') reject(new Error('Ответ не получен')); else finish(); });
+
+      const recipient = await screen.findByText('Сотрудник №21');
+      expect(within(recipient.parentElement!).getByText('В очереди')).toBeTruthy();
+      expect(screen.getByText('Страница 2')).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: 'Повторить' })).toHaveLength(1);
+      expect(getMessages).toHaveBeenLastCalledWith(21, expect.objectContaining({ skip: 20 }));
+      expect(toast.success).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
+    } finally {
+      getMessages.mockRestore();
+      retry.mockRestore();
+    }
+  });
+
   it('показывает причину отмены MAX и исключает повтор при неизвестном исходе', async () => {
     const initialDeliveries = [
       ['cancelled', 'task-assignment-no-longer-current'],

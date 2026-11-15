@@ -20,6 +20,7 @@ import {
   type WebPushDiagnosticsDto,
 } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useToast } from '../../hooks/useToast';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { taskActivityHref } from '../../utils/taskActivityRoute';
@@ -2383,7 +2384,7 @@ export function MaxDiagnosticsPanel({
   } | null>(null);
   const [deliverySearchError, setDeliverySearchError] = useState('');
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
-  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const retryOwner = useDocumentDeliveryOwner(JSON.stringify(['max-delivery-retry', canEdit]));
   const reminderDeliveryCounts = new Map<string, { total: number; sent: number }>();
   for (const item of deliveries) {
     const key = maxReminderGroupKey(item);
@@ -2481,16 +2482,21 @@ export function MaxDiagnosticsPanel({
       ...(cancellationCodeSearch && { cancellationCode: cancellationCodeSearch }) });
   };
   const retryDelivery = async (item: MaxOutboxMessageDto) => {
-    setRetryingId(item.publicId);
+    if (!canEdit || deliveriesLoading) return;
+    const operation = retryOwner.begin(item.publicId);
+    if (!operation) return;
     try {
       await apiService.retryMaxOutboxMessage(item.publicId);
-      toast.success('Доставка MAX возвращена в очередь.', 'MAX');
-      setDeliveryPage(0);
-      setDeliveryRefresh(value => value + 1);
+      if (operation.isCurrent()) toast.success('Доставка MAX возвращена в очередь.', 'MAX');
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось повторить доставку MAX.'), 'MAX');
+      if (operation.isCurrent()) toast.error(extractDisplayErrorMessage(error, 'Не удалось повторить доставку MAX.'), 'MAX');
     } finally {
-      setRetryingId(null);
+      if (operation.isCurrent()) {
+        setDeliveries([]);
+        setDeliveriesLoading(true);
+        setDeliveryRefresh(value => value + 1);
+      }
+      operation.finish();
     }
   };
   const pendingItems = [
@@ -2887,8 +2893,8 @@ export function MaxDiagnosticsPanel({
                   <span className="text-rose-600">{item.lastErrorCode}</span>
                 ) : null}
                 {canRetry && canEdit ? (
-                  <button type="button" disabled={retryingId === item.publicId} onClick={() => void retryDelivery(item)} className="ml-auto rounded-lg border border-violet-200 px-2 py-1 font-semibold text-violet-700 disabled:opacity-60">
-                    {retryingId === item.publicId ? 'Повторяем…' : 'Повторить'}
+                  <button type="button" disabled={retryOwner.busy || deliveriesLoading} onClick={() => void retryDelivery(item)} className="ml-auto rounded-lg border border-violet-200 px-2 py-1 font-semibold text-violet-700 disabled:opacity-60">
+                    {retryOwner.kind === item.publicId ? 'Повторяем…' : 'Повторить'}
                   </button>
                 ) : null}
               </div>
